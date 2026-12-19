@@ -23,6 +23,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
@@ -84,6 +86,14 @@ public class EtlWorkflowNodeActions {
     /** Node run id -> statement currently executing, for the workflow cancel path. */
     private final Map<Long, Statement> running = new ConcurrentHashMap<>();
     private final Map<Long, CompletableFuture<?>> runningHttp = new ConcurrentHashMap<>();
+    /** Node run id -> response body stream being read, so cancel can close it too. */
+    private final Map<Long, InputStream> runningBodies = new ConcurrentHashMap<>();
+    /** Daemon workers for bounded response-body reads so a slow body can be timed out. */
+    private static final ExecutorService BODY_READERS = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "jync-wf-http-body");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -310,8 +320,20 @@ public class EtlWorkflowNodeActions {
                 HttpResponse<InputStream> response =
                         (HttpResponse<InputStream>) rawResponse;
                 status = response.statusCode();
+                if (!expectedStatusMatches(status, node.getHttpExpectStatus())) {
+                    // The body is not needed for a rejected status; close the stream instead
+                    // of reading it (a slow response body must not delay the failure).
+                    try (InputStream ignored = response.body()) {
+                        // closing only
+                    } catch (IOException ignored) {
+                        // best effort
+                    }
+                    throw new IllegalStateException(
+                            "error.etl.workflow.http.failed:HTTP " + status);
+                }
                 try (InputStream in = response.body()) {
-                    responseBody = in == null ? "" : readBounded(in, HTTP_BODY_LIMIT);
+                    responseBody = in == null ? ""
+                            : readBodyWithTimeout(in, nodeRunId);
                 } catch (IOException readFailure) {
                     throw new IllegalStateException("error.etl.workflow.http.disconnected");
                 }
@@ -410,14 +432,23 @@ public class EtlWorkflowNodeActions {
         return out;
     }
 
-    /** Cancels a running HTTP node future. */
+    /** Cancels a running HTTP node request and/or its response-body read. */
     public boolean cancelHttp(Long nodeRunId) {
-        CompletableFuture<?> future = nodeRunId == null ? null : runningHttp.get(nodeRunId);
-        if (future == null) {
+        if (nodeRunId == null) {
             return false;
         }
-        future.cancel(true);
-        return true;
+        CompletableFuture<?> future = runningHttp.get(nodeRunId);
+        InputStream body = runningBodies.get(nodeRunId);
+        boolean delivered = false;
+        if (future != null && !future.isDone()) {
+            future.cancel(true);
+            delivered = true;
+        }
+        if (body != null) {
+            closeQuietly(body);
+            delivered = true;
+        }
+        return delivered;
     }
 
     private static String expand(String template, Map<String, String> context) {
@@ -494,7 +525,26 @@ public class EtlWorkflowNodeActions {
         context.put("node", "test");
         context.put("error", "");
         context.put("elapsedMs", "0");
+        // The editor's test button has no upstream run; give every referenced var.* a
+        // benign sample value (same idea as save-time URL validation) so URLs/bodies such
+        // as /orders/${var.orderId} can still be tested before saving.
+        addSampleTemplateVariables(context, testUrl);
+        addSampleTemplateVariables(context, node.getHttpBody());
+        addSampleTemplateVariables(context, plainHeaders);
         return runHttp(copy, null, null, context);
+    }
+
+    private static void addSampleTemplateVariables(Map<String, String> context, String template) {
+        if (template == null || template.isEmpty()) {
+            return;
+        }
+        Matcher matcher = TEMPLATE_VARIABLE.matcher(template);
+        while (matcher.find()) {
+            String key = matcher.group(1);
+            if (key.startsWith("var.")) {
+                context.putIfAbsent(key, "value");
+            }
+        }
     }
 
     /** Runs a read-only SELECT/WITH query and returns the first column of its first row. */
@@ -986,6 +1036,60 @@ public class EtlWorkflowNodeActions {
         return out.toString(java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /**
+     * Reads the bounded body on a daemon worker so the request timeout also covers a server
+     * that sends headers and then stalls the body. Cancel closes the stream to unblock it.
+     */
+    private String readBodyWithTimeout(InputStream in, Long nodeRunId) {
+        if (nodeRunId != null) {
+            runningBodies.put(nodeRunId, in);
+        }
+        long timeoutMs = httpTimeoutSeconds > 0 ? httpTimeoutSeconds * 1000L : 60_000L;
+        CompletableFuture<String> bodyFuture = CompletableFuture.supplyAsync(() -> {
+            try {
+                return readBounded(in, HTTP_BODY_LIMIT);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, BODY_READERS);
+        try {
+            return bodyFuture.get(Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            bodyFuture.cancel(true);
+            closeQuietly(in);
+            throw new IllegalStateException("error.etl.workflow.http.timeout");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            bodyFuture.cancel(true);
+            closeQuietly(in);
+            throw new IllegalStateException("error.etl.workflow.http.failed:interrupted");
+        } catch (java.util.concurrent.CancellationException e) {
+            throw new IllegalStateException("error.etl.workflow.canceled");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof java.io.UncheckedIOException && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            if (cause instanceof RuntimeException
+                    && !(cause instanceof java.io.UncheckedIOException)) {
+                throw (RuntimeException) cause;
+            }
+            throw new IllegalStateException("error.etl.workflow.http.disconnected");
+        } finally {
+            if (nodeRunId != null) {
+                runningBodies.remove(nodeRunId, in);
+            }
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // Closing is only used to cancel/unblock a reader.
+        }
+    }
+
     private static String trimToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }
@@ -1111,6 +1215,9 @@ public class EtlWorkflowNodeActions {
         boolean custom = own != null && !own.isBlank();
         AlertWebhookFormat configured = null;
         if (custom) {
+            if (crypto == null) {
+                throw new IllegalStateException("error.etl.workflow.notify.webhookUnavailable");
+            }
             try {
                 url = crypto.decrypt(own);
             } catch (RuntimeException e) {
@@ -1118,6 +1225,9 @@ public class EtlWorkflowNodeActions {
                 throw new IllegalStateException("error.etl.workflow.notify.urlUndecryptable");
             }
         } else {
+            if (alertConfig == null) {
+                throw new IllegalStateException("error.etl.workflow.notify.channel");
+            }
             url = alertConfig.webhookUrlOrNull();
             if (url == null) {
                 throw new IllegalStateException("error.etl.workflow.notify.channel");
@@ -1172,6 +1282,8 @@ public class EtlWorkflowNodeActions {
         String source = text == null ? "" : text.trim();
         int newline = source.indexOf('\n');
         String first = newline >= 0 ? source.substring(0, newline).trim() : source;
+        // Header-safe subject line: strip CR/LF even when the template/error text carried them.
+        first = first.replaceAll("[\\r\\n]+", " ");
         if (first.isEmpty()) {
             String wf = context == null ? null : context.get("workflow");
             first = wf == null || wf.isBlank() ? "Jync workflow notification"

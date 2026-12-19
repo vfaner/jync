@@ -86,6 +86,24 @@ class KafkaSourcePrecheckServiceRocketMqTest {
         });
     }
 
+    @Test
+    void reportsAnUnreachableRocketMqBrokerAsBrokerFailure() {
+        KafkaTarget source = source();
+        SyncConfig config = config();
+        when(kafkaTargets.find(1L)).thenReturn(Optional.of(source));
+        org.mockito.Mockito.doThrow(new IllegalStateException("namesrv down"))
+                .when(rocketMqClients).verifyCluster(any());
+
+        KafkaSourcePrecheckService.Result result = service().check(project(), config);
+
+        assertThat(result.checks()).anySatisfy(check -> {
+            assertThat(check.code()).isEqualTo("precheck.kafkaSource.brokerFailed");
+            assertThat(check.detail()).contains("namesrv down");
+        });
+        assertThat(result.checks()).noneMatch(
+                check -> "precheck.kafkaSource.topicMissing".equals(check.code()));
+    }
+
     private KafkaSourcePrecheckService service() {
         KafkaSourcePrecheckService service = new KafkaSourcePrecheckService(kafkaTargets,
                 clients, decoder, databaseConfigs, dataSourceManager, redisTargets);

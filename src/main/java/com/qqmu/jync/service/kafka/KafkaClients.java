@@ -160,6 +160,15 @@ public class KafkaClients {
             admin.deleteConsumerGroupOffsets(group, partitions).all()
                     .get(ADMIN_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (Exception e) {
+            // A brand-new/never-consumed group (or one already reset) has no offsets to
+            // delete; the broker reports it as GroupIdNotFound. Treat that as success so a
+            // target change is not blocked forever by a reset that has nothing to remove.
+            for (Throwable cause = e; cause != null; cause = cause.getCause() == cause ? null
+                    : cause.getCause()) {
+                if (cause instanceof org.apache.kafka.common.errors.GroupIdNotFoundException) {
+                    return;
+                }
+            }
             throw new IllegalStateException(clean(e, password), e);
         }
     }

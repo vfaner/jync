@@ -31,10 +31,10 @@ import com.qqmu.jync.service.task.SyncContextFactory;
 public class RedisProjectionPolicy {
 
     /** Smallest per-row value budget worth configuring; below this almost every row is skipped. */
-    static final int MIN_MAX_VALUE_BYTES = 4 * 1024;
+    public static final int MIN_MAX_VALUE_BYTES = 4 * 1024;
 
     /** Ceiling for one projected value; a larger row belongs in blob storage, not a cache. */
-    static final int MAX_MAX_VALUE_BYTES = 16 * 1024 * 1024;
+    public static final int MAX_MAX_VALUE_BYTES = 16 * 1024 * 1024;
 
     private final RedisTargetRepository targets;
     private final ProjectRepository projects;
@@ -89,7 +89,36 @@ public class RedisProjectionPolicy {
             throw new IllegalArgumentException("error.project.redis.cdcOnly");
         }
         requireCdcCapableSource(source);
+        return normalizeProjection(project, config);
+    }
 
+    /**
+     * MQ sources are already change-event streams: they have no JDBC capture strategy to
+     * validate, but a Redis target still needs the same prefix/glob/conflict contract.
+     */
+    public RedisProjectionConfig applyForMqSource(Project project, SyncConfig config) {
+        requireTarget(project);
+        return normalizeProjection(project, config);
+    }
+
+    /** MQ-source startup validation including the cached key-format contract signature. */
+    public RedisProjectionConfig applyForMqSource(Project project, SyncConfig config,
+                                                  com.qqmu.jync.service.cdc.CdcPositionStore positions) {
+        RedisProjectionConfig projection = applyForMqSource(project, config);
+        if (positions != null && project.getId() != null) {
+            String built = positions.find(project.getId())
+                    .map(com.qqmu.jync.model.CdcPosition::getProjectionSignature)
+                    .orElse(null);
+            String current = RedisProjectionSignature.of(projection);
+            if (built != null && current != null && !built.equals(current)) {
+                throw new IllegalStateException(
+                        "error.project.redis.projection.rebuildRequired");
+            }
+        }
+        return projection;
+    }
+
+    private RedisProjectionConfig normalizeProjection(Project project, SyncConfig config) {
         RedisProjectionConfig projection = config.getRedisProjection();
         if (projection == null) {
             projection = RedisProjectionConfig.defaultFor(project.getId());

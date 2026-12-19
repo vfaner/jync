@@ -216,6 +216,8 @@ final class KafkaSourceTableBindings {
                 for (ColumnMeta column : meta.getColumns()) {
                     if (column.getName().equalsIgnoreCase(key)) {
                         column.setPrimaryKey(true);
+                        // SQL Server rejects PRIMARY KEY on a nullable column (error 8111).
+                        column.setNullable(false);
                         keySafe(column);
                     }
                 }

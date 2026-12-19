@@ -98,7 +98,7 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 | MySQL / MariaDB 等 binlog | `binlog_row_image=FULL` | `MINIMAL` / `NOBLOB` |
 | PostgreSQL / KingbaseES（pgoutput） | 表 `REPLICA IDENTITY FULL` 且旧行元组带全部绑定列 | 默认 `DEFAULT` 身份（仅主键）；`test_decoding` 缺未变化 TOAST 列 |
 | Oracle / 达梦 LogMiner | `SQL_REDO` 的 WHERE 旧行完整且覆盖全部绑定列 | 行外 LOB、达梦部分行镜像、无法还原完整旧行 |
-| SQL Server CDC | 捕获实例覆盖全部同步列（更新前使用完整行读取） | 主键被移动（拆成 DELETE + INSERT，不带 `before`）、缺列部分更新 |
+| SQL Server CDC | 捕获实例覆盖全部同步列（更新前使用完整行读取）；主键移动时 `before` 为旧主键行 | 缺列部分更新、捕获实例缺少同步列 |
 | 崖山 YStream | 绑定的全部列都在 `oldValues` 中 | 旧值不完整 |
 
 同一 CDC 事务/合并窗口内按主键折叠时：`before` 取该主键**最早一次 UPDATE** 的旧行；若先 INSERT 后 UPDATE、先 DELETE 后 INSERT，或同一窗口内先 DELETE 再 UPDATE，则该主键的净事件省略 `before`，避免给出与源端不符的旧值。关闭 before 时不做任何旧行捕获、不增加内存/事件体积，事件与旧版本逐字节一致。

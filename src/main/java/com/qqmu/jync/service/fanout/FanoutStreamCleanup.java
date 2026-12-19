@@ -140,14 +140,20 @@ public class FanoutStreamCleanup {
                             == SyncProperties.Fanout.Transport.REDIS);
     }
 
-    /** The project's selected Redis target first, the server-wide fallback second. */
+    /**
+     * The project's selected Redis target first; the server-wide fallback applies only to
+     * legacy projects that never selected one. A dangling selected id must not redirect
+     * cleanup to an unrelated Redis instance.
+     */
     private RedisURI redisUri(Long targetId) {
-        RedisTarget target = targetId == null ? null
-                : redisTargets.find(targetId).orElse(null);
-        if (target != null) {
-            String password = target.getPasswordEnc() == null ? null
-                    : cryptoUtil.decrypt(target.getPasswordEnc());
-            return RedisUris.from(target, password);
+        if (targetId != null) {
+            return redisTargets.find(targetId)
+                    .map(target -> {
+                        String password = target.getPasswordEnc() == null ? null
+                                : cryptoUtil.decrypt(target.getPasswordEnc());
+                        return RedisUris.from(target, password);
+                    })
+                    .orElse(null);
         }
         String uri = properties.getFanout().getRedisUri();
         return uri == null || uri.isBlank() ? null : RedisURI.create(uri);

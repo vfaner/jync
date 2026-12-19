@@ -174,6 +174,19 @@ class RedisPrecheckServiceTest {
     // —— endpoint -----------------------------------------------------------------------
 
     @Test
+    void mqSourcePrecheckChecksEndpointAndProjectionWithoutJdbcSourceLookups() {
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+
+        List<PrecheckReport.Check> checks =
+                service().precheckMqSource(project, target, config);
+
+        assertThat(check(checks, "redis.ping").severity()).isEqualTo(PrecheckReport.Severity.OK);
+        assertThat(check(checks, "redis.prefix").severity()).isEqualTo(PrecheckReport.Severity.OK);
+        assertThat(check(checks, "source.metadata")).isNull();
+        assertThat(check(checks, "source.cdc")).isNull();
+    }
+
+    @Test
     void aFailedPingIsAnError() {
         when(probe.ping()).thenThrow(new RuntimeException("NOAUTH Authentication required"));
 
@@ -448,6 +461,21 @@ class RedisPrecheckServiceTest {
         assertThat(cdc.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
         assertThat(cdc.messageKey()).isEqualTo("cdc.check.LOG_BIN");
         assertThat(cdc.detail()).contains("log_bin is OFF");
+    }
+
+    @Test
+    void dmPartialUpdateWarningIsAnErrorForARedisTarget() {
+        when(cdcOperations.probeProject(PROJECT_ID)).thenReturn(CdcProbeResult.of(List.of(
+                CdcProbeResult.Check.warn(CdcProbeResult.DM_LOGIC_REDO,
+                        "RLOG_APPEND_LOGIC=1"))));
+
+        List<PrecheckReport.Check> checks = checks();
+
+        PrecheckReport.Check cdc = check(checks, "source.cdc.DM_LOGIC_REDO");
+        assertThat(cdc).isNotNull();
+        assertThat(cdc.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(cdc.objectName()).isEqualTo("cache-proj");
+        assertThat(check(checks, "source.cdc")).isNull();
     }
 
     @Test

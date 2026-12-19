@@ -21,11 +21,17 @@ final class YStreamTransactionAssembler {
 
     private CdcTransactionBuffer buffer = new CdcTransactionBuffer();
     private boolean trackBefore;
+    private CdcTransactionBudget budget;
     private final Deque<Savepoint> savepoints = new ArrayDeque<>();
 
     void setTrackBefore(boolean value) {
         this.trackBefore = value;
         buffer.trackBefore(value);
+    }
+
+    void setBudget(CdcTransactionBudget budget) {
+        this.budget = budget;
+        buffer.trackBudget(budget);
     }
 
     /** 一个 savepoint 快照及其 SSN；heldRows 用于回滚时退还预算。 */
@@ -155,6 +161,7 @@ final class YStreamTransactionAssembler {
         CdcTransactionBuffer taken = buffer;
         buffer = new CdcTransactionBuffer();
         buffer.trackBefore(trackBefore);
+        buffer.trackBudget(budget);
         savepoints.clear();
         return taken;
     }

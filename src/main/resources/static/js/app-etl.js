@@ -638,7 +638,14 @@
             : objectTypeLabel;
         var messageCell = document.createElement('td');
         messageCell.className = 'precheck-message';
-        messageCell.textContent = t(check.messageKey);
+        var messageText = t(check.messageKey);
+        if (check.detail && messageText.indexOf('{0}') >= 0) {
+            var detailText = String(check.detail);
+            messageText = messageText.replace(/\{0\}/g, function () {
+                return detailText;
+            });
+        }
+        messageCell.textContent = messageText;
         var detailCell = document.createElement('td');
         detailCell.className = 'small muted precheck-detail';
         detailCell.textContent = check.detail || '';

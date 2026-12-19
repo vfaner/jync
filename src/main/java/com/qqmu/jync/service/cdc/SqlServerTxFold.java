@@ -74,26 +74,30 @@ final class SqlServerTxFold {
             return beforeImages.get(CdcPrimaryKey.of(row, binding));
         }
 
-        private void rememberBefore(List<Object> key, Map<String, Object> before) {
+        /** @return true when a non-null before image was newly retained. */
+        private boolean rememberBefore(List<Object> key, Map<String, Object> before) {
             if (!trackBefore) {
-                return;
+                return false;
             }
             if (beforeImages == null) {
                 beforeImages = new LinkedHashMap<>();
             }
             if (!beforeImages.containsKey(key)) {
                 beforeImages.put(key, before);
+                return before != null;
             }
+            return false;
         }
 
-        private void rememberDelete(List<Object> key) {
+        /** @return the previous retained before image (nullable) overwritten by this delete. */
+        private Map<String, Object> rememberDelete(List<Object> key) {
             if (!trackBefore) {
-                return;
+                return null;
             }
             if (beforeImages == null) {
                 beforeImages = new LinkedHashMap<>();
             }
-            beforeImages.put(key, null);
+            return beforeImages.put(key, null);
         }
 
         /** Net upserts (full and partial) in the order of each key's last occurrence. */
@@ -260,7 +264,7 @@ final class SqlServerTxFold {
                         && CdcBeforeImages.containsAllColumns(before, binding) ? before : null;
                 appendUpsert(txLsn, buf, binding, row, fullBefore);
                 if (keyChanged) {
-                    appendDelete(txLsn, buf, binding, before);
+                    appendDelete(txLsn, buf, binding, keyRow(binding, before));
                 }
                 return true;
             }
@@ -293,7 +297,9 @@ final class SqlServerTxFold {
     private void appendUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
                               Map<String, Object> row, Map<String, Object> before) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
-        buf.rememberBefore(key, before);
+        if (buf.rememberBefore(key, before)) {
+            budget(txLsn).addAuxiliaryBytes(before);
+        }
         // remove-then-put: the last image wins and moves to the end (source order), and
         // the fold stays linear regardless of how many keys a transaction touches.
         buf.deletes.remove(key);
@@ -320,6 +326,15 @@ final class SqlServerTxFold {
         budget(txLsn).add(row);
     }
 
+    private static Map<String, Object> keyRow(CdcTableBinding binding,
+                                              Map<String, Object> row) {
+        Map<String, Object> key = new java.util.LinkedHashMap<>();
+        for (String pk : binding.pkNames()) {
+            key.put(pk, row.get(pk));
+        }
+        return key;
+    }
+
     private static Map<String, Object> mergeRow(Map<String, Object> existing,
                                                 Map<String, Object> row) {
         Map<String, Object> merged;
@@ -335,7 +350,11 @@ final class SqlServerTxFold {
     private void appendDelete(String txLsn, Buffer buf, CdcTableBinding binding,
                               Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
-        buf.rememberDelete(key);
+        Map<String, Object> previousBefore = buf.rememberDelete(key);
+        if (previousBefore != null) {
+            budget(txLsn).releaseAuxiliaryBytes(
+                    CdcTransactionBudget.estimateBytes(previousBefore));
+        }
         buf.upserts.remove(key);
         buf.partialKeys.remove(key);
         buf.deletes.remove(key);

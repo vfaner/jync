@@ -992,6 +992,29 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void controlCharactersInOutputVariablesStillFitTheColumn() throws Exception {
+        EtlWorkflowNode query = builtin(1L, EtlWorkflowNodeKind.QUERY, null);
+        query.setScriptConnectionId(5L);
+        query.setScriptSql("SELECT 'x'");
+        query.setQueryOutputName("value");
+        graph(List.of(query), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                .thenReturn(new EtlWorkflowNodeActions.QueryResult("x",
+                        Map.of("value", "\u0001".repeat(800)), 1));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        String vars = nodeRunStore.get(0).getOutputVars();
+        assertThat(vars).startsWith("{").endsWith("}").contains("\"value\":\"");
+        assertThat(vars.length()).isLessThanOrEqualTo(3800);
+    }
+
+    @Test
     void aFailureBranchNotifyReceivesFailedNodeAndError() {
         EtlWorkflowNode task = node(1L, 10L);
         EtlWorkflowNode notify = builtin(2L, EtlWorkflowNodeKind.NOTIFY, null);
@@ -1023,6 +1046,39 @@ class EtlWorkflowRunnerTest {
                 .containsEntry("predecessorStatus", "FAILED")
                 .containsEntry("node", "load-orders")
                 .containsEntry("error", "boom");
+    }
+
+    @Test
+    void anAlwaysNotifyAfterABlockedNodeReceivesBlockedAsStatus() {
+        EtlWorkflowNode root = node(1L, 10L);
+        EtlWorkflowNode blocked = node(2L, 20L);
+        EtlWorkflowNode notify = builtin(3L, EtlWorkflowNodeKind.NOTIFY, null);
+        notify.setNotifyMessage("done");
+        graph(List.of(root, blocked, notify),
+                List.of(edge(1L, 2L),
+                        edge(2L, 3L, com.qqmu.jync.model.EtlWorkflowEdgeCondition.ALWAYS)));
+        when(taskService.execute(anyLong(), any()))
+                .thenReturn(EtlRunResult.failure(0, 0, EtlRunResult.Side.TARGET, "boom"));
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        java.util.concurrent.atomic.AtomicReference<Map<String, String>> ctx =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            ctx.set(invocation.getArgument(1));
+            return null;
+        }).when(actions).runNotify(org.mockito.ArgumentMatchers.eq(notify),
+                org.mockito.ArgumentMatchers.anyMap());
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(statusOf(2L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(statusOf(3L)).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+        assertThat(ctx.get())
+                .containsEntry("status", "BLOCKED")
+                .containsEntry("predecessorStatus", "BLOCKED")
+                .containsEntry("error", "error.etl.workflow.conditionUnmet");
     }
 
     @Test
@@ -1072,6 +1128,35 @@ class EtlWorkflowRunnerTest {
                 .filter(nr -> nr.getTaskId().equals(10L)).findFirst().orElseThrow();
         assertThat(skipped.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
         assertThat(skipped.getDetail()).isEqualTo("wf.node.bypassed");
+    }
+
+    @Test
+    void aWaitUntilNodeTimesOutWithoutPollingAgainAfterTheDeadline() throws Exception {
+        EtlWorkflowNode poll = builtin(1L, EtlWorkflowNodeKind.WAIT_UNTIL, null);
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("SELECT status FROM t");
+        poll.setConditionExpr("var.status == \"READY\"");
+        poll.setDelaySeconds(1);
+        poll.setTimeoutSeconds(1);
+        graph(List.of(poll), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        AtomicInteger polls = new AtomicInteger();
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                .thenAnswer(invocation -> {
+                    polls.incrementAndGet();
+                    return new EtlWorkflowNodeActions.QueryResult("WAIT",
+                            Map.of("status", "WAIT"), 1);
+                });
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(polls.get()).isEqualTo(1);
+        assertThat(nodeRunStore.get(0).getErrorMessage())
+                .isEqualTo("error.etl.workflow.poll.timeout");
     }
 
     @Test

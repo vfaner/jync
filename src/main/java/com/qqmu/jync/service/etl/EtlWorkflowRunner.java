@@ -535,13 +535,7 @@ public class EtlWorkflowRunner {
         // node), so the request has to be shared — a JVM-local set alone would leave that
         // node's waiting branches running and finish the run FAILED instead of CANCELED.
         runs.requestCancel(runId, EtlWorkflowRunStatus.RUNNING, Instant.now());
-        workflows.findById(run.getWorkflowId()).ifPresent(wf -> {
-            if (wf.getQueuedAt() != null) {
-                wf.setQueuedAt(null);
-                wf.setQueuedTrigger(null);
-                workflows.save(wf);
-            }
-        });
+        workflows.findById(run.getWorkflowId()).ifPresent(this::clearQueuedMarker);
         if (runId.equals(active.get(run.getWorkflowId()))) {
             // Only a coordinator for this exact run on this node will ever consume (and
             // remove) the local set; a cross-node cancel is carried by the metadata marker
@@ -936,6 +930,10 @@ public class EtlWorkflowRunner {
                         throw new IllegalStateException(cause);
                     }
                     done.remove();
+                    // A future that completed after the submission pass already made its
+                    // node terminal; its successors must be re-evaluated instead of racing
+                    // into the "stalled" branch below.
+                    progressed = true;
                 }
                 boolean anyWaiting = state.stream().anyMatch(nodeRun
                         -> nodeRun.getStatus() == EtlWorkflowNodeStatus.WAITING);
@@ -1626,11 +1624,14 @@ public class EtlWorkflowRunner {
         return vars;
     }
 
+    /** Serialized JSON string budget for output_vars (column is VARCHAR(4000)). */
+    private static final int OUTPUT_VARS_JSON_LIMIT = 3800;
+
     private String writeOutputVars(Map<String, String> vars) {
         try {
-            // output_vars is VARCHAR(4000). Keep the raw key+value budget well below that
-            // (JSON escaping can double control characters) and cap each value so a wide
-            // SELECT or a large HTTP field cannot overflow the node-run column.
+            // output_vars is VARCHAR(4000). Cap each value first, then verify the actual
+            // serialized JSON length: JSON escaping expands control characters 6x ("\u0001"),
+            // so a raw character budget alone can still overflow the column.
             Map<String, String> bounded = new LinkedHashMap<>();
             int budget = 1800;
             for (Map.Entry<String, String> entry : vars.entrySet()) {
@@ -1649,11 +1650,57 @@ public class EtlWorkflowRunner {
                 budget -= key.length() + value.length() + 8;
                 bounded.put(key, value);
             }
-            return JSON.writeValueAsString(bounded);
+            String json = JSON.writeValueAsString(bounded);
+            if (json.length() <= OUTPUT_VARS_JSON_LIMIT) {
+                return json;
+            }
+            return shrinkOutputVarsJson(bounded);
         } catch (RuntimeException e) {
             log.warn("Could not serialize workflow output variables: {}", e.toString());
             return null;
         }
+    }
+
+    /** Rebuilds the JSON within the column limit by truncating the last overflowing value. */
+    private static String shrinkOutputVarsJson(Map<String, String> bounded) {
+        Map<String, String> compact = new LinkedHashMap<>();
+        int budget = OUTPUT_VARS_JSON_LIMIT - 2; // enclosing braces
+        for (Map.Entry<String, String> entry : bounded.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            String keyJson = JSON.writeValueAsString(key);
+            int available = budget - keyJson.length() - 2; // colon + comma separator
+            if (available < 2) {
+                break;
+            }
+            String valueJson = JSON.writeValueAsString(value);
+            String chosen = value;
+            int used = valueJson.length();
+            if (used > available) {
+                int maxPrefix = Math.min(value.length(), available - 2);
+                int lo = 0;
+                int hi = maxPrefix;
+                while (lo < hi) {
+                    int mid = (lo + hi + 1) >>> 1;
+                    if (JSON.writeValueAsString(value.substring(0, mid)).length() <= available) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                if (lo == 0) {
+                    break;
+                }
+                chosen = value.substring(0, lo);
+                used = JSON.writeValueAsString(chosen).length();
+            }
+            compact.put(key, chosen);
+            budget -= keyJson.length() + 2 + used;
+            if (used < valueJson.length()) {
+                break;
+            }
+        }
+        return JSON.writeValueAsString(compact);
     }
 
     /** Effective branch status, triggering node name/error and variables for built-in nodes. */
@@ -1670,6 +1717,7 @@ public class EtlWorkflowRunner {
         String runStatus = run == null || run.getStatus() == null ? "" : run.getStatus().name();
         List<Long> predIds = predecessorIds.getOrDefault(nodeRun.getNodeId(), List.of());
         EtlWorkflowNodeRun trigger = null;
+        EtlWorkflowNodeRun firstNonSuccess = null;
         EtlWorkflowNodeRun fallback = null;
         boolean allSuccess = !predIds.isEmpty();
         boolean anyCondFalse = false;
@@ -1681,6 +1729,9 @@ public class EtlWorkflowRunner {
                 continue;
             }
             EtlWorkflowNodeStatus status = pred.getStatusOrDefault();
+            if (status != EtlWorkflowNodeStatus.SUCCESS && firstNonSuccess == null) {
+                firstNonSuccess = pred;
+            }
             if (status == EtlWorkflowNodeStatus.FAILED) {
                 anyFailed = true;
                 if (trigger == null) trigger = pred;
@@ -1701,12 +1752,17 @@ public class EtlWorkflowRunner {
             branchStatus = "CONDITION_FALSE";
         } else if (allSuccess) {
             branchStatus = "SUCCESS";
+        } else if (firstNonSuccess != null) {
+            // ALWAYS edges also run after a BLOCKED / SKIPPED predecessor; expose that
+            // real outcome instead of the live run status ("RUNNING") to templates.
+            branchStatus = firstNonSuccess.getStatusOrDefault().name();
         } else {
             branchStatus = runStatus;
         }
         ctx.put("status", branchStatus);
         ctx.put("predecessorStatus", branchStatus);
-        EtlWorkflowNodeRun picked = trigger != null ? trigger : fallback;
+        EtlWorkflowNodeRun picked = trigger != null ? trigger
+                : (firstNonSuccess != null ? firstNonSuccess : fallback);
         EtlWorkflowNode pickedNode = picked == null ? null : nodeById.get(picked.getNodeId());
         ctx.put("node", pickedNode == null ? "" : nodeDisplayName(pickedNode));
         String error = picked == null || picked.getErrorMessage() == null
@@ -1778,6 +1834,14 @@ public class EtlWorkflowRunner {
                     skip(nodeRun, CANCEL_REASON);
                     return;
                 }
+            }
+            // The sleep before this iteration may have reached the deadline: stop before
+            // issuing one more poll query after the configured timeout has already expired.
+            // Read the clock again after the shared-cancel check, which may have gone to the
+            // metadata store and crossed the deadline.
+            if (attempts > 0 && System.currentTimeMillis() >= deadlineMs) {
+                saveTerminal(nodeRun, false, "error.etl.workflow.poll.timeout");
+                return;
             }
             attempts++;
             Map<String, String> vars;

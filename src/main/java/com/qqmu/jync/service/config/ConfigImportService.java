@@ -773,6 +773,20 @@ public class ConfigImportService {
                 throw new ConfigPackageException(
                         "error.kafka.target.beforeMax.invalid");
             }
+            if (dto.maxRequestBytes() != null
+                    && (dto.maxRequestBytes() < 1024
+                        || dto.maxRequestBytes() > 20 * 1024 * 1024)) {
+                throw new ConfigPackageException("error.kafka.target.maxRequest.invalid");
+            }
+            if (dto.lingerMs() != null && (dto.lingerMs() < 0 || dto.lingerMs() > 1000)) {
+                throw new ConfigPackageException("error.kafka.target.linger.invalid");
+            }
+            if (dto.compressionType() != null
+                    && !Set.of("none", "lz4", "snappy", "gzip", "zstd")
+                            .contains(dto.compressionType().trim().toLowerCase(
+                                    java.util.Locale.ROOT))) {
+                throw new ConfigPackageException("error.kafka.target.compression.invalid");
+            }
         }
         Set<Long> migrationIds = ids(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);
@@ -795,6 +809,8 @@ public class ConfigImportService {
                 if (kafkaTypes.get(project.sourceKafkaId()) != expected) {
                     throw new ConfigPackageException("error.config.import.sourceKindInvalid");
                 }
+                validateMqSourceConfig(sourceKind, project.syncConfig(),
+                        project.targetKind() == null ? SyncTargetKind.JDBC : project.targetKind());
             } else {
                 requirePresent(project.sourceDbId());
                 require(databaseIds, project.sourceDbId());
@@ -984,6 +1000,79 @@ public class ConfigImportService {
         String trimmed = cron.trim();
         if (trimmed.length() > 128 || !CronExpression.isValidExpression(trimmed)) {
             throw new ConfigPackageException("error.config.import.cronInvalid");
+        }
+    }
+
+    /** Same MQ-source contract ProjectService validates on save/start. */
+    private void validateMqSourceConfig(SyncSourceKind sourceKind, String syncConfig,
+                                        SyncTargetKind targetKind) {
+        SyncConfig config;
+        try {
+            config = syncConfig == null || syncConfig.isBlank()
+                    ? new SyncConfig()
+                    : objectMapper.readValue(syncConfig, SyncConfig.class);
+        } catch (RuntimeException e) {
+            throw new ConfigPackageException("error.config.import.badFormat");
+        }
+        String topic = config.getKafkaSourceTopic();
+        if (topic == null || topic.isBlank()) {
+            throw new ConfigPackageException("error.project.kafkaSource.topic.required");
+        }
+        try {
+            if (sourceKind == SyncSourceKind.ROCKETMQ) {
+                com.qqmu.jync.service.kafka.RocketMqTopics.validate(topic.trim());
+            } else {
+                com.qqmu.jync.service.kafka.KafkaTopics.validate(topic.trim());
+            }
+        } catch (IllegalArgumentException e) {
+            throw new ConfigPackageException("error.project.kafkaSource.topic.invalid");
+        }
+        String group = config.getKafkaSourceConsumerGroup();
+        if (group != null && !group.isBlank()) {
+            if (sourceKind == SyncSourceKind.ROCKETMQ) {
+                if (!group.trim().matches("[A-Za-z0-9_-]{1,120}")) {
+                    throw new ConfigPackageException("error.mq.rocketmq.group.invalid");
+                }
+            } else if (!group.trim().matches("[A-Za-z0-9._-]{1,249}")) {
+                throw new ConfigPackageException("error.project.kafkaSource.group.invalid");
+            }
+        }
+        String offset = config.getKafkaSourceOffsetReset();
+        if (offset != null && !offset.isBlank()
+                && !"EARLIEST".equalsIgnoreCase(offset.trim())
+                && !"LATEST".equalsIgnoreCase(offset.trim())) {
+            throw new ConfigPackageException("error.project.kafkaSource.offset.invalid");
+        }
+        if (sourceKind == SyncSourceKind.ROCKETMQ) {
+            try {
+                com.qqmu.jync.service.kafka.RocketMqTopics.validateTags(
+                        config.getKafkaSourceTags());
+            } catch (IllegalArgumentException e) {
+                throw new ConfigPackageException("error.project.mqSource.tags.invalid");
+            }
+        }
+        com.qqmu.jync.dto.RedisProjectionConfig projection =
+                targetKind == SyncTargetKind.REDIS ? config.getRedisProjection() : null;
+        if (projection != null) {
+            if (com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                    .hasScanPatternCharacters(projection.getKeyPrefix())) {
+                throw new ConfigPackageException("error.project.redis.prefixGlob");
+            }
+            if (projection.getTtlSeconds() < 0) {
+                throw new ConfigPackageException("error.project.redis.ttl.invalid");
+            }
+            if (projection.getMaxValueBytes()
+                            < com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                                    .MIN_MAX_VALUE_BYTES
+                    || projection.getMaxValueBytes()
+                            > com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                                    .MAX_MAX_VALUE_BYTES) {
+                throw new ConfigPackageException(
+                        "error.project.redis.maxValueBytes.invalid");
+            }
+            if (projection.getMaxCommandsPerTransaction() <= 0) {
+                throw new ConfigPackageException("error.project.redis.maxCommands.invalid");
+            }
         }
     }
 

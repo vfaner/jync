@@ -504,6 +504,38 @@ class SyncPrecheckServiceTest {
     }
 
     @Test
+    void mqSourceProjectsUseTheMqSourcePrecheckInsteadOfJdbcContext() {
+        Project mq = new Project();
+        mq.setId(91L);
+        mq.setName("mq-source");
+        mq.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        mq.setSourceKafkaId(3L);
+        when(projectRepository.findById(91L)).thenReturn(Optional.of(mq));
+        SyncConfig config = new SyncConfig();
+        config.setKafkaSourceTopic("orders");
+        when(contextFactory.parseConfig(mq)).thenReturn(config);
+        com.qqmu.jync.service.kafka.KafkaSourcePrecheckService mqPrecheck =
+                mock(com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.class);
+        when(mqPrecheck.check(mq, config)).thenReturn(
+                new com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.Result(List.of(
+                        new com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.Check(
+                                com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.Level.OK,
+                                "precheck.kafkaSource.broker", "kafka-1"))));
+        SyncPrecheckService svc = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                svc, "mqSourcePrecheck", mqPrecheck);
+
+        PrecheckReport report = svc.precheck(91L);
+
+        assertThat(report.passed()).isTrue();
+        PrecheckReport.Check broker = check(report, "precheck.kafkaSource.broker");
+        assertThat(broker).isNotNull();
+        assertThat(broker.messageKey()).isEqualTo("precheck.kafkaSource.broker");
+        assertThat(broker.detail()).isEqualTo("kafka-1");
+        assertThat(check(report, "connection.config")).isNull();
+    }
+
+    @Test
     void connectionAndMetadataChecksIdentifySourceAndTarget() throws Exception {
         SyncConfig config = config(false);
         context(config);

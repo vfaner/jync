@@ -186,6 +186,31 @@ class KafkaTargetServiceTest {
     }
 
     @Test
+    void rocketMqTargetsAcceptSemicolonNameserversAndValidateHiddenKafkaFields() {
+        KafkaTargetForm semicolons = form(null);
+        semicolons.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        semicolons.setBootstrapServers("ns1:9876;ns2:9876");
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> {
+            KafkaTarget saved = call.getArgument(0);
+            saved.setId(TARGET_ID);
+            return saved;
+        });
+        service.save(semicolons, null, actor);
+
+        KafkaTargetForm badLinger = form(null);
+        badLinger.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        badLinger.setLingerMs(-1);
+        assertThatThrownBy(() -> service.save(badLinger, null, actor))
+                .hasMessage("error.kafka.target.linger.invalid");
+
+        KafkaTargetForm badNamespace = form(null);
+        badNamespace.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        badNamespace.setNamespace("bad/ns");
+        assertThatThrownBy(() -> service.save(badNamespace, null, actor))
+                .hasMessage("error.kafka.target.namespace.invalid");
+    }
+
+    @Test
     void tombstoneDeletesRequireATableAwareKey() {
         KafkaTargetForm form = form(target());
         form.setTopicTemplate("jync-{table}");

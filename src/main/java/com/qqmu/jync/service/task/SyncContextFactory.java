@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.RedisProjectionConfig;
 import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.model.CaptureStrategy;
+import com.qqmu.jync.service.CaptureStrategyParser;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.TargetIdentifierCase;
@@ -434,6 +436,30 @@ public class SyncContextFactory {
                     + " portable pre-12 emulation: {}", config.getName(), e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * The capture strategy the next start will actually use. A Kafka target has no polling
+     * path, so a stored or submitted polling strategy is coerced to the source's log engine
+     * by {@code ProjectService.start}; precheck must apply the same rule instead of warning
+     * from the stale stored value.
+     */
+    public CaptureStrategy effectiveCaptureStrategy(Project project, SyncConfig config) {
+        CaptureStrategy effective = config == null ? CaptureStrategy.POLLING
+                : config.getCaptureStrategyOrDefault();
+        if (project == null || effective.isLogCdc()
+                || project.getTargetKindOrDefault() != com.qqmu.jync.model.SyncTargetKind.KAFKA
+                || project.getSourceDbId() == null) {
+            return effective;
+        }
+        DatabaseConfig source = databaseConfigRepository
+                .findById(project.getSourceDbId()).orElse(null);
+        if (source == null) {
+            return effective;
+        }
+        return CaptureStrategyParser.supportedFor(source.getType(), source.resolvedFamily())
+                .stream().filter(CaptureStrategy::isLogCdc)
+                .findFirst().orElse(effective);
     }
 
     /** Deserializes the project's stored settings, falling back to defaults when absent. */

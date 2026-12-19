@@ -738,6 +738,9 @@ public class EtlWorkflowService {
             form.getNodes().add(node);
         }
         Object edgeValue = root.get("edges");
+        if (edgeValue != null && !(edgeValue instanceof List<?>)) {
+            throw new IllegalArgumentException("error.etl.workflow.json.invalid");
+        }
         if (edgeValue instanceof List<?> edgeList) {
             for (Object entry : edgeList) {
                 EtlWorkflowForm.Edge edge = new EtlWorkflowForm.Edge();
@@ -853,8 +856,12 @@ public class EtlWorkflowService {
                     || workflow.getCronExpression().isBlank()) {
                 throw new IllegalArgumentException("error.etl.cron.required");
             }
+            String cron = workflow.getCronExpression().trim();
+            if (cron.length() > 128) {
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
             try {
-                CronExpression.parse(workflow.getCronExpression().trim());
+                CronExpression.parse(cron);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
@@ -947,8 +954,14 @@ public class EtlWorkflowService {
             throw new IllegalArgumentException("error.etl.workflow.description.too.long");
         }
         if (form.getCronExpression() != null && !form.getCronExpression().isBlank()) {
+            String cron = form.getCronExpression().trim();
+            if (cron.length() > 128) {
+                // cron_expression is varchar(128); catch it here instead of failing at
+                // persist (the editor's maxlength is client-side only).
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
             try {
-                CronExpression.parse(form.getCronExpression().trim());
+                CronExpression.parse(cron);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
@@ -1057,14 +1070,13 @@ public class EtlWorkflowService {
                                      boolean scriptAllowed, boolean httpAllowed) {
         switch (kind) {
             case CONDITION -> {
-                WorkflowCondition.validate(node.getConditionExpr());
                 // The column is varchar(500) and the import path enforces the same bound;
-                // without this check an over-long expression passes validation and fails at
-                // persist with a 500 instead of a localized error (the editor's maxlength is
-                // client-side only).
+                // check it before parsing so an over-long expression gets the bound error
+                // (and cannot spend work tokenizing a huge payload first).
                 if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
                     throw new IllegalArgumentException("error.etl.workflow.condition.tooLong");
                 }
+                WorkflowCondition.validate(node.getConditionExpr());
             }
             case SCRIPT, QUERY -> {
                 if (!scriptAllowed) {
@@ -1113,10 +1125,10 @@ public class EtlWorkflowService {
                 if (!EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql())) {
                     throw new IllegalArgumentException("error.etl.workflow.query.sql");
                 }
-                WorkflowCondition.validate(node.getConditionExpr());
                 if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
                     throw new IllegalArgumentException("error.etl.workflow.condition.tooLong");
                 }
+                WorkflowCondition.validate(node.getConditionExpr());
                 normalizeDelaySeconds(node.getDelaySeconds());
                 normalizeTimeoutSeconds(node.getTimeoutSeconds());
                 requireConnectionReference(node, actor, owner);
@@ -1141,9 +1153,13 @@ public class EtlWorkflowService {
                 if (node.getHttpHeaders() != null && node.getHttpHeaders().length() > 10_000) {
                     throw new IllegalArgumentException("error.etl.workflow.http.headersTooLong");
                 }
-                if (node.getHttpExpectStatus() != null && !node.getHttpExpectStatus().isBlank()
-                        && !node.getHttpExpectStatus().trim().matches("\\d{3}(,\\d{3})*")) {
-                    throw new IllegalArgumentException("error.etl.workflow.http.statusInvalid");
+                if (node.getHttpExpectStatus() != null && !node.getHttpExpectStatus().isBlank()) {
+                    String expect = node.getHttpExpectStatus().trim();
+                    if (expect.length() > 64
+                            || !expect.matches("\\d{3}(,\\d{3})*")) {
+                        throw new IllegalArgumentException(
+                                "error.etl.workflow.http.statusInvalid");
+                    }
                 }
                 String extractName = blankToNull(node.getHttpExtractName());
                 String extractPath = blankToNull(node.getHttpExtractPath());

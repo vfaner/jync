@@ -40,6 +40,34 @@ public final class RocketMqTopics {
         return resolve(template, 1L, "schema", "orders");
     }
 
+    /**
+     * Validates a source subscription tag expression: blank or "*" selects everything;
+     * otherwise tags are separated by "||", each made of letters/digits/underscore/dash and
+     * the whole expression limited to 256 characters. Returns the trimmed value.
+     */
+    public static String validateTags(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > 256) {
+            throw new IllegalArgumentException("error.project.mqSource.tags.invalid");
+        }
+        if ("*".equals(trimmed)) {
+            return trimmed;
+        }
+        String[] tags = trimmed.split("\\|\\|", -1);
+        java.util.List<String> normalized = new java.util.ArrayList<>(tags.length);
+        for (String tag : tags) {
+            String clean = tag.trim();
+            if (clean.isEmpty() || !clean.matches("[A-Za-z0-9_-]{1,256}")) {
+                throw new IllegalArgumentException("error.project.mqSource.tags.invalid");
+            }
+            normalized.add(clean);
+        }
+        return String.join("||", normalized);
+    }
+
     /** Validates a literal topic name (no placeholders) for a source subscription. */
     public static String validate(String value) {
         return check(value);

@@ -110,6 +110,8 @@ class KafkaSourceTableBindingsTest {
         assertThat(meta.getColumns()).extracting(ColumnMeta::getName)
                 .containsExactly("ID", "NAME");
         assertThat(meta.getColumns().get(0).isPrimaryKey()).isTrue();
+        assertThat(meta.getColumns().get(0).isNullable()).isFalse();
+        assertThat(meta.getColumns().get(1).isNullable()).isTrue();
     }
 
     @Test

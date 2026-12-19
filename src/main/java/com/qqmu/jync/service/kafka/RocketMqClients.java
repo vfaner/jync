@@ -97,7 +97,8 @@ public class RocketMqClients {
                 ? ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET
                 : ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
         try {
-            consumer.subscribe(topic, tags == null || tags.isBlank() ? "*" : tags);
+            String expression = RocketMqTopics.validateTags(tags);
+            consumer.subscribe(topic, expression == null ? "*" : expression);
         } catch (Exception e) {
             try {
                 consumer.shutdown();
@@ -126,7 +127,8 @@ public class RocketMqClients {
             if (queues == null || queues.isEmpty()) {
                 return List.of();
             }
-            String expression = tags == null || tags.isBlank() ? "*" : tags;
+            String validatedTags = RocketMqTopics.validateTags(tags);
+            String expression = validatedTags == null ? "*" : validatedTags;
             List<MessageExt> samples = new ArrayList<>(Math.min(maxMessages, 32));
             for (MessageQueue queue : queues) {
                 if (samples.size() >= maxMessages) {

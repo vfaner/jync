@@ -326,7 +326,9 @@ public class SyncConfig {
     /** EARLIEST unless explicitly LATEST; only consulted when the group has no offset. */
     @JsonIgnore
     public String getKafkaSourceOffsetResetOrDefault() {
-        return "LATEST".equalsIgnoreCase(kafkaSourceOffsetReset) ? "LATEST" : "EARLIEST";
+        return kafkaSourceOffsetReset != null
+                && "LATEST".equalsIgnoreCase(kafkaSourceOffsetReset.trim())
+                ? "LATEST" : "EARLIEST";
     }
 
     /** Null-safe accessor: legacy configs (field absent) behave exactly like v1.4.0. */

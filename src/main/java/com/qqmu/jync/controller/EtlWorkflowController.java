@@ -365,9 +365,13 @@ public class EtlWorkflowController {
     @PostMapping("/condition-check")
     @org.springframework.web.bind.annotation.ResponseBody
     public Map<String, Object> conditionCheck(@RequestBody Map<String, String> body) {
+        String expr = body == null ? null : body.get("expr");
+        if (expr != null && expr.length() > 500) {
+            return Map.of("ok", false,
+                    "error", localized("error.etl.workflow.condition.tooLong"));
+        }
         try {
-            com.qqmu.jync.service.etl.WorkflowCondition.validate(
-                    body == null ? null : body.get("expr"));
+            com.qqmu.jync.service.etl.WorkflowCondition.validate(expr);
             return Map.of("ok", true);
         } catch (IllegalArgumentException e) {
             return Map.of("ok", false, "error", localized(e.getMessage()));
@@ -933,6 +937,25 @@ public class EtlWorkflowController {
             positions.put(node.getId(), new int[] {x, y});
             index++;
         }
+        if (positioned && !positions.isEmpty()) {
+            int minX = Integer.MAX_VALUE;
+            int minY = Integer.MAX_VALUE;
+            for (int[] position : positions.values()) {
+                minX = Math.min(minX, position[0]);
+                minY = Math.min(minY, position[1]);
+            }
+            // Negative / zero coordinates from dragging a node above-left of the editor
+            // origin are valid canvas positions, but the monitor uses a normal scrollable
+            // div that cannot scroll to negative offsets. Shift the view to keep a margin.
+            int shiftX = minX < 40 ? 40 - minX : 0;
+            int shiftY = minY < 40 ? 40 - minY : 0;
+            if (shiftX != 0 || shiftY != 0) {
+                for (int[] position : positions.values()) {
+                    position[0] += shiftX;
+                    position[1] += shiftY;
+                }
+            }
+        }
 
         // Keyed by TASK, not by node row: tasks are unique inside one run, so the task id
         // is the stable key even for legacy runs whose node ids were replaced by a re-save.
@@ -1038,7 +1061,7 @@ public class EtlWorkflowController {
     }
 
     /** Whether the run followed an edge out of its source, using the same branch rules. */
-    private static boolean edgeTaken(String sourceStatus, EtlWorkflowEdgeCondition condition) {
+    static boolean edgeTaken(String sourceStatus, EtlWorkflowEdgeCondition condition) {
         if (sourceStatus == null) {
             return false;
         }
@@ -1047,9 +1070,11 @@ public class EtlWorkflowController {
         return switch (condition) {
             case SUCCESS -> "SUCCESS".equals(status);
             case FAILURE -> "FAILED".equals(status) || "CONDITION_FALSE".equals(status);
-            case ALWAYS -> !"WAITING".equals(status) && !"RUNNING".equals(status)
-                    && !"NONE".equals(status) && !"BLOCKED".equals(status)
-                    && !"SKIPPED".equals(status) && !"CANCELED".equals(status);
+            // The runner treats an ALWAYS edge as satisfied by any terminal predecessor,
+            // including a BLOCKED one (that is how "always" branches after an unmet gate
+            // run). Cancel/skip end the run, so those never lead to a successor.
+            case ALWAYS -> "SUCCESS".equals(status) || "FAILED".equals(status)
+                    || "CONDITION_FALSE".equals(status) || "BLOCKED".equals(status);
         };
     }
 

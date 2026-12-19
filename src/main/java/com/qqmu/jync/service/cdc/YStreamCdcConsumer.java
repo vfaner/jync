@@ -247,6 +247,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             this.includeBefore = targetTransactions != null
                     && targetTransactions.wantsBefore(project);
             tx.setTrackBefore(includeBefore);
+            tx.setBudget(budget);
             if (targetRepair != null) {
                 targetRepair.clearAttempts(projectId);
             }
@@ -391,6 +392,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     // per-connection budgets of the other engines): swap it for one with
                     // the raised limits before the replay starts.
                     budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+                    tx.setBudget(budget);
                     continue;
                 }
                 if (!repairDeferred
@@ -763,7 +765,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 if (released.snapshotRows() > 0) {
                     budget.releaseSavepointSnapshot(released.snapshotRows());
                 }
-                if (released.bufferedRows() > 0) {
+                if (released.bufferedRows() > 0 || released.bufferedBytes() > 0) {
                     budget.releaseRolledBackRows(released.bufferedRows(),
                             released.bufferedBytes());
                 }

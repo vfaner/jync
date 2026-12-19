@@ -43,6 +43,36 @@ class CdcTransactionBudgetTest {
     }
 
     @Test
+    void auxiliaryBeforeBytesCountAgainstTheByteCapWithoutRows() {
+        CdcTransactionBudget budget = new CdcTransactionBudget(1, 100);
+        assertThatThrownBy(() -> budget.addAuxiliaryBytes(row("payload", "x".repeat(60))))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("byte(s)");
+    }
+
+    @Test
+    void auxiliaryBytesDoNotIncrementTheRowCounter() {
+        CdcTransactionBudget budget = new CdcTransactionBudget(1, 0);
+        budget.addAuxiliaryBytes(row("payload", "x".repeat(40)));
+        budget.add(row("id", 1));
+
+        assertThatThrownBy(() -> budget.add(row("id", 2)))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining("2 row(s)");
+    }
+
+    @Test
+    void rollbackReleasesAuxiliaryBytesEvenWithZeroRows() {
+        CdcTransactionBudget budget = new CdcTransactionBudget(0, 200);
+        budget.addAuxiliaryBytes(row("payload", "x".repeat(80)));
+
+        budget.releaseRolledBackRows(0, 200);
+
+        assertThatCode(() -> budget.addAuxiliaryBytes(row("payload", "y".repeat(80))))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     void theByteCapTripsOnWideValues() {
         CdcTransactionBudget budget = new CdcTransactionBudget(0, 100);
         budget.add(row("payload", "x".repeat(40)));   // 16 + 2*40 = 96 bytes

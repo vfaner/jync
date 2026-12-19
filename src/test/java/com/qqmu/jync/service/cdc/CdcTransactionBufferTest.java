@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Types;
 import java.util.LinkedHashMap;
@@ -74,6 +75,71 @@ class CdcTransactionBufferTest {
         group.mergeFrom(second);
         assertThat(group.beforeFor(orders, row(4L, "b")))
                 .containsEntry("name", "first-before");
+    }
+
+    @Test
+    void beforeImagesAreChargedAndDiscardedBytesIncludeThem() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        tx.trackBudget(new CdcTransactionBudget(0, 100_000));
+        tx.upsert(orders, row(1L, "after-1"), row(1L, "b".repeat(100)));
+        CdcTransactionBuffer snapshot = tx.copy();
+        Map<String, Object> secondBefore = row(2L, "c".repeat(100));
+        tx.upsert(orders, row(2L, "after-2"), secondBefore);
+
+        long[] discarded = tx.discardedAgainst(snapshot);
+
+        assertThat(discarded[0]).isEqualTo(1L);
+        assertThat(discarded[1]).isGreaterThan(
+                CdcTransactionBudget.estimateBytes(secondBefore));
+        tx.restoreFrom(snapshot);
+        assertThat(tx.beforeFor(orders, row(2L, "after-2"))).isNull();
+        assertThat(tx.beforeFor(orders, row(1L, "after-1")))
+                .containsEntry("name", "b".repeat(100));
+    }
+
+    @Test
+    void deletingAKeyReleasesItsBeforeImageByteCharge() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        tx.trackBudget(new CdcTransactionBudget(0, 300));
+
+        tx.upsert(orders, row(1L, "a"), row(1L, "x".repeat(60)));
+        tx.delete(orders, row(1L, "gone"));
+        tx.upsert(orders, row(2L, "b"), row(2L, "y".repeat(60)));
+
+        assertThat(tx.beforeFor(orders, row(2L, "b")))
+                .containsEntry("name", "y".repeat(60));
+    }
+
+    @Test
+    void beforeImageBytesCanTripTheByteBudget() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        tx.trackBudget(new CdcTransactionBudget(0, 120));
+
+        assertThatThrownBy(() -> tx.upsert(orders, row(1L, "after"),
+                row(1L, "x".repeat(100))))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class);
+    }
+
+    @Test
+    void rebindMovesDeleteBeforeReservationSoLaterUpdateOmitsBefore() {
+        CdcTableBinding before = binding("orders");
+        CdcTableBinding after = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+
+        tx.delete(before, row(1L, "gone"));
+        tx.rebind(before, after);
+        tx.upsert(after, row(1L, "updated"), row(1L, "old"));
+
+        assertThat(tx.beforeFor(after, row(1L, "updated"))).isNull();
+        assertThat(tx.upserts().get(after)).extracting(r -> r.get("name"))
+                .containsExactly("updated");
     }
 
     @Test

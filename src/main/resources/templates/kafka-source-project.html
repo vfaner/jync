@@ -67,6 +67,12 @@
             <div class="alert alert-warn" th:if="${managerStatus != null and managerStatus.lastError != null}">
                 <div class="alert-body mono" th:text="${managerStatus.lastError}">error</div>
             </div>
+            <div class="alert alert-danger"
+                 th:if="${task != null and task.status != null and task.status.name() == 'ERROR'
+                        and (managerStatus == null or managerStatus.lastError == null)}">
+                <div class="alert-body mono"
+                     th:text="${@changeLogDetailsLocalizer.localize(task.lastSyncResult)}">error</div>
+            </div>
             <div class="btn-row" style="margin-top:12px"
                  th:if="${access.canEdit(project.ownerUsername)}">
                 <button type="button" class="btn btn-ok btn-sm" th:unless="${project.enabled}"

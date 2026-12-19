@@ -39,11 +39,17 @@ final class CdcTransactionBuffer {
      * insert/delete, so the net effect must not report a before-image). Untouched when off.
      */
     private boolean trackBefore;
+    /** Optional byte budget charged when a new before image is retained. */
+    private CdcTransactionBudget budget;
     /** Lazily allocated on the first tracked change, so default-off buffers stay unchanged. */
     private Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> beforeImages;
 
     void trackBefore(boolean value) {
         this.trackBefore = value;
+    }
+
+    void trackBudget(CdcTransactionBudget budget) {
+        this.budget = budget;
     }
 
     boolean tracksBefore() {
@@ -98,6 +104,9 @@ final class CdcTransactionBuffer {
                 beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>());
         if (!images.containsKey(key)) {
             images.put(key, before);
+            if (before != null && budget != null) {
+                budget.addAuxiliaryBytes(before);
+            }
         }
     }
 
@@ -152,7 +161,12 @@ final class CdcTransactionBuffer {
             if (beforeImages == null) {
                 beforeImages = new LinkedHashMap<>();
             }
-            beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>()).put(key, null);
+            Map<String, Object> previous =
+                    beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>())
+                            .put(key, null);
+            if (previous != null && budget != null) {
+                budget.releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(previous));
+            }
         }
         drop(upserts, binding, key);
         dropPartial(binding, key);
@@ -219,23 +233,13 @@ final class CdcTransactionBuffer {
             stale.remove(key);
             stalePartials.remove(key);
             if (row == null || destination.containsKey(key)) {
-                continue;           // a newer image under the refreshed binding wins
+                // A newer image under the refreshed binding wins; drop any stale before
+                // reservation together with the discarded partial row.
+                dropBefore(from, key);
+                continue;
             }
             destination.put(key, row);
-            if (trackBefore && beforeImages != null) {
-                Map<List<Object>, Map<String, Object>> staleBefore = beforeImages.get(from);
-                if (staleBefore != null && staleBefore.containsKey(key)) {
-                    Map<List<Object>, Map<String, Object>> targetBefore =
-                            beforeImages.computeIfAbsent(to, k -> new LinkedHashMap<>());
-                    if (!targetBefore.containsKey(key)) {
-                        targetBefore.put(key, staleBefore.get(key));
-                    }
-                    staleBefore.remove(key);
-                    if (staleBefore.isEmpty()) {
-                        beforeImages.remove(from);
-                    }
-                }
-            }
+            moveBefore(from, to, key);
             if (destinationPartials == null) {
                 destinationPartials = partialKeys(to);
             }
@@ -262,12 +266,60 @@ final class CdcTransactionBuffer {
             if (destination.containsKey(entry.getKey())
                     || (destinationUpserts != null
                             && destinationUpserts.containsKey(entry.getKey()))) {
-                continue;   // a later image under the new binding already settled this key
+                // A later image under the new binding already settled this key; discard
+                // the old delete's before reservation too.
+                dropBefore(from, entry.getKey());
+                continue;
             }
             destination.put(entry.getKey(), entry.getValue());
+            // A DELETE reserves a null before entry; move that reservation so a later
+            // UPDATE under the refreshed binding still knows to omit before.
+            moveBefore(from, to, entry.getKey());
         }
         if (destination.isEmpty()) {
             deletes.remove(to);
+        }
+    }
+
+    private void moveBefore(CdcTableBinding from, CdcTableBinding to, List<Object> key) {
+        if (beforeImages == null) {
+            return;
+        }
+        Map<List<Object>, Map<String, Object>> stale = beforeImages.get(from);
+        if (stale == null || !stale.containsKey(key)) {
+            return;
+        }
+        Map<String, Object> value = stale.get(key);
+        Map<List<Object>, Map<String, Object>> target =
+                beforeImages.computeIfAbsent(to, k -> new LinkedHashMap<>());
+        boolean moved = false;
+        if (!target.containsKey(key)) {
+            target.put(key, value);
+            moved = true;
+        }
+        stale.remove(key);
+        if (stale.isEmpty()) {
+            beforeImages.remove(from);
+        }
+        if (!moved && value != null && budget != null) {
+            budget.releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(value));
+        }
+    }
+
+    private void dropBefore(CdcTableBinding binding, List<Object> key) {
+        if (beforeImages == null) {
+            return;
+        }
+        Map<List<Object>, Map<String, Object>> images = beforeImages.get(binding);
+        if (images == null) {
+            return;
+        }
+        Map<String, Object> removed = images.remove(key);
+        if (images.isEmpty()) {
+            beforeImages.remove(binding);
+        }
+        if (removed != null && budget != null) {
+            budget.releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(removed));
         }
     }
 
@@ -375,6 +427,7 @@ final class CdcTransactionBuffer {
     CdcTransactionBuffer copy() {
         CdcTransactionBuffer copy = new CdcTransactionBuffer();
         copy.trackBefore = trackBefore;
+        copy.budget = budget;
         copyInto(upserts, copy.upserts);
         copyInto(deletes, copy.deletes);
         partialUpsertKeys.forEach((binding, keys) ->
@@ -460,14 +513,40 @@ final class CdcTransactionBuffer {
                 }
             }
         }
+        // Before images are charged as auxiliary bytes, not rows; release those dropped by
+        // the rollback too so a savepoint retry loop cannot falsely trip maxTransactionBytes.
+        if (beforeImages != null) {
+            java.util.IdentityHashMap<Map<String, Object>, Boolean> keptBefore =
+                    new java.util.IdentityHashMap<>();
+            if (snapshot.beforeImages != null) {
+                for (Map<List<Object>, Map<String, Object>> images : snapshot.beforeImages.values()) {
+                    for (Map<String, Object> before : images.values()) {
+                        if (before != null) {
+                            keptBefore.put(before, Boolean.TRUE);
+                        }
+                    }
+                }
+            }
+            for (Map<List<Object>, Map<String, Object>> images : beforeImages.values()) {
+                for (Map<String, Object> before : images.values()) {
+                    if (before != null && !keptBefore.containsKey(before)) {
+                        removedBytes += CdcTransactionBudget.estimateBytes(before);
+                    }
+                }
+            }
+        }
         return new long[]{removedRows, removedBytes};
     }
 
     /** @see #mergeFrom(CdcTransactionBuffer) */
     /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
     void restoreFrom(CdcTransactionBuffer snapshot) {
+        CdcTransactionBudget liveBudget = budget;
         clear();
         trackBefore = snapshot.trackBefore;
+        // The live buffer may have been rebound to an escalated budget after a savepoint
+        // snapshot was taken; restoring old rows must not downgrade that budget.
+        budget = liveBudget;
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
         snapshot.partialUpsertKeys.forEach((binding, keys) ->

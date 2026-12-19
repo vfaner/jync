@@ -95,10 +95,13 @@ public class KafkaSourcePrecheckService {
             checks.add(new Check(Level.ERROR, "error.project.kafkaSource.offset.invalid", null));
             return new Result(checks);
         }
-        if (config.getKafkaSourceTags() != null
-                && config.getKafkaSourceTags().trim().length() > 256) {
-            checks.add(new Check(Level.ERROR, "error.project.mqSource.tags.invalid", null));
-            return new Result(checks);
+        if (rocketMqSource) {
+            try {
+                RocketMqTopics.validateTags(config.getKafkaSourceTags());
+            } catch (IllegalArgumentException e) {
+                checks.add(new Check(Level.ERROR, "error.project.mqSource.tags.invalid", null));
+                return new Result(checks);
+            }
         }
         KafkaTarget source = project.getSourceKafkaId() == null ? null
                 : kafkaTargets.find(project.getSourceKafkaId()).orElse(null);
@@ -127,6 +130,15 @@ public class KafkaSourcePrecheckService {
         if (rocketMqClients == null) {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
                     "RocketMQ client is not wired"));
+            checkTarget(project, checks);
+            return;
+        }
+        try {
+            rocketMqClients.verifyCluster(source);
+            checks.add(new Check(Level.OK, "precheck.kafkaSource.broker", source.getName()));
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
+                    message(e)));
             checkTarget(project, checks);
             return;
         }

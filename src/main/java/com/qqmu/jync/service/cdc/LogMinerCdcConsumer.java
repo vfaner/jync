@@ -700,6 +700,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+        tx.trackBudget(budget);
         CdcGroupWindow group = properties.getCdc().getLogminer().isGroupCommit()
                 ? new CdcGroupWindow(
                         properties.getCdc().getLogminer().getGroupCommitTransactions(),

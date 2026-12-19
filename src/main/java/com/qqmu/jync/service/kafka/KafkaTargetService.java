@@ -596,14 +596,18 @@ public class KafkaTargetService {
         if (form.getName().trim().length() > 128) {
             throw new IllegalArgumentException("error.kafka.target.name.too.long");
         }
+        com.qqmu.jync.model.MqType mqType = form.getMqType() == null
+                ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType();
         if (form.getBootstrapServers() == null || form.getBootstrapServers().isBlank()) {
             throw new IllegalArgumentException("error.kafka.target.bootstrap.required");
         }
         if (form.getBootstrapServers().trim().length() > 512) {
             throw new IllegalArgumentException("error.kafka.target.bootstrap.too.long");
         }
-        if (!form.getBootstrapServers().trim()
-                .matches("[\\w.-]+:\\d{1,5}(,[\\w.-]+:\\d{1,5})*")) {
+        String bootstrap = form.getBootstrapServers().trim();
+        String bootstrapSep = mqType == com.qqmu.jync.model.MqType.ROCKETMQ ? "[,;]" : ",";
+        if (!bootstrap.matches("[\\w.-]+:\\d{1,5}(" + bootstrapSep
+                + "[\\w.-]+:\\d{1,5})*")) {
             // A typo here otherwise surfaces only at connect time, on every project start.
             throw new IllegalArgumentException("error.kafka.target.bootstrap.invalid");
         }
@@ -644,8 +648,18 @@ public class KafkaTargetService {
                     || form.getBeforeMaxBytes() > 20 * 1024 * 1024)) {
             throw new IllegalArgumentException("error.kafka.target.beforeMax.invalid");
         }
-        com.qqmu.jync.model.MqType mqType = form.getMqType() == null
-                ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType();
+        if (!COMPRESSIONS.contains(normalizeCompression(form.getCompressionType()))) {
+            throw new IllegalArgumentException("error.kafka.target.compression.invalid");
+        }
+        if (form.getLingerMs() != null
+                && (form.getLingerMs() < 0 || form.getLingerMs() > 1000)) {
+            throw new IllegalArgumentException("error.kafka.target.linger.invalid");
+        }
+        if (form.getMaxRequestBytes() != null
+                && (form.getMaxRequestBytes() < 1024
+                    || form.getMaxRequestBytes() > 20 * 1024 * 1024)) {
+            throw new IllegalArgumentException("error.kafka.target.maxRequest.invalid");
+        }
         if (mqType == com.qqmu.jync.model.MqType.ROCKETMQ) {
             if (form.isTombstoneDeletes()) {
                 // RocketMQ has no tombstone / log-compaction semantics: every DELETE goes
@@ -678,7 +692,7 @@ public class KafkaTargetService {
             }
             if (form.getNamespace() != null && !form.getNamespace().isBlank()
                     && !form.getNamespace().trim().matches("[A-Za-z0-9_-]{1,128}")) {
-                throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
+                throw new IllegalArgumentException("error.kafka.target.namespace.invalid");
             }
             if (form.getTags() != null && !form.getTags().isBlank()
                     && !form.getTags().trim().matches("[A-Za-z0-9_-]{1,256}")) {
@@ -709,18 +723,6 @@ public class KafkaTargetService {
             // A Jync Kafka source rejects a tombstone whose key has no table name, so this
             // combination would make every DELETE undecodable downstream.
             throw new IllegalArgumentException("error.kafka.target.tombstone.pkOnly");
-        }
-        if (!COMPRESSIONS.contains(normalizeCompression(form.getCompressionType()))) {
-            throw new IllegalArgumentException("error.kafka.target.compression.invalid");
-        }
-        if (form.getLingerMs() != null
-                && (form.getLingerMs() < 0 || form.getLingerMs() > 1000)) {
-            throw new IllegalArgumentException("error.kafka.target.linger.invalid");
-        }
-        if (form.getMaxRequestBytes() != null
-                && (form.getMaxRequestBytes() < 1024
-                    || form.getMaxRequestBytes() > 20 * 1024 * 1024)) {
-            throw new IllegalArgumentException("error.kafka.target.maxRequest.invalid");
         }
         String protocol = normalizeProtocol(form.getSecurityProtocol());
         if (!PROTOCOLS.contains(protocol)) {

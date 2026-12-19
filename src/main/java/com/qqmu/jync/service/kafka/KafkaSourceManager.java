@@ -28,6 +28,7 @@ import com.qqmu.jync.dto.SyncResult;
 import com.qqmu.jync.model.KafkaSourceOffset;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTask;
 import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.repository.KafkaSourceOffsetRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
@@ -59,11 +60,8 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class KafkaSourceManager {
 
-    /**
-     * Attempts at one malformed record before it is skipped with an ERROR. The alternative is
-     * retrying forever: a single poison message would stall every later offset.
-     */
-    private static final int POISON_SKIP_AFTER = 3;
+    /** Prefix stored in sync_task.last_sync_result when a target-change group reset failed. */
+    public static final String GROUP_RESET_PENDING = "error.project.kafkaSource.groupResetPending";
 
     private final SyncContextFactory contextFactory;
     private final SyncLockService lockService;
@@ -75,6 +73,14 @@ public class KafkaSourceManager {
     private final SyncProperties properties;
     private final RedisTargetService redisTargets;
     private final RedisProjectionWriter redisWriter;
+    /** Optional: validates a reconciled/imported MQ-source→Redis projection before starting. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.projection.redis.RedisProjectionPolicy redisPolicy;
+    /** Optional: task-failure reporting skips a project a concurrent Stop disabled. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ProjectRepository projectRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.cdc.CdcPositionStore cdcPositions;
 
     private final Map<Long, Registration> registry = new ConcurrentHashMap<>();
     /** Bumped by every stop, so a start that was mid-connect cannot revive a stopped project. */
@@ -126,10 +132,24 @@ public class KafkaSourceManager {
         synchronized (this) {
             stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
         }
+        boolean pendingResetFailed = false;
         try {
+            try {
+                retryPendingGroupReset(project);
+            } catch (RuntimeException e) {
+                pendingResetFailed = true;
+                throw e;
+            }
             SyncContext ctx = contextFactory.buildForKafkaSource(project, lock.owner(),
                     lock::renew, null);
             SyncConfig config = ctx.getConfig();
+            if (project.getTargetKindOrDefault()
+                    == com.qqmu.jync.model.SyncTargetKind.REDIS && redisPolicy != null) {
+                // A reconciled/imported Redis target must pass the same projection contract
+                // checks as the settings page; a glob/conflicting prefix would overwrite
+                // another project's keys.
+                redisPolicy.applyForMqSource(project, config, cdcPositions);
+            }
             KafkaTarget source = sourceTarget(project);
             ConsumerWorker worker = new ConsumerWorker(project, config, source, ctx, lock);
             synchronized (this) {
@@ -150,7 +170,59 @@ public class KafkaSourceManager {
             lock.close();
             log.warn("Could not start the Kafka source consumer for project {}: {}",
                     projectId, e.getMessage());
+            if (!pendingResetFailed) {
+                recordStartFailure(projectId, e);
+            }
             throw e;
+        }
+    }
+
+    private void recordStartFailure(Long projectId, RuntimeException e) {
+        recordFailure(projectId, "error.project.kafkaSource.startFailed", e);
+    }
+
+    private void recordFailure(Long projectId, String key, RuntimeException e) {
+        if (taskStore == null || projectDisabled(projectId)) {
+            return;
+        }
+        try {
+            String detail = e.getMessage() == null ? e.toString() : e.getMessage();
+            taskStore.recordCdcFailure(projectId, key + ": " + detail);
+        } catch (RuntimeException ignored) {
+            // Best-effort status update; the original failure is what the caller needs.
+        }
+    }
+
+    private boolean projectDisabled(Long projectId) {
+        return projectRepository != null && projectRepository.findById(projectId)
+                .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+    }
+
+    /**
+     * Enforces a failed target-change group reset at the single place a consumer can start
+     * (manual start, reconcile, bootstrap), not only in ProjectService.startMqSource.
+     */
+    private void retryPendingGroupReset(Project project) {
+        if (taskStore == null || project.getId() == null) {
+            return;
+        }
+        SyncTask task = taskStore.find(project.getId()).orElse(null);
+        String last = task == null ? null : task.getLastSyncResult();
+        if (last == null || !last.startsWith(GROUP_RESET_PENDING)) {
+            return;
+        }
+        resetConsumerGroup(project);
+        taskStore.markStoppedClearingResult(project.getId());
+    }
+
+    /**
+     * Marks the task RUNNING only while this worker still owns the registration. A Stop that
+     * removed the registration first keeps its STOPPED status instead of being overwritten.
+     */
+    private synchronized void markRunningIfCurrent(Long projectId, ConsumerWorker worker) {
+        Registration registration = registry.get(projectId);
+        if (registration != null && registration.worker() == worker && !worker.isStopped()) {
+            taskStore.markCdcRunning(projectId);
         }
     }
 
@@ -227,20 +299,16 @@ public class KafkaSourceManager {
     /**
      * Clears the consumer group's offsets for a Kafka source whose target changed, so the
      * next start replays the topic into the new target according to the initial-offset policy.
-     * Best-effort: a broker refusal (e.g. another node still consuming) is logged by the
-     * caller; the page-visible offset rows are removed regardless.
+     * Throws when the broker refuses the deletion; the local display rows are kept in that
+     * case because they still describe the real group offsets, and the caller records the
+     * pending reset on the task so Start retries it before consuming.
      */
     public void resetConsumerGroup(Project project) {
         SyncConfig config = contextFactory.parseConfig(project);
         String topic = MqSourceBatch.requireTopic(config);
         String group = MqSourceBatch.resolveGroupId(config, project.getId());
-        try {
-            clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
-        } finally {
-            // The display rows describe the old broker/topic even if the broker refuses
-            // the group-offset deletion; never keep stale offsets on the page.
-            offsets.deleteByProjectId(project.getId());
-        }
+        clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
+        offsets.deleteByProjectId(project.getId());
     }
 
     @EventListener(ContextClosedEvent.class)
@@ -313,6 +381,10 @@ public class KafkaSourceManager {
             return groupId;
         }
 
+        private boolean isStopped() {
+            return stopped.get();
+        }
+
         @Override
         public void run() {
             long backoffMs = 1_000L;
@@ -320,7 +392,7 @@ public class KafkaSourceManager {
                     config.getKafkaSourceOffsetResetOrDefault())) {
                 consumer = opened;
                 opened.subscribe(List.of(topic));
-                taskStore.markCdcRunning(project.getId());
+                markRunningIfCurrent(project.getId(), this);
                 while (!stopped.get()) {
                     try {
                         pollOnce(opened);
@@ -334,8 +406,14 @@ public class KafkaSourceManager {
                         }
                         throw e;
                     } catch (KafkaSourceFormatException e) {
+                        if (stopped.get()) {
+                            break;
+                        }
                         fail(opened, e.messageKey(), e.getMessage());
                     } catch (Exception e) {
+                        if (stopped.get()) {
+                            break;
+                        }
                         lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                         fail(opened, "error.project.kafkaSource.apply.failed", lastError);
                     }
@@ -358,6 +436,9 @@ public class KafkaSourceManager {
             } catch (RuntimeException e) {
                 log.warn("Kafka source consumer for project {} stopped: {}",
                         project.getId(), e.getMessage());
+                if (!stopped.get()) {
+                    recordFailure(project.getId(), "error.project.kafkaSource.consumerFailed", e);
+                }
             } finally {
                 lock.close();
                 consumer = null;
@@ -390,6 +471,11 @@ public class KafkaSourceManager {
                                         : MqSourceBatch.ItemOp.UPSERT));
                     }
                 } catch (KafkaSourceFormatException e) {
+                    if ("error.project.kafkaSource.schemaConflict".equals(e.messageKey())) {
+                        // Table-level configuration problem, not a malformed record: never
+                        // skip one schema's rows silently; fail visibly and retry.
+                        throw e;
+                    }
                     String key = record.topic() + "-" + record.partition()
                             + "@" + record.offset();
                     if (poison.isSkipped(key)) {
@@ -432,11 +518,13 @@ public class KafkaSourceManager {
             }
             long upserts;
             long deletes;
-            try (CdcTargetTransaction target = targets.open(project, ctx)) {
-                long[] counts = MqSourceBatch.apply(target, groups);
-                upserts = counts[0];
-                deletes = counts[1];
-                target.commit();
+            try {
+                try (CdcTargetTransaction target = targets.open(project, ctx)) {
+                    long[] counts = MqSourceBatch.apply(target, groups);
+                    upserts = counts[0];
+                    deletes = counts[1];
+                    target.commit();
+                }
             } catch (SQLException | RuntimeException e) {
                 // The target may have been dropped/changed under a cached binding. Rebuild
                 // every binding on the retry so a missing table can be recreated instead of
@@ -444,7 +532,20 @@ public class KafkaSourceManager {
                 for (MqSourceBatch.Group group : groups) {
                     bindings.invalidate(group.binding().getTable());
                 }
-                throw e;
+                if (!MqSourceBatch.isDeterministicRowError(e)) {
+                    throw e;
+                }
+                // Re-resolve bindings after invalidation before isolating rows, so a stale
+                // layout that caused the deterministic-looking failure can heal instead of
+                // quarantining rows against the old binding.
+                List<MqSourceBatch.Group> fresh = MqSourceBatch.group(
+                        project.getId(), items, bindings, poison, stopped::get);
+                // One bad row (value too long / constraint violation) must not strand every
+                // later offset forever: isolate rows and quarantine it after N attempts.
+                long[] counts = MqSourceBatch.applyIsolating(project, ctx, targets, fresh,
+                        poison);
+                upserts = counts[0];
+                deletes = counts[1];
             }
             // The target transaction is committed: only now may the consumer group advance.
             // A crash in between replays this poll against idempotent upserts/deletes.

@@ -304,6 +304,83 @@ class EtlWorkflowNodeActionsTest {
     }
 
     @Test
+    void httpTestRequestSubstitutesUpstreamVariablePlaceholders() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> path = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>();
+        server.createContext("/orders/", exchange -> {
+            path.set(exchange.getRequestURI().getPath());
+            body.set(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8));
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                    null, null, null, null, null, null, new SyncProperties());
+            EtlWorkflowNode node = new EtlWorkflowNode();
+            node.setHttpMethod("POST");
+            node.setHttpUrl("http://127.0.0.1:" + server.getAddress().getPort()
+                    + "/orders/${var.orderId}");
+            node.setHttpBody("{\"orderId\":\"${var.orderId}\"}");
+
+            EtlWorkflowNodeActions.HttpResult result = actions.runHttpTest(node, null);
+
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(path.get()).isEqualTo("/orders/value");
+            assertThat(body.get()).isEqualTo("{\"orderId\":\"value\"}");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void httpNodeBodyReadIsBoundedByTheRequestTimeout() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        server.createContext("/slow", exchange -> {
+            exchange.sendResponseHeaders(200, 100_000);
+            try {
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } finally {
+                release.countDown();
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                    null, null, null, null, null, null, new SyncProperties());
+            ReflectionTestUtils.setField(actions, "httpTimeoutSeconds", 1);
+            EtlWorkflowNode node = new EtlWorkflowNode();
+            node.setHttpMethod("GET");
+            node.setHttpUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/slow");
+            node.setHttpAssertPath("status");
+            node.setHttpAssertValue("ok");
+            long started = System.nanoTime();
+
+            assertThatThrownBy(() -> actions.runHttp(
+                    node, null, workflow(null), "wf", 9L, "SUCCESS"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("error.etl.workflow.http.timeout");
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+            assertThat(elapsedMs).isLessThan(4_000L);
+        } finally {
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void queryNodesAcceptOnlyReadOnlySelectsAndNotifyFormatParses() {
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1")).isTrue();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("-- c\nwith x as (select 1) select * from x"))

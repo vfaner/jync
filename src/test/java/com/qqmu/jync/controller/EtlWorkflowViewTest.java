@@ -370,6 +370,34 @@ class EtlWorkflowViewTest {
     }
 
     @Test
+    void theMonitorShiftsNegativeCanvasCoordinatesIntoView() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(8L);
+        workflow.setName("negative");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(13L);
+        run.setWorkflowId(8L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        when(workflowService.findById(8L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(run));
+        when(workflowService.nodeRunsOf(13L)).thenReturn(List.of());
+        when(workflowRunner.runOf(13L)).thenReturn(Optional.of(run));
+        when(workflowService.graph(8L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow,
+                List.of(node(1L, 8L, 42L, -200, -100)),
+                List.of(),
+                java.util.Map.of(42L, "dim-date")));
+
+        String html = page("/etl/workflows/8?run=13");
+
+        assertThat(html).contains("style=\"left:40px;top:40px\"");
+    }
+
+    @Test
     void aRunningRunKeepsTheMonitorRefreshAndAFinishedOneStopsIt() throws Exception {
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(7L);

@@ -121,6 +121,20 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             }
         }
 
+        /** Retained before-image row maps (nullable values excluded) for budget release. */
+        Iterable<Map<String, Object>> beforeImageValues() {
+            if (beforeImages == null) {
+                return List.of();
+            }
+            List<Map<String, Object>> values = new ArrayList<>(beforeImages.size());
+            for (Map<String, Object> before : beforeImages.values()) {
+                if (before != null) {
+                    values.add(before);
+                }
+            }
+            return values;
+        }
+
         /** Net upserts (full and partial), ready to apply; cached per folded revision. */
         public List<Map<String, Object>> upserts() {
             if (upsertView == null) {
@@ -1597,12 +1611,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private long[] restoreBuffer(Map<String, TableChange> snapshot) {
         java.util.IdentityHashMap<Map<String, Object>, Boolean> kept =
                 new java.util.IdentityHashMap<>();
+        java.util.IdentityHashMap<Map<String, Object>, Boolean> keptBefore =
+                new java.util.IdentityHashMap<>();
         for (TableChange change : snapshot.values()) {
             for (Map<String, Object> row : change.upserts.values()) {
                 kept.put(row, Boolean.TRUE);
             }
             for (Map<String, Object> row : change.deletes.values()) {
                 kept.put(row, Boolean.TRUE);
+            }
+            for (Map<String, Object> before : change.beforeImageValues()) {
+                keptBefore.put(before, Boolean.TRUE);
             }
         }
         long removedRows = 0;
@@ -1618,6 +1637,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 if (!kept.containsKey(row)) {
                     removedRows++;
                     removedBytes += CdcTransactionBudget.estimateBytes(row);
+                }
+            }
+        }
+        for (TableChange change : buffered.values()) {
+            for (Map<String, Object> before : change.beforeImageValues()) {
+                if (!keptBefore.containsKey(before)) {
+                    removedBytes += CdcTransactionBudget.estimateBytes(before);
                 }
             }
         }
@@ -1738,6 +1764,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             }
             if (!change.beforeImages.containsKey(key)) {
                 change.beforeImages.put(key, before);
+                if (before != null) {
+                    budget.addAuxiliaryBytes(before);
+                }
             }
         }
         // remove-then-put: the last image wins and moves to the end, so the batch stays
@@ -1786,7 +1815,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             if (change.beforeImages == null) {
                 change.beforeImages = new HashMap<>();
             }
-            change.beforeImages.put(key, null);
+            Map<String, Object> previous = change.beforeImages.put(key, null);
+            if (previous != null) {
+                budget.releaseAuxiliaryBytes(
+                        CdcTransactionBudget.estimateBytes(previous));
+            }
         }
         change.upserts.remove(key);
         change.partialKeys.remove(key);

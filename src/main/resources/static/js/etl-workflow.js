@@ -53,7 +53,6 @@
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
   var configRetry = document.getElementById('wf-config-retry');
-  var configBypass = document.getElementById('wf-config-bypass');
   var configPoll = document.getElementById('wf-config-poll');
   var bypassedInput = document.getElementById('wf-node-bypassed');
   var pollExprInput = document.getElementById('wf-node-poll-expr');
@@ -253,12 +252,16 @@
   }
 
   function undo() {
-    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    // Flush a debounced edit first: it belongs before the state we are undoing back to,
+    // and redo should be able to restore it instead of silently dropping it.
+    if (historyTimer) commitHistory();
     if (historyPos > 0) restoreHistory(historyPos - 1);
   }
 
   function redo() {
-    if (historyTimer) { clearTimeout(historyTimer); historyTimer = null; }
+    // A pending edit is a new branch: commitHistory truncates the old redo stack, so redo
+    // cannot restore a stale future over what the user just typed.
+    if (historyTimer) commitHistory();
     if (historyPos < history.length - 1) restoreHistory(historyPos + 1);
   }
 
@@ -605,8 +608,7 @@
   }
 
   function selectedNode() {
-    return selected && selected.type === 'node'
-      ? nodes.filter(function (n) { return n.key === selected.key; })[0] : null;
+    return selected && selected.type === 'node' ? nodeByKey(selected.key) : null;
   }
 
   /** Upgrade the script connection select into the same searchable grouped picker as
@@ -1145,6 +1147,11 @@
     });
     outPort.addEventListener('mousedown', function (event) {
       startLink(node, outPort, event);
+    });
+    // Clicking an input port (to finish a click-armed link or just by accident) must not
+    // bubble to the canvas pan handler and clear the selection before mouseup connects.
+    inPort.addEventListener('mousedown', function (event) {
+      event.stopPropagation();
     });
     inPort.addEventListener('mouseup', function (event) {
       event.stopPropagation();

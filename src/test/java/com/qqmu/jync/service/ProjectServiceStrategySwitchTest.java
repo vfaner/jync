@@ -1,5 +1,6 @@
 package com.qqmu.jync.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -255,6 +256,26 @@ class ProjectServiceStrategySwitchTest {
         verify(positionStore, never()).delete(anyLong());
         verify(stateWriter, never()).clearCursor(anyLong());
         verify(scheduler).reschedule(any());              // 既有保存路径不变
+    }
+
+    @Test
+    void pollingSubmitOnAKafkaTargetPersistsLogCdcWithoutStoppingIt() {
+        Project project = mysqlProject("{\"captureStrategy\":\"BINLOG_CDC\"}");
+        project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.KAFKA);
+        project.setTargetKafkaId(9L);
+
+        service.saveConfig(1L, new SyncConfig(), "POLLING", AccessGuard.system());
+
+        // applyTargetPolicy coerces POLLING to BINLOG_CDC; the old raw-request comparison
+        // treated this as a real switch and stopped CDC / scheduled polling instead.
+        verify(cdcManager, never()).ensureStopped(anyLong());
+        verify(cdcManager, never()).ensureStarted(any());
+        verify(auditService, never()).record(eq(AuditAction.PROJECT_CAPTURE_SWITCH), any());
+        org.mockito.ArgumentCaptor<SyncConfig> saved =
+                org.mockito.ArgumentCaptor.forClass(SyncConfig.class);
+        verify(contextFactory).serializeConfig(saved.capture());
+        assertThat(saved.getValue().getCaptureStrategyOrDefault())
+                .isEqualTo(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
     }
 
     @Test

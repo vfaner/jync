@@ -165,6 +165,51 @@ class KafkaSourceDecoderTest {
                 .hasMessageContaining("op");
     }
 
+    @Test
+    void aPlainBusinessKeyIsIgnoredWhenTheValueSuppliesTheEvent() {
+        KafkaSourceEvent event = decoder.decode(record("order-123",
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1,\"name\":\"widget\"}}"),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.table()).isEqualTo("orders");
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.UPSERT);
+        assertThat(event.row()).containsEntry("name", "widget");
+    }
+
+    @Test
+    void aNonObjectJsonKeyIsIgnoredForANormalValue() {
+        KafkaSourceEvent event = decoder.decode(record("123",
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), new SyncConfig()).orElseThrow();
+
+        assertThat(event.table()).isEqualTo("orders");
+    }
+
+    @Test
+    void anUnrelatedBusinessJsonKeyNeitherPoisonsNorFabricatesSchema() {
+        KafkaSourceEvent numericSchema = decoder.decode(record(
+                "{\"id\":1,\"schema\":123}",
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), new SyncConfig()).orElseThrow();
+        assertThat(numericSchema.schema()).isNull();
+
+        KafkaSourceEvent foreignSchema = decoder.decode(record(
+                "{\"id\":1,\"schema\":\"other\"}",
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), new SyncConfig()).orElseThrow();
+        assertThat(foreignSchema.schema()).isNull();
+    }
+
+    @Test
+    void aTombstoneStillRequiresAJsonKeyObject() {
+        assertThatThrownBy(() -> decoder.decode(record("order-123", null),
+                new SyncConfig()))
+                .isInstanceOfSatisfying(KafkaSourceFormatException.class,
+                        e -> assertThat(e.messageKey())
+                                .isEqualTo("error.project.kafkaSource.event.invalid"));
+    }
+
     private static ConsumerRecord<String, String> record(String key, String value) {
         return new ConsumerRecord<>("jync-changes", 0, 1L, key, value);
     }

@@ -26,6 +26,7 @@ import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.RedisTarget;
+import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
@@ -81,6 +82,8 @@ public class SyncPrecheckService {
     private com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.kafka.KafkaSourcePrecheckService mqSourcePrecheck;
 
     public SyncPrecheckService(ProjectRepository projectRepository,
                                SyncContextFactory contextFactory,
@@ -110,6 +113,9 @@ public class SyncPrecheckService {
         long started = System.nanoTime();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
+        if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC) {
+            return mqSourceReport(project, started);
+        }
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
             return redisReport(project, started);
         }
@@ -166,11 +172,54 @@ public class SyncPrecheckService {
             checkTarget(ctx, targetConn, sourceMeta, checks);
             checkPolling(ctx, sourceConn, sourceMeta, checks);
             checkCdc(ctx, sourceMeta, checks);
+            checkFanoutBeforeImage(ctx, project, checks);
         } finally {
             closeQuietly(sourceConn);
             closeQuietly(targetConn);
         }
         return report(project, checks, started);
+    }
+
+    /**
+     * MQ-source projects have no JDBC source to read metadata from; reuse the source-specific
+     * broker/topic/format/target precheck instead of failing with "no source database".
+     */
+    private PrecheckReport mqSourceReport(Project project, long startedNanos) {
+        List<PrecheckReport.Check> checks = new ArrayList<>();
+        SyncConfig config;
+        try {
+            config = contextFactory.parseConfig(project);
+        } catch (RuntimeException e) {
+            checks.add(error("connection.config", PROJECT, project.getName(),
+                    "precheck.connection.config", messageOf(e)));
+            return report(project, checks, startedNanos);
+        }
+        if (mqSourcePrecheck == null) {
+            checks.add(new PrecheckReport.Check("precheck.mqSource.unavailable",
+                    PrecheckReport.Severity.ERROR, PROJECT, project.getName(),
+                    "precheck.mqSource.unavailable", null));
+            return report(project, checks, startedNanos);
+        }
+        com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.Result result =
+                mqSourcePrecheck.check(project, config);
+        for (com.qqmu.jync.service.kafka.KafkaSourcePrecheckService.Check check
+                : result.checks()) {
+            PrecheckReport.Severity severity = switch (check.level()) {
+                case OK -> PrecheckReport.Severity.OK;
+                case WARN -> PrecheckReport.Severity.WARN;
+                case ERROR -> PrecheckReport.Severity.ERROR;
+            };
+            checks.add(new PrecheckReport.Check(check.code(), severity, PROJECT,
+                    project.getName(), check.code(), check.detail()));
+        }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS && redisPrecheck != null) {
+            RedisTarget target = project.getTargetRedisId() == null || redisTargets == null
+                    ? null : redisTargets.find(project.getTargetRedisId()).orElse(null);
+            if (target != null) {
+                checks.addAll(redisPrecheck.precheckMqSource(project, target, config));
+            }
+        }
+        return report(project, checks, startedNanos);
     }
 
     /**
@@ -250,7 +299,11 @@ public class SyncPrecheckService {
         }
         CaptureStrategy strategy;
         try {
-            strategy = contextFactory.parseConfig(project).getCaptureStrategyOrDefault();
+            SyncConfig config = contextFactory.parseConfig(project);
+            strategy = contextFactory.effectiveCaptureStrategy(project, config);
+            if (strategy == null) {
+                strategy = config.getCaptureStrategyOrDefault();
+            }
         } catch (RuntimeException e) {
             checks.add(new PrecheckReport.Check("precheck.before.source", PrecheckReport.Severity.WARN,
                     PROJECT, project.getName(), "precheck.before.unavailable", null));
@@ -310,6 +363,26 @@ public class SyncPrecheckService {
             checks.add(new PrecheckReport.Check("precheck.before.source",
                     PrecheckReport.Severity.WARN, PROJECT, project.getName(),
                     "precheck.before.unavailable", null));
+        }
+    }
+
+    /** Fan-out MQ targets need the same source-capability hint when they opted in. */
+    private void checkFanoutBeforeImage(SyncContext ctx, Project project,
+                                        List<PrecheckReport.Check> checks) {
+        List<Long> ids = ctx.getConfig().getFanoutKafkaTargetIds();
+        if (ids == null || ids.isEmpty() || kafkaTargets == null) {
+            return;
+        }
+        for (Long id : ids) {
+            if (id == null) {
+                continue;
+            }
+            com.qqmu.jync.model.KafkaTarget target =
+                    kafkaTargets.findById(id).orElse(null);
+            if (target != null && target.isIncludeBefore()) {
+                beforeImagePrecheck(project, target, checks);
+                return;
+            }
         }
     }
 

@@ -665,21 +665,42 @@ public class ProjectService {
             // The Kafka group is the real resume point; without resetting it the new target
             // starts at the old target's position and never receives the earlier events.
             afterCommit(saved.getId(), "kafka-source-target-reset", () -> {
-                if (kafkaSourceOffsets != null) {
-                    kafkaSourceOffsets.deleteByProjectId(saved.getId());
-                }
                 try {
                     if (saved.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ
                             && rocketMqSourceManager != null) {
                         rocketMqSourceManager.resetConsumerGroup(saved);
+                        // RocketMQ keeps consumer offsets on the broker and offers no safe
+                        // online reset here; make the manual-reset requirement visible on
+                        // the task instead of only logging it. A later Start overwrites this
+                        // status once the consumer is running.
+                        if (taskStore != null) {
+                            taskStore.recordCdcFailure(saved.getId(),
+                                    "error.project.mqSource.groupResetPending");
+                        }
                     } else if (saved.getSourceKindOrDefault() == SyncSourceKind.KAFKA
                             && kafkaSourceManager != null) {
                         kafkaSourceManager.resetConsumerGroup(saved);
+                    } else if (kafkaSourceOffsets != null) {
+                        kafkaSourceOffsets.deleteByProjectId(saved.getId());
+                    }
+                    SyncTask current = taskStore.find(saved.getId()).orElse(null);
+                    String last = current == null ? null : current.getLastSyncResult();
+                    if (last != null && last.startsWith(
+                            com.qqmu.jync.service.kafka.KafkaSourceManager.GROUP_RESET_PENDING)
+                            && !Boolean.TRUE.equals(saved.getEnabled())) {
+                        taskStore.markStoppedClearingResult(saved.getId());
                     }
                 } catch (RuntimeException e) {
                     log.warn("Could not reset the MQ consumer group of project {} after"
                             + " its target changed; reset the group offsets manually before"
                             + " the next start: {}", saved.getId(), e.getMessage());
+                    if (saved.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                            && taskStore != null) {
+                        String detail = e.getMessage() == null ? e.toString() : e.getMessage();
+                        taskStore.recordCdcFailure(saved.getId(),
+                                com.qqmu.jync.service.kafka.KafkaSourceManager.GROUP_RESET_PENDING
+                                        + ": " + detail);
+                    }
                 }
             });
         }
@@ -1377,6 +1398,9 @@ public class ProjectService {
             // topic/group/offset contract is configurable. Writing it here keeps every
             // database-specific branch below (strategy gate, baseline rules) out of the way.
             validateKafkaSourceConfig(project, config);
+            if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+                redisPolicy.applyForMqSource(project, config);
+            }
             if (isRunning(project)) {
                 throw new IllegalStateException("error.project.stop.before.config");
             }
@@ -1429,6 +1453,11 @@ public class ProjectService {
                 source == null ? null : source.resolvedFamily());
         if (requested != null) {
             config.setCaptureStrategy(requested);
+        } else if (config.getCaptureStrategy() == null) {
+            // Partial save paths (column rules, AI assist, projection-only edits) pass a
+            // fresh SyncConfig without a capture strategy; keep the stored one instead of
+            // letting it default to POLLING and breaking a Redis/Kafka log-CDC project.
+            config.setCaptureStrategy(oldStrategy);
         }
         // YStream's ADD_TABLES takes an explicit list; there is no "capture the whole schema"
         // mode to fall back on. A legacy empty selection (never went through the picker) reads
@@ -1443,12 +1472,20 @@ public class ProjectService {
         // are keyed by the OLD name. A strategy switch is exempt — that flow stops the
         // engine and clears its cursors in both directions by design.
         applyTargetPolicy(project, config, requested != null ? requested : oldStrategy, source);
-        boolean switching = requested != null && requested != oldStrategy;
+        // Use the strategy actually persisted after the target policy: a Kafka target may
+        // coerce a submitted/stored polling strategy to the source's log engine, and the
+        // switch/log/side effects below must follow what was written, not the raw request.
+        CaptureStrategy effective = config.getCaptureStrategyOrDefault();
+        // A caller that omitted captureStrategy and left the config field unset follows the
+        // legacy "keep stored strategy" path; only a non-null strategy written by the caller
+        // or coerced by applyTargetPolicy counts as a switch.
+        boolean switching = effective != oldStrategy
+                && (requested != null || config.getCaptureStrategy() != null);
         // A CDC baseline is an all-or-nothing full snapshot. Leaving log CDC while it is
         // unfinished would keep the partially loaded target and hand the project to a path
         // that only reads changes from now on; the rows before that point would never be
         // backfilled. Force the operator through "重建基线" (or finish the baseline) first.
-        if (switching && oldStrategy.isLogCdc() && !requested.isLogCdc()) {
+        if (switching && oldStrategy.isLogCdc() && !effective.isLogCdc()) {
             CdcPosition position = positionStore.find(projectId).orElse(null);
             if (position != null && !Boolean.TRUE.equals(position.isBaselineDone())) {
                 throw new IllegalStateException("error.project.cdc.baselineIncomplete");
@@ -1466,9 +1503,9 @@ public class ProjectService {
         }
         project.setSyncConfig(contextFactory.serializeConfig(config));
         Project saved = projectRepository.save(project);
-        if (requested != null && requested != oldStrategy) {
+        if (switching) {
             CaptureStrategy from = oldStrategy;
-            CaptureStrategy to = requested;
+            CaptureStrategy to = effective;
             // Both trail rows are written INSIDE the transaction, same rule as the
             // PROJECT_SAVE audit above: they commit with the switch they describe and roll
             // back with it. They cannot live at the end of the afterCommit sequence —
@@ -2001,6 +2038,29 @@ public class ProjectService {
             // and no fan-out applier, so extra targets would silently never receive rows.
             throw new IllegalStateException("error.project.fanout.requires.binlog");
         }
+        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+            prepareRedisProjectionForMqSource(project, config);
+        }
+        if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA
+                && kafkaSourceManager != null) {
+            // A target-change group reset that failed earlier is retried before consuming;
+            // starting against the old offsets would silently skip history for the new target.
+            SyncTask task = taskStore.find(project.getId()).orElse(null);
+            String last = task == null ? null : task.getLastSyncResult();
+            if (last != null && last.startsWith(com.qqmu.jync.service.kafka.KafkaSourceManager.GROUP_RESET_PENDING)) {
+                try {
+                    kafkaSourceManager.resetConsumerGroup(project);
+                } catch (RuntimeException e) {
+                    log.warn("Could not reset the Kafka consumer group of project {} before"
+                            + " start: {}", project.getId(), e.getMessage());
+                    // Keep the browser-facing message an exact i18n key; the task row keeps
+                    // the detail from the failed post-save reset.
+                    throw new IllegalStateException(
+                            com.qqmu.jync.service.kafka.KafkaSourceManager.GROUP_RESET_PENDING, e);
+                }
+                taskStore.markStoppedClearingResult(project.getId());
+            }
+        }
         if (project.getSourceKindOrDefault() == SyncSourceKind.KAFKA
                 && kafkaSourceManager == null) {
             throw new IllegalStateException("Kafka source manager is not wired");
@@ -2012,6 +2072,9 @@ public class ProjectService {
         project.setEnabled(true);
         Project saved = projectRepository.save(project);
         taskStore.ensureTask(saved);
+        // Mark intent before the async start so a start failure is visible as ERROR while a
+        // concurrent Stop (which sets STOPPED) still wins over late failure callbacks.
+        taskStore.markCdcRunning(saved.getId());
         afterCommit(project.getId(), "start-kafka-source", () -> {
             // A stale polling job left by an endpoint/source edit must not run a database
             // cycle beside the Kafka consumer.
@@ -2064,9 +2127,10 @@ public class ProjectService {
                 throw new IllegalArgumentException("error.project.kafkaSource.group.invalid");
             }
         }
-        if (config.getKafkaSourceTags() != null
-                && config.getKafkaSourceTags().trim().length() > 256) {
-            throw new IllegalArgumentException("error.project.mqSource.tags.invalid");
+        if (project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ) {
+            config.setKafkaSourceTags(
+                    com.qqmu.jync.service.kafka.RocketMqTopics.validateTags(
+                            config.getKafkaSourceTags()));
         }
         String offset = config.getKafkaSourceOffsetReset();
         if (offset != null && !offset.isBlank()
@@ -2154,6 +2218,19 @@ public class ProjectService {
                 .map(CdcPosition::getProjectionSignature)
                 .orElse(null);
         String current = RedisProjectionSignature.of(config.getRedisProjection());
+        if (built != null && current != null && !built.equals(current)) {
+            throw new IllegalStateException("error.project.redis.projection.rebuildRequired");
+        }
+    }
+
+    /** MQ-source → Redis: validate/normalize the projection contract and its signature. */
+    private void prepareRedisProjectionForMqSource(Project project, SyncConfig config) {
+        RedisProjectionConfig projection = redisPolicy.applyForMqSource(project, config);
+        project.setSyncConfig(contextFactory.serializeConfig(config));
+        String built = positionStore.find(project.getId())
+                .map(CdcPosition::getProjectionSignature)
+                .orElse(null);
+        String current = RedisProjectionSignature.of(projection);
         if (built != null && current != null && !built.equals(current)) {
             throw new IllegalStateException("error.project.redis.projection.rebuildRequired");
         }

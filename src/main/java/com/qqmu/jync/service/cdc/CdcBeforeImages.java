@@ -41,18 +41,38 @@ public final class CdcBeforeImages {
         }
     }
 
+    /** Records a combined max-request guard omitting before; the remedy differs. */
+    public static void recordRequestOversize(CdcRuntimeStats stats, String context) {
+        if (stats != null && stats.recordBeforeOversize()) {
+            log.warn("{}: record with before exceeds the max request size; omitting before"
+                    + " (raise maxRequestBytes or reduce row size)", context);
+        }
+    }
+
     public static boolean utf8Exceeds(String json, int maxBytes) {
         return maxBytes > 0 && json != null
                 && json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes;
     }
 
-    /** Leaves headroom for the record key and headers when checking the combined value. */
-    public static boolean requestExceeds(String value, int maxRequestBytes) {
+    /**
+     * Whether key + value + Jync's four record headers exceed the Kafka max request size.
+     * 256 bytes covers the fixed header keys/record framing; the actual key length matters
+     * for long composite primary keys, so it is counted rather than a blind 1 KiB margin.
+     */
+    public static boolean requestExceeds(String key, String value, int maxRequestBytes,
+                                         String table, String schema, Long projectId) {
         if (maxRequestBytes <= 0 || value == null) {
             return false;
         }
-        int budget = Math.max(0, maxRequestBytes - 1_024);
-        return value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > budget;
+        long total = utf8Length(value) + utf8Length(key) + 256L
+                + utf8Length(table) + utf8Length(schema)
+                + utf8Length(String.valueOf(projectId));
+        return total > maxRequestBytes;
+    }
+
+    private static long utf8Length(String text) {
+        return text == null ? 0L
+                : text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
     }
 
     /** True when the old image carries every column of the binding (complete row). */

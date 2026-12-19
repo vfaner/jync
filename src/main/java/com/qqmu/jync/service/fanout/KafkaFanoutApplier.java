@@ -137,13 +137,19 @@ public final class KafkaFanoutApplier implements EventApplier {
                                     : codec.encodeUpsert(binding, row, target.getKeyMode(),
                                             projectId, null, before));
                     if (!delete && before != null && encoded != null
-                            && CdcBeforeImages.requestExceeds(encoded.value(),
-                                    target.effectiveMaxRequestBytes())) {
+                            && CdcBeforeImages.requestExceeds(encoded.key(), encoded.value(),
+                                    target.effectiveMaxRequestBytes(), binding.getTable(),
+                                    binding.getDatabase(), projectId)) {
                         encoded = codec.encodeUpsert(binding, row, target.getKeyMode(),
                                 projectId, null, null);
                         before = null;
-                        CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
-                                + target.getName() + " UPDATE on " + event.table());
+                        if (encoded != null && encoded.value() != null
+                                && !CdcBeforeImages.requestExceeds(encoded.key(),
+                                        encoded.value(), target.effectiveMaxRequestBytes(),
+                                        binding.getTable(), binding.getDatabase(), projectId)) {
+                            CdcBeforeImages.recordRequestOversize(stats, "Kafka fan-out target "
+                                    + target.getName() + " UPDATE on " + event.table());
+                        }
                     }
                     if (encoded == null || encoded.value() == null) {
                         if (encoded == null) {

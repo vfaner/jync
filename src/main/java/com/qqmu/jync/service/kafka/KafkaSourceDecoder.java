@@ -44,8 +44,11 @@ public class KafkaSourceDecoder {
     public java.util.Optional<KafkaSourceEvent> decode(String topic, int partition, long offset,
                                                        String keyValue, String valueText,
                                                        SyncConfig config) {
-        JsonNode key = parse(keyValue, topic, partition, offset, true);
-        JsonNode value = parse(valueText, topic, partition, offset, false);
+        JsonNode value = parseValue(valueText, topic, partition, offset);
+        // A non-tombstone event carries table/pk in its JSON value; a plain business key
+        // (e.g. "order-123" or a RocketMQ KEYS property) must not make the record poison.
+        // Only a tombstone, which has no value, needs a decodable JSON key object.
+        JsonNode key = parseKey(keyValue, topic, partition, offset, value == null);
         if (value == null) {
             if (key == null) {
                 throw invalid(where(topic, partition, offset),
@@ -77,11 +80,15 @@ public class KafkaSourceDecoder {
         }
         String table = text(value, "table", topic, partition, offset);
         String schema = text(value, "schema", topic, partition, offset);
-        if (schema == null && key != null) {
-            schema = text(key, "schema", topic, partition, offset);
+        // Only consult the key for missing fields when it looks like a Jync key object
+        // (table or pk). A producer's business JSON key (e.g. {"id":1,"schema":123}) must
+        // neither poison the record nor fabricate a schema/table.
+        boolean jyncKey = key != null && (key.has("table") || key.has("pk"));
+        if (schema == null && jyncKey) {
+            schema = looseText(key, "schema");
         }
         if (table == null || table.isBlank()) {
-            table = key == null ? null : text(key, "table", topic, partition, offset);
+            table = jyncKey ? looseText(key, "table") : null;
         }
         if (table == null || table.isBlank()) {
             throw invalid(where(topic, partition, offset), "the event has no table field");
@@ -91,7 +98,7 @@ public class KafkaSourceDecoder {
         }
         String normalized = op.trim().toUpperCase(Locale.ROOT);
         Map<String, Object> pk = object(value.get("pk"));
-        if (pk == null && key != null) {
+        if (pk == null && jyncKey) {
             pk = object(key.get("pk"));
         }
         if ("DELETE".equals(normalized)) {
@@ -127,31 +134,66 @@ public class KafkaSourceDecoder {
         return topic + "-" + partition + "@" + offset;
     }
 
-    /** A DELETE value may be a JSON object even when the key is missing; op still applies. */
-    private JsonNode parse(String raw, String topic, int partition, long offset, boolean key) {
+    /** A null value is a tombstone; an empty string is a malformed value, not a DELETE. */
+    private JsonNode parseValue(String raw, String topic, int partition, long offset) {
         if (raw == null) {
             return null;
         }
         if (raw.isBlank()) {
             // A tombstone is a null value, not an empty string: treating an empty payload as
             // a DELETE would turn a malformed producer message into a real row deletion.
-            if (key) {
-                return null;
-            }
             throw invalid(where(topic, partition, offset), "value is empty");
         }
         try {
             JsonNode node = mapper.readTree(raw);
             if (node == null || !node.isObject()) {
-                throw invalid(where(topic, partition, offset),
-                        (key ? "key" : "value") + " is not a JSON object");
+                throw invalid(where(topic, partition, offset), "value is not a JSON object");
             }
             return node;
         } catch (KafkaSourceFormatException e) {
             throw e;
         } catch (RuntimeException e) {
             throw invalid(where(topic, partition, offset),
-                    (key ? "key" : "value") + " is not valid JSON: " + e.getMessage());
+                    "value is not valid JSON: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Parses the record key. A tombstone requires a JSON object key; for a normal value an
+     * ordinary business key or a non-object payload is simply ignored (the value supplies
+     * table/schema/pk), so key formats used by other producers do not become poison records.
+     */
+    private JsonNode parseKey(String raw, String topic, int partition, long offset,
+                              boolean required) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = mapper.readTree(raw);
+            if (node == null) {
+                return null;
+            }
+            if (node.isNull()) {
+                if (required) {
+                    throw invalid(where(topic, partition, offset), "key is not a JSON object");
+                }
+                return null;
+            }
+            if (!node.isObject()) {
+                if (required) {
+                    throw invalid(where(topic, partition, offset), "key is not a JSON object");
+                }
+                return null;
+            }
+            return node;
+        } catch (KafkaSourceFormatException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            if (required) {
+                throw invalid(where(topic, partition, offset),
+                        "key is not valid JSON: " + e.getMessage());
+            }
+            return null;
         }
     }
 
@@ -174,6 +216,12 @@ public class KafkaSourceDecoder {
                     "field '" + field + "' is not a string");
         }
         return value.asString();
+    }
+
+    /** Lenient optional key-field read: non-string values are ignored, not format errors. */
+    private static String looseText(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && value.isString() ? value.asString() : null;
     }
 
     private static Map<String, Object> object(JsonNode node) {

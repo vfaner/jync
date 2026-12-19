@@ -127,8 +127,10 @@ class KafkaCdcTargetTransactionTest {
         KafkaCdcTargetTransaction tx =
                 transactionWithLimits(producer, stats, false, true, 0, 1_024);
 
+        // The guard counts key + headers too, so make before large enough to push the
+        // complete record over 1 KiB while after alone still fits.
         tx.applyUpsertsWithBefore(binding(), List.of(row(1L, "new")),
-                List.of(java.util.Map.of("ID", 1L, "NAME", "old")));
+                List.of(java.util.Map.of("ID", 1L, "NAME", "old-" + "x".repeat(900))));
         tx.commit();
 
         ArgumentCaptor<ProducerRecord<String, String>> records =

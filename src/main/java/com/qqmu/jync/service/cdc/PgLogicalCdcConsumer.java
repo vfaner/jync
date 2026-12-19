@@ -1601,10 +1601,20 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     && CdcPrimaryKey.changed(change.oldImage, change.row, binding)) {
                 // The key moved: the new image cannot locate the old row,
                 // so delete it explicitly or it stays on the target forever.
-                tx.delete(binding, change.oldImage);
-                budget.add(change.oldImage);
+                Map<String, Object> oldKey = keyRow(binding, change.oldImage);
+                tx.delete(binding, oldKey);
+                budget.add(oldKey);
             }
         }
+    }
+
+    private static Map<String, Object> keyRow(CdcTableBinding binding,
+                                              Map<String, Object> row) {
+        Map<String, Object> key = new java.util.LinkedHashMap<>();
+        for (String pk : binding.pkNames()) {
+            key.put(pk, row.get(pk));
+        }
+        return key;
     }
 
     /** Whether {@code row} carries every named key; avoids a KeySet allocation per row. */
@@ -1672,6 +1682,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+        tx.trackBudget(budget);
         String lastPositionLsn = null;
         boolean originalAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
@@ -2331,6 +2342,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
+        tx.trackBudget(budget);
         boolean insideTransaction = false;
         String pendingLsn = null;
         int rowsSinceFlush = 0;

@@ -82,6 +82,30 @@ final class CdcTransactionBudget {
         }
     }
 
+    /**
+     * Charges optional auxiliary state (an UPDATE before image) that is retained alongside
+     * the row. Only the byte dimension applies: it is not a source row and must not count
+     * against maxTransactionRows.
+     */
+    void addAuxiliaryBytes(Map<String, Object> row) {
+        if ((maxRows == 0 && maxBytes == 0) || row == null) {
+            return;
+        }
+        bytes += estimateBytes(row);
+        if (maxBytes > 0 && bytes > maxBytes) {
+            throw new CdcTransactionTooLargeException(rows, bytes, maxRows, maxBytes,
+                    observedHeapGrowth());
+        }
+    }
+
+    /** Releases auxiliary before-image bytes when the retained image is discarded. */
+    void releaseAuxiliaryBytes(long bytes) {
+        if (bytes <= 0L || (maxRows == 0 && maxBytes == 0)) {
+            return;
+        }
+        this.bytes = Math.max(0L, this.bytes - bytes);
+    }
+
     /** Heap the transaction demonstrably consumed since it started; never negative. */
     private long observedHeapGrowth() {
         long growth = usedHeap.getAsLong() - startUsedHeap;
@@ -134,10 +158,11 @@ final class CdcTransactionBudget {
      * keeping the old charge double-counts a retry loop against the limit.
      */
     void releaseRolledBackRows(long rolledBackRows, long rolledBackBytes) {
-        if ((maxRows == 0 && maxBytes == 0) || rolledBackRows <= 0) {
+        if ((maxRows == 0 && maxBytes == 0)
+                || (rolledBackRows <= 0 && rolledBackBytes <= 0)) {
             return;
         }
-        rows = Math.max(0L, rows - rolledBackRows);
+        rows = Math.max(0L, rows - Math.max(0L, rolledBackRows));
         bytes = Math.max(0L, bytes - Math.max(0L, rolledBackBytes));
     }
 

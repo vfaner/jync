@@ -44,6 +44,23 @@ class RocketMqTopicsTest {
     }
 
     @Test
+    void sourceTagsAcceptStarAndPipeSeparatedTagsWithNormalization() {
+        assertThat(RocketMqTopics.validateTags(null)).isNull();
+        assertThat(RocketMqTopics.validateTags(" * ")).isEqualTo("*");
+        assertThat(RocketMqTopics.validateTags(" tagA || tag_B-1 ")).isEqualTo("tagA||tag_B-1");
+    }
+
+    @Test
+    void invalidSourceTagsAreRejected() {
+        assertThatThrownBy(() -> RocketMqTopics.validateTags("tagA||"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.mqSource.tags.invalid");
+        assertThatThrownBy(() -> RocketMqTopics.validateTags("bad tag"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.mqSource.tags.invalid");
+    }
+
+    @Test
     void aLiteralTemplateThatIsTooLongIsRejected() {
         assertThatThrownBy(() -> RocketMqTopics.sample("t".repeat(128)))
                 .isInstanceOf(IllegalArgumentException.class)

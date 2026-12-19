@@ -930,6 +930,42 @@ class EtlWorkflowServiceTest {
         assertThat(workflow.getEnabled()).isFalse();
     }
 
+    @Test
+    void cronLongerThanTheColumnIsRefusedOnSaveAndEnable() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        form.setCronExpression("x".repeat(129));
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.cron.tooLong");
+
+        EtlWorkflow legacy = new EtlWorkflow();
+        legacy.setId(4L);
+        legacy.setName("wf");
+        legacy.setCronExpression("x".repeat(129));
+        when(workflows.findById(4L)).thenReturn(Optional.of(legacy));
+        assertThatThrownBy(() -> service.setEnabled(4L, true, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.cron.tooLong");
+    }
+
+    @Test
+    void overLongExpectedHttpStatusesAreRejectedBeforePersisting() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("wf");
+        EtlWorkflowForm.Node http = new EtlWorkflowForm.Node();
+        http.setKey("h");
+        http.setKind("HTTP");
+        http.setHttpMethod("POST");
+        http.setHttpUrl("https://example.com/hook");
+        http.setHttpExpectStatus("200,".repeat(30) + "200");
+        form.getNodes().add(http);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.http.statusInvalid");
+    }
+
 
     @Test
     void waitUntilEmailAndBypassFieldsArePersistedAndExported() {

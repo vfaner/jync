@@ -10,8 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
-import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus;
-import org.apache.rocketmq.client.consumer.listener.MessageListenerConcurrently;
+import org.apache.rocketmq.client.consumer.listener.ConsumeOrderlyStatus;
+import org.apache.rocketmq.client.consumer.listener.MessageListenerOrderly;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
@@ -41,21 +41,16 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * RocketMQ 5.x push-consumer source. The broker commits the consumer-group offset only after
- * the listener returns {@code CONSUME_SUCCESS}; the listener returns success only after the
- * target transaction committed.
+ * the listener returns {@code SUCCESS}; the listener returns success only after the target
+ * transaction committed. The listener is orderly per queue so a failed batch is retried in
+ * place instead of being sent to the retry topic while newer events overtake it.
  */
 @Slf4j
 @Service
 public class RocketMqSourceManager {
 
-    /** Same policy as the Kafka source: skip a malformed record after three deliveries. */
-    private static final int POISON_SKIP_AFTER = 3;
-    /**
-     * Target failures must not reach the DLQ after the broker's small default reconsume
-     * budget (16-32); keep retrying far longer. A permanent failure still ends in the DLQ,
-     * which is the broker-level backstop.
-     */
-    private static final int MAX_RECONSUME_TIMES = 1_000;
+    /** Non-quarantinable failures (schema/permission/outage) trigger a consumer restart. */
+    private static final int MAX_FAILURE_ATTEMPTS_BEFORE_RESTART = 10;
 
     private final SyncContextFactory contextFactory;
     private final SyncLockService lockService;
@@ -67,6 +62,14 @@ public class RocketMqSourceManager {
     private final SyncProperties properties;
     private final RedisTargetService redisTargets;
     private final RedisProjectionWriter redisWriter;
+    /** Optional: validates a reconciled/imported MQ-source→Redis projection before starting. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.projection.redis.RedisProjectionPolicy redisPolicy;
+    /** Optional: task-failure reporting skips a project a concurrent Stop disabled. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ProjectRepository projectRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.cdc.CdcPositionStore cdcPositions;
 
     private final Map<Long, Registration> registry = new ConcurrentHashMap<>();
     private final Map<Long, Long> stopGenerations = new ConcurrentHashMap<>();
@@ -116,19 +119,24 @@ public class RocketMqSourceManager {
         synchronized (this) {
             stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
         }
+        boolean leaseHandled = false;
         try {
             SyncContext ctx = contextFactory.buildForKafkaSource(project, lock.owner(),
                     lock::renew, null);
             SyncConfig config = ctx.getConfig();
+            if (project.getTargetKindOrDefault()
+                    == com.qqmu.jync.model.SyncTargetKind.REDIS && redisPolicy != null) {
+                redisPolicy.applyForMqSource(project, config, cdcPositions);
+            }
             KafkaTarget source = sourceTarget(project);
             String topic = MqSourceBatch.requireTopic(config);
             String group = MqSourceBatch.resolveGroupId(config, project.getId());
             DefaultMQPushConsumer consumer = clients.consumer(source, group, topic,
                     config.getKafkaSourceTags(), config.getKafkaSourceOffsetResetOrDefault());
             Processor processor = new Processor(project, config, ctx, lock);
-            consumer.registerMessageListener((MessageListenerConcurrently) (messages, context) -> {
+            consumer.registerMessageListener((MessageListenerOrderly) (messages, context) -> {
                 if (!processor.beginDelivery()) {
-                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+                    return ConsumeOrderlyStatus.SUSPEND_CURRENT_QUEUE_A_MOMENT;
                 }
                 try {
                     processor.process(messages);
@@ -142,33 +150,43 @@ public class RocketMqSourceManager {
                             processor.lastError = "lost the project lease";
                             log.warn("RocketMQ source project {} lost its lease; stopping the"
                                     + " consumer", projectId);
-                            Thread stopper = new Thread(() -> ensureStopped(projectId),
+                            Thread stopper = new Thread(
+                                    () -> ensureStopped(projectId, processor),
                                     "jync-rocketmq-lease-" + projectId);
                             stopper.setDaemon(true);
                             stopper.start();
                         }
-                        return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+                        return ConsumeOrderlyStatus.SUSPEND_CURRENT_QUEUE_A_MOMENT;
                     }
                     processor.lastError = null;
                     processor.clearPoisonState();
-                    return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+                    processor.resetFailures();
+                    return ConsumeOrderlyStatus.SUCCESS;
                 } catch (KafkaSourceFormatException e) {
+                    context.setSuspendCurrentQueueTimeMillis(suspendDelayMs(messages));
                     processor.lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     log.warn("RocketMQ source project {} failed ({}): {}", projectId,
                             e.messageKey(), processor.lastError);
-                    SyncResult result = new SyncResult();
-                    result.addError(e.messageKey() + ": " + processor.lastError);
-                    taskStore.recordBatchOutcome(projectId, result);
-                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+                    if (!processor.stopped.get()) {
+                        SyncResult result = new SyncResult();
+                        result.addError(e.messageKey() + ": " + processor.lastError);
+                        taskStore.recordBatchOutcome(projectId, result);
+                    }
+                    processor.stopAfterRepeatedFailures(projectId);
+                    return ConsumeOrderlyStatus.SUSPEND_CURRENT_QUEUE_A_MOMENT;
                 } catch (Exception e) {
+                    context.setSuspendCurrentQueueTimeMillis(suspendDelayMs(messages));
                     processor.lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     log.warn("RocketMQ source project {} failed: {}", projectId,
                             processor.lastError);
-                    SyncResult result = new SyncResult();
-                    result.addError("error.project.kafkaSource.apply.failed: "
-                            + processor.lastError);
-                    taskStore.recordBatchOutcome(projectId, result);
-                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+                    if (!processor.stopped.get()) {
+                        SyncResult result = new SyncResult();
+                        result.addError("error.project.kafkaSource.apply.failed: "
+                                + processor.lastError);
+                        taskStore.recordBatchOutcome(projectId, result);
+                    }
+                    processor.stopAfterRepeatedFailures(projectId);
+                    return ConsumeOrderlyStatus.SUSPEND_CURRENT_QUEUE_A_MOMENT;
                 } finally {
                     processor.endDelivery();
                 }
@@ -182,16 +200,9 @@ public class RocketMqSourceManager {
             // into a commit round trip. A pull batch comes from a single queue, so a bigger
             // batch keeps per-key order while amortizing the commit.
             consumer.setConsumeMessageBatchMaxSize(64);
-            consumer.setMaxReconsumeTimes(MAX_RECONSUME_TIMES);
-            try {
-                consumer.start();
-            } catch (Exception e) {
-                // start() may already have allocated the MQClientInstance / Netty threads
-                // before failing; shut it down or they leak for the life of the process.
-                shutdownConsumer(consumer);
-                throw new IllegalStateException("RocketMQ consumer start failed: "
-                        + e.getMessage(), e);
-            }
+            // Orderly mode keeps retrying the same queue (no broker retry topic that newer
+            // messages could overtake); process() skips malformed poison records after three
+            // deliveries, so no separate maxReconsumeTimes cap is needed here.
             Registration registration = new Registration(processor, consumer, lock);
             synchronized (this) {
                 if (shuttingDown.get() || registry.containsKey(projectId)
@@ -201,15 +212,18 @@ public class RocketMqSourceManager {
                     if (processor.releaseLeaseOrDefer()) {
                         lock.close();
                     }
+                    leaseHandled = true;
                     return;
                 }
+                // Register before start() so a concurrent stop can always find and stop the
+                // consumer instead of returning while it is starting up.
                 registry.put(projectId, registration);
             }
             try {
-                taskStore.markCdcRunning(projectId);
-            } catch (RuntimeException e) {
-                // The consumer is already running: remove it and release its lease instead of
-                // leaving an unregistered reader behind after the start call failed.
+                consumer.start();
+            } catch (Exception e) {
+                // start() may already have allocated the MQClientInstance / Netty threads
+                // before failing; shut it down or they leak for the life of the process.
                 synchronized (this) {
                     if (registry.get(projectId) == registration) {
                         registry.remove(projectId);
@@ -220,21 +234,115 @@ public class RocketMqSourceManager {
                 if (processor.releaseLeaseOrDefer()) {
                     lock.close();
                 }
-                throw e;
+                leaseHandled = true;
+                throw new IllegalStateException("RocketMQ consumer start failed: "
+                        + e.getMessage(), e);
+            }
+            // A stop may have raced start(): ensureStopped already removed the registration,
+            // set stopped and shut the consumer down. Check and mark under the manager lock so
+            // a concurrent Stop cannot interleave between the check and markCdcRunning.
+            boolean stoppedDuringStart = false;
+            RuntimeException markFailure = null;
+            synchronized (this) {
+                if (processor.stopped.get() || registry.get(projectId) != registration) {
+                    stoppedDuringStart = true;
+                    processor.stopped.set(true);
+                } else {
+                    try {
+                        taskStore.markCdcRunning(projectId);
+                    } catch (RuntimeException e) {
+                        markFailure = e;
+                    }
+                }
+            }
+            if (stoppedDuringStart) {
+                shutdownConsumer(consumer);
+                leaseHandled = true;
+                return;
+            }
+            if (markFailure != null) {
+                // The consumer is already running: remove it and release its lease instead of
+                // leaving an unregistered reader behind after the start call failed. A lease
+                // deferred because a listener is still in flight is released by endDelivery.
+                synchronized (this) {
+                    if (registry.get(projectId) == registration) {
+                        registry.remove(projectId);
+                    }
+                }
+                processor.stopped.set(true);
+                shutdownConsumer(consumer);
+                if (processor.releaseLeaseOrDefer()) {
+                    lock.close();
+                }
+                leaseHandled = true;
+                throw markFailure;
+            }
+            if (processor.stopped.get()) {
+                return;
             }
             log.info("RocketMQ source consumer for project {} started on {} (topic {}, group {})",
                     projectId, lock.owner(), topic, group);
         } catch (RuntimeException e) {
-            lock.close();
+            if (!leaseHandled) {
+                lock.close();
+            }
             log.warn("Could not start the RocketMQ source consumer for project {}: {}",
                     projectId, e.getMessage());
+            recordStartFailure(projectId, e);
             throw e;
         }
     }
 
+    private void recordStartFailure(Long projectId, RuntimeException e) {
+        if (taskStore == null || projectDisabled(projectId)) {
+            return;
+        }
+        try {
+            String detail = e.getMessage() == null ? e.toString() : e.getMessage();
+            taskStore.recordCdcFailure(projectId,
+                    "error.project.mqSource.startFailed: " + detail);
+        } catch (RuntimeException ignored) {
+            // Best-effort status update; the original start failure is what the caller needs.
+        }
+    }
+
+    private boolean projectDisabled(Long projectId) {
+        return projectRepository != null && projectRepository.findById(projectId)
+                .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+    }
+
+    private synchronized boolean isRegistered(Long projectId, Registration registration) {
+        return registry.get(projectId) == registration;
+    }
+
+    /** Delays a suspended queue with a bounded exponential backoff (1s .. 30s). */
+    private static long suspendDelayMs(List<MessageExt> messages) {
+        int max = 0;
+        if (messages != null) {
+            for (MessageExt message : messages) {
+                if (message != null) {
+                    max = Math.max(max, message.getReconsumeTimes());
+                }
+            }
+        }
+        return Math.min(30_000L, 1_000L << Math.min(max, 5));
+    }
+
     public void ensureStopped(Long projectId) {
+        ensureStopped(projectId, null);
+    }
+
+    /**
+     * Stops only when {@code expected} still owns the registration. A delayed lease-lost
+     * stopper from an old consumer must not tear down a newer consumer created after restart.
+     */
+    private void ensureStopped(Long projectId, Processor expected) {
         Registration registration;
         synchronized (this) {
+            Registration current = registry.get(projectId);
+            if (expected != null && (current == null || current.processor() != expected)) {
+                return;
+            }
             stopGenerations.merge(projectId, 1L, Long::sum);
             registration = registry.remove(projectId);
         }
@@ -343,6 +451,7 @@ public class RocketMqSourceManager {
         private final AtomicBoolean stopped = new AtomicBoolean();
         private final Object leaseMonitor = new Object();
         private int activeDeliveries;
+        private int consecutiveFailures;
         private boolean releaseLeaseWhenIdle;
         private volatile Instant lastPollAt;
         private volatile String lastError;
@@ -393,6 +502,33 @@ public class RocketMqSourceManager {
             }
         }
 
+        private void resetFailures() {
+            consecutiveFailures = 0;
+        }
+
+        /**
+         * Stops this consumer after repeated non-quarantinable failures (schema conflict,
+         * permission/DDL errors, a persistent target outage) instead of suspending the queue
+         * forever. The project stays enabled; ScheduleReconciler restarts it shortly while the
+         * task's ERROR status keeps the failure visible.
+         */
+        private void stopAfterRepeatedFailures(long projectId) {
+            boolean stop;
+            synchronized (leaseMonitor) {
+                consecutiveFailures++;
+                stop = consecutiveFailures >= MAX_FAILURE_ATTEMPTS_BEFORE_RESTART;
+            }
+            if (stop && stopped.compareAndSet(false, true)) {
+                log.error("RocketMQ source project {} failed {} consecutive deliveries;"
+                        + " stopping the consumer so a reconciliation tick restarts it",
+                        projectId, consecutiveFailures);
+                Thread stopper = new Thread(() -> ensureStopped(projectId, this),
+                        "jync-rocketmq-failed-" + projectId);
+                stopper.setDaemon(true);
+                stopper.start();
+            }
+        }
+
         /** True when ensureStopped may close the lease now; otherwise endDelivery closes it. */
         private boolean releaseLeaseOrDefer() {
             synchronized (leaseMonitor) {
@@ -424,16 +560,29 @@ public class RocketMqSourceManager {
                                         : MqSourceBatch.ItemOp.UPSERT));
                     }
                 } catch (KafkaSourceFormatException e) {
-                    if (message.getReconsumeTimes() + 1 < POISON_SKIP_AFTER) {
+                    if ("error.project.kafkaSource.schemaConflict".equals(e.messageKey())) {
+                        // Table-level configuration problem, not a malformed record: never
+                        // skip one schema's rows silently; keep retrying visibly instead.
+                        throw e;
+                    }
+                    // Count attempts per record, not via broker reconsumeTimes: orderly
+                    // SUSPEND increments every message of the batch together.
+                    String poisonKey = "rmq:" + message.getTopic() + ":"
+                            + message.getQueueId() + "@" + message.getQueueOffset();
+                    if (poison.isSkipped(poisonKey)) {
+                        continue;
+                    }
+                    int attempts = poison.incrementAttempts(poisonKey);
+                    if (attempts < MqSourceBatch.POISON_SKIP_AFTER) {
                         throw e;
                     }
                     // Skip only this record, not the batch: the other messages must still be
-                    // applied. Returning RECONSUME_LATER forever would route the whole batch
-                    // (including valid rows) to the DLQ.
+                    // applied. Blocking the queue forever would strand every later event.
                     log.error("RocketMQ source project {}: skipping poison message {}@{} after"
                                     + " {} deliveries ({}): {}", project.getId(),
                             message.getQueueId(), message.getQueueOffset(),
-                            message.getReconsumeTimes() + 1, e.messageKey(), e.getMessage());
+                            attempts, e.messageKey(), e.getMessage());
+                    poison.markSkipped(poisonKey);
                     continue;
                 }
             }
@@ -447,16 +596,26 @@ public class RocketMqSourceManager {
             }
             long upserts;
             long deletes;
-            try (CdcTargetTransaction target = targets.open(project, ctx)) {
-                long[] counts = MqSourceBatch.apply(target, groups);
-                upserts = counts[0];
-                deletes = counts[1];
-                target.commit();
+            try {
+                try (CdcTargetTransaction target = targets.open(project, ctx)) {
+                    long[] counts = MqSourceBatch.apply(target, groups);
+                    upserts = counts[0];
+                    deletes = counts[1];
+                    target.commit();
+                }
             } catch (SQLException | RuntimeException e) {
                 for (MqSourceBatch.Group group : groups) {
                     bindings.invalidate(group.binding().getTable());
                 }
-                throw e;
+                if (!MqSourceBatch.isDeterministicRowError(e)) {
+                    throw e;
+                }
+                List<MqSourceBatch.Group> fresh = MqSourceBatch.group(
+                        project.getId(), items, bindings, poison, null);
+                long[] counts = MqSourceBatch.applyIsolating(project, ctx, targets, fresh,
+                        poison);
+                upserts = counts[0];
+                deletes = counts[1];
             }
             SyncResult result = new SyncResult();
             result.setRowsInserted(upserts);

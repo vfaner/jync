@@ -180,13 +180,22 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
                         : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null,
                                 before);
                 if (!delete && before != null && encoded != null
-                        && CdcBeforeImages.requestExceeds(encoded.value(),
-                                target.effectiveMaxRequestBytes())) {
+                        && CdcBeforeImages.requestExceeds(encoded.key(), encoded.value(),
+                                target.effectiveMaxRequestBytes(), binding.getTable(),
+                                binding.getDatabase(), projectId)) {
                     encoded = codec.encodeUpsert(binding, row, target.getKeyMode(), projectId,
                             null, null);
                     before = null;
-                    CdcBeforeImages.recordOversize(stats, "Kafka target " + target.getName()
-                            + " UPDATE on " + binding.getTable());
+                    if (encoded != null && encoded.value() != null
+                            && !CdcBeforeImages.requestExceeds(encoded.key(), encoded.value(),
+                                    target.effectiveMaxRequestBytes(), binding.getTable(),
+                                    binding.getDatabase(), projectId)) {
+                        // Only the before image pushed an otherwise-fitting record over the
+                        // limit; an after-only record that is still oversized is left to the
+                        // target's normal oversized-record path and must not be blamed on before.
+                        CdcBeforeImages.recordRequestOversize(stats, "Kafka target "
+                                + target.getName() + " UPDATE on " + binding.getTable());
+                    }
                 }
                 if (encoded == null || encoded.value() == null) {
                     skipped++;

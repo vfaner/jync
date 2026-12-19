@@ -108,6 +108,52 @@ public class RedisPrecheckService {
         return List.copyOf(checks);
     }
 
+    /**
+     * MQ-source → Redis: endpoint, projection contract and stored key-format contract,
+     * without the JDBC source metadata/CDC checks that do not apply to an MQ source.
+     */
+    public List<PrecheckReport.Check> precheckMqSource(Project project, RedisTarget target,
+                                                       SyncConfig config) {
+        List<PrecheckReport.Check> checks = new ArrayList<>();
+        RedisProjectionConfig projection = projectionOf(project, config);
+        checkEndpoint(target, checks);
+        checkPrefix(project, projection, checks);
+        checkValueFormat(projection, checks);
+        checkTtl(projection, checks);
+        checkProjectionLimits(projection, checks);
+        try {
+            cdcPositions.find(project.getId())
+                    .ifPresent(stored -> checkStoredContract(project, projection, stored, checks));
+        } catch (RuntimeException e) {
+            checks.add(error("position.contract", CDC, project.getName(),
+                    "precheck.cdc.probeFailed", messageOf(e)));
+        }
+        return List.copyOf(checks);
+    }
+
+    private void checkProjectionLimits(RedisProjectionConfig projection,
+                                       List<PrecheckReport.Check> checks) {
+        if (projection.getMaxValueBytes() < RedisProjectionPolicy.MIN_MAX_VALUE_BYTES
+                || projection.getMaxValueBytes() > RedisProjectionPolicy.MAX_MAX_VALUE_BYTES) {
+            checks.add(error("redis.maxValueBytes", PROJECT, "maxValueBytes",
+                    "precheck.redis.maxValueBytes.invalid",
+                    String.valueOf(projection.getMaxValueBytes())));
+        } else {
+            checks.add(ok("redis.maxValueBytes", PROJECT, "maxValueBytes",
+                    "precheck.redis.maxValueBytes.ok",
+                    String.valueOf(projection.getMaxValueBytes())));
+        }
+        if (projection.getMaxCommandsPerTransaction() <= 0) {
+            checks.add(error("redis.maxCommands", PROJECT, "maxCommandsPerTransaction",
+                    "precheck.redis.maxCommands.invalid",
+                    String.valueOf(projection.getMaxCommandsPerTransaction())));
+        } else {
+            checks.add(ok("redis.maxCommands", PROJECT, "maxCommandsPerTransaction",
+                    "precheck.redis.maxCommands.ok",
+                    String.valueOf(projection.getMaxCommandsPerTransaction())));
+        }
+    }
+
     private static RedisProjectionConfig projectionOf(Project project, SyncConfig config) {
         RedisProjectionConfig projection = config == null ? null : config.getRedisProjection();
         return projection == null ? RedisProjectionConfig.defaultFor(project.getId()) : projection;
@@ -411,10 +457,22 @@ public class RedisPrecheckService {
         List<CdcProbeResult.Check> failures = probe.failures();
         for (CdcProbeResult.Check failure : failures) {
             checks.add(new PrecheckReport.Check("source.cdc." + failure.getName(),
-                    PrecheckReport.Severity.ERROR, CDC, failure.getName(),
+                    PrecheckReport.Severity.ERROR, CDC, project.getName(),
                     "cdc.check." + failure.getName(), failure.getDetail()));
         }
-        if (failures.isEmpty()) {
+        boolean hasVisibleWarning = false;
+        for (CdcProbeResult.Check warning : probe.warnings()) {
+            // A cache target cannot apply partial-column UPDATEs, so DM RLOG_APPEND_LOGIC=1
+            // is fatal here just as it is for the other non-JDBC targets; other passed
+            // warnings stay warnings.
+            boolean dmRlog = CdcProbeResult.DM_LOGIC_REDO.equals(warning.getName());
+            hasVisibleWarning = true;
+            checks.add(new PrecheckReport.Check("source.cdc." + warning.getName(),
+                    dmRlog ? PrecheckReport.Severity.ERROR : PrecheckReport.Severity.WARN,
+                    CDC, project.getName(), "cdc.check." + warning.getName(),
+                    warning.getDetail()));
+        }
+        if (failures.isEmpty() && !hasVisibleWarning) {
             checks.add(ok("source.cdc", CDC, project.getName(), "precheck.redis.cdcOk", null));
         }
     }
