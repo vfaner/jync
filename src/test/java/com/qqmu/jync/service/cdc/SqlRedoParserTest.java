@@ -287,6 +287,30 @@ class SqlRedoParserTest {
     }
 
     @Test
+    void parsedUpdateCarriesTheCompleteOldImageWhenBeforeIsRequested() {
+        String sql = "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'new' where \"ID\" = '1'"
+                + " and \"NAME\" = 'Alice' and \"NOTE\" = 'old'"
+                + " and \"TS\" = TO_TIMESTAMP('12-10月-26 04.29.23.261316 上午')"
+                + " and ROWID = 'AAAR4TAAYAAAAAPAAA';";
+
+        SqlRedoParser.ParsedChange without = parser.parse(SqlRedoParser.Op.UPDATE, sql,
+                spikeBinding());
+        SqlRedoParser.ParsedChange with = parser.parse(SqlRedoParser.Op.UPDATE, sql,
+                spikeBinding(), false, true);
+
+        assertThat(without.beforeImage).isNull();
+        assertThat(with.beforeImage).isNotNull();
+        assertThat(with.beforeImage).containsEntry("ID", new java.math.BigDecimal("1"))
+                .containsEntry("NAME", "Alice").containsEntry("NOTE", "old");
+        assertThat(with.row).containsEntry("NOTE", "new");
+        // Partial DM-style UPDATE has no complete old image and must not invent one.
+        SqlRedoParser.ParsedChange partial = parser.parse(SqlRedoParser.Op.UPDATE,
+                "update \"SRC\".\"SPIKE_T\" set \"NOTE\" = 'new' where \"ID\" = '1';",
+                spikeBinding(), true, true);
+        assertThat(partial.beforeImage).isNull();
+    }
+
+    @Test
     void updateOldImageNullColumnIsParsedWithIsNullPredicate() {
         // LogMiner 重建旧镜像时,值为 NULL 的列渲染成 `"COL" IS NULL`(Oracle 官方
         // V$LOGMNR_CONTENTS 的 SQL_REDO 样本:… and "COMMISSION_PCT" IS NULL …),

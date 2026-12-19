@@ -30,7 +30,11 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     private final List<Pending> buffer = new ArrayList<>();
 
     private record Pending(boolean delete, com.qqmu.jync.service.cdc.CdcTableBinding binding,
-                           Map<String, Object> row) {
+                           Map<String, Object> row, Map<String, Object> before) {
+        Pending(boolean delete, com.qqmu.jync.service.cdc.CdcTableBinding binding,
+                Map<String, Object> row) {
+            this(delete, binding, row, null);
+        }
     }
     /** Set by the engine right before commit; the commit event carries it to every target. */
     private String position;
@@ -44,6 +48,18 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     public void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows) {
         for (Map<String, Object> row : rows) {
             buffer.add(new Pending(false, binding, new LinkedHashMap<>(row)));
+        }
+    }
+
+    @Override
+    public void applyUpsertsWithBefore(CdcTableBinding binding,
+                                       List<Map<String, Object>> rows,
+                                       List<Map<String, Object>> beforeRows) {
+        for (int index = 0; index < rows.size(); index++) {
+            Map<String, Object> before = beforeRows != null && index < beforeRows.size()
+                    ? beforeRows.get(index) : null;
+            buffer.add(new Pending(false, binding, new LinkedHashMap<>(rows.get(index)),
+                    before == null ? null : new LinkedHashMap<>(before)));
         }
     }
 
@@ -72,7 +88,8 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
                                 ChangeEvent.ChangeOperation.DELETE, null, pending.row(), now)
                         : ChangeEvent.row(position, transactionId,
                                 pending.binding().getDatabase(), pending.binding().getTable(),
-                                ChangeEvent.ChangeOperation.UPSERT, pending.row(), null, now);
+                                ChangeEvent.ChangeOperation.UPSERT, pending.row(),
+                                pending.before(), now);
                 transport.publish(event);
             }
             transport.publish(ChangeEvent.commit(position, transactionId, now));

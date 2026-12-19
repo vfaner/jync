@@ -205,6 +205,83 @@ class SyncPrecheckServiceTest {
     }
 
     @Test
+    void kafkaTargetBeforePrecheckReportsSourceCapability() {
+        Project mqProject = new Project();
+        mqProject.setId(77L);
+        mqProject.setName("mq-before");
+        mqProject.setTargetKind(SyncTargetKind.KAFKA);
+        mqProject.setTargetKafkaId(7L);
+        when(projectRepository.findById(77L)).thenReturn(Optional.of(mqProject));
+        com.qqmu.jync.model.KafkaTarget target = new com.qqmu.jync.model.KafkaTarget();
+        target.setId(7L);
+        target.setName("events");
+        target.setBootstrapServers("kafka:9092");
+        target.setTopicTemplate("jync-changes");
+        target.setIncludeBefore(true);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaRepo =
+                mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        when(kafkaRepo.findById(7L)).thenReturn(Optional.of(target));
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaService =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        when(contextFactory.parseConfig(mqProject)).thenReturn(config);
+        when(cdcOperations.probeProject(77L)).thenReturn(CdcProbeResult.of(List.of(
+                CdcProbeResult.Check.of(CdcProbeResult.BINLOG_ROW_IMAGE, true, "FULL"))));
+        SyncPrecheckService svc = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargets", kafkaRepo);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargetService",
+                kafkaService);
+
+        PrecheckReport report = svc.precheck(77L);
+
+        PrecheckReport.Check before = check(report, "precheck.before.source");
+        assertThat(before).isNotNull();
+        assertThat(before.severity()).isEqualTo(PrecheckReport.Severity.OK);
+        assertThat(before.messageKey()).isEqualTo("precheck.before.sourceOk");
+
+        when(cdcOperations.probeProject(77L)).thenReturn(CdcProbeResult.of(List.of(
+                CdcProbeResult.Check.of(CdcProbeResult.BINLOG_ROW_IMAGE, false,
+                        "binlog_row_image is MINIMAL"))));
+        PrecheckReport failed = svc.precheck(77L);
+        PrecheckReport.Check warning = check(failed, "precheck.before.source");
+        assertThat(warning.severity()).isEqualTo(PrecheckReport.Severity.WARN);
+        assertThat(warning.messageKey()).isEqualTo("precheck.before.sourceUnavailable");
+        assertThat(warning.detail()).contains("MINIMAL");
+    }
+
+    @Test
+    void kafkaTargetWithoutBeforeSkipsCapabilityProbeAndCheck() {
+        Project mqProject = new Project();
+        mqProject.setId(78L);
+        mqProject.setName("mq-no-before");
+        mqProject.setTargetKind(SyncTargetKind.KAFKA);
+        mqProject.setTargetKafkaId(8L);
+        when(projectRepository.findById(78L)).thenReturn(Optional.of(mqProject));
+        com.qqmu.jync.model.KafkaTarget target = new com.qqmu.jync.model.KafkaTarget();
+        target.setId(8L);
+        target.setName("events");
+        target.setBootstrapServers("kafka:9092");
+        target.setTopicTemplate("jync-changes");
+        target.setIncludeBefore(false);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaRepo =
+                mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        when(kafkaRepo.findById(8L)).thenReturn(Optional.of(target));
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaService =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        SyncPrecheckService svc = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargets", kafkaRepo);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargetService",
+                kafkaService);
+
+        PrecheckReport report = svc.precheck(78L);
+
+        assertThat(check(report, "precheck.before.source")).isNull();
+        verify(cdcOperations, never()).probeProject(78L);
+        verify(contextFactory, never()).parseConfig(mqProject);
+    }
+
+    @Test
     void reportsColumnsThatCollideAfterTargetCaseConversion() throws Exception {
         SyncConfig config = cdcConfig(CaptureStrategy.POLLING);
         config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.UPPER);
@@ -221,6 +298,8 @@ class SyncPrecheckServiceTest {
         assertThat(conflict.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
         assertThat(conflict.detail()).contains("id").contains("ID");
         assertThat(report.passed()).isFalse();
+        // Non-MQ targets never run the optional before-image capability check.
+        assertThat(check(report, "precheck.before.source")).isNull();
     }
 
     @Test
@@ -418,8 +497,26 @@ class SyncPrecheckServiceTest {
             assertThat(check(report, "connection.source")).isNotNull();
             assertThat(check(report, "connection.source").severity())
                     .isEqualTo(PrecheckReport.Severity.ERROR);
+            assertThat(check(report, "connection.source").objectType()).isEqualTo("SOURCE");
+            assertThat(check(report, "connection.source").objectName()).isEqualTo("source");
             assertThat(report.passed()).isFalse();
         }).doesNotThrowAnyException();
+    }
+
+    @Test
+    void connectionAndMetadataChecksIdentifySourceAndTarget() throws Exception {
+        SyncConfig config = config(false);
+        context(config);
+        when(syncEngine.readSourceMetadata(sourceConn, ctx, false))
+                .thenThrow(new SQLException("metadata unavailable"));
+
+        PrecheckReport report = service().precheck(PROJECT_ID);
+
+        assertThat(check(report, "connection.source").objectType()).isEqualTo("SOURCE");
+        assertThat(check(report, "connection.source").objectName()).isEqualTo("source");
+        assertThat(check(report, "connection.target").objectType()).isEqualTo("TARGET");
+        assertThat(check(report, "connection.target").objectName()).isEqualTo("target");
+        assertThat(check(report, "source.metadata").objectType()).isEqualTo("SOURCE");
     }
 
     @Test
@@ -551,6 +648,8 @@ class SyncPrecheckServiceTest {
         PrecheckReport.Check probe = check(report, "cdc.probe.BINLOG_FORMAT");
         assertThat(probe).isNotNull();
         assertThat(probe.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(probe.objectType()).isEqualTo("CDC");
+        assertThat(probe.objectName()).isEqualTo(project.getName());
         assertThat(probe.messageKey()).isEqualTo("cdc.check.BINLOG_FORMAT");
         assertThat(probe.detail()).contains("ROW is required");
     }

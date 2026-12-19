@@ -45,6 +45,33 @@ class KafkaFanoutApplierTest {
     }
 
     @Test
+    void includeBeforeTargetPublishesTheUpdatePreImage() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        KafkaFanoutApplier applier = applier(producer, false, true);
+
+        applier.applyTransaction("tx:binlog:3", "binlog:3",
+                List.of(ChangeEvent.row("binlog:3", "tx:binlog:3", "shop", "orders",
+                        ChangeEvent.ChangeOperation.UPDATE, row(1L, "new"), row(1L, "old"), 3L)));
+
+        ProducerRecord<String, String> record = singleRecord(producer);
+        assertThat(record.value()).contains("\"before\":")
+                .contains("\"NAME\":\"old\"").contains("\"after\":")
+                .contains("\"NAME\":\"new\"");
+    }
+
+    @Test
+    void includeBeforeOffIgnoresAnEventPreImage() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        KafkaFanoutApplier applier = applier(producer, false, false);
+
+        applier.applyTransaction("tx:binlog:4", "binlog:4",
+                List.of(ChangeEvent.row("binlog:4", "tx:binlog:4", "shop", "orders",
+                        ChangeEvent.ChangeOperation.UPDATE, row(1L, "new"), row(1L, "old"), 4L)));
+
+        assertThat(singleRecord(producer).value()).doesNotContain("\"before\"");
+    }
+
+    @Test
     void aTombstoneConfiguredTargetSendsANullValueForDeletes() throws Exception {
         Producer<String, String> producer = mock(Producer.class);
         KafkaFanoutApplier applier = applier(producer, true);
@@ -75,6 +102,11 @@ class KafkaFanoutApplierTest {
 
     private static KafkaFanoutApplier applier(Producer<String, String> producer,
                                               boolean tombstone) {
+        return applier(producer, tombstone, false);
+    }
+
+    private static KafkaFanoutApplier applier(Producer<String, String> producer,
+                                              boolean tombstone, boolean includeBefore) {
         Project project = new Project();
         project.setId(7L);
         SyncConfig config = new SyncConfig();
@@ -84,6 +116,7 @@ class KafkaFanoutApplierTest {
         target.setName("events");
         target.setTopicTemplate("jync-{table}");
         target.setTombstoneDeletes(tombstone);
+        target.setIncludeBefore(includeBefore);
         CdcTableBinding binding = binding();
         return new KafkaFanoutApplier(ctx, target, producer, (schema, table) -> binding,
                 new CdcRuntimeStats());

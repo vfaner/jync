@@ -629,7 +629,7 @@
         var row = document.createElement('tr');
 
         var objectCell = document.createElement('td');
-        objectCell.className = 'mono';
+        objectCell.className = 'mono precheck-object';
         var objectTypeLabel = check.objectType
             ? t('objectType.' + check.objectType) : '';
         objectCell.textContent = check.objectName
@@ -637,9 +637,10 @@
                 : check.objectName)
             : objectTypeLabel;
         var messageCell = document.createElement('td');
+        messageCell.className = 'precheck-message';
         messageCell.textContent = t(check.messageKey);
         var detailCell = document.createElement('td');
-        detailCell.className = 'small muted';
+        detailCell.className = 'small muted precheck-detail';
         detailCell.textContent = check.detail || '';
 
         row.appendChild(objectCell);

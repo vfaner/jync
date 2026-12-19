@@ -75,6 +75,13 @@ public final class CdcRuntimeStats {
     private final AtomicLong skippedUnsupported = new AtomicLong();
     private final AtomicLong unmappable = new AtomicLong();
     private final AtomicLong zeroDateCoerced = new AtomicLong();
+    /** UPDATE events that emitted / omitted the optional before image (target requested it). */
+    private final AtomicLong beforeEmitted = new AtomicLong();
+    private final AtomicLong beforeOmitted = new AtomicLong();
+    /** Before images omitted because the target's before size/request guard rejected them. */
+    private final AtomicLong beforeOversize = new AtomicLong();
+    private final AtomicLong lastBeforeWarnAt = new AtomicLong();
+    private static final long BEFORE_WARN_INTERVAL_MS = 60_000L;
     /**
      * Rows refused because the redo text carried no value for one of their columns — in
      * practice an out-of-line LOB. Kept apart from {@code skippedUnsupported} so the user
@@ -293,6 +300,29 @@ public final class CdcRuntimeStats {
 
     public void addZeroDateCoerced(long n) {
         zeroDateCoerced.addAndGet(n);
+    }
+
+    public void addBeforeEmitted(long n) {
+        beforeEmitted.addAndGet(n);
+    }
+
+    /** Records a source-side before omission and returns whether a throttled WARN is due. */
+    public boolean recordBeforeOmitted() {
+        beforeOmitted.incrementAndGet();
+        return beforeWarnDue();
+    }
+
+    /** Records a target size/request-guard omission and returns whether a WARN is due. */
+    public boolean recordBeforeOversize() {
+        beforeOversize.incrementAndGet();
+        return beforeWarnDue();
+    }
+
+    private boolean beforeWarnDue() {
+        long now = clockMillis.getAsLong();
+        long last = lastBeforeWarnAt.get();
+        return now - last >= BEFORE_WARN_INTERVAL_MS
+                && lastBeforeWarnAt.compareAndSet(last, now);
     }
 
     /**
@@ -1104,6 +1134,9 @@ public final class CdcRuntimeStats {
         snapshot.put("skippedUnsupported", skippedUnsupported.get());
         snapshot.put("unmappable", unmappable.get());
         snapshot.put("zeroDateCoerced", zeroDateCoerced.get());
+        snapshot.put("beforeEmitted", beforeEmitted.get());
+        snapshot.put("beforeOmitted", beforeOmitted.get());
+        snapshot.put("beforeOversize", beforeOversize.get());
         snapshot.put("skippedMissingLob", skippedMissingLob.get());
         snapshot.put("uncapturedGaps", uncapturedGaps.get());
         snapshot.put("missingLobByTable", missingLobByTable());

@@ -199,6 +199,39 @@ public class CdcTargetTransactionFactory {
         this.rocketMqClients = rocketMqClients;
     }
 
+    /**
+     * Whether this project's live target(s) asked for complete UPDATE pre-images. JDBC/Redis
+     * targets and fan-out projects without an MQ target with {@code includeBefore} return false,
+     * so the capture engines stay on their original key-only old-image path.
+     */
+    public boolean wantsBefore(Project project) {
+        if (project == null) {
+            return false;
+        }
+        com.qqmu.jync.service.fanout.FanoutRuntime fanout =
+                fanoutRuntimes == null ? null : fanoutRuntimes.get(project.getId());
+        if (fanout != null) {
+            return fanout.wantsBeforeImage();
+        }
+        if (project.getTargetKindOrDefault() != SyncTargetKind.KAFKA) {
+            return false;
+        }
+        Long targetId = project.getTargetKafkaId();
+        if (targetId == null) {
+            return false;
+        }
+        KafkaTarget target = cachedKafkaTarget;
+        if (target == null || !targetId.equals(cachedKafkaTargetId)) {
+            target = kafkaTargets == null ? null
+                    : kafkaTargets.find(targetId).orElse(null);
+            if (target != null) {
+                cachedKafkaTarget = target;
+                cachedKafkaTargetId = targetId;
+            }
+        }
+        return target != null && target.isIncludeBefore();
+    }
+
     public CdcTargetTransaction open(Project project, SyncContext ctx) throws SQLException {
         if (project != null) {
             CdcDdlAutoExecutor.awaitPending(project.getId());

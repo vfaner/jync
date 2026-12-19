@@ -768,9 +768,14 @@ public class EtlWorkflowRunner {
             // once, not once per polling round.
             Set<Long> cancelIssued = new HashSet<>();
             // Plain WAIT nodes are timed by the coordinator itself instead of parking an
-            // ETL worker thread for seconds or hours. nodeRun id -> deadline + configured seconds.
+            // ETL worker thread for seconds or hours.
             Map<Long, WaitState> waitStates = new HashMap<>();
             while (true) {
+                // Any in-memory state transition (submit / block / wait completion) needs one
+                // more scheduling pass before the coordinator may call itself stalled. Nodes
+                // are stored in id order, not topological order: a descendant with a smaller
+                // id can be waiting for a predecessor that becomes BLOCKED later in this pass.
+                boolean progressed = false;
                 if (guard.isLeaseLost(leaseKey)) {
                     // Another node took the workflow over (meta-store outage longer than the
                     // TTL). Stop our nodes and close the run; continuing would write the same
@@ -830,7 +835,9 @@ public class EtlWorkflowRunner {
                         }
                     }
                 }
-                completeWaitNodes(state, waitStates, workflowId);
+                if (completeWaitNodes(waitStates, workflowId)) {
+                    progressed = true;
+                }
                 boolean submitted = false;
                 boolean rejected = false;
                 if (!canceled) {
@@ -898,11 +905,13 @@ public class EtlWorkflowRunner {
                             }
                         } else if (allTerminal) {
                             block(nodeRun);
+                            progressed = true;
                         }
                     }
                 }
                 if (submitted) {
                     queueFullDeadline = 0L;
+                    progressed = true;
                 }
                 // Observe completed futures before dropping them: a node that threw before
                 // persisting its terminal row (the terminal write failed twice) completes
@@ -968,6 +977,11 @@ public class EtlWorkflowRunner {
                     }
                     break;
                 }
+                if (progressed) {
+                    // Re-evaluate gates immediately: a predecessor just became terminal or a
+                    // wait completed, so its successors may already be runnable.
+                    continue;
+                }
                 if (!futures.isEmpty()) {
                     // Bounded wait: a cross-instance cancel only becomes visible through
                     // the metadata marker, and join() would not return until some node
@@ -1031,7 +1045,7 @@ public class EtlWorkflowRunner {
             for (CompletableFuture<Void> future : futures.values()) {
                 future.join();
             }
-            closePendingWaits(state, waitStates);
+            closePendingWaits(waitStates);
             finish(runId, canceled, leaseLost || failed);
         } catch (RuntimeException e) {
             log.error("Workflow run {} coordinator failed: {}", runId, e.toString());
@@ -1103,7 +1117,7 @@ public class EtlWorkflowRunner {
     }
 
     /** A plain WAIT timer owned by the coordinator loop (no worker thread is parked). */
-    private record WaitState(long deadlineMs, int seconds) {
+    private record WaitState(long deadlineMs, int seconds, EtlWorkflowNodeRun row) {
     }
 
     private void startWaitNode(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
@@ -1130,15 +1144,16 @@ public class EtlWorkflowRunner {
         }
         int seconds = definition.getDelaySeconds() == null ? 1
                 : Math.max(1, Math.min(86_400, definition.getDelaySeconds()));
-        waitStates.put(nodeRun.getId(),
-                new WaitState(System.currentTimeMillis() + seconds * 1000L, seconds));
+        waitStates.put(nodeRun.getId(), new WaitState(
+                System.currentTimeMillis() + seconds * 1000L, seconds, nodeRun));
     }
 
-    private void completeWaitNodes(List<EtlWorkflowNodeRun> state,
-                                   Map<Long, WaitState> waitStates, Long workflowId) {
+    /** @return whether any wait timer completed and changed a row's state this pass. */
+    private boolean completeWaitNodes(Map<Long, WaitState> waitStates, Long workflowId) {
         if (waitStates.isEmpty()) {
-            return;
+            return false;
         }
+        boolean changed = false;
         long now = System.currentTimeMillis();
         var iterator = waitStates.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -1147,16 +1162,11 @@ public class EtlWorkflowRunner {
                 continue;
             }
             iterator.remove();
-            EtlWorkflowNodeRun row = null;
-            for (EtlWorkflowNodeRun candidate : state) {
-                if (candidate.getId() != null && candidate.getId().equals(entry.getKey())) {
-                    row = candidate;
-                    break;
-                }
-            }
+            EtlWorkflowNodeRun row = entry.getValue().row();
             if (row == null || row.getStatus() != EtlWorkflowNodeStatus.RUNNING) {
                 continue;
             }
+            changed = true;
             if (guard.isLeaseLost(workflowKey(workflowId))) {
                 skip(row, "error.etl.workflow.leaseLost");
             } else if (cancelled(row)) {
@@ -1166,21 +1176,18 @@ public class EtlWorkflowRunner {
                 saveTerminal(row, true, null);
             }
         }
+        return changed;
     }
 
     /** A coordinator interrupted while wait timers were pending must not leave RUNNING rows. */
-    private void closePendingWaits(List<EtlWorkflowNodeRun> state,
-                                   Map<Long, WaitState> waitStates) {
-        if (state == null || waitStates.isEmpty()) {
+    private void closePendingWaits(Map<Long, WaitState> waitStates) {
+        if (waitStates.isEmpty()) {
             return;
         }
-        for (Long nodeRunId : waitStates.keySet()) {
-            for (EtlWorkflowNodeRun row : state) {
-                if (row.getId() != null && row.getId().equals(nodeRunId)
-                        && row.getStatus() == EtlWorkflowNodeStatus.RUNNING) {
-                    saveTerminal(row, false, INTERRUPTED);
-                    break;
-                }
+        for (WaitState wait : waitStates.values()) {
+            EtlWorkflowNodeRun row = wait.row();
+            if (row != null && row.getStatus() == EtlWorkflowNodeStatus.RUNNING) {
+                saveTerminal(row, false, INTERRUPTED);
             }
         }
         waitStates.clear();
@@ -1749,6 +1756,12 @@ public class EtlWorkflowRunner {
         long deadlineMs = System.currentTimeMillis() + timeoutSec * 1000L;
         long lastSharedCheck = 0L;
         int attempts = 0;
+        // Predecessors are already terminal when this node starts: their metrics and
+        // variables are stable across every poll, so read the ETL runs once instead of
+        // querying the metadata store on each interval.
+        Map<String, Long> metrics = null;
+        Map<String, String> predecessorVars =
+                predecessorVariables(nodeRun, byNode, predecessorIds);
         while (true) {
             if (guard.isLeaseLost(workflowKey(workflowId))) {
                 skip(nodeRun, "error.etl.workflow.leaseLost");
@@ -1783,15 +1796,20 @@ public class EtlWorkflowRunner {
                 if (columns != null) {
                     vars.putAll(columns);
                 }
-                Map<String, String> evalVars = new HashMap<>();
+                Map<String, String> queryVars = new HashMap<>();
                 for (Map.Entry<String, String> entry : vars.entrySet()) {
                     String key = "var." + entry.getKey();
-                    evalVars.put(key, entry.getValue());
-                    evalVars.putIfAbsent(key.toLowerCase(java.util.Locale.ROOT),
+                    queryVars.put(key, entry.getValue());
+                    queryVars.putIfAbsent(key.toLowerCase(java.util.Locale.ROOT),
                             entry.getValue());
                 }
-                Map<String, Long> metrics = predecessorMetrics(nodeRun, byNode,
-                        predecessorIds);
+                // Upstream variables are available like in CONDITION nodes; the current
+                // poll's columns win on a name collision.
+                Map<String, String> evalVars = new HashMap<>(predecessorVars);
+                evalVars.putAll(queryVars);
+                if (metrics == null) {
+                    metrics = predecessorMetrics(nodeRun, byNode, predecessorIds);
+                }
                 boolean matched = WorkflowCondition.evaluate(definition.getConditionExpr(),
                         metrics, evalVars);
                 if (matched) {
@@ -1889,23 +1907,22 @@ public class EtlWorkflowRunner {
             }
             if (!Boolean.TRUE.equals(workflow.getEnabled())
                     || workflow.concurrencyPolicyOrDefault() != EtlWorkflowConcurrencyPolicy.QUEUE) {
-                if (workflow.getQueuedAt() != null) {
-                    workflow.setQueuedAt(null);
-                    workflow.setQueuedTrigger(null);
-                    workflows.save(workflow);
-                }
+                clearQueuedMarker(workflow);
                 return;
             }
             if (workflow.getQueuedAt() == null) {
+                clearQueuedMarker(workflow);
                 return;
             }
             String trigger = workflow.getQueuedTrigger() == null
                     ? EtlRunTrigger.SCHEDULE.name() : workflow.getQueuedTrigger();
-            workflow.setQueuedAt(null);
-            workflow.setQueuedTrigger(null);
-            workflows.save(workflow);
-            log.info("ETL workflow {} starting queued firing ({})", workflowId, trigger);
-            start(workflow, trigger);
+            // Do not clear the marker before start() takes the lease: if another node or a
+            // manual click wins the race, start() refuses with "running" and the queued
+            // firing must stay pending for the next run's completion. start() clears the
+            // marker itself once the lease is held.
+            EtlWorkflowRun started = start(workflow, trigger);
+            log.info("ETL workflow {} started queued firing ({}) as run {}",
+                    workflowId, trigger, started.getId());
         } catch (RuntimeException e) {
             log.warn("Could not start queued ETL workflow {}: {}", workflowId, e.toString());
         }

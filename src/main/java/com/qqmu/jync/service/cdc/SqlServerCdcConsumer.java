@@ -203,6 +203,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * backoff instead of accumulating towards APPLY_STRIKE_OUT.
      */
     private boolean applyFailedThisCycle;
+    /** True only when an MQ target asked for complete UPDATE before-images. */
+    private boolean includeBefore;
     private final AtomicLong connectedAtNs = new AtomicLong();
 
     private CdcReconnectBackoff backoff;
@@ -275,6 +277,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             // Inside the try so a failed task-store write still reaches the finally that
             // releases the daemon lease.
             taskStore.markCdcRunning(projectId);
+            this.includeBefore = targetTransactions != null
+                    && targetTransactions.wantsBefore(project);
             if (targetRepair != null) {
                 targetRepair.clearAttempts(projectId);
             }
@@ -722,6 +726,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // ascending txLsn order so advanceLsn stays monotonic across capture instances.
         long[] txLimits = CdcBudgetEscalation.limitsFor(projectId, properties);
         SqlServerTxFold fold = new SqlServerTxFold(txLimits[0], txLimits[1]);
+        fold.setTrackBefore(includeBefore);
         // How far this cycle may consume the window: a scan that stopped at its row budget
         // reports its last complete transaction, and the next cycle resumes there. The
         // earliest stop across capture instances wins (re-reading another instance's already
@@ -925,7 +930,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 group = new java.util.LinkedHashMap<>();
             }
             for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> b : e.getValue().entrySet()) {
-                group.computeIfAbsent(b.getKey(), k -> new SqlServerTxFold.Buffer())
+                group.computeIfAbsent(b.getKey(),
+                                k -> new SqlServerTxFold.Buffer(includeBefore))
                         .mergeFrom(b.getValue());
             }
             groupLsn = e.getKey();
@@ -1146,13 +1152,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         budget.consume();
                         continue;
                     }
-                    Map<String, Object> row = readerFor(op, reader, keysOnlyReader).read(rs);
-                    if (op == 2 || op == 4) {
-                        // Insert / update-after images reach the target whole. Delete (1) and
-                        // update-before (3) images only supply primary keys to the fold, so
-                        // spilling their payload would write files nobody ever reads — and a
-                        // bulk delete of large rows would fill the spill directory doing it.
+                    Map<String, Object> row = readerFor(op, reader, keysOnlyReader,
+                            includeBefore).read(rs);
+                    if (op == 2 || op == 4 || (op == 3 && includeBefore)) {
+                        // Insert / update-after images reach the target whole; update-before
+                        // only needs its payload when the target requested before. Delete (1)
+                        // and disabled update-before still bind primary keys only.
                         row = spiller().spill(binding, row);
+                    }
+                    if (op == 3 && includeBefore) {
+                        boolean complete = CdcBeforeImages.containsAllColumns(row, binding);
+                        CdcBeforeImages.record(stats, true, complete ? row : null,
+                                "SQL Server UPDATE on " + ci.schema + "." + ci.table);
                     }
                     boolean accepted = fold.accept(startLsn, binding, op, row,
                             partialImage && op == 4);
@@ -1215,7 +1226,19 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * are applied whole.
      */
     static RowReader readerFor(int op, RowReader full, RowReader keysOnly) {
-        return op == 1 || op == 3 ? keysOnly : full;
+        return readerFor(op, full, keysOnly, false);
+    }
+
+    /** As the three-argument form; with before enabled op=3 reads the complete old row. */
+    static RowReader readerFor(int op, RowReader full, RowReader keysOnly,
+                               boolean includeBefore) {
+        if (op == 1) {
+            return keysOnly;
+        }
+        if (op == 3) {
+            return includeBefore ? full : keysOnly;
+        }
+        return full;
     }
 
     /**
@@ -1351,7 +1374,26 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {
                     List<Map<String, Object>> full = e.getValue().fullUpserts();
                     if (!full.isEmpty()) {
-                        target.applyUpserts(e.getKey(), full);
+                        if (e.getValue().tracksBefore()) {
+                            List<Map<String, Object>> befores =
+                                    new ArrayList<>(full.size());
+                            boolean any = false;
+                            for (Map<String, Object> row : full) {
+                                Map<String, Object> before =
+                                        e.getValue().beforeFor(e.getKey(), row);
+                                befores.add(before);
+                                if (before != null) {
+                                    any = true;
+                                }
+                            }
+                            if (any) {
+                                target.applyUpsertsWithBefore(e.getKey(), full, befores);
+                            } else {
+                                target.applyUpserts(e.getKey(), full);
+                            }
+                        } else {
+                            target.applyUpserts(e.getKey(), full);
+                        }
                     }
                 }
                 for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {

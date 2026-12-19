@@ -427,6 +427,7 @@ class RedisPrecheckServiceTest {
 
         assertThat(check(checks, "source.metadata").severity())
                 .isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(check(checks, "source.metadata").objectType()).isEqualTo("SOURCE");
         assertThat(check(checks, "tables.primaryKey")).isNull();
         // The endpoint checks still ran.
         assertThat(check(checks, "redis.ping").severity()).isEqualTo(PrecheckReport.Severity.OK);

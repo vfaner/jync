@@ -72,6 +72,73 @@ class KafkaCdcTargetTransactionTest {
     }
 
     @Test
+    void includeBeforeOptionAddsTheBeforeImageToUpserts() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        KafkaCdcTargetTransaction tx = transaction(producer, new CdcRuntimeStats(), false, true);
+
+        tx.applyUpsertsWithBefore(binding(), List.of(row(1L, "new")),
+                List.of(java.util.Map.of("ID", 1L, "NAME", "old")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(records.capture(), any(Callback.class));
+        assertThat(records.getValue().value()).contains("\"before\":")
+                .contains("\"NAME\":\"old\"").contains("\"NAME\":\"new\"");
+    }
+
+    @Test
+    void includeBeforeOffIgnoresBeforeRows() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        KafkaCdcTargetTransaction tx = transaction(producer, new CdcRuntimeStats(), false, false);
+
+        tx.applyUpsertsWithBefore(binding(), List.of(row(1L, "new")),
+                List.of(java.util.Map.of("ID", 1L, "NAME", "old")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(records.capture(), any(Callback.class));
+        assertThat(records.getValue().value()).doesNotContain("\"before\"");
+    }
+
+    @Test
+    void oversizedBeforeImageIsOmittedAndCounted() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        KafkaCdcTargetTransaction tx =
+                transactionWithLimits(producer, stats, false, true, 10, 1_048_576);
+
+        tx.applyUpsertsWithBefore(binding(), List.of(row(1L, "new")),
+                List.of(java.util.Map.of("ID", 1L, "NAME", "old-value-that-exceeds")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(records.capture(), any(Callback.class));
+        assertThat(records.getValue().value()).doesNotContain("\"before\"");
+        assertThat(stats.snapshot().get("beforeOversize")).isEqualTo(1L);
+    }
+
+    @Test
+    void combinedEventOverMaxRequestBytesOmitsBefore() throws Exception {
+        Producer<String, String> producer = mock(Producer.class);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        KafkaCdcTargetTransaction tx =
+                transactionWithLimits(producer, stats, false, true, 0, 1_024);
+
+        tx.applyUpsertsWithBefore(binding(), List.of(row(1L, "new")),
+                List.of(java.util.Map.of("ID", 1L, "NAME", "old")));
+        tx.commit();
+
+        ArgumentCaptor<ProducerRecord<String, String>> records =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(records.capture(), any(Callback.class));
+        assertThat(records.getValue().value()).doesNotContain("\"before\"");
+        assertThat(stats.snapshot().get("beforeOversize")).isEqualTo(1L);
+    }
+
+    @Test
     void aSynchronousProduceFailureDoesNotAdvanceThePosition() {
         Producer<String, String> producer = mock(Producer.class);
         doThrow(new KafkaException("broker down")).when(producer)
@@ -95,6 +162,20 @@ class KafkaCdcTargetTransactionTest {
     private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer,
                                                         CdcRuntimeStats stats,
                                                         boolean tombstoneDeletes) {
+        return transaction(producer, stats, tombstoneDeletes, false);
+    }
+
+    private static KafkaCdcTargetTransaction transaction(Producer<String, String> producer,
+                                                        CdcRuntimeStats stats,
+                                                        boolean tombstoneDeletes,
+                                                        boolean includeBefore) {
+        return transactionWithLimits(producer, stats, tombstoneDeletes, includeBefore,
+                262_144, 1_048_576);
+    }
+
+    private static KafkaCdcTargetTransaction transactionWithLimits(
+            Producer<String, String> producer, CdcRuntimeStats stats, boolean tombstoneDeletes,
+            boolean includeBefore, int beforeMaxBytes, int maxRequestBytes) {
         Project project = new Project();
         project.setId(7L);
         SyncContext ctx = SyncContext.builder()
@@ -106,6 +187,9 @@ class KafkaCdcTargetTransactionTest {
         target.setName("events");
         target.setTopicTemplate("jync-{table}");
         target.setTombstoneDeletes(tombstoneDeletes);
+        target.setIncludeBefore(includeBefore);
+        target.setBeforeMaxBytes(beforeMaxBytes);
+        target.setMaxRequestBytes(maxRequestBytes);
         return new KafkaCdcTargetTransaction(ctx, target, producer, stats);
     }
 

@@ -33,13 +33,49 @@ final class CdcTransactionBuffer {
      */
     private final Map<CdcTableBinding, Set<List<Object>>> partialUpsertKeys =
             new LinkedHashMap<>();
+    /**
+     * Lazily populated only when the target asked for before-images. Keeps the first
+     * pre-update image per net upsert key (a reserved null means the key was first seen by an
+     * insert/delete, so the net effect must not report a before-image). Untouched when off.
+     */
+    private boolean trackBefore;
+    /** Lazily allocated on the first tracked change, so default-off buffers stay unchanged. */
+    private Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> beforeImages;
+
+    void trackBefore(boolean value) {
+        this.trackBefore = value;
+    }
+
+    boolean tracksBefore() {
+        return trackBefore;
+    }
+
+    /** Pre-update image attached to the net upsert row; null when absent/disabled. */
+    Map<String, Object> beforeFor(CdcTableBinding binding, Map<String, Object> row) {
+        if (!trackBefore || beforeImages == null || binding == null || row == null) {
+            return null;
+        }
+        Map<List<Object>, Map<String, Object>> images = beforeImages.get(binding);
+        return images == null ? null
+                : images.get(CdcPrimaryKey.of(row, binding));
+    }
 
     void upsert(CdcTableBinding binding, Map<String, Object> row) {
-        upsertByKey(binding, CdcPrimaryKey.of(row, binding), row);
+        upsert(binding, row, null);
+    }
+
+    void upsert(CdcTableBinding binding, Map<String, Object> row, Map<String, Object> before) {
+        upsertByKey(binding, CdcPrimaryKey.of(row, binding), row, before);
     }
 
     private void upsertByKey(CdcTableBinding binding, List<Object> key,
                              Map<String, Object> row) {
+        upsertByKey(binding, key, row, null);
+    }
+
+    private void upsertByKey(CdcTableBinding binding, List<Object> key,
+                             Map<String, Object> row, Map<String, Object> before) {
+        rememberBefore(binding, key, before);
         drop(deletes, binding, key);
         dropPartial(binding, key);
         // remove-then-put: the last image wins and moves to the end (source order), and the
@@ -48,6 +84,21 @@ final class CdcTransactionBuffer {
                 upserts.computeIfAbsent(binding, k -> new LinkedHashMap<>());
         buffered.remove(key);
         buffered.put(key, row);
+    }
+
+    private void rememberBefore(CdcTableBinding binding, List<Object> key,
+                                Map<String, Object> before) {
+        if (!trackBefore) {
+            return;
+        }
+        if (beforeImages == null) {
+            beforeImages = new LinkedHashMap<>();
+        }
+        Map<List<Object>, Map<String, Object>> images =
+                beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>());
+        if (!images.containsKey(key)) {
+            images.put(key, before);
+        }
     }
 
     /**
@@ -67,6 +118,12 @@ final class CdcTransactionBuffer {
 
     private void partialUpsertByKey(CdcTableBinding binding, List<Object> key,
                                     Map<String, Object> row) {
+        partialUpsertByKey(binding, key, row, null);
+    }
+
+    private void partialUpsertByKey(CdcTableBinding binding, List<Object> key,
+                                    Map<String, Object> row, Map<String, Object> before) {
+        rememberBefore(binding, key, before);
         drop(deletes, binding, key);
         Map<List<Object>, Map<String, Object>> buffered =
                 upserts.computeIfAbsent(binding, k -> new LinkedHashMap<>());
@@ -91,6 +148,12 @@ final class CdcTransactionBuffer {
 
     private void deleteByKey(CdcTableBinding binding, List<Object> key,
                              Map<String, Object> row) {
+        if (trackBefore) {
+            if (beforeImages == null) {
+                beforeImages = new LinkedHashMap<>();
+            }
+            beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>()).put(key, null);
+        }
         drop(upserts, binding, key);
         dropPartial(binding, key);
         Map<List<Object>, Map<String, Object>> buffered =
@@ -159,6 +222,20 @@ final class CdcTransactionBuffer {
                 continue;           // a newer image under the refreshed binding wins
             }
             destination.put(key, row);
+            if (trackBefore && beforeImages != null) {
+                Map<List<Object>, Map<String, Object>> staleBefore = beforeImages.get(from);
+                if (staleBefore != null && staleBefore.containsKey(key)) {
+                    Map<List<Object>, Map<String, Object>> targetBefore =
+                            beforeImages.computeIfAbsent(to, k -> new LinkedHashMap<>());
+                    if (!targetBefore.containsKey(key)) {
+                        targetBefore.put(key, staleBefore.get(key));
+                    }
+                    staleBefore.remove(key);
+                    if (staleBefore.isEmpty()) {
+                        beforeImages.remove(from);
+                    }
+                }
+            }
             if (destinationPartials == null) {
                 destinationPartials = partialKeys(to);
             }
@@ -230,6 +307,7 @@ final class CdcTransactionBuffer {
         upserts.clear();
         deletes.clear();
         partialUpsertKeys.clear();
+        beforeImages = null;
     }
 
     /**
@@ -296,10 +374,15 @@ final class CdcTransactionBuffer {
      */
     CdcTransactionBuffer copy() {
         CdcTransactionBuffer copy = new CdcTransactionBuffer();
+        copy.trackBefore = trackBefore;
         copyInto(upserts, copy.upserts);
         copyInto(deletes, copy.deletes);
         partialUpsertKeys.forEach((binding, keys) ->
                 copy.partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
+        if (beforeImages != null) {
+            copy.beforeImages = new LinkedHashMap<>();
+            copyBeforeInto(beforeImages, copy.beforeImages);
+        }
         return copy;
     }
 
@@ -314,15 +397,22 @@ final class CdcTransactionBuffer {
         if (other == null || other == this) {
             return;
         }
+        if (other.trackBefore) {
+            this.trackBefore = true;
+        }
         for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
                 : other.upserts.entrySet()) {
             CdcTableBinding binding = entry.getKey();
             Set<List<Object>> partial = other.partialUpsertKeys.get(binding);
+            Map<List<Object>, Map<String, Object>> otherBefore = other.beforeImages == null
+                    ? null : other.beforeImages.get(binding);
             for (Map.Entry<List<Object>, Map<String, Object>> row : entry.getValue().entrySet()) {
+                Map<String, Object> before = otherBefore == null
+                        ? null : otherBefore.get(row.getKey());
                 if (partial != null && partial.contains(row.getKey())) {
-                    partialUpsertByKey(binding, row.getKey(), row.getValue());
+                    partialUpsertByKey(binding, row.getKey(), row.getValue(), before);
                 } else {
-                    upsertByKey(binding, row.getKey(), row.getValue());
+                    upsertByKey(binding, row.getKey(), row.getValue(), before);
                 }
             }
         }
@@ -377,10 +467,22 @@ final class CdcTransactionBuffer {
     /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
     void restoreFrom(CdcTransactionBuffer snapshot) {
         clear();
+        trackBefore = snapshot.trackBefore;
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
         snapshot.partialUpsertKeys.forEach((binding, keys) ->
                 partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
+        if (snapshot.beforeImages != null) {
+            beforeImages = new LinkedHashMap<>();
+            copyBeforeInto(snapshot.beforeImages, beforeImages);
+        }
+    }
+
+    private static void copyBeforeInto(
+            Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> source,
+            Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> destination) {
+        source.forEach((binding, images) ->
+                destination.put(binding, new LinkedHashMap<>(images)));
     }
 
     private static void copyInto(

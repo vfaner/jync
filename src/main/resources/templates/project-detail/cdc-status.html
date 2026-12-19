@@ -268,6 +268,17 @@
                     </dt>
                     <dd th:text="${stats.skippedMissingLob}">0</dd>
                 </div>
+                <div class="kv"
+                     th:if="${stats.beforeEmitted != null and (stats.beforeEmitted > 0 or (stats.beforeOmitted != null and stats.beforeOmitted > 0) or (stats.beforeOversize != null and stats.beforeOversize > 0))}">
+                    <dt>
+                        <span th:text="#{cdc.status.before}">Before images</span>
+                        <span class="tip-icon" tabindex="0" role="img"
+                              th:attr="aria-label=#{cdc.status.before.help}, data-tip=#{cdc.status.before.help}">
+                            <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        </span>
+                    </dt>
+                    <dd th:text="#{cdc.status.before.summary(${stats.beforeEmitted}, ${stats.beforeOmitted}, ${stats.beforeOversize})}">0 old row available / 0 old row missing / 0 oversize omitted</dd>
+                </div>
                 <div class="kv">
                     <dt th:text="#{cdc.status.uncaptured.gaps}">Uncaptured gap warnings</dt>
                     <dd th:text="${stats.uncapturedGaps}">0</dd>

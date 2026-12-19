@@ -608,6 +608,8 @@ class ConfigImportServiceTest {
         KafkaTarget kafka = new KafkaTarget();
         kafka.setName("source-events");
         kafka.setBootstrapServers("localhost:9092");
+        kafka.setIncludeBefore(true);
+        kafka.setBeforeMaxBytes(4096);
         kafka = kafkaTargets.save(kafka);
         Project project = new Project();
         project.setName("kafka source");
@@ -625,6 +627,8 @@ class ConfigImportServiceTest {
         importService.importPackage(pkg, PASSPHRASE, true);
 
         Long restoredKafkaId = kafkaTargets.findAll().get(0).getId();
+        assertThat(kafkaTargets.findAll().get(0).isIncludeBefore()).isTrue();
+        assertThat(kafkaTargets.findAll().get(0).effectiveBeforeMaxBytes()).isEqualTo(4096);
         assertThat(projects.findAll()).singleElement().satisfies(restored -> {
             assertThat(restored.getSourceKindOrDefault())
                     .isEqualTo(com.qqmu.jync.model.SyncSourceKind.KAFKA);

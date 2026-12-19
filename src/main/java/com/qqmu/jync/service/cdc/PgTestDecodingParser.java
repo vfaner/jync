@@ -134,6 +134,13 @@ public final class PgTestDecodingParser {
          * new key alone would leave the old row on the target forever.
          */
         public final Map<String, Object> oldImage;
+        /**
+         * True when the old tuple was sent as a full replica-identity image (pgoutput 'O'),
+         * false for a key-only tuple ('K', even when newer PG pads it with null columns).
+         * test_decoding leaves the default based on presence; consumers still verify that
+         * every binding column is present.
+         */
+        public boolean oldImageFull;
         /** Null when the line was cleanly decoded; a human reason when we skipped it. */
         public final String unsupportedReason;
         /** Why this line was skipped, or null for a decoded change. */
@@ -153,6 +160,7 @@ public final class PgTestDecodingParser {
             this.qualifiedTable = qualifiedTable;
             this.row = row;
             this.oldImage = oldImage;
+            this.oldImageFull = oldImage != null;
             this.unsupportedReason = unsupportedReason;
             this.skip = skip;
             this.unchangedColumns = unchangedColumns;

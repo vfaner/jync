@@ -677,6 +677,13 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void importRejectsAJsonNullDocumentWithTheLocalizedInvalidError() {
+        assertThatThrownBy(() -> service.importJson("null", AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.workflow.json.invalid");
+    }
+
+    @Test
     void exportAndImportRoundTripKeepsTheGraph() {
         when(tasks.findById(1L)).thenReturn(Optional.of(task(1L, "one")));
         when(tasks.findById(2L)).thenReturn(Optional.of(task(2L, "two")));

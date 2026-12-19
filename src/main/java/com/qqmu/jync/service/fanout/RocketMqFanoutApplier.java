@@ -15,6 +15,7 @@ import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
 
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.cdc.CdcBeforeImages;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.kafka.JyncEventHeaders;
 import com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector;
@@ -81,6 +82,7 @@ public final class RocketMqFanoutApplier implements EventApplier {
         String projectProperty = String.valueOf(projectId);
         String tags = target.getTags() == null || target.getTags().isBlank()
                 ? null : target.getTags();
+        boolean targetWantsBefore = target.isIncludeBefore();
         int skipped = 0;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
@@ -102,6 +104,19 @@ public final class RocketMqFanoutApplier implements EventApplier {
             Map<String, Object> row = cleanser.isNoOp()
                     ? source : cleanser.apply(new java.util.LinkedHashMap<>(source));
             boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
+            Map<String, Object> before = null;
+            if (!delete && !snapshot && targetWantsBefore
+                    && event.oldRow() != null && !event.oldRow().isEmpty()) {
+                before = cleanser.isNoOp() ? event.oldRow()
+                        : cleanser.apply(new java.util.LinkedHashMap<>(event.oldRow()));
+            }
+            if (before != null && target.effectiveBeforeMaxBytes() > 0
+                    && CdcBeforeImages.utf8Exceeds(codec.encodeObject(binding, before),
+                            target.effectiveBeforeMaxBytes())) {
+                before = null;
+                CdcBeforeImages.recordOversize(stats, "RocketMQ fan-out target "
+                        + target.getName() + " UPDATE on " + event.table());
+            }
             String key;
             String value;
             String op;
@@ -117,7 +132,7 @@ public final class RocketMqFanoutApplier implements EventApplier {
                                 ? codec.encodeDelete(binding, row, target.getKeyMode(),
                                         projectId, null)
                                 : codec.encodeUpsert(binding, row, target.getKeyMode(),
-                                        projectId, null));
+                                        projectId, null, before));
                 if (encoded == null || encoded.value() == null) {
                     if (encoded == null) {
                         skipped++;

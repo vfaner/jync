@@ -117,6 +117,19 @@ class KafkaSourceDecoderTest {
     }
 
     @Test
+    void anOptionalBeforeFieldIsIgnoredByTheSource() {
+        KafkaSourceEvent event = decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"before\":{\"id\":1,\"name\":\"old\"},"
+                        + "\"after\":{\"id\":1,\"name\":\"new\"}}"),
+                new SyncConfig()).orElseThrow();
+
+        assertThat(event.op()).isEqualTo(KafkaSourceEvent.Op.UPSERT);
+        assertThat(event.row()).containsEntry("name", "new")
+                .doesNotContainKey("before");
+    }
+
+    @Test
     void anEmptyValueIsNotMistakenForATombstone() {
         assertThatThrownBy(() -> decoder.decode(
                 "orders-topic", 0, 5L,
@@ -136,6 +149,20 @@ class KafkaSourceDecoderTest {
                 new SyncConfig()))
                 .isInstanceOf(KafkaSourceFormatException.class)
                 .hasMessageContaining("after");
+    }
+
+    @Test
+    void nonStringHeaderFieldsAreFormatErrorsInsteadOfRetryWedges() {
+        assertThatThrownBy(() -> decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":{\"bad\":1},\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), new SyncConfig()))
+                .isInstanceOf(KafkaSourceFormatException.class)
+                .hasMessageContaining("table");
+        assertThatThrownBy(() -> decoder.decode(record(null,
+                "{\"op\":[\"UPSERT\"],\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), new SyncConfig()))
+                .isInstanceOf(KafkaSourceFormatException.class)
+                .hasMessageContaining("op");
     }
 
     private static ConsumerRecord<String, String> record(String key, String value) {

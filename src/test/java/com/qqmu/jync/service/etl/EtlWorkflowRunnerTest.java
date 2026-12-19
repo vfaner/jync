@@ -196,6 +196,28 @@ class EtlWorkflowRunnerTest {
         });
     }
 
+    /**
+     * Node rows are stored in id order, which is not necessarily topological order. A
+     * descendant with a lower id must still be BLOCKED (not "stalled") when its predecessor
+     * becomes blocked later in the same coordinator pass.
+     */
+    @Test
+    void aBlockedPredecessorPropagatesToEarlierIdsInsteadOfReportingStalled() {
+        EtlWorkflowNode condition = builtin(3L, EtlWorkflowNodeKind.CONDITION,
+                "nodesSucceeded > 5");
+        graph(List.of(node(1L, 10L), node(2L, 20L), condition),
+                List.of(edge(3L, 2L), edge(2L, 1L)));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(statusOf(3L)).isEqualTo(EtlWorkflowNodeStatus.CONDITION_FALSE);
+        assertThat(statusOf(2L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(statusOf(1L)).isEqualTo(EtlWorkflowNodeStatus.BLOCKED);
+        assertThat(nodeRunStore).noneMatch(nr ->
+                "error.etl.workflow.stalled".equals(nr.getErrorMessage()));
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+    }
+
     @Test
     void aFailedNodeSkipsItsDescendantsButNotUnrelatedBranches() {
         graph(List.of(node(1L, 10L), node(2L, 20L), node(3L, 30L), node(4L, 40L)),
@@ -878,6 +900,33 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void aQueuedFiringStartsAsTheNextRunWithItsQueuedTrigger() {
+        graph(List.of(node(1L, 10L)), List.of());
+        EtlWorkflow workflow = workflow();
+        workflow.setEnabled(true);
+        workflow.setConcurrencyPolicy(com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        when(workflows.findById(1L)).thenReturn(Optional.of(workflow));
+        AtomicInteger executions = new AtomicInteger();
+        when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
+            if (executions.incrementAndGet() == 1) {
+                // The scheduler fires while the first run is active and queues one pending run.
+                workflow.setQueuedAt(Instant.now());
+                workflow.setQueuedTrigger("SCHEDULE");
+            }
+            return EtlRunResult.success(1, 1);
+        });
+
+        EtlWorkflowRun first = runner.start(workflow, "MANUAL");
+
+        assertThat(first.getTriggerType()).isEqualTo("MANUAL");
+        assertThat(runStore).hasSize(2);
+        assertThat(runStore.get(1).getTriggerType()).isEqualTo("SCHEDULE");
+        assertThat(runStore.get(1).getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(workflow.getQueuedAt()).isNull();
+        assertThat(workflow.getQueuedTrigger()).isNull();
+    }
+
+    @Test
     void aWaitNodeIsTimedByTheCoordinatorInsteadOfAnEtlWorker() {
         EtlWorkflowNode wait = builtin(1L, EtlWorkflowNodeKind.WAIT, null);
         wait.setDelaySeconds(1);
@@ -1052,6 +1101,55 @@ class EtlWorkflowRunnerTest {
         EtlWorkflowNodeRun row = nodeRunStore.get(0);
         assertThat(row.getDetail()).startsWith("wf.node.poll.result:2,");
         assertThat(row.getOutputVars()).contains("\"status\":\"READY\"");
+    }
+
+    @Test
+    void aWaitUntilConditionSeesUpstreamVariablesAndMetricsAreLoadedOnceAcrossPolls()
+            throws Exception {
+        EtlWorkflowNode query = builtin(2L, EtlWorkflowNodeKind.QUERY, null);
+        query.setScriptConnectionId(5L);
+        query.setScriptSql("SELECT 'READY' AS target");
+        EtlWorkflowNode poll = builtin(3L, EtlWorkflowNodeKind.WAIT_UNTIL, null);
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("SELECT status FROM t");
+        poll.setConditionExpr("var.target == \"READY\" AND var.status == \"READY\"");
+        poll.setDelaySeconds(1);
+        poll.setTimeoutSeconds(5);
+        graph(List.of(node(1L, 10L), query, poll),
+                List.of(edge(1L, 3L), edge(2L, 3L)));
+        when(taskService.execute(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+        EtlRun taskRun = new EtlRun();
+        taskRun.setId(99L);
+        taskRun.setRowsRead(7L);
+        taskRun.setAffectedRows(3);
+        when(etlRuns.findFirstByEtlTaskIdOrderByIdDesc(10L))
+                .thenReturn(Optional.of(taskRun));
+        when(etlRuns.findAllById(any())).thenReturn(List.of(taskRun));
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                .thenReturn(new EtlWorkflowNodeActions.QueryResult("READY",
+                        Map.of("target", "READY"), 2));
+        AtomicInteger polls = new AtomicInteger();
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                .thenAnswer(invocation -> polls.incrementAndGet() == 1
+                        ? new EtlWorkflowNodeActions.QueryResult("WAIT",
+                                Map.of("status", "WAIT"), 4)
+                        : new EtlWorkflowNodeActions.QueryResult("READY",
+                                Map.of("status", "READY"), 3));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowNodeRun row = nodeRunStore.stream()
+                .filter(nr -> nr.getNodeId().equals(3L)).findFirst().orElseThrow();
+        assertThat(row.getOutputVars()).contains("\"status\":\"READY\"");
+        // Two polls, one metadata read for the predecessor's ETL metrics.
+        assertThat(polls.get()).isEqualTo(2);
+        verify(etlRuns, org.mockito.Mockito.times(1)).findAllById(any());
     }
 
 }

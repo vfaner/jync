@@ -42,6 +42,16 @@ public final class KafkaEventCodec {
     public static final String OP_DELETE = "DELETE";
     public static final String OP_SNAPSHOT = "SNAPSHOT";
 
+    /** Encodes one row as a JSON object using the same canonicalization as event rows. */
+    public String encodeObject(CdcTableBinding binding, Map<String, Object> object) {
+        if (object == null) {
+            return "null";
+        }
+        StringBuilder json = new StringBuilder(64 + object.size() * 16);
+        appendObject(json, object, plan(binding));
+        return json.toString();
+    }
+
     /** Combined record key and JSON value, encoded from one primary-key lookup. */
     public record Encoded(String key, String value) {
     }
@@ -147,29 +157,40 @@ public final class KafkaEventCodec {
 
     public Encoded encodeUpsert(CdcTableBinding binding, Map<String, Object> row,
                                 KafkaKeyMode mode, Long projectId, String position) {
-        return encode(OP_UPSERT, binding, row, mode, projectId, position, true);
+        return encodeUpsert(binding, row, mode, projectId, position, null);
+    }
+
+    /**
+     * Combined encoding with an optional complete pre-update image. {@code before == null}
+     * produces exactly the same bytes as the five-argument overload (default-off path).
+     */
+    public Encoded encodeUpsert(CdcTableBinding binding, Map<String, Object> row,
+                                KafkaKeyMode mode, Long projectId, String position,
+                                Map<String, Object> before) {
+        return encode(OP_UPSERT, binding, row, mode, projectId, position, true, before);
     }
 
     public Encoded encodeSnapshot(CdcTableBinding binding, Map<String, Object> row,
                                   KafkaKeyMode mode, Long projectId) {
-        return encode(OP_SNAPSHOT, binding, row, mode, projectId, null, true);
+        return encode(OP_SNAPSHOT, binding, row, mode, projectId, null, true, null);
     }
 
     public Encoded encodeDelete(CdcTableBinding binding, Map<String, Object> row,
                                 KafkaKeyMode mode, Long projectId, String position) {
-        return encode(OP_DELETE, binding, row, mode, projectId, position, false);
+        return encode(OP_DELETE, binding, row, mode, projectId, position, false, null);
     }
 
     private Encoded encode(String op, CdcTableBinding binding, Map<String, Object> row,
                            KafkaKeyMode mode, Long projectId, String position,
-                           boolean includeAfter) {
+                           boolean includeAfter, Map<String, Object> before) {
         Map<String, Object> pk = primaryKey(binding, row);
         if (pk == null) {
             return null;
         }
         BindingPlan plan = plan(binding);
         return new Encoded(keyJson(binding, pk, mode, plan),
-                eventJson(op, binding, row, pk, projectId, position, includeAfter, plan));
+                eventJson(op, binding, row, pk, projectId, position, includeAfter, before,
+                        plan));
     }
 
     public String upsert(CdcTableBinding binding, Map<String, Object> row, Long projectId,
@@ -192,14 +213,16 @@ public final class KafkaEventCodec {
         if (pk == null) {
             return null;
         }
-        return eventJson(op, binding, row, pk, projectId, position, includeAfter,
+        return eventJson(op, binding, row, pk, projectId, position, includeAfter, null,
                 plan(binding));
     }
 
     private static String eventJson(String op, CdcTableBinding binding, Map<String, Object> row,
                                     Map<String, Object> pk, Long projectId, String position,
-                                    boolean includeAfter, BindingPlan plan) {
-        StringBuilder json = new StringBuilder(128 + row.size() * 16);
+                                    boolean includeAfter, Map<String, Object> before,
+                                    BindingPlan plan) {
+        StringBuilder json = new StringBuilder(128 + row.size() * 16
+                + (before == null ? 0 : before.size() * 16));
         json.append('{');
         field(json, "event", "jync.change", true);
         field(json, "projectId", projectId, false);
@@ -208,6 +231,10 @@ public final class KafkaEventCodec {
         field(json, "op", op, false);
         json.append(",\"pk\":");
         appendObject(json, pk, plan);
+        if (before != null) {
+            json.append(",\"before\":");
+            appendObject(json, before, plan);
+        }
         if (includeAfter) {
             json.append(",\"after\":");
             appendObject(json, row, plan);

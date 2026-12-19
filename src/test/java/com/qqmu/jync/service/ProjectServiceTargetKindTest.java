@@ -519,6 +519,31 @@ class ProjectServiceTargetKindTest {
     }
 
     @Test
+    void rocketMqSourceRejectsKafkaStyleConsumerGroup() {
+        KafkaTarget source = new KafkaTarget();
+        source.setId(7L);
+        source.setName("rmq-source");
+        source.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaTargets =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        when(kafkaTargets.findById(7L)).thenReturn(Optional.of(source));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "kafkaTargetRepository", kafkaTargets);
+        Project self = kafkaSourceProject();
+        self.setSourceKind(com.qqmu.jync.model.SyncSourceKind.ROCKETMQ);
+        self.setSyncConfig("{\"kafkaSourceTopic\":\"orders-topic\"}");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(self));
+
+        SyncConfig config = new SyncConfig();
+        config.setKafkaSourceTopic("orders-topic");
+        config.setKafkaSourceConsumerGroup("bad.group");
+
+        assertThatThrownBy(() -> service.saveConfig(1L, config, null, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.mq.rocketmq.group.invalid");
+    }
+
+    @Test
     void twoKafkaSourcesCannotShareAConsumerGroup() {
         Project self = kafkaSourceProject();
         self.setSyncConfig("{\"kafkaSourceTopic\":\"events\","

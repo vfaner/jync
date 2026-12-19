@@ -112,6 +112,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private final LazyLobSpillStore lobSpillStore = new LazyLobSpillStore();
     /** Cross-transaction group commit window, or null when the opt-in is off. */
     private final CdcGroupWindow groupWindow;
+    /** True only when an MQ target explicitly requested UPDATE before-images. */
+    private boolean includeBefore;
     /** Position of the last transaction folded into {@link #groupWindow}. */
     private YStreamPosition groupPosition;
     /** When the current group received its first transaction; 0 while empty. */
@@ -242,6 +244,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             // Inside the try so a failed task-store write still reaches the finally that
             // releases the daemon lease.
             taskStore.markCdcRunning(projectId);
+            this.includeBefore = targetTransactions != null
+                    && targetTransactions.wantsBefore(project);
+            tx.setTrackBefore(includeBefore);
             if (targetRepair != null) {
                 targetRepair.clearAttempts(projectId);
             }
@@ -831,7 +836,17 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     budget.add(keyRow);
                     tx.delete(binding, keyRow);
                 }
-                buffer(binding, image, operation);
+                Map<String, Object> beforeImage = null;
+                if (includeBefore && before != null
+                        && CdcBeforeImages.containsAllColumns(before, binding)) {
+                    beforeImage = binding.rowSchema().newRow(before);
+                }
+                if (includeBefore) {
+                    CdcBeforeImages.record(stats, true, beforeImage,
+                            "YStream UPDATE on " + binding.getDatabase() + "."
+                                    + binding.getTable());
+                }
+                buffer(binding, image, operation, beforeImage);
                 return;
             }
             case DELETE:
@@ -888,6 +903,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
     private void buffer(CdcTableBinding binding, Map<String, Object> row,
                         Operation operation) {
+        buffer(binding, row, operation, null);
+    }
+
+    private void buffer(CdcTableBinding binding, Map<String, Object> row,
+                        Operation operation, Map<String, Object> before) {
         if (row == null || !hasKey(row, binding)) {
             skipWithoutKey(binding, operation);
             return;
@@ -899,7 +919,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         // same estimate the row was charged).
         Map<String, Object> spilled = spiller().spill(binding, stored);
         budget.add(spilled);
-        tx.upsert(binding, spilled);
+        tx.upsert(binding, spilled, before);
     }
 
     /** Whether the image carries every primary-key column — without it the row has no identity. */
@@ -1058,7 +1078,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             try {
                 for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                         : committed.upserts().entrySet()) {
-                    target.applyUpserts(e.getKey(), e.getValue());
+                    CdcBeforeImages.apply(target, committed, e.getKey(), e.getValue());
                 }
                 for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                         : committed.deletes().entrySet()) {

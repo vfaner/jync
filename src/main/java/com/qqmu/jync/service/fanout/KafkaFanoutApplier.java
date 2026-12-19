@@ -11,6 +11,7 @@ import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.cdc.CdcBeforeImages;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.kafka.JyncEventHeaders;
@@ -79,6 +80,7 @@ public final class KafkaFanoutApplier implements EventApplier {
         Map<String, Long> deletes = new HashMap<>();
         Long projectId = sourceCtx.projectId();
         byte[] projectHeader = String.valueOf(projectId).getBytes(StandardCharsets.UTF_8);
+        boolean targetWantsBefore = target.isIncludeBefore();
         int skipped = 0;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
@@ -100,6 +102,19 @@ public final class KafkaFanoutApplier implements EventApplier {
             Map<String, Object> row = cleanser.isNoOp()
                     ? source : cleanser.apply(new java.util.LinkedHashMap<>(source));
             boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
+            Map<String, Object> before = null;
+            if (!delete && !snapshot && targetWantsBefore
+                    && event.oldRow() != null && !event.oldRow().isEmpty()) {
+                before = cleanser.isNoOp() ? event.oldRow()
+                        : cleanser.apply(new java.util.LinkedHashMap<>(event.oldRow()));
+            }
+            if (before != null && target.effectiveBeforeMaxBytes() > 0
+                    && CdcBeforeImages.utf8Exceeds(codec.encodeObject(binding, before),
+                            target.effectiveBeforeMaxBytes())) {
+                before = null;
+                CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
+                        + target.getName() + " UPDATE on " + event.table());
+            }
             String key;
             String value;
             String topic;
@@ -120,7 +135,16 @@ public final class KafkaFanoutApplier implements EventApplier {
                                     ? codec.encodeDelete(binding, row, target.getKeyMode(),
                                             projectId, null)
                                     : codec.encodeUpsert(binding, row, target.getKeyMode(),
-                                            projectId, null));
+                                            projectId, null, before));
+                    if (!delete && before != null && encoded != null
+                            && CdcBeforeImages.requestExceeds(encoded.value(),
+                                    target.effectiveMaxRequestBytes())) {
+                        encoded = codec.encodeUpsert(binding, row, target.getKeyMode(),
+                                projectId, null, null);
+                        before = null;
+                        CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
+                                + target.getName() + " UPDATE on " + event.table());
+                    }
                     if (encoded == null || encoded.value() == null) {
                         if (encoded == null) {
                             skipped++;

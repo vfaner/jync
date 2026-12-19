@@ -80,6 +80,29 @@ class FanoutTargetTransactionTest {
     }
 
     @Test
+    void applyUpsertsWithBeforePublishesThePreImageAndOldPathLeavesItNull() throws Exception {
+        InMemoryEventTransport transport = new InMemoryEventTransport(16);
+        EventTransport.Subscription sub = transport.subscribe("t1");
+        CdcTableBinding binding = CdcTableBinding.of("src", "orders", orders(), "orders", null);
+
+        FanoutTargetTransaction withBefore = new FanoutTargetTransaction(transport);
+        withBefore.applyUpsertsWithBefore(binding, List.of(row(1L, "new")),
+                List.of(row(1L, "old")));
+        withBefore.notePosition(FanoutRuntime.TOKEN_LSN + "0/1");
+        withBefore.commit();
+        ChangeEvent update = sub.poll(Duration.ofSeconds(1));
+        sub.poll(Duration.ofSeconds(1));
+        assertThat(update.oldRow()).containsEntry("name", "old");
+        assertThat(update.row()).containsEntry("name", "new");
+
+        FanoutTargetTransaction plain = new FanoutTargetTransaction(transport);
+        plain.applyUpserts(binding, List.of(row(1L, "new")));
+        plain.notePosition(FanoutRuntime.TOKEN_LSN + "0/2");
+        plain.commit();
+        assertThat(sub.poll(Duration.ofSeconds(1)).oldRow()).isNull();
+    }
+
+    @Test
     void aRetriedTransactionReusesTheSameIdSoTheWorkerCanRecover() throws Exception {
         InMemoryEventTransport transport = new InMemoryEventTransport(16);
         EventTransport.Subscription sub = transport.subscribe("t1");

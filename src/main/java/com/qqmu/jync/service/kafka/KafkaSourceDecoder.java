@@ -51,8 +51,8 @@ public class KafkaSourceDecoder {
                 throw invalid(where(topic, partition, offset),
                         "a tombstone has no key to identify its table and row");
             }
-            String table = text(key, "table");
-            String schema = text(key, "schema");
+            String table = text(key, "table", topic, partition, offset);
+            String schema = text(key, "schema", topic, partition, offset);
             if (table == null || table.isBlank()) {
                 throw invalid(where(topic, partition, offset),
                         "a tombstone key must contain the table name;"
@@ -71,17 +71,17 @@ public class KafkaSourceDecoder {
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
 
-        String op = text(value, "op");
+        String op = text(value, "op", topic, partition, offset);
         if (op == null) {
             throw invalid(where(topic, partition, offset), "the value has no op field");
         }
-        String table = text(value, "table");
-        String schema = text(value, "schema");
+        String table = text(value, "table", topic, partition, offset);
+        String schema = text(value, "schema", topic, partition, offset);
         if (schema == null && key != null) {
-            schema = text(key, "schema");
+            schema = text(key, "schema", topic, partition, offset);
         }
         if (table == null || table.isBlank()) {
-            table = key == null ? null : text(key, "table");
+            table = key == null ? null : text(key, "table", topic, partition, offset);
         }
         if (table == null || table.isBlank()) {
             throw invalid(where(topic, partition, offset), "the event has no table field");
@@ -161,9 +161,19 @@ public class KafkaSourceDecoder {
         return config == null || config.includesTable(table);
     }
 
-    private static String text(JsonNode node, String field) {
+    private static String text(JsonNode node, String field, String topic, int partition,
+                               long offset) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asString();
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isString()) {
+            // Jackson 3 throws a coercion error for object/array values; wrapping it as a
+            // format error is what lets the source skip the poison record after 3 tries.
+            throw invalid(where(topic, partition, offset),
+                    "field '" + field + "' is not a string");
+        }
+        return value.asString();
     }
 
     private static Map<String, Object> object(JsonNode node) {

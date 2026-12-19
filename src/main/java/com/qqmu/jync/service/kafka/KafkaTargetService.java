@@ -147,6 +147,7 @@ public class KafkaTargetService {
         KafkaKeyMode previousKeyMode = null;
         com.qqmu.jync.model.MqType previousMqType = null;
         String previousTags = null;
+        String previousNamespace = null;
         List<Project> inUse = List.of();
         List<Project> sourceUse = List.of();
         if (isNew) {
@@ -171,6 +172,7 @@ public class KafkaTargetService {
             previousKeyMode = normalizeKeyMode(entity.getKeyMode());
             previousMqType = entity.getMqTypeOrDefault();
             previousTags = entity.getTags();
+            previousNamespace = entity.getNamespace();
             actor.requireEditable(entity.getOwnerUsername());
             inUse = projectsUsing(id);
             sourceUse = projects.findBySourceKafkaId(id);
@@ -222,6 +224,9 @@ public class KafkaTargetService {
         entity.setSaslUsername(blankToNull(form.getSaslUsername()));
         entity.setSkipFullLoad(form.isSkipFullLoad());
         entity.setTombstoneDeletes(form.isTombstoneDeletes());
+        entity.setIncludeBefore(form.isIncludeBefore());
+        entity.setBeforeMaxBytes(form.getBeforeMaxBytes() == null
+                ? 262_144 : form.getBeforeMaxBytes());
         entity.setKeyMode(normalizeKeyMode(form.getKeyMode()));
         entity.setSslStoreType(normalizeStoreType(form.getSslStoreType()));
         entity.setSslTruststoreLocation(blankToNull(form.getSslTruststoreLocation()));
@@ -242,10 +247,13 @@ public class KafkaTargetService {
                 || !java.util.Objects.equals(previousTopic, entity.getTopicTemplate())
                 || previousSkip != entity.isSkipFullLoad()
                 || previousKeyMode != entity.getKeyMode()
-                // For RocketMQ the tag is part of the delivery contract: events already
-                // delivered under the old tag cannot be replayed by resuming the position.
+                // For RocketMQ the tag and namespace are part of the delivery contract:
+                // events already delivered under the old tag/namespace cannot be replayed
+                // by resuming the position.
                 || (entity.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ
-                    && !java.util.Objects.equals(previousTags, entity.getTags())));
+                    && (!java.util.Objects.equals(previousTags, entity.getTags())
+                        || !java.util.Objects.equals(previousNamespace,
+                                entity.getNamespace()))));
         boolean resetBaseline = deliveryChanged;
         KafkaTarget saved = targets.save(entity);
         if (resetBaseline) {
@@ -631,6 +639,11 @@ public class KafkaTargetService {
         if (form.getTopicTemplate() == null || form.getTopicTemplate().isBlank()) {
             throw new IllegalArgumentException("error.kafka.topic.required");
         }
+        if (form.getBeforeMaxBytes() != null
+                && (form.getBeforeMaxBytes() < 0
+                    || form.getBeforeMaxBytes() > 20 * 1024 * 1024)) {
+            throw new IllegalArgumentException("error.kafka.target.beforeMax.invalid");
+        }
         com.qqmu.jync.model.MqType mqType = form.getMqType() == null
                 ? com.qqmu.jync.model.MqType.KAFKA : form.getMqType();
         if (mqType == com.qqmu.jync.model.MqType.ROCKETMQ) {
@@ -648,24 +661,24 @@ public class KafkaTargetService {
                 throw new IllegalArgumentException("error.kafka.target.keyMode.topic");
             }
             if (form.getProducerGroup() != null
-                    && form.getProducerGroup().trim().length() > 128) {
+                    && form.getProducerGroup().trim().length() > 120) {
                 throw new IllegalArgumentException("error.kafka.target.producerGroup.tooLong");
             }
             // RocketMQ rejects group / namespace names outside this alphabet at startup;
             // catch it in the form instead of on every project start.
             if (form.getProducerGroup() != null && !form.getProducerGroup().isBlank()
-                    && !form.getProducerGroup().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                    && !form.getProducerGroup().trim().matches("[A-Za-z0-9_-]{1,120}")) {
                 throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
             }
-            if (form.getNamespace() != null && !form.getNamespace().isBlank()
-                    && !form.getNamespace().trim().matches("[A-Za-z0-9_-]{1,128}")) {
-                throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
+            if (form.getNamespace() != null && form.getNamespace().trim().length() > 128) {
+                throw new IllegalArgumentException("error.kafka.target.namespace.tooLong");
             }
             if (form.getAccessKey() != null && form.getAccessKey().trim().length() > 128) {
                 throw new IllegalArgumentException("error.kafka.target.accessKey.tooLong");
             }
-            if (form.getNamespace() != null && form.getNamespace().trim().length() > 128) {
-                throw new IllegalArgumentException("error.kafka.target.namespace.tooLong");
+            if (form.getNamespace() != null && !form.getNamespace().isBlank()
+                    && !form.getNamespace().trim().matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
             }
             if (form.getTags() != null && !form.getTags().isBlank()
                     && !form.getTags().trim().matches("[A-Za-z0-9_-]{1,256}")) {

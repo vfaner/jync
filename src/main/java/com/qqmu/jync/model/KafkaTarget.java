@@ -122,6 +122,35 @@ public class KafkaTarget {
         return Boolean.TRUE.equals(tombstoneDeletes);
     }
 
+    /**
+     * Optional UPDATE pre-image in MQ events. Off by default and nullable for legacy rows;
+     * only engines that can provide a complete old row emit the additive {@code before} field.
+     */
+    @Column(name = "include_before")
+    private Boolean includeBefore = Boolean.FALSE;
+
+    /** Null-safe accessor; legacy rows and missing migration values mean off. */
+    public boolean isIncludeBefore() {
+        return Boolean.TRUE.equals(includeBefore);
+    }
+
+    /**
+     * Maximum UTF-8 bytes of the optional {@code before} JSON object. 0 disables this
+     * before-only cap; the overall max-request guard still protects the combined event.
+     * Nullable for legacy rows; default 256 KiB when absent.
+     */
+    @Column(name = "before_max_bytes")
+    private Integer beforeMaxBytes = 262_144;
+
+    public int effectiveBeforeMaxBytes() {
+        return beforeMaxBytes == null ? 262_144 : Math.max(0, beforeMaxBytes);
+    }
+
+    public int effectiveMaxRequestBytes() {
+        return maxRequestBytes == null || maxRequestBytes <= 0
+                ? 1_048_576 : maxRequestBytes;
+    }
+
     /** Record key shape; PK_ONLY is meant for a per-table topic template. */
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
@@ -206,6 +235,12 @@ public class KafkaTarget {
         }
         if (this.tombstoneDeletes == null) {
             this.tombstoneDeletes = Boolean.FALSE;
+        }
+        if (this.includeBefore == null) {
+            this.includeBefore = Boolean.FALSE;
+        }
+        if (this.beforeMaxBytes == null) {
+            this.beforeMaxBytes = 262_144;
         }
         if (this.keyMode == null) {
             this.keyMode = KafkaKeyMode.TABLE_AND_PK;

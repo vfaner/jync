@@ -32,6 +32,8 @@ Jync 可以把日志 CDC 捕获的变更、或 ETL 取数结果直接发布到 K
 | 压缩 | `none` / `lz4` / `snappy` / `gzip` / `zstd`，默认 `lz4` |
 | Linger | 毫秒，默认 5；让 producer 形成小批次而不明显增加延迟 |
 | 最大请求 | 默认 1 MB；仍受 Broker `message.max.bytes` 限制 |
+| 输出更新前镜像（before） | 默认关闭；开启后，源端能提供完整旧行的 UPDATE 事件会附带 `before`，关闭时事件格式完全不变 |
+| before 最大字节数 | 默认 262144 字节（256 KB）；`before` JSON 超过该 UTF-8 字节数时省略 `before`，`0` 表示不单独限制（Kafka 仍受最大请求保护，RocketMQ 受 Broker 限制）；上限 20971520 字节 |
 
 SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表示保留原密码。SSL 默认使用 JVM 默认 truststore；自签 CA 或双向 TLS 可在目标里填写自定义 truststore / keystore 路径、密码与类型。
 
@@ -64,12 +66,49 @@ SASL 密码与 SSL 存储密码都只保存加密后的值，编辑页留空表�
 }
 ```
 
-- `op=UPSERT`：新增或更新，`after` 是清洗后的完整新行。
+- `op=UPSERT`：新增或更新，`after` 是清洗后的完整新行。目标开启「输出更新前镜像（before）」且源端提供完整旧行时，UPDATE 派生的事件会在 `pk` 与 `after` 之间多一个 `before` 对象（字段与 `after` 同一套列名/清洗规则）；INSERT、初始快照、DELETE、ETL 事件以及源端缺少完整旧行时都不带 `before`。
 - `op=DELETE`：删除，只带 `pk`，不带旧行（即使源引擎的日志镜像包含完整旧行）。开启 tombstone 后 value 为 `null`，只保留 key 与消息头；compacted topic 会据此删除该 key。
 - `op=SNAPSHOT`：初始全量快照行。
 - 消息头另带 `jync-op`、`jync-schema`、`jync-table`、`jync-project`。当前版本不把源位点写进事件；需要位点时请以源表主键和 `at` 为准，后续版本再加。
 - 二进制列按 Base64 字符串；`DECIMAL` 按**不带引号的 JSON 数字**输出并保留标度（如 `12.50`），避免浮点丢精度，也保证 Jync 源中继时列型推断稳定；时间列按 ISO-8601 字符串。
 - `at` 是 Jync 的**发布时间**（ISO-8601），不是源库提交时间；初始快照各行的 `at` 大致相同。需要源侧时间请把时间列放进 `after`。
+
+## 更新前镜像（before）
+
+开启目标的「输出更新前镜像（before）」后，仅有完整旧行的 UPDATE 会携带 `before`：
+
+```json
+{
+  "event": "jync.change",
+  "projectId": 12,
+  "schema": "shop",
+  "table": "orders",
+  "op": "UPSERT",
+  "pk": {"ID": 42},
+  "before": {"ID": 42, "NAME": "widget", "AMOUNT": 10.00},
+  "after": {"ID": 42, "NAME": "widget", "AMOUNT": 12.50},
+  "at": "2026-12-19T06:00:00Z"
+}
+```
+
+各源引擎提供完整旧行的条件：
+
+| 源端 | 提供 `before` 的条件 | 省略 `before` 的情况 |
+|---|---|---|
+| MySQL / MariaDB 等 binlog | `binlog_row_image=FULL` | `MINIMAL` / `NOBLOB` |
+| PostgreSQL / KingbaseES（pgoutput） | 表 `REPLICA IDENTITY FULL` 且旧行元组带全部绑定列 | 默认 `DEFAULT` 身份（仅主键）；`test_decoding` 缺未变化 TOAST 列 |
+| Oracle / 达梦 LogMiner | `SQL_REDO` 的 WHERE 旧行完整且覆盖全部绑定列 | 行外 LOB、达梦部分行镜像、无法还原完整旧行 |
+| SQL Server CDC | 捕获实例覆盖全部同步列（更新前使用完整行读取） | 主键被移动（拆成 DELETE + INSERT，不带 `before`）、缺列部分更新 |
+| 崖山 YStream | 绑定的全部列都在 `oldValues` 中 | 旧值不完整 |
+
+同一 CDC 事务/合并窗口内按主键折叠时：`before` 取该主键**最早一次 UPDATE** 的旧行；若先 INSERT 后 UPDATE、先 DELETE 后 INSERT，或同一窗口内先 DELETE 再 UPDATE，则该主键的净事件省略 `before`，避免给出与源端不符的旧值。关闭 before 时不做任何旧行捕获、不增加内存/事件体积，事件与旧版本逐字节一致。
+
+大小与失败保护：
+
+- `beforeMaxBytes` 只限制 `before` 自身：超过时省略 `before` 而保留 `after`，并在 CDC 统计中计入「超限省略」。
+- Kafka 目标开启 before 后仍受「最大请求」总字节数限制；加上 `before` 后超过总上限的事件会省略 `before`，整体仍超限时按原有的超大记录策略处理。RocketMQ 目标没有该表单项，`before` 只受 `beforeMaxBytes` 与 Broker 消息大小限制。
+- 目标开启 before 时，同步前预检会探测源端能力并给出 OK / WARN 提示（如未使用日志 CDC、PostgreSQL 未设 `REPLICA IDENTITY FULL`、SQL Server 捕获实例不完整等）；任务详情的 CDC 状态卡片会显示「源端有旧行 / 源端缺旧行 / 超限省略」计数，源端缺旧行时有限流 WARN 日志。
+- 一源多目标时，只有勾选了 before 的 Kafka / RocketMQ 额外目标会发布 `before`；JDBC / Redis 目标不请求旧行，MQ 源解码会忽略外部带进来的 `before` 字段。
 
 ## 投递语义
 
@@ -107,4 +146,5 @@ ETL 任务与批次也可以选 Kafka 作为目标：新建单任务时「目标
 
 - 作为一源多目标里的**附加**目标时，主目标必须是 JDBC 数据库；事件中转仍沿用项目的本地队列 / Redis Stream。Kafka 也可以作为独立项目的源，见 [Kafka 源](kafka-source.md)。
 - PostgreSQL 逻辑解码中无法还原的未变化 TOAST 列会按既有规则跳过，不发送不完整的行事件。
+- `before` 是可选字段，只在 UPDATE 事件中出现；开启后不改变 DELETE / INSERT / SNAPSHOT / ETL 事件，也不提供源端未记录的历史旧值（如无旧行镜像的引擎只能在满足上表条件时输出）。
 - 没有 Schema Registry / Avro 集成；事件格式按本文的 JSON 契约演进。

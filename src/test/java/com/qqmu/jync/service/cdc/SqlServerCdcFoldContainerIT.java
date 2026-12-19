@@ -136,6 +136,29 @@ class SqlServerCdcFoldContainerIT {
             notes.put(((Number) row.get("id")).intValue(), row.get("note"));
         }
         assertThat(notes).containsEntry(1, "a-u").containsEntry(2, "b-u");
+
+        // Second pass with before enabled: op=3 must read the full old row, and the fold
+        // keeps it for UPDATE transactions while INSERT/DELETE-INSERT sequences omit it.
+        SqlServerTxFold beforeFold = drainIntoFold(binding, true);
+        List<Map<CdcTableBinding, SqlServerTxFold.Buffer>> txs =
+                new ArrayList<>(beforeFold.ordered().values());
+        assertThat(txs).hasSize(5);
+        SqlServerTxFold.Buffer updateTx = txs.get(1).get(binding);
+        for (Map<String, Object> row : updateTx.fullUpserts()) {
+            int id = ((Number) row.get("id")).intValue();
+            assertThat(updateTx.beforeFor(binding, row))
+                    .containsEntry("note", id == 1 ? "a" : "b");
+        }
+        // SQL Server logs a primary-key move as op=1(old key) + op=2(new key), not an
+        // update-before pair; the new-key insert therefore has no before image.
+        SqlServerTxFold.Buffer keyMoveTx = txs.get(2).get(binding);
+        for (Map<String, Object> row : keyMoveTx.fullUpserts()) {
+            assertThat(keyMoveTx.beforeFor(binding, row)).isNull();
+        }
+        SqlServerTxFold.Buffer reinsertTx = txs.get(4).get(binding);
+        for (Map<String, Object> row : reinsertTx.fullUpserts()) {
+            assertThat(reinsertTx.beforeFor(binding, row)).isNull();
+        }
     }
 
     private static CdcTableBinding binding() throws SQLException {
@@ -151,6 +174,11 @@ class SqlServerCdcFoldContainerIT {
      * 折出来,而不是另写一套读取代码。
      */
     private static SqlServerTxFold drainIntoFold(CdcTableBinding binding) throws SQLException {
+        return drainIntoFold(binding, false);
+    }
+
+    private static SqlServerTxFold drainIntoFold(CdcTableBinding binding, boolean includeBefore)
+            throws SQLException {
         String minLsn;
         String maxLsn;
         try (Connection conn = connect(DATABASE); Statement st = conn.createStatement();
@@ -164,6 +192,7 @@ class SqlServerCdcFoldContainerIT {
         }
 
         SqlServerTxFold fold = new SqlServerTxFold();
+        fold.setTrackBefore(includeBefore);
         Set<String> sawOps = new HashSet<>();
         try (Connection conn = connect(DATABASE);
              PreparedStatement ps = conn.prepareStatement(
@@ -182,9 +211,9 @@ class SqlServerCdcFoldContainerIT {
                 while (rs.next()) {
                     String startLsn = rs.getString(1);
                     int op = rs.getInt(2);
-                    Map<String, Object> row = SqlServerCdcConsumer.readerFor(op, full, keysOnly)
-                            .read(rs);
-                    if (op == 1 || op == 3) {
+                    Map<String, Object> row = SqlServerCdcConsumer.readerFor(op, full, keysOnly,
+                            includeBefore).read(rs);
+                    if (op == 1 || (op == 3 && !includeBefore)) {
                         // before/delete 镜像只取主键:大 LOB 的删除不应被整行读出。
                         assertThat(row.keySet()).containsExactlyElementsOf(binding.pkNames());
                     } else {

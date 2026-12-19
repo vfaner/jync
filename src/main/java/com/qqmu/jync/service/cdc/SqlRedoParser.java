@@ -69,6 +69,12 @@ public class SqlRedoParser {
          * partial-column UPDATE must not pretend the row was fully applied.
          */
         public final boolean changedOutOfLineLob;
+        /**
+         * Optional complete pre-update row (WHERE old image before SET overrides), populated
+         * only when the parser was asked for before-images and every binding column was
+         * present and convertible.
+         */
+        public Map<String, Object> beforeImage;
 
         private ParsedChange(Op op, Map<String, Object> row, String unsupportedReason,
                              List<String> missingColumns, Map<String, Object> previousKey,
@@ -117,6 +123,15 @@ public class SqlRedoParser {
      */
     public ParsedChange parse(Op op, String sqlRedo, CdcTableBinding binding,
                               boolean allowPartialUpdate) {
+        return parse(op, sqlRedo, binding, allowPartialUpdate, false);
+    }
+
+    /**
+     * As the four-argument form, optionally retaining the complete WHERE old image for an
+     * UPDATE so an MQ target that opted in can emit {@code before}.
+     */
+    public ParsedChange parse(Op op, String sqlRedo, CdcTableBinding binding,
+                              boolean allowPartialUpdate, boolean includeBefore) {
         if (binding == null || binding.getMeta() == null || binding.pkNames().isEmpty()) {
             return ParsedChange.unsupported("no-pk table");
         }
@@ -128,7 +143,7 @@ public class SqlRedoParser {
                 case INSERT:
                     return parseInsert(sqlRedo, binding);
                 case UPDATE:
-                    return parseUpdate(sqlRedo, binding, allowPartialUpdate);
+                    return parseUpdate(sqlRedo, binding, allowPartialUpdate, includeBefore);
                 case DELETE:
                     return parseDelete(sqlRedo, binding);
                 default:
@@ -178,7 +193,7 @@ public class SqlRedoParser {
     // —— UPDATE ——
 
     private ParsedChange parseUpdate(String sql, CdcTableBinding binding,
-                                     boolean allowPartialUpdate) {
+                                     boolean allowPartialUpdate, boolean includeBefore) {
         // update "OWNER"."TABLE" set "C1" = v1, "C2" = v2, ... where "PK" = p1 and ...;
         int setIdx = indexOfWord(sql, "set");
         int whereIdx = indexOfWord(sql, "where");
@@ -235,6 +250,10 @@ public class SqlRedoParser {
                 previousKey.put(pk, row.get(pk));
             }
         }
+        Map<String, Object> beforeImage = null;
+        if (includeBefore && missingColumns(binding, row).isEmpty()) {
+            beforeImage = new LinkedHashMap<>(row);
+        }
         // SET overrides the old image.
         boolean changedOutOfLineLob = false;
         for (Assignment a : parseAssignments(setPart)) {
@@ -267,7 +286,9 @@ public class SqlRedoParser {
             }
             return ParsedChange.missingValues(reason, missing);
         }
-        return ParsedChange.of(Op.UPDATE, row, previousKey);
+        ParsedChange parsed = ParsedChange.of(Op.UPDATE, row, previousKey);
+        parsed.beforeImage = beforeImage;
+        return parsed;
     }
 
     /**

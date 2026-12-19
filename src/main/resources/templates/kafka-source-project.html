@@ -105,13 +105,13 @@
                     <div class="field">
                         <label for="kafkaSourceTopic" th:text="#{project.kafkaSource.topic}">Topic</label>
                         <input class="input mono" id="kafkaSourceTopic" name="kafkaSourceTopic"
-                               maxlength="249" required th:value="${config.kafkaSourceTopic}">
+                               th:attr="maxlength=${mqType == 'ROCKETMQ' ? 127 : 249}" required th:value="${config.kafkaSourceTopic}">
                         <div class="help" th:text="#{project.kafkaSource.topicHint}">Literal topic name.</div>
                     </div>
                     <div class="field">
                         <label for="kafkaSourceConsumerGroup" th:text="#{project.kafkaSource.group}">Consumer group</label>
                         <input class="input mono" id="kafkaSourceConsumerGroup"
-                               name="kafkaSourceConsumerGroup" maxlength="249"
+                               name="kafkaSourceConsumerGroup" th:attr="maxlength=${mqType == 'ROCKETMQ' ? 120 : 249}"
                                th:placeholder="|jync-project-${project.id}|"
                                th:value="${config.kafkaSourceConsumerGroup}">
                     </div>
@@ -131,7 +131,7 @@
                             After changing the target, reset the group offsets in RocketMQ first.
                         </div>
                     </div>
-                    <div class="field">
+                    <div class="field" th:if="${mqType == 'ROCKETMQ'}">
                         <label for="kafkaSourceTags" th:text="#{project.mqSource.tags}">RocketMQ tags (optional)</label>
                         <input class="input mono" id="kafkaSourceTags" name="kafkaSourceTags"
                                maxlength="256" th:value="${config.kafkaSourceTags}">

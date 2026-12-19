@@ -125,9 +125,9 @@ public class RocketMqSourceManager {
             String group = MqSourceBatch.resolveGroupId(config, project.getId());
             DefaultMQPushConsumer consumer = clients.consumer(source, group, topic,
                     config.getKafkaSourceTags(), config.getKafkaSourceOffsetResetOrDefault());
-            Processor processor = new Processor(project, config, ctx);
+            Processor processor = new Processor(project, config, ctx, lock);
             consumer.registerMessageListener((MessageListenerConcurrently) (messages, context) -> {
-                if (processor.stopped.get()) {
+                if (!processor.beginDelivery()) {
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }
                 try {
@@ -152,6 +152,14 @@ public class RocketMqSourceManager {
                     processor.lastError = null;
                     processor.clearPoisonState();
                     return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+                } catch (KafkaSourceFormatException e) {
+                    processor.lastError = e.getMessage() == null ? e.toString() : e.getMessage();
+                    log.warn("RocketMQ source project {} failed ({}): {}", projectId,
+                            e.messageKey(), processor.lastError);
+                    SyncResult result = new SyncResult();
+                    result.addError(e.messageKey() + ": " + processor.lastError);
+                    taskStore.recordBatchOutcome(projectId, result);
+                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 } catch (Exception e) {
                     processor.lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     log.warn("RocketMQ source project {} failed: {}", projectId,
@@ -161,6 +169,8 @@ public class RocketMqSourceManager {
                             + processor.lastError);
                     taskStore.recordBatchOutcome(projectId, result);
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+                } finally {
+                    processor.endDelivery();
                 }
             });
             consumer.setConsumeThreadMin(1);
@@ -188,7 +198,9 @@ public class RocketMqSourceManager {
                         || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration) {
                     processor.stopped.set(true);
                     shutdownConsumer(consumer);
-                    lock.close();
+                    if (processor.releaseLeaseOrDefer()) {
+                        lock.close();
+                    }
                     return;
                 }
                 registry.put(projectId, registration);
@@ -205,7 +217,9 @@ public class RocketMqSourceManager {
                 }
                 processor.stopped.set(true);
                 shutdownConsumer(consumer);
-                lock.close();
+                if (processor.releaseLeaseOrDefer()) {
+                    lock.close();
+                }
                 throw e;
             }
             log.info("RocketMQ source consumer for project {} started on {} (topic {}, group {})",
@@ -233,8 +247,16 @@ public class RocketMqSourceManager {
         } catch (RuntimeException e) {
             log.debug("RocketMQ consumer shutdown for project {}: {}", projectId, e.toString());
         }
-        registration.lock().close();
-        log.info("RocketMQ source consumer for project {} stopped", projectId);
+        boolean closeNow = registration.processor().releaseLeaseOrDefer();
+        if (closeNow) {
+            registration.lock().close();
+            log.info("RocketMQ source consumer for project {} stopped", projectId);
+        } else {
+            // shutdown() waited up to 10s; a listener still inside a target commit keeps the
+            // lease until it returns so no other node can start a second consumer meanwhile.
+            log.warn("RocketMQ source consumer for project {} did not stop within the wait;"
+                    + " keeping its lease until the in-flight listener returns", projectId);
+        }
     }
 
     public boolean isRunning(Long projectId) {
@@ -317,15 +339,21 @@ public class RocketMqSourceManager {
         private final KafkaSourceTableBindings bindings;
         private final String topic;
         private final String group;
+        private final SyncLockService.LockHandle lease;
         private final AtomicBoolean stopped = new AtomicBoolean();
+        private final Object leaseMonitor = new Object();
+        private int activeDeliveries;
+        private boolean releaseLeaseWhenIdle;
         private volatile Instant lastPollAt;
         private volatile String lastError;
         private final MqSourcePoisonState poison = new MqSourcePoisonState();
 
-        private Processor(Project project, SyncConfig config, SyncContext ctx) {
+        private Processor(Project project, SyncConfig config, SyncContext ctx,
+                          SyncLockService.LockHandle lease) {
             this.project = project;
             this.config = config;
             this.ctx = ctx;
+            this.lease = lease;
             this.topic = MqSourceBatch.requireTopic(config);
             this.group = MqSourceBatch.resolveGroupId(config, project.getId());
             CdcRuntimeStats stats = new CdcRuntimeStats();
@@ -333,7 +361,47 @@ public class RocketMqSourceManager {
                     properties.getQueryTimeoutSeconds(), redisTargets, redisWriter, null,
                     properties::cdcApplyBatchSize, null, null);
             this.bindings = new KafkaSourceTableBindings(ctx, config);
-            this.targets.setRocketMqClients(clients);
+        }
+
+        /** Marks one listener invocation active; false once stop has been requested. */
+        private boolean beginDelivery() {
+            synchronized (leaseMonitor) {
+                if (stopped.get()) {
+                    return false;
+                }
+                activeDeliveries++;
+                return true;
+            }
+        }
+
+        /** Closes a deferred lease when the last in-flight listener returns. */
+        private void endDelivery() {
+            boolean close = false;
+            synchronized (leaseMonitor) {
+                if (activeDeliveries > 0) {
+                    activeDeliveries--;
+                }
+                if (activeDeliveries == 0 && releaseLeaseWhenIdle) {
+                    releaseLeaseWhenIdle = false;
+                    close = true;
+                }
+            }
+            if (close) {
+                lease.close();
+                log.info("RocketMQ source consumer for project {} stopped after its"
+                        + " in-flight listener returned", project.getId());
+            }
+        }
+
+        /** True when ensureStopped may close the lease now; otherwise endDelivery closes it. */
+        private boolean releaseLeaseOrDefer() {
+            synchronized (leaseMonitor) {
+                if (activeDeliveries == 0) {
+                    return true;
+                }
+                releaseLeaseWhenIdle = true;
+                return false;
+            }
         }
 
         private void process(List<MessageExt> messages) throws Exception {
@@ -393,7 +461,9 @@ public class RocketMqSourceManager {
             SyncResult result = new SyncResult();
             result.setRowsInserted(upserts);
             result.setRowsDeleted(deletes);
-            result.setTablesProcessed(groups.size());
+            result.setTablesProcessed((int) items.stream()
+                    .map(item -> item.event().table().toUpperCase(java.util.Locale.ROOT))
+                    .distinct().count());
             taskStore.recordBatchOutcome(project.getId(), result);
         }
 

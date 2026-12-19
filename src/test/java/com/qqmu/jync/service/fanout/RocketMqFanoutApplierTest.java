@@ -52,6 +52,45 @@ class RocketMqFanoutApplierTest {
     }
 
     @Test
+    void includeBeforeTargetPublishesTheUpdatePreImage() throws Exception {
+        DefaultMQProducer producer = successfulProducer();
+        RocketMqFanoutApplier applier = applier(producer, false, false, true);
+
+        applier.applyTransaction("tx:binlog:5", "binlog:5",
+                List.of(ChangeEvent.row("binlog:5", "tx:binlog:5", "shop", "orders",
+                        ChangeEvent.ChangeOperation.UPDATE, row(1L, "new"), row(1L, "old"), 5L)));
+
+        assertThat(body(singleMessage(producer))).contains("\"before\":")
+                .contains("\"NAME\":\"old\"");
+    }
+
+    @Test
+    void staleKafkaMaxRequestDoesNotCapRocketMqFanoutBefore() throws Exception {
+        DefaultMQProducer producer = successfulProducer();
+        Project project = new Project();
+        project.setId(7L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project).config(new SyncConfig()).build();
+        KafkaTarget target = new KafkaTarget();
+        target.setId(3L);
+        target.setName("events");
+        target.setMqType(MqType.ROCKETMQ);
+        target.setTopicTemplate("jync-{table}");
+        target.setIncludeBefore(true);
+        target.setMaxRequestBytes(1_024);
+        CdcTableBinding binding = binding();
+        RocketMqFanoutApplier applier = new RocketMqFanoutApplier(ctx, target, producer,
+                (schema, table) -> binding, new CdcRuntimeStats());
+
+        String large = "x".repeat(2_000);
+        applier.applyTransaction("tx:binlog:6", "binlog:6",
+                List.of(ChangeEvent.row("binlog:6", "tx:binlog:6", "shop", "orders",
+                        ChangeEvent.ChangeOperation.UPDATE, row(1L, "new"), row(1L, large), 6L)));
+
+        assertThat(body(singleMessage(producer))).contains("\"before\":");
+    }
+
+    @Test
     void aDeleteIsAlwaysAJsonEventEvenWhenTombstonesAreConfigured() throws Exception {
         DefaultMQProducer producer = successfulProducer();
         RocketMqFanoutApplier applier = applier(producer, true);
@@ -141,6 +180,12 @@ class RocketMqFanoutApplierTest {
 
     private static RocketMqFanoutApplier applier(DefaultMQProducer producer,
                                                  boolean tombstone, boolean skipFullLoad) {
+        return applier(producer, tombstone, skipFullLoad, false);
+    }
+
+    private static RocketMqFanoutApplier applier(DefaultMQProducer producer,
+                                                 boolean tombstone, boolean skipFullLoad,
+                                                 boolean includeBefore) {
         Project project = new Project();
         project.setId(7L);
         SyncConfig config = new SyncConfig();
@@ -152,6 +197,7 @@ class RocketMqFanoutApplierTest {
         target.setTopicTemplate("jync-{table}");
         target.setTombstoneDeletes(tombstone);
         target.setSkipFullLoad(skipFullLoad);
+        target.setIncludeBefore(includeBefore);
         CdcTableBinding binding = binding();
         return new RocketMqFanoutApplier(ctx, target, producer,
                 (schema, table) -> binding, new CdcRuntimeStats());

@@ -333,6 +333,9 @@ public class ConfigImportService {
             target.setCompressionType(dto.compressionType());
             target.setLingerMs(dto.lingerMs());
             target.setMaxRequestBytes(dto.maxRequestBytes());
+            target.setIncludeBefore(Boolean.TRUE.equals(dto.includeBefore()));
+            target.setBeforeMaxBytes(dto.beforeMaxBytes() == null
+                    ? 262_144 : dto.beforeMaxBytes());
             target.setSslStoreType(dto.sslStoreType());
             target.setSslTruststoreLocation(dto.sslTruststoreLocation());
             target.setSslTruststorePasswordEnc(secrets.kafkaTruststorePassword.get(dto.id()));
@@ -765,6 +768,11 @@ public class ConfigImportService {
         for (ConfigPackageDtos.KafkaTargetDto dto : content.kafkaTargets()) {
             kafkaTypes.put(dto.id(), dto.mqType() == null
                     ? com.qqmu.jync.model.MqType.KAFKA : dto.mqType());
+            if (dto.beforeMaxBytes() != null
+                    && (dto.beforeMaxBytes() < 0 || dto.beforeMaxBytes() > 20 * 1024 * 1024)) {
+                throw new ConfigPackageException(
+                        "error.kafka.target.beforeMax.invalid");
+            }
         }
         Set<Long> migrationIds = ids(content.migrationConnections(),
                 ConfigPackageDtos.MigrationConnectionDto::id);

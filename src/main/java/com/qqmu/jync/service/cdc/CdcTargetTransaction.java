@@ -21,6 +21,18 @@ public interface CdcTargetTransaction extends AutoCloseable {
 
     void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows) throws SQLException;
 
+    /**
+     * Upserts with an aligned (nullable per row) complete pre-update image. Only MQ live
+     * sinks (and the fan-out transaction forwarding to them) consume it; JDBC, Redis and
+     * other targets keep their old path untouched.
+     */
+    default void applyUpsertsWithBefore(CdcTableBinding binding,
+                                        List<Map<String, Object>> rows,
+                                        List<Map<String, Object>> beforeRows)
+            throws SQLException {
+        applyUpserts(binding, rows);
+    }
+
     void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows) throws SQLException;
 
     /**

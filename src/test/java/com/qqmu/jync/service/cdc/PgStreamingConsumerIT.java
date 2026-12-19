@@ -15,6 +15,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -97,6 +99,11 @@ class PgStreamingConsumerIT {
     }
 
     private PgLogicalCdcConsumer newConsumer() throws Exception {
+        return newConsumer(null);
+    }
+
+    private PgLogicalCdcConsumer newConsumer(CdcTargetTransactionFactory txFactory)
+            throws Exception {
         DatabaseConfig sourceConfig = new DatabaseConfig();
         sourceConfig.setType(DatabaseType.POSTGRESQL);
 
@@ -135,6 +142,12 @@ class PgStreamingConsumerIT {
         Project project = new Project();
         project.setId(1L);
         project.setName("pg-stream");
+        if (txFactory != null) {
+            return new PgLogicalCdcConsumer(project, lock, ctx, positionStore,
+                    mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                    mock(SyncStateWriter.class), dataSourceManager,
+                    new CdcRuntimeStats(), properties, txFactory);
+        }
         return new PgLogicalCdcConsumer(project, lock, ctx, positionStore,
                 mock(CdcBaselineService.class), mock(SyncTaskStore.class),
                 mock(SyncStateWriter.class), dataSourceManager,
@@ -172,6 +185,74 @@ class PgStreamingConsumerIT {
             assertThat(rs.next()).isFalse();
         }
         verify(positionStore, atLeastOnce()).advanceLsn(anyLong(), anyString());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void aRealUpdateCarriesBeforeWhenReplicaIdentityIsFull() throws Exception {
+        // Start the slot after the seed INSERTs so the stream carries only the UPDATE below.
+        try (Connection admin = admin(); Statement st = admin.createStatement()) {
+            st.execute("SELECT pg_drop_replication_slot('" + SLOT + "')");
+            st.execute("SELECT pg_create_logical_replication_slot('" + SLOT
+                    + "', 'pgoutput')");
+            st.execute("ALTER TABLE orders REPLICA IDENTITY FULL");
+            st.execute("UPDATE orders SET name = 'updated' WHERE id = 1");
+        }
+        RecordingTarget recorded = new RecordingTarget();
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        when(factory.open(any(), any())).thenReturn(recorded);
+        PgLogicalCdcConsumer withBefore = newConsumer(factory);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                withBefore, "includeBefore", true);
+
+        assertThat(withBefore.drainStreaming(SLOT)).isPositive();
+
+        assertThat(recorded.calls).anySatisfy(call -> {
+            assertThat(call.before()).isNotNull();
+            assertThat(call.before()).containsEntry("name", "a");
+            assertThat(call.rows()).anySatisfy(row ->
+                    assertThat(row).containsEntry("name", "updated"));
+        });
+    }
+
+    private static final class RecordingTarget implements CdcTargetTransaction {
+        private record Call(List<Map<String, Object>> rows,
+                            Map<String, Object> before) {
+        }
+
+        private final List<Call> calls = new java.util.ArrayList<>();
+
+        @Override
+        public void applyUpserts(CdcTableBinding binding,
+                                 List<Map<String, Object>> rows) {
+            calls.add(new Call(new java.util.ArrayList<>(rows), null));
+        }
+
+        @Override
+        public void applyUpsertsWithBefore(CdcTableBinding binding,
+                                           List<Map<String, Object>> rows,
+                                           List<Map<String, Object>> beforeRows) {
+            for (int i = 0; i < rows.size(); i++) {
+                Map<String, Object> before = i < beforeRows.size()
+                        ? beforeRows.get(i) : null;
+                List<Map<String, Object>> rowList = new java.util.ArrayList<>();
+                rowList.add(rows.get(i));
+                calls.add(new Call(rowList, before == null ? null : before));
+            }
+        }
+
+        @Override
+        public void applyDeletes(CdcTableBinding binding,
+                                 List<Map<String, Object>> rows) {
+        }
+
+        @Override
+        public void commit() {
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     /** One source transaction far larger than the apply batch must land completely. */

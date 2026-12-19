@@ -83,11 +83,15 @@ final class KafkaSourceTableBindings {
             // first seen by a DELETE, or the producer added a field). Re-read/alter.
             cache.remove(key);
         }
-        String targetTable = config.explicitTargetTableName(sourceTable);
+        // Apply the project's table mapping AND identifier-case policy, the same name the
+        // JDBC applier and Redis key builder use for CDC targets.
+        String targetTable = config.targetTableName(sourceTable);
+        boolean redisTarget = ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.REDIS;
         CdcTableBinding binding;
-        if (ctx.getProject().getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+        if (redisTarget) {
             binding = CdcTableBinding.of("kafka", sourceTable,
-                    infer(targetTable, sample, pk), targetTable, null);
+                    infer(targetTable, sample, pk, java.util.function.UnaryOperator.identity()),
+                    targetTable, null);
         } else {
             binding = readOrCreate(sourceTable, targetTable, sample, pk, allowCreate);
         }
@@ -119,7 +123,7 @@ final class KafkaSourceTableBindings {
                             "error.project.kafkaSource.tableMissing",
                             "target table " + targetTable + " does not exist yet");
                 }
-                meta = infer(targetTable, sample, pk);
+                meta = infer(targetTable, sample, pk, config::targetColumnName);
                 create(connection, meta, targetTable);
             } else {
                 addMissingColumns(connection, meta, targetTable, sample);
@@ -145,11 +149,12 @@ final class KafkaSourceTableBindings {
             existing.add(column.getName().toUpperCase(Locale.ROOT));
         }
         for (Map.Entry<String, Object> entry : sample.entrySet()) {
-            if (existing.contains(entry.getKey().toUpperCase(Locale.ROOT))) {
+            String targetColumn = config.targetColumnName(entry.getKey());
+            if (existing.contains(targetColumn.toUpperCase(Locale.ROOT))) {
                 continue;
             }
             ColumnMeta column = column(entry.getValue());
-            column.setName(entry.getKey());
+            column.setName(targetColumn);
             String ddl = ctx.getTargetDialect().getAddColumnSql(
                     ctx.getTargetSchema(), targetTable, column, ctx.effectiveTargetType());
             new com.qqmu.jync.service.sync.DdlExecutor(connection)
@@ -160,7 +165,7 @@ final class KafkaSourceTableBindings {
             column.setOrdinalPosition(meta.getColumns().size() + 1);
             meta.getColumns().add(column);
             log.info("Added column {} to target table {} from a Kafka source event",
-                    entry.getKey(), targetTable);
+                    targetColumn, targetTable);
         }
     }
 
@@ -182,14 +187,15 @@ final class KafkaSourceTableBindings {
      * exists even when the after image is ordered differently; nullable stays true because a
      * JSON event cannot promise a value for every future row.
      */
-    private static TableMeta infer(String targetTable, Map<String, Object> sample,
-                                   Map<String, Object> pk) {
+    static TableMeta infer(String targetTable, Map<String, Object> sample,
+                           Map<String, Object> pk,
+                           java.util.function.UnaryOperator<String> targetColumnName) {
         Map<String, Object> columns = new LinkedHashMap<>();
         Map<String, String> seen = new HashMap<>();
         // JSON keys can differ only by case between the key object and the after image
         // (PK "ID" vs column "id"). One physical column must not be declared twice.
-        putColumns(columns, seen, pk);
-        putColumns(columns, seen, sample);
+        putColumns(columns, seen, pk, targetColumnName);
+        putColumns(columns, seen, sample, targetColumnName);
         TableMeta meta = new TableMeta();
         meta.setName(targetTable);
         int position = 1;
@@ -201,7 +207,8 @@ final class KafkaSourceTableBindings {
         }
         if (pk != null) {
             java.util.Set<String> keys = new java.util.HashSet<>();
-            for (String key : pk.keySet()) {
+            for (String rawKey : pk.keySet()) {
+                String key = targetColumnName.apply(rawKey);
                 if (!keys.add(key.toUpperCase(Locale.ROOT))) {
                     continue;
                 }
@@ -218,14 +225,16 @@ final class KafkaSourceTableBindings {
     }
 
     private static void putColumns(Map<String, Object> columns, Map<String, String> seen,
-                                   Map<String, Object> values) {
+                                   Map<String, Object> values,
+                                   java.util.function.UnaryOperator<String> targetColumnName) {
         if (values == null) {
             return;
         }
         for (Map.Entry<String, Object> entry : values.entrySet()) {
-            String key = entry.getKey().toUpperCase(Locale.ROOT);
-            if (seen.putIfAbsent(key, entry.getKey()) == null) {
-                columns.put(entry.getKey(), entry.getValue());
+            String name = targetColumnName.apply(entry.getKey());
+            String key = name.toUpperCase(Locale.ROOT);
+            if (seen.putIfAbsent(key, name) == null) {
+                columns.put(name, entry.getValue());
             }
         }
     }
@@ -266,7 +275,12 @@ final class KafkaSourceTableBindings {
             column.setJdbcType(Types.DECIMAL);
             column.setTypeName("DECIMAL");
             column.setSize(38);
-            column.setDecimalDigits(Math.max(10, decimal.scale()));
+            // Large integers arrive as BigDecimal with scale <= 0 (from JSON integral
+            // numbers beyond long). Forcing the minimum scale 10 onto them left only 28
+            // integer digits and overflowed DECIMAL(38): keep scale 0 for integers and
+            // reserve the 10-digit fraction padding for actual decimals.
+            int scale = decimal.scale();
+            column.setDecimalDigits(scale <= 0 ? 0 : Math.min(38, Math.max(10, scale)));
         } else if (value instanceof String text && text.length() <= STRING_SIZE) {
             column.setJdbcType(Types.VARCHAR);
             column.setTypeName("VARCHAR");

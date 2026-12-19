@@ -234,8 +234,13 @@ public class KafkaSourceManager {
         SyncConfig config = contextFactory.parseConfig(project);
         String topic = MqSourceBatch.requireTopic(config);
         String group = MqSourceBatch.resolveGroupId(config, project.getId());
-        clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
-        offsets.deleteByProjectId(project.getId());
+        try {
+            clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
+        } finally {
+            // The display rows describe the old broker/topic even if the broker refuses
+            // the group-offset deletion; never keep stale offsets on the page.
+            offsets.deleteByProjectId(project.getId());
+        }
     }
 
     @EventListener(ContextClosedEvent.class)

@@ -29,6 +29,10 @@ public class KafkaTargetForm {
     private String saslUsername;
     private boolean skipFullLoad;
     private boolean tombstoneDeletes;
+    /** Add the complete pre-update row as {@code before} on MQ UPDATE events. */
+    private boolean includeBefore;
+    /** Max UTF-8 bytes of the before JSON object; 0 disables this before-only cap. */
+    private Integer beforeMaxBytes = 262_144;
     private KafkaKeyMode keyMode = KafkaKeyMode.TABLE_AND_PK;
     private String compressionType = "lz4";
     private Integer lingerMs = 5;
@@ -59,6 +63,8 @@ public class KafkaTargetForm {
         form.setSaslUsername(target.getSaslUsername());
         form.setSkipFullLoad(target.isSkipFullLoad());
         form.setTombstoneDeletes(target.isTombstoneDeletes());
+        form.setIncludeBefore(target.isIncludeBefore());
+        form.setBeforeMaxBytes(target.effectiveBeforeMaxBytes());
         form.setKeyMode(target.getKeyMode() == null
                 ? KafkaKeyMode.TABLE_AND_PK : target.getKeyMode());
         form.setSslStoreType(target.getSslStoreType() == null
@@ -91,6 +97,8 @@ public class KafkaTargetForm {
         target.setSaslUsername(saslUsername);
         target.setSkipFullLoad(skipFullLoad);
         target.setTombstoneDeletes(tombstoneDeletes);
+        target.setIncludeBefore(includeBefore);
+        target.setBeforeMaxBytes(beforeMaxBytes == null ? 262_144 : beforeMaxBytes);
         target.setKeyMode(keyMode == null ? KafkaKeyMode.TABLE_AND_PK : keyMode);
         target.setSslStoreType(sslStoreType);
         target.setSslTruststoreLocation(sslTruststoreLocation);

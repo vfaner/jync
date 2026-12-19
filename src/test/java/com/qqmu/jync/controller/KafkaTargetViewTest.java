@@ -109,6 +109,13 @@ class KafkaTargetViewTest {
                 .contains("name=\"securityProtocol\"")
                 .contains("name=\"saslMechanism\"")
                 .contains("name=\"skipFullLoad\"")
+                .contains("name=\"includeBefore\"")
+                .contains("id=\"includeBefore\"")
+                .contains("class=\"field is-hidden\" id=\"before-max-field\"")
+                .contains("class=\"code-block kafka-sample-code\""
+                        + " id=\"mq-sample-value-default\"")
+                .contains("class=\"code-block kafka-sample-code is-hidden\""
+                        + " id=\"mq-sample-value-before\"")
                 .contains("name=\"keyMode\"")
                 .contains("name=\"tombstoneDeletes\"")
                 .contains("name=\"sslStoreType\"")
@@ -117,6 +124,28 @@ class KafkaTargetViewTest {
                 .contains("kafka-form-layout")
                 .contains("Message example")
                 .contains("\"op\": \"UPSERT\"");
+    }
+
+    @Test
+    void theExampleShowsBeforeWhenIncludeBeforeIsEnabled() throws Exception {
+        KafkaTarget target = target();
+        target.setIncludeBefore(true);
+        when(kafkaTargets.formFor(3L)).thenReturn(KafkaTargetForm.from(target));
+
+        String page = html(mvc.perform(get("/kafka/targets/3/edit").with(as(UserRole.ADMIN)))
+                .andExpect(status().isOk()));
+
+        assertThat(page).contains("name=\"includeBefore\"")
+                .contains("id=\"includeBefore\"")
+                .contains("\"before\": {\"ID\": 42, \"NAME\": \"old-widget\","
+                        + " \"AMOUNT\": \"10.00\"}")
+                .contains("id=\"mq-sample-value-before\"")
+                .contains("id=\"mq-sample-value-default\"")
+                .contains("class=\"code-block kafka-sample-code is-hidden\""
+                        + " id=\"mq-sample-value-default\"")
+                .contains("class=\"code-block kafka-sample-code\""
+                        + " id=\"mq-sample-value-before\"")
+                .contains("class=\"field\" id=\"before-max-field\"");
     }
 
     @Test

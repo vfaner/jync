@@ -3,6 +3,7 @@ package com.qqmu.jync.service.kafka;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -12,9 +13,11 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.sync.SyncContext;
 
 class KafkaSourceTableBindingsTest {
 
@@ -66,6 +69,47 @@ class KafkaSourceTableBindingsTest {
                 .isInstanceOfSatisfying(KafkaSourceFormatException.class,
                         e -> assertThat(e.messageKey())
                                 .isEqualTo("error.project.kafkaSource.event.partial"));
+    }
+
+    @Test
+    void inferredColumnsUseSafeDecimalScaleAndTargetNamePolicy() throws Exception {
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setTargetKind(com.qqmu.jync.model.SyncTargetKind.REDIS);
+        SyncConfig config = new SyncConfig();
+        config.setTableNameMapping(new LinkedHashMap<>(Map.of("Orders", "Mapped")));
+        config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.LOWER);
+        SyncContext ctx = SyncContext.builder().project(project).config(config).build();
+        KafkaSourceTableBindings redisBindings = new KafkaSourceTableBindings(ctx, config);
+        BigDecimal hugeInteger = new BigDecimal("123456789012345678901234567890");
+        BigDecimal decimal = new BigDecimal("12.50");
+        Map<String, Object> sample = new LinkedHashMap<>();
+        sample.put("id", hugeInteger);
+        sample.put("amount", decimal);
+
+        CdcTableBinding resolved = redisBindings.resolve("Orders", sample,
+                Map.of("id", hugeInteger), true);
+
+        assertThat(resolved.getTargetTable()).isEqualTo("mapped");
+        Map<String, ColumnMeta> columns = new LinkedHashMap<>();
+        for (ColumnMeta column : resolved.getMeta().getColumns()) {
+            columns.put(column.getName(), column);
+        }
+        assertThat(columns.get("id").getDecimalDigits()).isZero();
+        assertThat(columns.get("amount").getDecimalDigits()).isEqualTo(10);
+    }
+
+    @Test
+    void inferredJdbcSchemaAppliesTargetColumnCaseToColumnsAndPrimaryKey() {
+        Map<String, Object> sample = new LinkedHashMap<>();
+        sample.put("id", 7L);
+        sample.put("name", "x");
+        TableMeta meta = KafkaSourceTableBindings.infer("orders", sample,
+                Map.of("id", 7L), name -> name.toUpperCase(java.util.Locale.ROOT));
+
+        assertThat(meta.getPrimaryKeys()).containsExactly("ID");
+        assertThat(meta.getColumns()).extracting(ColumnMeta::getName)
+                .containsExactly("ID", "NAME");
+        assertThat(meta.getColumns().get(0).isPrimaryKey()).isTrue();
     }
 
     @Test

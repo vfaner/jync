@@ -20,7 +20,13 @@ import java.util.Map;
 final class YStreamTransactionAssembler {
 
     private CdcTransactionBuffer buffer = new CdcTransactionBuffer();
+    private boolean trackBefore;
     private final Deque<Savepoint> savepoints = new ArrayDeque<>();
+
+    void setTrackBefore(boolean value) {
+        this.trackBefore = value;
+        buffer.trackBefore(value);
+    }
 
     /** 一个 savepoint 快照及其 SSN；heldRows 用于回滚时退还预算。 */
     private record Savepoint(long ssn, CdcTransactionBuffer snapshot, int heldRows) {
@@ -41,6 +47,11 @@ final class YStreamTransactionAssembler {
 
     void upsert(CdcTableBinding binding, Map<String, Object> row) {
         buffer.upsert(binding, row);
+    }
+
+    void upsert(CdcTableBinding binding, Map<String, Object> row,
+                Map<String, Object> before) {
+        buffer.upsert(binding, row, before);
     }
 
     void delete(CdcTableBinding binding, Map<String, Object> row) {
@@ -143,6 +154,7 @@ final class YStreamTransactionAssembler {
     CdcTransactionBuffer take() {
         CdcTransactionBuffer taken = buffer;
         buffer = new CdcTransactionBuffer();
+        buffer.trackBefore(trackBefore);
         savepoints.clear();
         return taken;
     }

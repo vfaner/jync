@@ -61,6 +61,26 @@ class KafkaTargetServiceTest {
     }
 
     @Test
+    void includeBeforeCanBeSavedAndRoundTripsThroughTheForm() {
+        KafkaTarget stored = target();
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of());
+        when(projects.findBySourceKafkaId(TARGET_ID)).thenReturn(List.of());
+        KafkaTargetForm form = form(stored);
+        form.setIncludeBefore(true);
+        form.setBeforeMaxBytes(4_096);
+
+        KafkaTarget saved = service.save(form, null, actor);
+
+        assertThat(saved.isIncludeBefore()).isTrue();
+        assertThat(saved.effectiveBeforeMaxBytes()).isEqualTo(4_096);
+        assertThat(KafkaTargetForm.from(saved).isIncludeBefore()).isTrue();
+        assertThat(KafkaTargetForm.from(saved).getBeforeMaxBytes()).isEqualTo(4_096);
+    }
+
+    @Test
     void changingTheBrokerClearsThePositionsOfStoppedProjects() {
         KafkaTarget stored = target();
         when(targets.findByName("events")).thenReturn(Optional.of(stored));
@@ -108,6 +128,23 @@ class KafkaTargetServiceTest {
     }
 
     @Test
+    void changingRocketMqNamespaceClearsStoppedProjectPositions() {
+        KafkaTarget stored = target();
+        stored.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        stored.setNamespace("ns-one");
+        when(targets.findByName("events")).thenReturn(Optional.of(stored));
+        when(targets.findById(TARGET_ID)).thenReturn(Optional.of(stored));
+        when(targets.save(any(KafkaTarget.class))).thenAnswer(call -> call.getArgument(0));
+        when(projects.findByTargetKafkaId(TARGET_ID)).thenReturn(List.of(project(11L, false)));
+
+        KafkaTargetForm form = form(stored);
+        form.setNamespace("ns-two");
+        service.save(form, null, actor);
+
+        verify(positions).delete(11L);
+    }
+
+    @Test
     void changingOnlyTheDeleteFormatDoesNotClearPositions() {
         KafkaTarget stored = target();
         when(targets.findByName("events")).thenReturn(Optional.of(stored));
@@ -131,6 +168,21 @@ class KafkaTargetServiceTest {
 
         assertThatThrownBy(() -> service.save(form, null, actor))
                 .hasMessage("error.kafka.target.tombstone.rocketmq");
+    }
+
+    @Test
+    void rocketMqTargetStillValidatesBeforeSizeAndGroupLimit() {
+        KafkaTargetForm negative = form(null);
+        negative.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        negative.setBeforeMaxBytes(-1);
+        assertThatThrownBy(() -> service.save(negative, null, actor))
+                .hasMessage("error.kafka.target.beforeMax.invalid");
+
+        KafkaTargetForm longGroup = form(null);
+        longGroup.setMqType(com.qqmu.jync.model.MqType.ROCKETMQ);
+        longGroup.setProducerGroup("g".repeat(121));
+        assertThatThrownBy(() -> service.save(longGroup, null, actor))
+                .hasMessage("error.kafka.target.producerGroup.tooLong");
     }
 
     @Test

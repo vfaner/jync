@@ -25,33 +25,37 @@
             <div class="precheck-group is-hidden" data-precheck-group="ERROR">
                 <h4 class="small"><span class="badge badge-danger"
                         th:text="#{precheck.severity.ERROR}">Error</span></h4>
-                <table class="tbl dense">
-                    <thead>
-                    <tr>
-                        <th th:text="#{precheck.object}">Object</th>
-                        <th th:text="#{precheck.message}">Result</th>
-                        <th th:text="#{precheck.detail}">Detail</th>
-                    </tr>
-                    </thead>
-                    <tbody data-role="precheck-rows"></tbody>
-                </table>
+                <div class="tbl-wrap">
+                    <table class="tbl dense">
+                        <thead>
+                        <tr>
+                            <th th:text="#{precheck.object}">Object</th>
+                            <th th:text="#{precheck.message}">Result</th>
+                            <th th:text="#{precheck.detail}">Detail</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="precheck-rows"></tbody>
+                    </table>
+                </div>
             </div>
             <div class="precheck-group is-hidden" data-precheck-group="WARN">
                 <h4 class="small"><span class="badge badge-warn"
                         th:text="#{precheck.severity.WARN}">Warning</span></h4>
-                <table class="tbl dense">
-                    <thead>
-                    <tr>
-                        <th th:text="#{precheck.object}">Object</th>
-                        <th th:text="#{precheck.message}">Result</th>
-                        <th th:text="#{precheck.detail}">Detail</th>
-                    </tr>
-                    </thead>
-                    <tbody data-role="precheck-rows"></tbody>
-                </table>
+                <div class="tbl-wrap">
+                    <table class="tbl dense">
+                        <thead>
+                        <tr>
+                            <th th:text="#{precheck.object}">Object</th>
+                            <th th:text="#{precheck.message}">Result</th>
+                            <th th:text="#{precheck.detail}">Detail</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="precheck-rows"></tbody>
+                    </table>
+                </div>
             </div>
             <div class="precheck-group is-hidden" data-precheck-group="INFO">
-                <h4><span class="badge badge-info"
+                <h4 class="small"><span class="badge badge-info"
                         th:text="#{precheck.severity.INFO}">Info</span></h4>
                 <div class="tbl-wrap">
                     <table class="tbl dense">
@@ -69,30 +73,34 @@
             <div class="precheck-group is-hidden" data-precheck-group="OK">
                 <h4 class="small"><span class="badge badge-ok"
                         th:text="#{precheck.severity.OK}">OK</span></h4>
-                <table class="tbl dense">
-                    <thead>
-                    <tr>
-                        <th th:text="#{precheck.object}">Object</th>
-                        <th th:text="#{precheck.message}">Result</th>
-                        <th th:text="#{precheck.detail}">Detail</th>
-                    </tr>
-                    </thead>
-                    <tbody data-role="precheck-rows"></tbody>
-                </table>
+                <div class="tbl-wrap">
+                    <table class="tbl dense">
+                        <thead>
+                        <tr>
+                            <th th:text="#{precheck.object}">Object</th>
+                            <th th:text="#{precheck.message}">Result</th>
+                            <th th:text="#{precheck.detail}">Detail</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="precheck-rows"></tbody>
+                    </table>
+                </div>
             </div>
             <div class="precheck-group is-hidden" data-precheck-group="SKIP">
                 <h4 class="small"><span class="badge badge-mute"
                         th:text="#{precheck.severity.SKIP}">Skipped</span></h4>
-                <table class="tbl dense">
-                    <thead>
-                    <tr>
-                        <th th:text="#{precheck.object}">Object</th>
-                        <th th:text="#{precheck.message}">Result</th>
-                        <th th:text="#{precheck.detail}">Detail</th>
-                    </tr>
-                    </thead>
-                    <tbody data-role="precheck-rows"></tbody>
-                </table>
+                <div class="tbl-wrap">
+                    <table class="tbl dense">
+                        <thead>
+                        <tr>
+                            <th th:text="#{precheck.object}">Object</th>
+                            <th th:text="#{precheck.message}">Result</th>
+                            <th th:text="#{precheck.detail}">Detail</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="precheck-rows"></tbody>
+                    </table>
+                </div>
             </div>
         </div>
         <div class="modal-actions">

@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -738,11 +739,119 @@ public class EtlWorkflowNodeActions {
             body = body.substring(0, sep).trim();
         }
         String lower = body.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("select")) {
-            return lower.length() == 6 || !Character.isLetterOrDigit(lower.charAt(6));
+        boolean select = lower.startsWith("select")
+                && (lower.length() == 6 || !Character.isLetterOrDigit(lower.charAt(6)));
+        boolean with = lower.startsWith("with")
+                && (lower.length() == 4 || !Character.isLetterOrDigit(lower.charAt(4)));
+        if (!select && !with) {
+            return false;
         }
-        if (lower.startsWith("with")) {
-            return lower.length() == 4 || !Character.isLetterOrDigit(lower.charAt(4));
+        // SELECT ... INTO creates a table or writes a file on several databases; WITH can
+        // wrap INSERT / UPDATE / DELETE / MERGE on PostgreSQL, SQL Server and MySQL. The
+        // connection read-only hint is not enforced by every driver, so shape-check these
+        // write forms before execution as well.
+        if (containsKeywordOutsideLiterals(body, QUERY_FORBIDDEN_KEYWORDS)) {
+            return false;
+        }
+        return !with || !containsKeywordOutsideLiterals(body, CTE_WRITE_KEYWORDS);
+    }
+
+    /** SELECT ... INTO creates a table or writes a file; reject it for query nodes. */
+    private static final Set<String> QUERY_FORBIDDEN_KEYWORDS = Set.of("INTO");
+    /** Data-modifying statements a WITH clause can wrap on PostgreSQL/SQL Server/MySQL. */
+    private static final Set<String> CTE_WRITE_KEYWORDS =
+            Set.of("INSERT", "UPDATE", "DELETE", "MERGE");
+
+    /**
+     * Whether one of {@code keywords} appears as a whole SQL word outside string/identifier
+     * quotes and comments. Used only to reject write-shaped read-only queries, so keywords
+     * inside literals, quoted identifiers and comments do not false-positive.
+     */
+    static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords) {
+        int n = sql.length();
+        for (int i = 0; i < n; ) {
+            char c = sql.charAt(i);
+            if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                i += 2;
+                while (i < n && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+                    i++;
+                }
+                continue;
+            }
+            if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < n && !(sql.charAt(i) == '*' && sql.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i = Math.min(n, i + 2);
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                char quote = c;
+                i++;
+                while (i < n) {
+                    if (sql.charAt(i) == quote) {
+                        if (i + 1 < n && sql.charAt(i + 1) == quote) {
+                            i += 2;
+                        } else {
+                            i++;
+                            break;
+                        }
+                    } else if (sql.charAt(i) == '\\' && quote != '`' && i + 1 < n) {
+                        i += 2;
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            if (c == '[') {
+                // SQL Server delimited identifier: [name]]with]]brackets].
+                i++;
+                while (i < n) {
+                    if (sql.charAt(i) == ']') {
+                        if (i + 1 < n && sql.charAt(i + 1) == ']') {
+                            i += 2;
+                        } else {
+                            i++;
+                            break;
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            if (c == '$') {
+                // PostgreSQL dollar-quoted string: $$...$$ or $tag$...$tag$.
+                int tagEnd = i + 1;
+                while (tagEnd < n && (Character.isLetterOrDigit(sql.charAt(tagEnd))
+                        || sql.charAt(tagEnd) == '_')) {
+                    tagEnd++;
+                }
+                if (tagEnd < n && sql.charAt(tagEnd) == '$'
+                        && (tagEnd == i + 1 || !Character.isDigit(sql.charAt(i + 1)))) {
+                    String tag = sql.substring(i, tagEnd + 1);
+                    int close = sql.indexOf(tag, tagEnd + 1);
+                    if (close >= 0) {
+                        i = close + tag.length();
+                        continue;
+                    }
+                }
+            }
+            if (Character.isLetter(c) || c == '_') {
+                int start = i++;
+                while (i < n && (Character.isLetterOrDigit(sql.charAt(i))
+                        || sql.charAt(i) == '_' || sql.charAt(i) == '$')) {
+                    i++;
+                }
+                if (keywords.contains(sql.substring(start, i)
+                        .toUpperCase(Locale.ROOT))) {
+                    return true;
+                }
+                continue;
+            }
+            i++;
         }
         return false;
     }

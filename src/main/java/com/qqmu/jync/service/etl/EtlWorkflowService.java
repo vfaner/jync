@@ -631,6 +631,11 @@ public class EtlWorkflowService {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("error.etl.workflow.json.invalid");
         }
+        if (root == null) {
+            // A JSON document containing the literal `null` parses to a null map; reject it
+            // with the same localized invalid-JSON error instead of throwing an NPE below.
+            throw new IllegalArgumentException("error.etl.workflow.json.invalid");
+        }
         EtlWorkflowForm form = new EtlWorkflowForm();
         form.setName(text(root.get("name")));
         form.setDescription(text(root.get("description")));
@@ -1084,20 +1089,7 @@ public class EtlWorkflowService {
                     }
                     normalizeQueryOutputName(node.getQueryOutputName());
                 }
-                if (databaseConfigs != null) {
-                    com.qqmu.jync.model.DatabaseConfig config = databaseConfigs
-                            .findById(node.getScriptConnectionId())
-                            .orElseThrow(() -> new IllegalArgumentException(
-                                    "error.etl.workflow.script.connectionMissing"));
-                    Ownership.requireReferenceable(config.getOwnerUsername(),
-                            config.getName(), referenceGuard(owner, actor));
-                    if (config.effectiveType()
-                            == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
-                        // No JDBC connection exists behind a native Mongo source.
-                        throw new IllegalArgumentException(
-                                "error.etl.workflow.script.connectionType");
-                    }
-                }
+                requireConnectionReference(node, actor, owner);
             }
             case WAIT -> {
                 Integer seconds = node.getDelaySeconds();

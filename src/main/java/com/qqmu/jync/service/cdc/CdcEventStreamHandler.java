@@ -7,6 +7,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -85,6 +86,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
          * A later full image clears the mark; a later partial image merges into the row.
          */
         private final Set<List<Object>> partialKeys = new LinkedHashSet<>();
+        /** Optional pre-update images keyed by the net upsert key; only used when enabled. */
+        private final boolean trackBefore;
+        private Map<List<Object>, Map<String, Object>> beforeImages;
         /** Materialized views for the apply/fold phase; invalidated whenever the maps grow. */
         private List<Map<String, Object>> upsertView;
         private List<Map<String, Object>> fullUpsertView;
@@ -92,7 +96,29 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         private List<Map<String, Object>> deleteView;
 
         TableChange(CdcTableBinding binding) {
+            this(binding, false);
+        }
+
+        TableChange(CdcTableBinding binding, boolean trackBefore) {
             this.binding = binding;
+            this.trackBefore = trackBefore;
+        }
+
+        boolean tracksBefore() {
+            return trackBefore;
+        }
+
+        Map<String, Object> beforeFor(Map<String, Object> row) {
+            if (!trackBefore || beforeImages == null || row == null) {
+                return null;
+            }
+            return beforeImages.get(CdcPrimaryKey.of(row, binding));
+        }
+
+        void copyBeforeFrom(TableChange source) {
+            if (source.trackBefore && source.beforeImages != null) {
+                this.beforeImages = new HashMap<>(source.beforeImages);
+            }
         }
 
         /** Net upserts (full and partial), ready to apply; cached per folded revision. */
@@ -178,6 +204,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private final String sourceSchema;
     /** False for fan-out / Redis / MQ targets, which require complete row events. */
     private boolean partialUpdatesEnabled = true;
+    /** True only when an MQ target asked for the optional UPDATE pre-image. */
+    private boolean includeBefore;
     private final CdcTableMetaSupplier supplier;
     private final CdcRowMapper mapper;
     private final CdcRuntimeStats stats;
@@ -243,6 +271,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** True when the target cannot bind a streamed JSON parameter (MySQL family). */
     void keepJsonInline(boolean value) {
         this.keepJsonInline = value;
+    }
+
+    /** Enables complete UPDATE before-images for targets that explicitly opt in. */
+    public void setIncludeBefore(boolean value) {
+        this.includeBefore = value;
     }
 
     /**
@@ -863,11 +896,33 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 if (afterFull) {
                     Map<String, Object> after = mapper.mapRow(entry.getValue(), binding,
                             stats, spiller());
-                    appendUpsert(change, after);
+                    Map<String, Object> fullBefore = null;
+                    if (includeBefore && beforeFull) {
+                        try {
+                            fullBefore = mapper.mapRow(entry.getKey(), binding, stats, spiller());
+                        } catch (CdcUnmappableValueException e) {
+                            // before is optional: an unmappable old value must not drop the
+                            // valid after-image; omit before and report it via the counters.
+                            log.debug("MySQL before image for {}.{} could not be mapped ({});"
+                                    + " omitting before", binding.getDatabase(),
+                                    binding.getTable(), e.getMessage());
+                        }
+                    }
+                    if (includeBefore) {
+                        CdcBeforeImages.record(stats, true, fullBefore,
+                                "MySQL UPDATE on " + binding.getDatabase() + "."
+                                        + binding.getTable());
+                    }
+                    appendUpsert(change, after, fullBefore);
                     if (CdcPrimaryKey.changed(before, after, binding)) {
                         appendDelete(change, before);
                     }
                 } else {
+                    if (includeBefore) {
+                        CdcBeforeImages.record(stats, true, null,
+                                "MySQL UPDATE on " + binding.getDatabase() + "."
+                                        + binding.getTable());
+                    }
                     Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
                             afterImage, binding, stats, spiller());
                     requireKeyColumns(after, binding);
@@ -1525,10 +1580,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         Map<String, TableChange> copy = new LinkedHashMap<>();
         for (Map.Entry<String, TableChange> entry : buffered.entrySet()) {
             TableChange source = entry.getValue();
-            TableChange clone = new TableChange(source.binding);
+            TableChange clone = new TableChange(source.binding, source.trackBefore);
             clone.upserts.putAll(source.upserts);
             clone.deletes.putAll(source.deletes);
             clone.partialKeys.addAll(source.partialKeys);
+            clone.copyBeforeFrom(source);
             copy.put(entry.getKey(), clone);
         }
         return copy;
@@ -1568,10 +1624,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         buffered.clear();
         for (Map.Entry<String, TableChange> entry : snapshot.entrySet()) {
             TableChange source = entry.getValue();
-            TableChange restored = new TableChange(source.binding);
+            TableChange restored = new TableChange(source.binding, source.trackBefore);
             restored.upserts.putAll(source.upserts);
             restored.deletes.putAll(source.deletes);
             restored.partialKeys.addAll(source.partialKeys);
+            restored.copyBeforeFrom(source);
             buffered.put(entry.getKey(), restored);
         }
         return new long[]{removedRows, removedBytes};
@@ -1650,7 +1707,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private TableChange changeFor(CdcTableBinding binding) {
         String key = binding.getDatabase() + "." + binding.getTable();
-        return buffered.computeIfAbsent(key, k -> new TableChange(binding));
+        return buffered.computeIfAbsent(key, k -> new TableChange(binding, includeBefore));
     }
 
     /**
@@ -1669,7 +1726,20 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * binary keys compare by content, never by array identity.
      */
     private void appendUpsert(TableChange change, Map<String, Object> row) {
+        appendUpsert(change, row, null);
+    }
+
+    private void appendUpsert(TableChange change, Map<String, Object> row,
+                              Map<String, Object> before) {
         List<Object> key = CdcPrimaryKey.of(row, change.binding);
+        if (change.trackBefore) {
+            if (change.beforeImages == null) {
+                change.beforeImages = new HashMap<>();
+            }
+            if (!change.beforeImages.containsKey(key)) {
+                change.beforeImages.put(key, before);
+            }
+        }
         // remove-then-put: the last image wins and moves to the end, so the batch stays
         // in source order without keeping the superseded copies.
         change.deletes.remove(key);
@@ -1687,6 +1757,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      */
     private void appendPartialUpsert(TableChange change, Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, change.binding);
+        if (change.trackBefore) {
+            if (change.beforeImages == null) {
+                change.beforeImages = new HashMap<>();
+            }
+            if (!change.beforeImages.containsKey(key)) {
+                change.beforeImages.put(key, null);
+            }
+        }
         change.deletes.remove(key);
         Map<String, Object> existing = change.upserts.remove(key);
         if (existing == null) {
@@ -1704,6 +1782,12 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private void appendDelete(TableChange change, Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, change.binding);
+        if (change.trackBefore) {
+            if (change.beforeImages == null) {
+                change.beforeImages = new HashMap<>();
+            }
+            change.beforeImages.put(key, null);
+        }
         change.upserts.remove(key);
         change.partialKeys.remove(key);
         change.deletes.remove(key);

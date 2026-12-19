@@ -93,7 +93,7 @@
                             <div class="field">
                                 <label for="producerGroup" th:text="#{mq.rocketmq.producerGroup}">Producer group</label>
                                 <input class="input mono" id="producerGroup" th:field="*{producerGroup}"
-                                       maxlength="128" autocomplete="off">
+                                       maxlength="120" autocomplete="off">
                             </div>
                             <div class="field">
                                 <label for="namespace" th:text="#{mq.rocketmq.namespace}">Namespace</label>
@@ -176,6 +176,27 @@
                             <div class="help" th:text="#{kafka.target.form.tombstoneHelp}">
                                 Send a null value so a compacted topic drops the key.
                             </div>
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label class="switch">
+                            <input type="checkbox" id="includeBefore" th:field="*{includeBefore}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{kafka.target.form.includeBefore}">Include pre-update row (before)</strong></span>
+                        </label>
+                        <div class="help" th:text="#{kafka.target.form.includeBeforeHelp}">
+                            Adds before to UPDATE events when the source has the complete old row. Off leaves events unchanged.
+                        </div>
+                    </div>
+
+                    <div class="field" id="before-max-field"
+                         th:classappend="${form.includeBefore} ? '' : 'is-hidden'">
+                        <label for="beforeMaxBytes" th:text="#{kafka.target.form.beforeMaxBytes}">Before max bytes</label>
+                        <input type="number" class="input" id="beforeMaxBytes"
+                               th:field="*{beforeMaxBytes}" min="0" max="20971520">
+                        <div class="help" th:text="#{kafka.target.form.beforeMaxBytesHelp}">
+                            Omit before when its JSON exceeds this size in UTF-8 bytes. 0 = no before-only limit.
                         </div>
                     </div>
 
@@ -313,13 +334,26 @@
                 <div class="kafka-sample-label" th:text="#{kafka.sample.key}">Record key</div>
                 <pre class="code-block kafka-sample-code">{"schema":"shop","table":"orders","pk":{"ID":42}}</pre>
                 <div class="kafka-sample-label" th:text="#{kafka.sample.value}">Record value</div>
-                <pre class="code-block kafka-sample-code">{
+                <pre class="code-block kafka-sample-code" id="mq-sample-value-default"
+                     th:classappend="${form.includeBefore} ? 'is-hidden' : ''">{
   "event": "jync.change",
   "projectId": 1,
   "schema": "shop",
   "table": "orders",
   "op": "UPSERT",
   "pk": {"ID": 42},
+  "after": {"ID": 42, "NAME": "widget", "AMOUNT": "12.50"},
+  "at": "2026-12-04T09:30:00Z"
+}</pre>
+                <pre class="code-block kafka-sample-code" id="mq-sample-value-before"
+                     th:classappend="${!form.includeBefore} ? 'is-hidden' : ''">{
+  "event": "jync.change",
+  "projectId": 1,
+  "schema": "shop",
+  "table": "orders",
+  "op": "UPSERT",
+  "pk": {"ID": 42},
+  "before": {"ID": 42, "NAME": "old-widget", "AMOUNT": "10.00"},
   "after": {"ID": 42, "NAME": "widget", "AMOUNT": "12.50"},
   "at": "2026-12-04T09:30:00Z"
 }</pre>
@@ -344,15 +378,16 @@
     var mechanism = document.getElementById('sasl-mechanism-field');
     var credentials = document.getElementById('sasl-credentials');
     var sslStores = document.getElementById('ssl-store-fields');
-    if (!protocol || !mechanism || !credentials || !sslStores) { return; }
-    function apply() {
-        var sasl = protocol.value.indexOf('SASL') === 0;
-        mechanism.classList.toggle('is-hidden', !sasl);
-        credentials.classList.toggle('is-hidden', !sasl);
-        sslStores.classList.toggle('is-hidden', protocol.value.indexOf('SSL') === -1);
+    if (protocol && mechanism && credentials && sslStores) {
+        function apply() {
+            var sasl = protocol.value.indexOf('SASL') === 0;
+            mechanism.classList.toggle('is-hidden', !sasl);
+            credentials.classList.toggle('is-hidden', !sasl);
+            sslStores.classList.toggle('is-hidden', protocol.value.indexOf('SSL') === -1);
+        }
+        protocol.addEventListener('change', apply);
+        apply();
     }
-    protocol.addEventListener('change', apply);
-    apply();
 
     var rocket = document.getElementById('rocketmq-fields');
     var tuning = document.getElementById('kafka-producer-tuning');
@@ -388,6 +423,27 @@
         radio.addEventListener('change', applyMqType);
     });
     applyMqType();
+
+    var includeBefore = document.getElementById('includeBefore');
+    var valueDefault = document.getElementById('mq-sample-value-default');
+    var valueBefore = document.getElementById('mq-sample-value-before');
+    var beforeMaxField = document.getElementById('before-max-field');
+    function applySampleBefore() {
+        var on = !!(includeBefore && includeBefore.checked);
+        if (valueDefault) { valueDefault.classList.toggle('is-hidden', on); }
+        if (valueBefore) { valueBefore.classList.toggle('is-hidden', !on); }
+        if (beforeMaxField) { beforeMaxField.classList.toggle('is-hidden', !on); }
+    }
+    if (includeBefore) {
+        includeBefore.addEventListener('change', applySampleBefore);
+        includeBefore.addEventListener('input', applySampleBefore);
+    }
+    // Window-level change also covers browsers/markup where the styled label toggles the
+    // checkbox without dispatching on the input itself.
+    document.addEventListener('change', function (event) {
+        if (event && event.target === includeBefore) { applySampleBefore(); }
+    });
+    applySampleBefore();
 })();
 </script>
 </th:block>

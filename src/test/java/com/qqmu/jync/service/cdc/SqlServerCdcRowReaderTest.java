@@ -132,6 +132,9 @@ class SqlServerCdcRowReaderTest {
         assertThat(SqlServerCdcConsumer.readerFor(3, full, keys)).isSameAs(keys);
         assertThat(SqlServerCdcConsumer.readerFor(2, full, keys)).isSameAs(full);
         assertThat(SqlServerCdcConsumer.readerFor(4, full, keys)).isSameAs(full);
+        // With before enabled, op=3 must read the complete old image, not only keys.
+        assertThat(SqlServerCdcConsumer.readerFor(3, full, keys, true)).isSameAs(full);
+        assertThat(SqlServerCdcConsumer.readerFor(1, full, keys, true)).isSameAs(keys);
     }
 
     private static CdcTableBinding binding() {

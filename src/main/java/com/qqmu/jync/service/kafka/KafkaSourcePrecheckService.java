@@ -62,12 +62,31 @@ public class KafkaSourcePrecheckService {
             return new Result(checks);
         }
         topic = topic.trim();
-        String groupValue = config.getKafkaSourceConsumerGroup();
-        if (groupValue != null && !groupValue.isBlank()
-                && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}",
-                        groupValue.trim())) {
-            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.group.invalid", null));
+        boolean rocketMqSource = project.getSourceKindOrDefault()
+                == com.qqmu.jync.model.SyncSourceKind.ROCKETMQ;
+        try {
+            if (rocketMqSource) {
+                RocketMqTopics.validate(topic);
+            } else {
+                KafkaTopics.validate(topic);
+            }
+        } catch (IllegalArgumentException e) {
+            checks.add(new Check(Level.ERROR, "error.project.kafkaSource.topic.invalid", null));
             return new Result(checks);
+        }
+        String groupValue = config.getKafkaSourceConsumerGroup();
+        if (groupValue != null && !groupValue.isBlank()) {
+            if (rocketMqSource
+                    && !java.util.regex.Pattern.matches("[A-Za-z0-9_-]{1,120}",
+                            groupValue.trim())) {
+                checks.add(new Check(Level.ERROR, "error.mq.rocketmq.group.invalid", null));
+                return new Result(checks);
+            }
+            if (!rocketMqSource && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}",
+                    groupValue.trim())) {
+                checks.add(new Check(Level.ERROR, "error.project.kafkaSource.group.invalid", null));
+                return new Result(checks);
+            }
         }
         String offsetValue = config.getKafkaSourceOffsetReset();
         if (offsetValue != null && !offsetValue.isBlank()
@@ -76,10 +95,21 @@ public class KafkaSourcePrecheckService {
             checks.add(new Check(Level.ERROR, "error.project.kafkaSource.offset.invalid", null));
             return new Result(checks);
         }
+        if (config.getKafkaSourceTags() != null
+                && config.getKafkaSourceTags().trim().length() > 256) {
+            checks.add(new Check(Level.ERROR, "error.project.mqSource.tags.invalid", null));
+            return new Result(checks);
+        }
         KafkaTarget source = project.getSourceKafkaId() == null ? null
                 : kafkaTargets.find(project.getSourceKafkaId()).orElse(null);
         if (source == null) {
             checks.add(new Check(Level.ERROR, "error.project.kafkaSource.target.required", null));
+            return new Result(checks);
+        }
+        com.qqmu.jync.model.MqType expected = rocketMqSource
+                ? com.qqmu.jync.model.MqType.ROCKETMQ : com.qqmu.jync.model.MqType.KAFKA;
+        if (source.getMqTypeOrDefault() != expected) {
+            checks.add(new Check(Level.ERROR, "error.project.mqSource.typeMismatch", null));
             return new Result(checks);
         }
         if (source.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
@@ -181,6 +211,7 @@ public class KafkaSourcePrecheckService {
             ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(3));
             Set<String> tables = new LinkedHashSet<>();
             int count = 0;
+            boolean formatError = false;
             for (ConsumerRecord<String, String> record : records) {
                 count++;
                 try {
@@ -188,14 +219,17 @@ public class KafkaSourcePrecheckService {
                             .ifPresent(event -> tables.add(event.table()));
                 } catch (KafkaSourceFormatException e) {
                     checks.add(new Check(Level.ERROR, e.messageKey(), e.getMessage()));
-                    return;
+                    formatError = true;
+                    break;
                 }
             }
-            if (count == 0) {
-                checks.add(new Check(Level.WARN, "precheck.kafkaSource.empty", topic));
-            } else {
-                checks.add(new Check(Level.OK, "precheck.kafkaSource.sample",
-                        count + " / " + String.join(", ", tables)));
+            if (!formatError) {
+                if (count == 0) {
+                    checks.add(new Check(Level.WARN, "precheck.kafkaSource.empty", topic));
+                } else {
+                    checks.add(new Check(Level.OK, "precheck.kafkaSource.sample",
+                            count + " / " + String.join(", ", tables)));
+                }
             }
         } catch (RuntimeException e) {
             checks.add(new Check(Level.ERROR, metadataReady

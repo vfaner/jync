@@ -102,6 +102,28 @@ class SqlServerTxFoldTest {
      * per-transaction commits would leave the target.
      */
     @Test
+    void beforeImageKeepsFirstUpdateAndStaysAbsentForInsertOrDeleteSequences() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        fold.setTrackBefore(true);
+        CdcTableBinding b = ordersBinding();
+        fold.accept(TX_A, b, 3, row(1L, "before-1"));
+        fold.accept(TX_A, b, 4, row(1L, "after-1"));
+        fold.accept(TX_A, b, 3, row(1L, "before-2"));
+        fold.accept(TX_A, b, 4, row(1L, "after-2"));
+        fold.accept(TX_A, b, 2, row(2L, "inserted"));
+        fold.accept(TX_A, b, 3, row(2L, "before-insert"));
+        fold.accept(TX_A, b, 4, row(2L, "updated"));
+        fold.accept(TX_A, b, 1, row(3L, "deleted"));
+        fold.accept(TX_A, b, 2, row(3L, "reinserted"));
+
+        SqlServerTxFold.Buffer buf = buffer(fold, TX_A, b);
+        assertThat(buf.beforeFor(b, row(1L, "after-2")))
+                .containsEntry("name", "before-1");
+        assertThat(buf.beforeFor(b, row(2L, "updated"))).isNull();
+        assertThat(buf.beforeFor(b, row(3L, "reinserted"))).isNull();
+    }
+
+    @Test
     void mergeFromMakesTheLaterTransactionWinPerKey() {
         SqlServerTxFold fold = new SqlServerTxFold();
         CdcTableBinding b = ordersBinding();

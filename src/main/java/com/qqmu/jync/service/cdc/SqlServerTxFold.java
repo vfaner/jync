@@ -52,6 +52,49 @@ final class SqlServerTxFold {
          * instance (or the source's unchanged LOBs): applied update-only by the applier.
          */
         private final Set<List<Object>> partialKeys = new LinkedHashSet<>();
+        private boolean trackBefore;
+        private Map<List<Object>, Map<String, Object>> beforeImages;
+
+        Buffer() {
+            this(false);
+        }
+
+        Buffer(boolean trackBefore) {
+            this.trackBefore = trackBefore;
+        }
+
+        boolean tracksBefore() {
+            return trackBefore;
+        }
+
+        Map<String, Object> beforeFor(CdcTableBinding binding, Map<String, Object> row) {
+            if (!trackBefore || beforeImages == null || binding == null || row == null) {
+                return null;
+            }
+            return beforeImages.get(CdcPrimaryKey.of(row, binding));
+        }
+
+        private void rememberBefore(List<Object> key, Map<String, Object> before) {
+            if (!trackBefore) {
+                return;
+            }
+            if (beforeImages == null) {
+                beforeImages = new LinkedHashMap<>();
+            }
+            if (!beforeImages.containsKey(key)) {
+                beforeImages.put(key, before);
+            }
+        }
+
+        private void rememberDelete(List<Object> key) {
+            if (!trackBefore) {
+                return;
+            }
+            if (beforeImages == null) {
+                beforeImages = new LinkedHashMap<>();
+            }
+            beforeImages.put(key, null);
+        }
 
         /** Net upserts (full and partial) in the order of each key's last occurrence. */
         List<Map<String, Object>> upserts() {
@@ -105,13 +148,20 @@ final class SqlServerTxFold {
          * transaction) land on the same final state as per-transaction commits.
          */
         void mergeFrom(Buffer other) {
+            if (other.trackBefore) {
+                this.trackBefore = true;
+            }
             for (Map.Entry<List<Object>, Map<String, Object>> e : other.deletes.entrySet()) {
+                rememberDelete(e.getKey());
                 upserts.remove(e.getKey());
                 partialKeys.remove(e.getKey());
                 deletes.put(e.getKey(), e.getValue());
             }
             for (Map.Entry<List<Object>, Map<String, Object>> e : other.upserts.entrySet()) {
                 deletes.remove(e.getKey());
+                Map<String, Object> before = other.beforeImages == null
+                        ? null : other.beforeImages.get(e.getKey());
+                rememberBefore(e.getKey(), before);
                 if (other.isPartial(e.getKey())) {
                     partialUpsert(e.getKey(), e.getValue());
                 } else {
@@ -150,6 +200,7 @@ final class SqlServerTxFold {
     private final Map<String, CdcTransactionBudget> budgets = new LinkedHashMap<>();
     private final long maxTransactionRows;
     private final long maxTransactionBytes;
+    private boolean trackBefore;
 
     SqlServerTxFold() {
         this(0L, 0L);
@@ -158,6 +209,11 @@ final class SqlServerTxFold {
     SqlServerTxFold(long maxTransactionRows, long maxTransactionBytes) {
         this.maxTransactionRows = maxTransactionRows;
         this.maxTransactionBytes = maxTransactionBytes;
+    }
+
+    /** Enables tracking complete op=3 pre-images for the net upsert rows. */
+    void setTrackBefore(boolean value) {
+        this.trackBefore = value;
     }
 
     void accept(String txLsn, CdcTableBinding binding, int op, Map<String, Object> row) {
@@ -200,7 +256,9 @@ final class SqlServerTxFold {
                     return true;
                 }
                 Buffer buf = buffer(txLsn, binding);
-                appendUpsert(txLsn, buf, binding, row);
+                Map<String, Object> fullBefore = trackBefore && before != null
+                        && CdcBeforeImages.containsAllColumns(before, binding) ? before : null;
+                appendUpsert(txLsn, buf, binding, row, fullBefore);
                 if (keyChanged) {
                     appendDelete(txLsn, buf, binding, before);
                 }
@@ -213,7 +271,7 @@ final class SqlServerTxFold {
                 if (partial) {
                     return false;   // no full row to insert; never overwrite with NULLs
                 }
-                appendUpsert(txLsn, buffer(txLsn, binding), binding, row);
+                appendUpsert(txLsn, buffer(txLsn, binding), binding, row, null);
                 return true;
             default:
                 log.warn("Ignoring SQL Server CDC row with unknown __$operation {}"
@@ -229,12 +287,13 @@ final class SqlServerTxFold {
 
     private Buffer buffer(String txLsn, CdcTableBinding binding) {
         return byTx.computeIfAbsent(txLsn, k -> new LinkedHashMap<>())
-                .computeIfAbsent(binding, k -> new Buffer());
+                .computeIfAbsent(binding, k -> new Buffer(trackBefore));
     }
 
     private void appendUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
-                              Map<String, Object> row) {
+                              Map<String, Object> row, Map<String, Object> before) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
+        buf.rememberBefore(key, before);
         // remove-then-put: the last image wins and moves to the end (source order), and
         // the fold stays linear regardless of how many keys a transaction touches.
         buf.deletes.remove(key);
@@ -247,6 +306,7 @@ final class SqlServerTxFold {
     private void appendPartialUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
                                      Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
+        buf.rememberBefore(key, null);
         buf.deletes.remove(key);
         Map<String, Object> existing = buf.upserts.remove(key);
         if (existing == null) {
@@ -275,6 +335,7 @@ final class SqlServerTxFold {
     private void appendDelete(String txLsn, Buffer buf, CdcTableBinding binding,
                               Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
+        buf.rememberDelete(key);
         buf.upserts.remove(key);
         buf.partialKeys.remove(key);
         buf.deletes.remove(key);

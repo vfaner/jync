@@ -2335,6 +2335,24 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 /* One row = one line: long addresses/JSON stay in a bounded cell and scroll horizontally
    instead of stretching the row to ten lines. The full value is on the cell's title. */
 .preview-body table.tbl td { white-space: nowrap; }
+/* Pre-sync check: long details (DDL suggestions, table lists) wrap inside the dialog
+   instead of stretching the table past the modal width. */
+#precheck-summary {
+  display: inline-flex; max-width: 100%; white-space: normal; text-align: left;
+  line-height: 1.5;
+}
+.precheck-group { margin: 0 0 16px; }
+.precheck-group:last-child { margin-bottom: 0; }
+.precheck-group h4 { margin: 0 0 8px; }
+#precheck-body table.tbl { table-layout: fixed; width: 100%; }
+#precheck-body table.tbl th:nth-child(1) { width: 24%; }
+#precheck-body table.tbl th:nth-child(2) { width: 24%; }
+#precheck-body table.tbl th:nth-child(3) { width: 52%; }
+#precheck-body table.tbl td {
+  white-space: normal; overflow-wrap: anywhere; word-break: break-word;
+  vertical-align: top;
+}
+#precheck-body table.tbl td.precheck-detail { white-space: pre-wrap; }
 .preview-cell {
   display: inline-block; max-width: 360px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;

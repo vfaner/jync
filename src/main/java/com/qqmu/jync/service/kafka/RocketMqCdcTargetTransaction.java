@@ -13,6 +13,7 @@ import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.message.Message;
 
 import com.qqmu.jync.model.KafkaTarget;
+import com.qqmu.jync.service.cdc.CdcBeforeImages;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.cdc.CdcTargetTransaction;
@@ -73,13 +74,21 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
     @Override
     public void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
-        publish(binding, rows, KafkaEventCodec.OP_UPSERT);
+        publish(binding, rows, KafkaEventCodec.OP_UPSERT, null);
+    }
+
+    @Override
+    public void applyUpsertsWithBefore(CdcTableBinding binding,
+                                       List<Map<String, Object>> rows,
+                                       List<Map<String, Object>> beforeRows)
+            throws SQLException {
+        publish(binding, rows, KafkaEventCodec.OP_UPSERT, beforeRows);
     }
 
     @Override
     public void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
-        publish(binding, rows, KafkaEventCodec.OP_DELETE);
+        publish(binding, rows, KafkaEventCodec.OP_DELETE, null);
     }
 
     @Override
@@ -128,7 +137,8 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
         // runtime, so there is nothing to release here.
     }
 
-    private void publish(CdcTableBinding binding, List<Map<String, Object>> rows, String op)
+    private void publish(CdcTableBinding binding, List<Map<String, Object>> rows, String op,
+                         List<Map<String, Object>> beforeRows)
             throws SQLException {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -143,15 +153,35 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
         String schemaProperty = nullSafe(binding.getDatabase());
         String projectProperty = String.valueOf(projectId);
         boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
+        boolean useBefore = target.isIncludeBefore() && !delete
+                && beforeRows != null && !beforeRows.isEmpty();
         long accepted = 0;
-        for (Map<String, Object> source : rows) {
+        for (int index = 0; index < rows.size(); index++) {
+            Map<String, Object> source = rows.get(index);
             if (source == null) {
                 continue;
             }
             Map<String, Object> row = cleanser.apply(source);
+            Map<String, Object> before = null;
+            if (useBefore) {
+                Map<String, Object> rawBefore = index < beforeRows.size()
+                        ? beforeRows.get(index) : null;
+                if (rawBefore != null && !rawBefore.isEmpty()) {
+                    before = cleanser.isNoOp() ? rawBefore
+                            : cleanser.apply(new LinkedHashMap<>(rawBefore));
+                }
+            }
+            if (before != null && target.effectiveBeforeMaxBytes() > 0
+                    && CdcBeforeImages.utf8Exceeds(codec.encodeObject(binding, before),
+                            target.effectiveBeforeMaxBytes())) {
+                before = null;
+                CdcBeforeImages.recordOversize(stats, "RocketMQ target " + target.getName()
+                        + " UPDATE on " + binding.getTable());
+            }
             KafkaEventCodec.Encoded encoded = delete
                     ? codec.encodeDelete(binding, row, target.getKeyMode(), projectId, null)
-                    : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null);
+                    : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null,
+                            before);
             if (encoded == null || encoded.value() == null) {
                 skipped++;
                 continue;

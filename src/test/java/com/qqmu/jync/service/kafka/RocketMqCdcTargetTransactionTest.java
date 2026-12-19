@@ -93,6 +93,62 @@ class RocketMqCdcTargetTransactionTest {
     }
 
     @Test
+    void includeBeforeOptionAddsTheBeforeImageToUpserts() throws Exception {
+        DefaultMQProducer producer = successfulProducer();
+        KafkaTarget target = target();
+        target.setIncludeBefore(true);
+        RocketMqCdcTargetTransaction transaction =
+                new RocketMqCdcTargetTransaction(context(), target, producer,
+                        new CdcRuntimeStats());
+
+        transaction.applyUpsertsWithBefore(binding(), List.of(Map.of("id", 7, "name", "new")),
+                List.of(Map.of("id", 7, "name", "old")));
+        transaction.commit();
+
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(captor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
+        assertThat(new String(captor.getValue().getBody(),
+                java.nio.charset.StandardCharsets.UTF_8))
+                .contains("\"before\":").contains("\"name\":\"old\"");
+    }
+
+    @Test
+    void oversizedBeforeIsOmittedButHiddenMaxRequestDoesNotDropIt() throws Exception {
+        DefaultMQProducer producer = successfulProducer();
+        KafkaTarget target = target();
+        target.setIncludeBefore(true);
+        target.setBeforeMaxBytes(10);
+        RocketMqCdcTargetTransaction cut = new RocketMqCdcTargetTransaction(
+                context(), target, producer, new CdcRuntimeStats());
+        cut.applyUpsertsWithBefore(binding(), List.of(Map.of("id", 7, "name", "new")),
+                List.of(Map.of("id", 7, "name", "old-value-too-long")));
+        cut.commit();
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(captor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
+        assertThat(new String(captor.getValue().getBody(),
+                java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("\"before\"");
+
+        DefaultMQProducer keepProducer = successfulProducer();
+        KafkaTarget keepTarget = target();
+        keepTarget.setIncludeBefore(true);
+        // RocketMQ has no Kafka max-request form field; a stale 1 KB value must not cap it.
+        keepTarget.setMaxRequestBytes(1_024);
+        RocketMqCdcTargetTransaction keep = new RocketMqCdcTargetTransaction(
+                context(), keepTarget, keepProducer, new CdcRuntimeStats());
+        String large = "x".repeat(2_000);
+        keep.applyUpsertsWithBefore(binding(), List.of(Map.of("id", 7, "name", "new")),
+                List.of(Map.of("id", 7, "name", large)));
+        keep.commit();
+        ArgumentCaptor<Message> keepCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(keepProducer).send(keepCaptor.capture(), any(MessageQueueSelector.class), any(),
+                any(SendCallback.class));
+        assertThat(new String(keepCaptor.getValue().getBody(),
+                java.nio.charset.StandardCharsets.UTF_8)).contains("\"before\":");
+    }
+
+    @Test
     void aFailedAsyncSendFailsTheCommit() throws Exception {
         DefaultMQProducer producer = mock(DefaultMQProducer.class);
         doAnswer(invocation -> {

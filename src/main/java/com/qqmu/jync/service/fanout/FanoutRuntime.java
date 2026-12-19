@@ -48,6 +48,8 @@ public final class FanoutRuntime implements AutoCloseable {
     /** Producers for MQ targets; null in hand-built runtimes that have none. */
     private final com.qqmu.jync.service.kafka.KafkaClients kafkaClients;
     private final com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
+    /** True when at least one MQ fan-out target asks for pre-update images. */
+    private final boolean wantsBeforeImage;
     private final Map<Long, Integer> restartAttempts = new ConcurrentHashMap<>();
     /**
      * Last acknowledged position per target, written to the metadata store at most once a
@@ -125,7 +127,15 @@ public final class FanoutRuntime implements AutoCloseable {
         this.batchSize = batchSize;
         this.kafkaClients = kafkaClients;
         this.rocketMqClients = rocketMqClients;
+        this.wantsBeforeImage = this.targets.stream()
+                .anyMatch(target -> target.isKafka()
+                        && target.kafkaTarget() != null
+                        && target.kafkaTarget().isIncludeBefore());
         this.baselineService = new FanoutBaselineService(structureSync);
+    }
+
+    public boolean wantsBeforeImage() {
+        return wantsBeforeImage;
     }
 
     /** One target's write path, with the missing-table repair shared by every target. */

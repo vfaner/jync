@@ -201,7 +201,9 @@ public final class PgOutputParser {
                     }
                     char marker = (char) (buf.get() & 0xFF);
                     Map<String, Object> oldImage = null;
+                    boolean oldImageFull = false;
                     if (marker == 'K' || marker == 'O') {
+                        oldImageFull = marker == 'O';
                         Tuple old = tuple(buf, relation);
                         if (old.problem != null) {
                             return row(old.problem);
@@ -217,9 +219,12 @@ public final class PgOutputParser {
                     if (tuple.problem != null) {
                         return row(tuple.problem);
                     }
-                    return row(PgTestDecodingParser.ParsedChange.ok(
-                            PgTestDecodingParser.Op.UPDATE, relation.qualified(),
-                            tuple.values, oldImage, tuple.unchanged));
+                    PgTestDecodingParser.ParsedChange parsed =
+                            PgTestDecodingParser.ParsedChange.ok(
+                                    PgTestDecodingParser.Op.UPDATE, relation.qualified(),
+                                    tuple.values, oldImage, tuple.unchanged);
+                    parsed.oldImageFull = oldImageFull;
+                    return row(parsed);
                 }
                 case 'D': {
                     int relationId = buf.getInt();

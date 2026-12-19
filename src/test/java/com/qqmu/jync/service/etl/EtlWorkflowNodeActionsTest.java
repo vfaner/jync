@@ -333,6 +333,23 @@ class EtlWorkflowNodeActionsTest {
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1;")).isTrue();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 'a;b' FROM t")).isTrue();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1 /* ; */ FROM t")).isTrue();
+        // Write-shaped CTEs and SELECT INTO create/modify data even though they begin
+        // with WITH / SELECT; the shape check must reject them before the driver runs.
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d")).isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "WITH u AS (UPDATE t SET a = 1 RETURNING *) SELECT * FROM u")).isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "WITH i AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM i")).isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT * INTO new_table FROM t")).isFalse();
+        // Keywords inside literals, comments and quoted identifiers are harmless.
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "WITH x AS (SELECT 'DELETE INTO' AS op /* update */) SELECT * FROM x")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT \"delete\", `into` FROM [update]")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT $tag$ INSERT INTO t $tag$ AS body")).isTrue();
     }
 
 

@@ -59,6 +59,17 @@ class KafkaSourcePrecheckServiceRocketMqTest {
     }
 
     @Test
+    void rejectsKafkaStyleConsumerGroupForRocketMqSource() {
+        SyncConfig config = config();
+        config.setKafkaSourceConsumerGroup("bad.group");
+
+        KafkaSourcePrecheckService.Result result = service().check(project(), config);
+
+        assertThat(result.checks()).anySatisfy(check ->
+                assertThat(check.code()).isEqualTo("error.mq.rocketmq.group.invalid"));
+    }
+
+    @Test
     void reportsAnEmptyRocketMqTopicAsWarning() {
         KafkaTarget source = source();
         SyncConfig config = config();
@@ -85,6 +96,7 @@ class KafkaSourcePrecheckServiceRocketMqTest {
     private static Project project() {
         Project project = new Project();
         project.setId(1L);
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.ROCKETMQ);
         project.setSourceKafkaId(1L);
         return project;
     }

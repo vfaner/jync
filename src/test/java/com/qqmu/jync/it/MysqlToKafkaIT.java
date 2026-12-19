@@ -128,6 +128,76 @@ class MysqlToKafkaIT extends CdcMySqlContainerHarnessIT {
         }
     }
 
+    @Test
+    void updateEventsIncludeBeforeWhenTheTargetOptsIn() throws Exception {
+        String table = "before_orders";
+        String topic = "jync-before-it-" + UUID.randomUUID().toString().replace("-", "");
+        String bootstrap = "localhost:29092";
+        createTopic(bootstrap, topic);
+
+        try (var src = sourceJdbc(); var st = src.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table
+                    + " (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+            st.execute("INSERT INTO " + table + " VALUES (1, 'seed-before')");
+        }
+
+        KafkaTarget target = new KafkaTarget();
+        target.setName("it-kafka-before-" + UUID.randomUUID());
+        target.setBootstrapServers(bootstrap);
+        target.setTopicTemplate(topic);
+        target.setSecurityProtocol("PLAINTEXT");
+        target.setIncludeBefore(true);
+        target = kafkaTargets.save(target);
+
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        config.getTables().add(table);
+
+        Project project = new Project();
+        project.setName("kafka-before-it-" + UUID.randomUUID());
+        project.setSourceDbId(sourceConfig().getId());
+        project.setTargetKind(SyncTargetKind.KAFKA);
+        project.setTargetKafkaId(target.getId());
+        project.setSyncConfig(contextFactory.serializeConfig(config));
+        project.setEnabled(true);
+        Project saved = projectRepository.save(project);
+        taskStore.ensureTask(saved);
+
+        Properties props = new Properties();
+        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, "jync-it-" + UUID.randomUUID());
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
+                StringDeserializer.class.getName());
+
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
+            consumer.subscribe(List.of(topic));
+            manager.ensureStarted(saved);
+
+            List<String> snapshot = consume(consumer, 1, 90_000,
+                    v -> v.contains("\"op\":\"SNAPSHOT\"") && v.contains(table));
+            assertThat(snapshot).singleElement()
+                    .satisfies(v -> assertThat(v).doesNotContain("\"before\""));
+
+            try (var src = sourceJdbc(); var st = src.createStatement()) {
+                st.execute("UPDATE " + table + " SET name='changed' WHERE id=1");
+            }
+
+            List<String> updates = consume(consumer, 1, 60_000,
+                    v -> v.contains("\"op\":\"UPSERT\"") && v.contains(table)
+                            && v.contains("\"before\":"));
+            assertThat(updates).singleElement().satisfies(v -> assertThat(v)
+                    .contains("\"before\":")
+                    .contains("seed-before")
+                    .contains("changed"));
+        } finally {
+            manager.ensureStopped(saved.getId());
+            disableProject(saved);
+        }
+    }
+
     private static void createTopic(String bootstrap, String topic) throws Exception {
         Properties props = new Properties();
         props.put("bootstrap.servers", bootstrap);

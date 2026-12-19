@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.model.KafkaKeyMode;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 
 class KafkaEventCodecTest {
@@ -205,6 +206,27 @@ class KafkaEventCodecTest {
         column.setJdbcType(jdbcType);
         column.setTypeName(typeName);
         return column;
+    }
+
+    @Test
+    void optionalBeforeImageIsEncodedOnlyWhenProvided() {
+        CdcTableBinding binding = binding("orders", "ID");
+        Map<String, Object> before = new LinkedHashMap<>(row(1L, "old", BigDecimal.ONE));
+        Map<String, Object> after = row(1L, "new", new BigDecimal("2.50"));
+        KafkaKeyMode mode = KafkaKeyMode.TABLE_AND_PK;
+
+        KafkaEventCodec.Encoded withBefore = codec.encodeUpsert(binding, after, mode, 7L,
+                null, before);
+        assertThat(withBefore.value()).contains("\"before\":")
+                .contains("\"NAME\":\"old\"").contains("\"after\":")
+                .contains("\"NAME\":\"new\"");
+        KafkaEventCodec.Encoded noBefore = codec.encodeUpsert(binding, after, mode, 7L,
+                null, null);
+        assertThat(withoutAt(noBefore.value()))
+                .isEqualTo(withoutAt(codec.encodeUpsert(binding, after, mode, 7L, null)
+                        .value()))
+                .isEqualTo(withoutAt(codec.upsert(binding, after, 7L, null)))
+                .doesNotContain("\"before\"");
     }
 
     @Test

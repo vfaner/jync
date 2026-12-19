@@ -237,7 +237,7 @@ public class EtlWorkflowController {
     }
 
     /** "total,task,condition,script,query,http,wait,notify" for the save audit detail. */
-    private static String[] kindCounts(List<EtlWorkflowForm.Node> nodes) {
+    static String[] kindCounts(List<EtlWorkflowForm.Node> nodes) {
         int task = 0;
         int condition = 0;
         int script = 0;
@@ -252,7 +252,9 @@ public class EtlWorkflowController {
                 case SCRIPT -> script++;
                 case QUERY -> query++;
                 case HTTP -> http++;
-                case WAIT -> wait++;
+                // WAIT_UNTIL shares the wait slot in the audit summary so its nodes are
+                // included in the total instead of silently disappearing from the count.
+                case WAIT, WAIT_UNTIL -> wait++;
                 case NOTIFY -> notify++;
             }
         }
@@ -260,7 +262,7 @@ public class EtlWorkflowController {
     }
 
     /** Same shape as {@link #kindCounts} for the import path, which saves entities. */
-    private static String[] kindCountsOf(List<EtlWorkflowNode> nodes) {
+    static String[] kindCountsOf(List<EtlWorkflowNode> nodes) {
         int task = 0;
         int condition = 0;
         int script = 0;
@@ -275,7 +277,7 @@ public class EtlWorkflowController {
                 case SCRIPT -> script++;
                 case QUERY -> query++;
                 case HTTP -> http++;
-                case WAIT -> wait++;
+                case WAIT, WAIT_UNTIL -> wait++;
                 case NOTIFY -> notify++;
             }
         }
@@ -619,6 +621,8 @@ public class EtlWorkflowController {
             model.addAttribute("nodeErrors", Map.of());
             model.addAttribute("nodeDetails", Map.of());
             model.addAttribute("nodeRunStatuses", Map.of());
+            model.addAttribute("nodeRunNames", Map.of());
+            model.addAttribute("wfNodeRerunAllowed", false);
             model.addAttribute("wfStatusIcons", statusIcons());
             model.addAttribute("monitorRefreshedAt", Instant.now());
             emptyMonitorGraph(model);
@@ -716,20 +720,24 @@ public class EtlWorkflowController {
     private void addMonitor(Model model, Long workflowId, EtlWorkflowRun run) {
         model.addAttribute("wfStatusIcons", statusIcons());
         model.addAttribute("monitorRefreshedAt", Instant.now());
+        // The cached graph snapshot already carries the task names; only ask the database
+        // when a run row references a task the snapshot no longer knows (renamed/deleted
+        // after it was cached). Otherwise every 5-second card refresh costs one more query.
+        // Read it once and pass it to the DAG builder instead of looking it up twice.
+        EtlWorkflowService.GraphSnapshot snapshot =
+                workflowId == null ? null : service.graph(workflowId);
         if (run == null) {
             model.addAttribute("nodeRuns", List.of());
             model.addAttribute("taskNames", Map.of());
             model.addAttribute("nodeErrors", Map.of());
             model.addAttribute("nodeDetails", Map.of());
             model.addAttribute("nodeRunStatuses", Map.of());
-            addMonitorGraph(model, workflowId, null, List.of(), Map.of());
+            model.addAttribute("nodeRunNames", Map.of());
+            model.addAttribute("wfNodeRerunAllowed", false);
+            addMonitorGraph(model, null, List.of(), Map.of(), snapshot);
             return;
         }
         List<EtlWorkflowNodeRun> nodeRuns = service.nodeRunsOf(run.getId());
-        // The cached graph snapshot already carries the task names; only ask the database
-        // when a run row references a task the snapshot no longer knows (renamed/deleted
-        // after it was cached). Otherwise every 5-second card refresh costs one more query.
-        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
         Map<Long, String> taskNames = new HashMap<>();
         if (snapshot != null) {
             taskNames.putAll(snapshot.taskNames());
@@ -812,7 +820,7 @@ public class EtlWorkflowController {
         model.addAttribute("nodeErrors", nodeErrors);
         model.addAttribute("nodeDetails", nodeDetails);
         model.addAttribute("nodeRunStatuses", nodeRunStatuses);
-        addMonitorGraph(model, run == null ? null : run.getWorkflowId(), run, nodeRuns, taskNames);
+        addMonitorGraph(model, run, nodeRuns, taskNames, snapshot);
     }
 
     /**
@@ -893,12 +901,12 @@ public class EtlWorkflowController {
      * committed edges and each node's run status. Rendered server-side so the card's 5-second
      * innerHTML swap needs no JavaScript re-initialization.
      */
-    private void addMonitorGraph(Model model, Long workflowId, EtlWorkflowRun run,
+    private void addMonitorGraph(Model model, EtlWorkflowRun run,
                                  List<EtlWorkflowNodeRun> nodeRuns,
-                                 Map<Long, String> taskNames) {
-        // Cached snapshot: the 5-second refresh reuses the definition/nodes/edges/names and
-        // only re-reads the live node run rows.
-        EtlWorkflowService.GraphSnapshot snapshot = service.graph(workflowId);
+                                 Map<Long, String> taskNames,
+                                 EtlWorkflowService.GraphSnapshot snapshot) {
+        // Cached snapshot passed by addMonitor: the 5-second refresh reuses the
+        // definition/nodes/edges/names and only re-reads the live node run rows.
         if (snapshot == null || snapshot.nodes().isEmpty()) {
             emptyMonitorGraph(model);
             return;

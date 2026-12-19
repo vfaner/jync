@@ -53,7 +53,7 @@ public class RedisPrecheckService {
 
     private static final String REDIS = "REDIS";
     private static final String PROJECT = "PROJECT";
-    private static final String CONNECTION = "CONNECTION";
+    private static final String SOURCE = "SOURCE";
     private static final String TABLE = "TABLE";
     private static final String CDC = "CDC";
 
@@ -304,7 +304,7 @@ public class RedisPrecheckService {
                     selection(ctx.getConfig().getTables(), ctx.getConfig().isObjectSelectionExplicit()),
                     null, null, false, false);
         } catch (SQLException | RuntimeException e) {
-            checks.add(error("source.metadata", CONNECTION,
+            checks.add(error("source.metadata", SOURCE,
                     ctx.getSourceConfig().getName(), "precheck.source.metadataFailed",
                     messageOf(e)));
             return null;

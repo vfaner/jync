@@ -165,6 +165,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     /** KingbaseES inherits "auto": existing slot plugin wins, otherwise probe syslogical_output. */
     private final boolean kingbaseSource;
     private volatile boolean pluginResolved;
+    /** True only when an MQ target explicitly requested UPDATE before-images. */
+    private boolean includeBefore;
     private final String publicationName;
     /** Table-selection signature the publication currently reflects; null = not ensured. */
     private volatile String publishedSignature;
@@ -514,6 +516,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // (supervise's dead-thread prune included) and no other node could take the
             // lease, so the project stayed wedged until a process restart.
             taskStore.markCdcRunning(projectId);
+            this.includeBefore = targetTransactions != null
+                    && targetTransactions.wantsBefore(project);
             if (targetRepair != null) {
                 targetRepair.clearAttempts(projectId);
             }
@@ -1543,6 +1547,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             warnAbsentColumns(change.qualifiedTable, absent);
             return;
         }
+        Map<String, Object> beforeImage = null;
+        if (includeBefore && change.op == PgTestDecodingParser.Op.UPDATE) {
+            if (change.oldImageFull
+                    && CdcBeforeImages.containsAllColumns(change.oldImage, binding)) {
+                beforeImage = change.oldImage;
+            }
+        }
         if (change.op == PgTestDecodingParser.Op.UPDATE
                 && !change.unchangedColumns.isEmpty()) {
             // The target keeps its value for these columns; apply the
@@ -1565,6 +1576,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                         + " apply them");
                 return;
             }
+            if (includeBefore) {
+                CdcBeforeImages.record(stats, true, null,
+                        "PostgreSQL UPDATE on " + change.qualifiedTable);
+            }
             tx.partialUpsert(binding, spiller().spill(binding, change.row));
             budget.add(change.row);
             return;
@@ -1573,9 +1588,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             tx.delete(binding, change.row);
             budget.add(change.row);
         } else {
+            if (includeBefore && change.op == PgTestDecodingParser.Op.UPDATE) {
+                CdcBeforeImages.record(stats, true, beforeImage,
+                        "PostgreSQL UPDATE on " + change.qualifiedTable);
+            }
             // Only upserts can carry large payloads to the target; a
             // delete binds primary keys alone and stays in memory.
-            tx.upsert(binding, spiller().spill(binding, change.row));
+            tx.upsert(binding, spiller().spill(binding, change.row), beforeImage);
             budget.add(change.row);
             if (change.oldImage != null
                     && containsAllKeys(change.oldImage, binding.pkNames())
@@ -1651,6 +1670,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // peek replays it from the same confirmed_flush (idempotent upserts).
         boolean groupCommit = groupCommitEnabled();
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         String lastPositionLsn = null;
         boolean originalAutoCommit = conn.getAutoCommit();
@@ -2309,6 +2329,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long maintenanceEveryNanos = 15_000_000_000L;
         int total = 0;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         boolean insideTransaction = false;
         String pendingLsn = null;
@@ -2517,7 +2538,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.fullUpserts().entrySet()) {
-                target.applyUpserts(e.getKey(), e.getValue());
+                CdcBeforeImages.apply(target, tx, e.getKey(), e.getValue());
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.partialUpserts().entrySet()) {

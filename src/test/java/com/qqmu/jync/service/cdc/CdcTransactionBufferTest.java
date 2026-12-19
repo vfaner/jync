@@ -43,6 +43,40 @@ class CdcTransactionBufferTest {
     }
 
     @Test
+    void beforeImageKeepsTheFirstUpdateAndStaysAbsentForInsertOrDeleteSequences() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        tx.upsert(orders, row(1L, "after-1"), row(1L, "before-1"));
+        tx.upsert(orders, row(1L, "after-2"), row(1L, "before-2"));
+        tx.upsert(orders, row(2L, "inserted"));
+        tx.upsert(orders, row(2L, "updated"), row(2L, "before-insert"));
+        tx.delete(orders, row(3L, "deleted"));
+        tx.upsert(orders, row(3L, "reinserted"), row(3L, "before-delete"));
+
+        assertThat(tx.beforeFor(orders, row(1L, "after-2")))
+                .containsEntry("name", "before-1");
+        assertThat(tx.beforeFor(orders, row(2L, "updated"))).isNull();
+        assertThat(tx.beforeFor(orders, row(3L, "reinserted"))).isNull();
+
+        CdcTransactionBuffer copy = tx.copy();
+        assertThat(copy.beforeFor(orders, row(1L, "after-2")))
+                .containsEntry("name", "before-1");
+
+        CdcTransactionBuffer first = new CdcTransactionBuffer();
+        first.trackBefore(true);
+        first.upsert(orders, row(4L, "a"), row(4L, "first-before"));
+        CdcTransactionBuffer second = new CdcTransactionBuffer();
+        second.trackBefore(true);
+        second.upsert(orders, row(4L, "b"), row(4L, "second-before"));
+        CdcTransactionBuffer group = new CdcTransactionBuffer();
+        group.mergeFrom(first);
+        group.mergeFrom(second);
+        assertThat(group.beforeFor(orders, row(4L, "b")))
+                .containsEntry("name", "first-before");
+    }
+
+    @Test
     void mergingALaterDeleteKeepsTheNetDelete() {
         CdcTableBinding orders = binding("orders");
         CdcTransactionBuffer first = new CdcTransactionBuffer();

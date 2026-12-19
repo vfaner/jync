@@ -204,4 +204,9 @@ public final class CdcProbeResult {
     public List<Check> warnings() {
         return checks.stream().filter(Check::isWarning).collect(Collectors.toList());
     }
+
+    /** Whether this probe ran the named check (regardless of pass/fail). */
+    public boolean hasCheck(String name) {
+        return checks.stream().anyMatch(check -> check.getName().equals(name));
+    }
 }

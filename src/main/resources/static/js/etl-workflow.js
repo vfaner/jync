@@ -353,9 +353,11 @@
     svg.innerHTML = '';
     linkPreview = null;
     ensureArrowDefs();
+    var byKey = {};
+    nodes.forEach(function (n) { byKey[n.key] = n; });
     edges.forEach(function (edge, index) {
-      var from = nodes.filter(function (n) { return n.key === edge.from; })[0];
-      var to = nodes.filter(function (n) { return n.key === edge.to; })[0];
+      var from = byKey[edge.from];
+      var to = byKey[edge.to];
       if (!from || !to) return;
       var condition = edge.condition || 'SUCCESS';
       var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
@@ -486,9 +488,12 @@
 
   function renderNodes() {
     world.querySelectorAll('.wf-node').forEach(function (el) { el.remove(); });
+    var selectedKeys = selectedNodeKeys();
+    var selectedMap = {};
+    selectedKeys.forEach(function (key) { selectedMap[key] = true; });
     nodes.forEach(function (node) {
       var el = document.createElement('div');
-      el.className = 'wf-node' + (isNodeSelected(node.key) ? ' is-selected' : '');
+      el.className = 'wf-node' + (selectedMap[node.key] ? ' is-selected' : '');
       el.setAttribute('data-key', node.key);
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
@@ -1280,7 +1285,7 @@
   }
 
   function updatePreview(clientX, clientY) {
-    var from = nodes.filter(function (n) { return n.key === pendingFrom; })[0];
+    var from = nodeByKey(pendingFrom);
     if (!from) {
       removePreview();
       return;
@@ -1567,9 +1572,11 @@
     if (!searchInput) return;
     var q = searchInput.value.trim().toLowerCase();
     var hits = [];
+    var byKey = {};
+    nodes.forEach(function (n) { byKey[n.key] = n; });
     world.querySelectorAll('.wf-node').forEach(function (el) {
       var key = el.getAttribute('data-key');
-      var node = nodes.filter(function (n) { return n.key === key; })[0];
+      var node = byKey[key];
       var hay = node ? (nameOf(node) + ' ' + defaultNameOf(node) + ' '
         + (node.kind || 'TASK')).toLowerCase() : '';
       var hit = !!q && hay.indexOf(q) >= 0;
@@ -1619,9 +1626,11 @@
     var vw = rect.width / view.z;
     var vh = rect.height / view.z;
     var minX = vx, minY = vy, maxX = vx + vw, maxY = vy + vh;
+    var heights = {};
     nodes.forEach(function (node) {
       var el = nodeEl(node.key);
       var h = el ? el.offsetHeight : 58;
+      heights[node.key] = h;
       minX = Math.min(minX, node.x);
       minY = Math.min(minY, node.y);
       maxX = Math.max(maxX, node.x + NODE_W);
@@ -1643,12 +1652,12 @@
     vp.setAttribute('width', Math.max(4, vw * scale).toFixed(1));
     vp.setAttribute('height', Math.max(4, vh * scale).toFixed(1));
     minimapSvg.appendChild(vp);
+    var selectedKeys = selectedNodeKeys();
     nodes.forEach(function (node) {
-      var el = nodeEl(node.key);
-      var h = el ? el.offsetHeight : 58;
+      var h = heights[node.key] || 58;
       var r = document.createElementNS(ns, 'rect');
       r.setAttribute('class', 'wf-minimap-node'
-        + (isNodeSelected(node.key) ? ' is-selected' : ''));
+        + (selectedKeys.indexOf(node.key) >= 0 ? ' is-selected' : ''));
       r.setAttribute('x', (ox + (node.x - minX) * scale).toFixed(1));
       r.setAttribute('y', (oy + (node.y - minY) * scale).toFixed(1));
       r.setAttribute('width', Math.max(3, NODE_W * scale).toFixed(1));
@@ -2743,7 +2752,6 @@
       edges.splice(selected.index, 1);
       markDirty();
       commitHistory();
-      drawEdges();
     } else {
       toast(label('noSelection'));
       return;
@@ -2906,13 +2914,9 @@
         };
       })
     };
-    var token = document.querySelector('meta[name="_csrf"]');
-    var header = document.querySelector('meta[name="_csrf_header"]');
-    var headers = { 'Content-Type': 'application/json' };
-    if (token && header) headers[header.content] = token.content;
     fetch(saveUrl, {
       method: 'POST',
-      headers: headers,
+      headers: postHeaders(),
       body: JSON.stringify(payload)
     }).then(function (response) {
       return response.text().then(function (text) {

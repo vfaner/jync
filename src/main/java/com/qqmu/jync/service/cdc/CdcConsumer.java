@@ -5,6 +5,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -104,6 +105,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final CdcEventStreamHandler.TransactionSink sink;
+    /** True only when an MQ target opted in to complete UPDATE before-images. */
+    private final boolean includeBefore;
     /** Partial row images are applicable only on a direct JDBC target (not fan-out/MQ/Redis). */
     private final boolean partialUpdatesEnabled;
     /** Opt-in: buffer several source transactions into one target transaction. */
@@ -234,11 +237,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
         // Any single target can commit a whole group; fan-out still needs per-transaction
-        // delivery order, so it stays excluded.
+        // delivery order, so it stays excluded. Before-image delivery also stays per source
+        // transaction: group folding must not invent a before-image across commits.
+        this.includeBefore = targetTransactions != null
+                && targetTransactions.wantsBefore(project);
         this.partialUpdatesEnabled = CdcTargetCapabilities.supportsPartialUpdates(
                 project, ctx == null ? null : ctx.getConfig());
         this.mysqlGroupCommit = properties.getCdc().isMysqlGroupCommit()
-                && !fanoutTargets(ctx);
+                && !fanoutTargets(ctx) && !includeBefore;
         this.groupTransactions = Math.max(1,
                 properties.getCdc().getMysqlGroupCommitTransactions());
         this.groupMaxRows = properties.getCdc().getMysqlGroupCommitMaxRows();
@@ -832,6 +838,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     }
                 });
         handler.setPartialUpdatesEnabled(partialUpdatesEnabled);
+        handler.setIncludeBefore(includeBefore);
         handler.keepJsonInline(ctx.resolveTargetFamily()
                 == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         handler.seedCurrentFile(lastFile);   // mid-file resume: no ROTATE for this file
@@ -1218,7 +1225,24 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         for (CdcEventStreamHandler.TableChange tc : changes) {
             List<Map<String, Object>> full = tc.fullUpserts();
             if (!full.isEmpty()) {
-                target.applyUpserts(tc.binding, full);
+                if (tc.tracksBefore()) {
+                    List<Map<String, Object>> befores = new ArrayList<>(full.size());
+                    boolean any = false;
+                    for (Map<String, Object> row : full) {
+                        Map<String, Object> before = tc.beforeFor(row);
+                        befores.add(before);
+                        if (before != null) {
+                            any = true;
+                        }
+                    }
+                    if (any) {
+                        target.applyUpsertsWithBefore(tc.binding, full, befores);
+                    } else {
+                        target.applyUpserts(tc.binding, full);
+                    }
+                } else {
+                    target.applyUpserts(tc.binding, full);
+                }
             }
             List<Map<String, Object>> partial = tc.partialUpserts();
             if (!partial.isEmpty()) {

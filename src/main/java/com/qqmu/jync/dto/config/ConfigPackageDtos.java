@@ -139,7 +139,9 @@ public final class ConfigPackageDtos {
                                  String sslKeystorePasswordEnc,
                                  String sslKeyPasswordEnc,
                                  String description,
-                                 String ownerUsername) {
+                                 String ownerUsername,
+                                 Boolean includeBefore,
+                                 Integer beforeMaxBytes) {
     }
 
     public record MigrationConnectionDto(Long id,

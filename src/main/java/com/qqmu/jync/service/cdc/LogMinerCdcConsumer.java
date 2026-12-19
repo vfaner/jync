@@ -147,6 +147,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      * with backoff instead of accumulating towards APPLY_STRIKE_OUT.
      */
     private boolean applyFailedThisCycle;
+    /** True only when an MQ target asked for complete UPDATE before-images. */
+    private boolean includeBefore;
     private final AtomicLong connectedAtNs = new AtomicLong();
 
     private CdcReconnectBackoff backoff;
@@ -225,6 +227,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // Inside the try: a metadata-store failure here must reach the finally that
             // closes the daemon lease, exactly like the baseline below.
             taskStore.markCdcRunning(projectId);
+            this.includeBefore = targetTransactions != null
+                    && targetTransactions.wantsBefore(project);
             // A fresh consumer run starts a fresh repair budget: the cause a previous run
             // could not clear deserves another look now that a human restarted the project.
             if (targetRepair != null) {
@@ -694,6 +698,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         long projectId = project.getId();
         long currentCsn = -1L;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
         CdcGroupWindow group = properties.getCdc().getLogminer().isGroupCommit()
                 ? new CdcGroupWindow(
@@ -855,7 +860,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     currentCsn = row.csn;
                 }
                 SqlRedoParser.ParsedChange parsed = parser.parse(op, row.sqlRedo, binding,
-                        dmPartialUpdateEnabled && session.isDmDialect());
+                        dmPartialUpdateEnabled && session.isDmDialect(), includeBefore);
                 if (parsed.op == null) {
                     if (!parsed.missingColumns.isEmpty()) {
                         skipMissingColumns(row, parsed);
@@ -911,7 +916,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         budget.add(parsed.previousKey);
                     }
                     Map<String, Object> buffered = spiller().spill(binding, parsed.row);
-                    tx.upsert(binding, buffered);
+                    Map<String, Object> beforeImage = includeBefore ? parsed.beforeImage : null;
+                    if (includeBefore && op == SqlRedoParser.Op.UPDATE) {
+                        CdcBeforeImages.record(stats, true, beforeImage,
+                                "LogMiner UPDATE on " + binding.getDatabase() + "."
+                                        + binding.getTable());
+                    }
+                    tx.upsert(binding, buffered, beforeImage);
                     budget.add(buffered);
                 }
                 if (row.rowTime != null) {
@@ -1042,7 +1053,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.fullUpserts().entrySet()) {
-                target.applyUpserts(e.getKey(), e.getValue());
+                CdcBeforeImages.apply(target, tx, e.getKey(), e.getValue());
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.partialUpserts().entrySet()) {

@@ -347,6 +347,23 @@ class CdcRuntimeStatsTest {
     }
 
     @Test
+    void beforeImageCountersAndOmissionWarnThrottleAreExposed() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        CdcRuntimeStats stats = new CdcRuntimeStats(clock::get);
+        stats.addBeforeEmitted(3);
+
+        assertThat(stats.recordBeforeOmitted()).isTrue();
+        assertThat(stats.recordBeforeOmitted()).isFalse();
+        clock.addAndGet(Duration.ofMinutes(2).toMillis());
+        assertThat(stats.recordBeforeOversize()).isTrue();
+
+        assertThat(stats.snapshot())
+                .containsEntry("beforeEmitted", 3L)
+                .containsEntry("beforeOmitted", 2L)
+                .containsEntry("beforeOversize", 1L);
+    }
+
+    @Test
     void parallelFallbackReasonIsFlattenedAndBounded() {
         CdcRuntimeStats stats = new CdcRuntimeStats();
         stats.recordParallelApplyFallback("connection   unavailable\nrequest timed out");

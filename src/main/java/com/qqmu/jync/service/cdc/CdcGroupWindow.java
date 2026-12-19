@@ -65,6 +65,7 @@ final class CdcGroupWindow {
     CdcTransactionBuffer take() {
         CdcTransactionBuffer taken = buffer;
         buffer = new CdcTransactionBuffer();
+        buffer.trackBefore(taken.tracksBefore());
         transactions = 0;
         rows = 0;
         return taken;

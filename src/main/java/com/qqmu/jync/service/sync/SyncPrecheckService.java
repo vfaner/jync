@@ -60,6 +60,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class SyncPrecheckService {
 
+    private static final String SOURCE = "SOURCE";
+    private static final String TARGET = "TARGET";
     private static final String CONNECTION = "CONNECTION";
     private static final String PROJECT = "PROJECT";
 
@@ -130,19 +132,19 @@ public class SyncPrecheckService {
         try {
             try {
                 sourceConn = dataSourceManager.getConnection(ctx.getSourceConfig());
-                checks.add(ok("connection.source", CONNECTION, ctx.getSourceConfig().getName(),
+                checks.add(ok("connection.source", SOURCE, ctx.getSourceConfig().getName(),
                         "precheck.connection.ok", null));
             } catch (Exception e) {
-                checks.add(error("connection.source", CONNECTION,
+                checks.add(error("connection.source", SOURCE,
                         ctx.getSourceConfig().getName(), "precheck.connection.failed",
                         messageOf(e)));
             }
             try {
                 targetConn = dataSourceManager.getConnection(ctx.getTargetConfig());
-                checks.add(ok("connection.target", CONNECTION, ctx.getTargetConfig().getName(),
+                checks.add(ok("connection.target", TARGET, ctx.getTargetConfig().getName(),
                         "precheck.connection.ok", null));
             } catch (Exception e) {
-                checks.add(error("connection.target", CONNECTION,
+                checks.add(error("connection.target", TARGET,
                         ctx.getTargetConfig().getName(), "precheck.connection.failed",
                         messageOf(e)));
             }
@@ -154,7 +156,7 @@ public class SyncPrecheckService {
             try {
                 sourceMeta = syncEngine.readSourceMetadata(sourceConn, ctx, false);
             } catch (SQLException | RuntimeException e) {
-                checks.add(error("source.metadata", CONNECTION,
+                checks.add(error("source.metadata", SOURCE,
                         ctx.getSourceConfig().getName(), "precheck.source.metadataFailed",
                         messageOf(e)));
                 return report(project, checks, started);
@@ -232,7 +234,83 @@ public class SyncPrecheckService {
                 PROJECT, project.getName(), target.isSkipFullLoad()
                         ? "precheck.kafka.snapshotSkipped" : "precheck.kafka.snapshotEnabled",
                 null));
+        beforeImagePrecheck(project, target, checks);
         return report(project, checks, startedNanos);
+    }
+
+    /**
+     * When the MQ target enabled {@code includeBefore}, tell the operator whether the source
+     * is configured to provide complete old rows. Missing capability is a WARN (events still
+     * flow with before omitted); the feature is optional and never blocks the project.
+     */
+    private void beforeImagePrecheck(Project project, com.qqmu.jync.model.KafkaTarget target,
+                                     List<PrecheckReport.Check> checks) {
+        if (!target.isIncludeBefore()) {
+            return;
+        }
+        CaptureStrategy strategy;
+        try {
+            strategy = contextFactory.parseConfig(project).getCaptureStrategyOrDefault();
+        } catch (RuntimeException e) {
+            checks.add(new PrecheckReport.Check("precheck.before.source", PrecheckReport.Severity.WARN,
+                    PROJECT, project.getName(), "precheck.before.unavailable", null));
+            return;
+        }
+        if (strategy == null || !strategy.isLogCdc()) {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.notLogCdc", strategy == null ? null : strategy.name()));
+            return;
+        }
+        CdcProbeResult probe = null;
+        try {
+            probe = cdcOperations == null ? null : cdcOperations.probeProject(project.getId());
+        } catch (RuntimeException ignored) {
+            // The probe is best-effort here; the regular source connection check owns failures.
+        }
+        if (probe == null) {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.unavailable", null));
+            return;
+        }
+        if (!probe.failures().isEmpty()) {
+            CdcProbeResult.Check failure = probe.failures().get(0);
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.sourceUnavailable",
+                    failure.getName() + ": " + failure.getDetail()));
+            return;
+        }
+        for (CdcProbeResult.Check warning : probe.warnings()) {
+            if (CdcProbeResult.DM_LOGIC_REDO.equals(warning.getName())) {
+                checks.add(new PrecheckReport.Check("precheck.before.source",
+                        PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                        "precheck.before.sourceUnavailable",
+                        warning.getName() + ": " + warning.getDetail()));
+                return;
+            }
+        }
+        if (probe.hasCheck(CdcProbeResult.PG_REPLICA_IDENTITY)) {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.pgIdentityHint", null));
+        } else if (probe.hasCheck(CdcProbeResult.MSSQL_CAPTURE_INSTANCE)) {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.sqlserverHint", null));
+        } else if (probe.hasCheck(CdcProbeResult.BINLOG_ROW_IMAGE)
+                || probe.hasCheck(CdcProbeResult.SUPPLEMENTAL_TABLES)
+                || probe.hasCheck(CdcProbeResult.DM_LOGIC_REDO)
+                || probe.hasCheck(CdcProbeResult.YSTREAM_TABLE_LOGGING)) {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.OK, PROJECT, project.getName(),
+                    "precheck.before.sourceOk", null));
+        } else {
+            checks.add(new PrecheckReport.Check("precheck.before.source",
+                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                    "precheck.before.unavailable", null));
+        }
     }
 
     /**
@@ -499,7 +577,7 @@ public class SyncPrecheckService {
         List<CdcProbeResult.Check> failures = probe.failures();
         for (CdcProbeResult.Check failure : failures) {
             checks.add(new PrecheckReport.Check("cdc.probe." + failure.getName(),
-                    PrecheckReport.Severity.ERROR, "CDC", failure.getName(),
+                    PrecheckReport.Severity.ERROR, "CDC", ctx.projectName(),
                     "cdc.check." + failure.getName(), failure.getDetail()));
         }
         List<CdcProbeResult.Check> warnings = probe.warnings();
@@ -519,7 +597,7 @@ public class SyncPrecheckService {
                     ? PrecheckReport.Severity.ERROR : PrecheckReport.Severity.WARN;
             hasVisibleWarning = true;
             checks.add(new PrecheckReport.Check("cdc.probe." + warning.getName(),
-                    severity, "CDC", warning.getName(),
+                    severity, "CDC", ctx.projectName(),
                     "cdc.check." + warning.getName(), warning.getDetail()));
         }
         if (failures.isEmpty() && !hasVisibleWarning) {

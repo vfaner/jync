@@ -569,14 +569,11 @@ public class ProjectService {
             targetKindChanged = existing.getTargetKindOrDefault() != project.getTargetKindOrDefault();
             targetChanged = targetKindChanged
                     || !Objects.equals(project.getTargetDbId(), existing.getTargetDbId())
-                    || !Objects.equals(project.getTargetRedisId(), existing.getTargetRedisId());
-            previousSourceDbId = existing.getSourceDbId();
-            previousStrategy = CaptureStrategyParser.parse(existing.getSyncConfig());
-            endpointsChanged = sourceChanged
-                    || !Objects.equals(project.getTargetDbId(), existing.getTargetDbId())
-                    || targetKindChanged
                     || !Objects.equals(project.getTargetRedisId(), existing.getTargetRedisId())
                     || !Objects.equals(project.getTargetKafkaId(), existing.getTargetKafkaId());
+            previousSourceDbId = existing.getSourceDbId();
+            previousStrategy = CaptureStrategyParser.parse(existing.getSyncConfig());
+            endpointsChanged = sourceChanged || targetChanged;
             if (endpointsChanged && isRunning(existing)) {
                 // The running cycle (or live CDC consumer) holds the old endpoints; switching
                 // them mid-flight would read one database and write another within a single
@@ -2055,9 +2052,17 @@ public class ProjectService {
             throw new IllegalArgumentException("error.project.kafkaSource.topic.invalid");
         }
         String group = config.getKafkaSourceConsumerGroup();
-        if (group != null && !group.isBlank()
-                && !java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}", group.trim())) {
-            throw new IllegalArgumentException("error.project.kafkaSource.group.invalid");
+        if (group != null && !group.isBlank()) {
+            if (project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ) {
+                // RocketMQ client checkGroup allows only ^[%|a-zA-Z0-9_-]+ and caps the
+                // length at 120; accepting Kafka's dots or 249 chars fails only at start.
+                if (!java.util.regex.Pattern.matches("[A-Za-z0-9_-]{1,120}", group.trim())) {
+                    throw new IllegalArgumentException("error.mq.rocketmq.group.invalid");
+                }
+            } else if (!java.util.regex.Pattern.matches("[A-Za-z0-9._-]{1,249}",
+                    group.trim())) {
+                throw new IllegalArgumentException("error.project.kafkaSource.group.invalid");
+            }
         }
         if (config.getKafkaSourceTags() != null
                 && config.getKafkaSourceTags().trim().length() > 256) {
@@ -2074,6 +2079,7 @@ public class ProjectService {
         com.qqmu.jync.model.KafkaTarget mine = kafkaTargetRepository == null
                 || project.getSourceKafkaId() == null ? null
                 : kafkaTargetRepository.findById(project.getSourceKafkaId()).orElse(null);
+        boolean rocketMqSource = project.getSourceKindOrDefault() == SyncSourceKind.ROCKETMQ;
         for (Project other : projectRepository
                 .findBySourceKind(project.getSourceKindOrDefault())) {
             if (other.getId() == null || other.getId().equals(project.getId())) {
@@ -2088,7 +2094,10 @@ public class ProjectService {
                 com.qqmu.jync.model.KafkaTarget theirs = kafkaTargetRepository
                         .findById(other.getSourceKafkaId()).orElse(null);
                 sameBroker = theirs != null && Objects.equals(
-                        mine.getBootstrapServers(), theirs.getBootstrapServers());
+                        mine.getBootstrapServers(), theirs.getBootstrapServers())
+                        && (!rocketMqSource || Objects.equals(
+                                normalize(mine.getNamespace()),
+                                normalize(theirs.getNamespace())));
             }
             if (!sameBroker) {
                 continue;

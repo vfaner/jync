@@ -417,7 +417,8 @@ public class ConfigExportService {
                 target.getSslStoreType(), target.getSslTruststoreLocation(),
                 target.getSslTruststorePasswordEnc(), target.getSslKeystoreLocation(),
                 target.getSslKeystorePasswordEnc(), target.getSslKeyPasswordEnc(),
-                target.getDescription(), target.getOwnerUsername());
+                target.getDescription(), target.getOwnerUsername(),
+                target.isIncludeBefore(), target.effectiveBeforeMaxBytes());
     }
 
     private static ConfigPackageDtos.MigrationConnectionDto toDto(MigrationConnection connection) {
