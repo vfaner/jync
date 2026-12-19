@@ -71,6 +71,7 @@ class PgSlotMaintenanceServiceTest {
 
     @Test
     void orphanInactiveSlotOfDeletedProjectIsDroppedButExistingProjectIsKept() throws Exception {
+        properties.getCdc().getPg().setOrphanSlotGraceHours(0);
         DatabaseConfig source = new DatabaseConfig();
         source.setId(5L);
         source.setName("pg-source");
@@ -83,6 +84,10 @@ class PgSlotMaintenanceServiceTest {
         Statement st = mock(Statement.class);
         when(conn.prepareStatement(anyString())).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
+        ResultSet owned = mock(ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(owned);
         ResultSet rs = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(rs);
         when(rs.next()).thenReturn(true, true, true, false);
@@ -100,5 +105,107 @@ class PgSlotMaintenanceServiceTest {
         verify(st).execute(contains("pg_drop_replication_slot('jync_9')"));
         verify(st, never()).execute(contains("jync_7"));
         verify(st, never()).execute(contains("other_slot"));
+        verify(conn).prepareStatement(contains("database = current_database()"));
+    }
+
+
+    @Test
+    void orphanInactiveSlotWaitsForGracePeriodBeforeDrop() throws Exception {
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setName("pg-source");
+        source.setRole(ConnectionRole.SOURCE);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findAll()).thenReturn(List.of(source));
+        Connection conn = mock(Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        Statement st = mock(Statement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet owned = mock(ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(owned);
+        ResultSet rs = mock(ResultSet.class);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false, true, false);
+        when(rs.getString(1)).thenReturn("jync_9");
+        when(rs.getBoolean(2)).thenReturn(false);
+        when(projectRepository.findById(9L)).thenReturn(Optional.empty());
+
+        // First sweep only records the orphan; default 24h grace must not drop it.
+        service.sweep();
+        verify(st, never()).execute(contains("jync_9"));
+
+        // Pretend it was first seen 25 hours ago.
+        java.util.Map<String, Long> seen = new java.util.HashMap<>();
+        seen.put("5:jync_9", System.currentTimeMillis() - 25 * 3_600_000L);
+        ReflectionTestUtils.setField(service, "orphanSince", seen);
+        service.sweep();
+        verify(st).execute(contains("pg_drop_replication_slot('jync_9')"));
+    }
+
+
+    @Test
+    void orphanSlotOfLivePgProjectOnAnotherSourceConfigIsNeverAutoDropped() throws Exception {
+        properties.getCdc().getPg().setOrphanSlotGraceHours(0);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setName("pg-source-a");
+        source.setRole(ConnectionRole.SOURCE);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findAll()).thenReturn(List.of(source));
+        Connection conn = mock(Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        Statement st = mock(Statement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("jync_7");
+        when(rs.getBoolean(2)).thenReturn(false);
+        com.qqmu.jync.model.Project live = new com.qqmu.jync.model.Project();
+        live.setId(7L);
+        live.setSourceDbId(99L);   // same cluster registered under another source config
+        live.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(live));
+
+        service.sweep();
+
+        verify(st, never()).execute(contains("pg_drop_replication_slot('jync_7')"));
+    }
+
+    @Test
+    void orphanSlotOfExistingProjectWithUnreadableConfigIsNeverAutoDropped() throws Exception {
+        properties.getCdc().getPg().setOrphanSlotGraceHours(0);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setName("pg-source");
+        source.setRole(ConnectionRole.SOURCE);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findAll()).thenReturn(List.of(source));
+        Connection conn = mock(Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        Statement st = mock(Statement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("jync_7");
+        when(rs.getBoolean(2)).thenReturn(false);
+        com.qqmu.jync.model.Project broken = new com.qqmu.jync.model.Project();
+        broken.setId(7L);
+        broken.setSourceDbId(5L);
+        broken.setSyncConfig("{not-json");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(broken));
+
+        service.sweep();
+
+        verify(st, never()).execute(contains("pg_drop_replication_slot('jync_7')"));
     }
 }

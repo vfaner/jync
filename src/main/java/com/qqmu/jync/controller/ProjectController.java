@@ -172,6 +172,9 @@ public class ProjectController {
             }
         }
 
+        List<Long> pgSlotPurgeIds = cdcOperationsService.findPgSlotPurgeProjectIds();
+        model.addAttribute("pgSlotPurgeErrorCount",
+                pgSlotPurgeIds == null ? 0 : pgSlotPurgeIds.size());
         model.addAttribute("projects", projects);
         model.addAttribute("taskLookup", taskLookup);
         model.addAttribute("noSyncWorkMessages", noSyncWorkMessages);

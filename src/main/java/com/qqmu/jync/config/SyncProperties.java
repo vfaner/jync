@@ -1121,6 +1121,14 @@ public class SyncProperties {
              */
             private int releaseDisabledSlotHours = 0;
             /**
+             * How long an inactive orphan PG replication slot must be seen across sweeps
+             * before the cleanup task drops it. A metadata restore / source-id change
+             * right after an upgrade can transiently make a real slot look orphaned;
+             * dropping it would park every project with a missing-slot PURGED error.
+             * 0 keeps the old immediate-drop behavior.
+             */
+            private int orphanSlotGraceHours = 24;
+            /**
              * Apply an UPDATE whose stream omitted unchanged TOASTed columns as an
              * update-only statement, leaving those columns at their current target values,
              * instead of skipping the whole change (and counting it as a missing LOB).

@@ -204,4 +204,40 @@ class CdcApiControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("error.sequenceAlign.unsupported"));
     }
+
+
+    @Test
+    void batchRebaselineRebuildsAllParkedPgProjectsAndReportsCounts() throws Exception {
+        when(operations.findPgSlotPurgeProjectIds()).thenReturn(List.of(1L, 2L));
+        when(operations.rebaseline(1L)).thenReturn(true);
+        when(operations.rebaseline(2L)).thenReturn(false);
+
+        mvc.perform(post("/api/projects/cdc-rebaseline-batch").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.restarted").value(1))
+                .andExpect(jsonPath("$.reset").value(1))
+                .andExpect(jsonPath("$.failed").value(0));
+        verify(operations).rebaseline(1L);
+        verify(operations).rebaseline(2L);
+    }
+
+    @Test
+    void batchRebaselineContinuesAfterOneProjectFails() throws Exception {
+        when(operations.findPgSlotPurgeProjectIds()).thenReturn(List.of(1L, 2L));
+        doThrow(new CdcNotHolderException("cdc.rebaseline.not.holder"))
+                .when(operations).rebaseline(1L);
+        when(operations.rebaseline(2L)).thenReturn(true);
+
+        mvc.perform(post("/api/projects/cdc-rebaseline-batch").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(false))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.restarted").value(1))
+                .andExpect(jsonPath("$.failed").value(1))
+                .andExpect(jsonPath("$.failures[0].id").value(1));
+        verify(operations).rebaseline(2L);
+    }
 }

@@ -488,6 +488,11 @@ class CdcOperationsServiceTest {
         java.sql.Statement statement = org.mockito.Mockito.mock(java.sql.Statement.class);
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         when(conn.createStatement()).thenReturn(statement);
+        java.sql.ResultSet owned = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(statement.executeQuery(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(owned);
 
         service.releaseSlot(1L);
 
@@ -556,6 +561,11 @@ class CdcOperationsServiceTest {
         java.sql.Statement statement = org.mockito.Mockito.mock(java.sql.Statement.class);
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         when(conn.createStatement()).thenReturn(statement);
+        java.sql.ResultSet owned = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(statement.executeQuery(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(owned);
 
         service.rebaseline(1L);
 
@@ -1156,5 +1166,29 @@ class CdcOperationsServiceTest {
                 .hasMessage("cdc.rebaseline.not.holder");
         verify(positionStore, never()).delete(anyLong());
         verify(cdcManager, never()).ensureStarted(any());
+    }
+
+
+    @Test
+    void findPgSlotPurgeProjectIdsReturnsOnlyParkedPgCdcProjects() {
+        SyncTask purgedPg = new SyncTask();
+        purgedPg.setProjectId(1L);
+        purgedPg.setStatus(TaskStatus.ERROR);
+        purgedPg.setLastSyncResult("PURGED: PG cdc purge: replication slot 'jync_1' no longer exists");
+        SyncTask purgedMysql = new SyncTask();
+        purgedMysql.setProjectId(2L);
+        purgedMysql.setStatus(TaskStatus.ERROR);
+        purgedMysql.setLastSyncResult("PURGED: mysql binlog purged");
+        SyncTask otherError = new SyncTask();
+        otherError.setProjectId(3L);
+        otherError.setStatus(TaskStatus.ERROR);
+        otherError.setLastSyncResult("AUTH_FAILURE: access denied");
+        when(taskStore.findByStatus(TaskStatus.ERROR))
+                .thenReturn(List.of(otherError, purgedMysql, purgedPg));
+        Project pg = cdcProject("pg");
+        pg.setId(1L);
+        pg.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(pg));
+        assertThat(service.findPgSlotPurgeProjectIds()).containsExactly(1L);
     }
 }

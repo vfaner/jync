@@ -704,4 +704,22 @@ class CdcPositionStoreTest {
         verify(repository, times(2)).save(any());
         assertThat(staged.get().getBinlogPos()).isEqualTo(200L);
     }
+
+
+    @Test
+    void recordPgSlotIdentityPersistsSlotAndSourceWithoutCreatingMissingRows() {
+        assertThat(store.recordPgSlotIdentity(1L, "jync_1", "sys=42;db=app")).isTrue();
+        assertThat(position.getPgSlotName()).isEqualTo("jync_1");
+        assertThat(position.getPgSourceIdentity()).isEqualTo("sys=42;db=app");
+        verify(repository, times(1)).save(position);
+
+        // Same values again: no write.
+        assertThat(store.recordPgSlotIdentity(1L, "jync_1", "sys=42;db=app")).isFalse();
+        verify(repository, times(1)).save(position);
+
+        // A missing position row is not created by this diagnostic metadata call.
+        when(repository.findByProjectId(2L)).thenReturn(Optional.empty());
+        assertThat(store.recordPgSlotIdentity(2L, "jync_2", "sys=42;db=app")).isFalse();
+        verify(repository, times(1)).save(any());
+    }
 }

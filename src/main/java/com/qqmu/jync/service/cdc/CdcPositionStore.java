@@ -174,6 +174,10 @@ public class CdcPositionStore {
         position.setLsn(lsn);
         position.setScn(scn);
         position.setResumeFloorScn(null);
+        // The consumer records the slot/source identity again on its next start; a stale
+        // identity from a previous source must not block adopting a new dump.
+        position.setPgSlotName(null);
+        position.setPgSourceIdentity(null);
         // An external dump has no Jync-side layout history; the first streamed transaction
         // records fresh signatures.
         position.setSchemaSignatures(null);
@@ -813,6 +817,42 @@ public class CdcPositionStore {
         position.setSchemaSignatures(encodeLayoutSignatures(merged));
     }
 
+    /**
+     * Persists the PG slot name and source identity used by this project. Called after
+     * the slot exists (or was validated); a missing position row (fresh baseline not yet
+     * anchored) is left untouched and reported as false so the caller retries later.
+     * Best-effort metadata: never touches position/LSN fields.
+     *
+     * @return true when a value was written
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean recordPgSlotIdentity(Long projectId, String slotName, String sourceIdentity) {
+        CdcPosition position = repository.findByProjectId(projectId).orElse(null);
+        if (position == null) {
+            // A fresh baseline writes its anchor row later; the consumer retries this
+            // after the baseline finishes (creating a row here would look like a
+            // half-started resume anchor with no LSN).
+            return false;
+        }
+        boolean changed = false;
+        if (slotName != null && !slotName.isBlank()
+                && !slotName.equals(position.getPgSlotName())) {
+            position.setPgSlotName(slotName);
+            changed = true;
+        }
+        if (sourceIdentity != null && !sourceIdentity.isBlank()
+                && !sourceIdentity.equals(position.getPgSourceIdentity())) {
+            position.setPgSourceIdentity(sourceIdentity);
+            changed = true;
+        }
+        if (!changed) {
+            return false;
+        }
+        position.setUpdatedAt(Instant.now());
+        repository.save(position);
+        return true;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void delete(Long projectId) {
         discard(projectId);
@@ -864,6 +904,8 @@ public class CdcPositionStore {
             position.setScn(null);
             position.setResumeFloorScn(null);
             position.setLsn(null);
+            position.setPgSlotName(null);
+            position.setPgSourceIdentity(null);
             position.setSchemaSignatures(null);
             position.setBaselineDone(false);
             position.clearExternalBaseline();

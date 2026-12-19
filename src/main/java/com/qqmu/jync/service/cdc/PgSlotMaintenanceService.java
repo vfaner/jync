@@ -43,10 +43,11 @@ import lombok.extern.slf4j.Slf4j;
  *       project that has stayed disabled for that many hours has its source slot released
  *       (and its baseline reset, so the next start rebuilds it). Disabled by default:
  *       stopping a task deliberately keeps the slot for a cheap resume.</li>
- *   <li>Slots named {@code <prefix><projectId>} whose project no longer exists are dropped
- *       when inactive. A slot outlives the process and the project, and each one pins WAL
- *       forever; this retries the best-effort release that ran (possibly against an
- *       unreachable source) when the project or strategy changed.</li>
+ *   <li>Slots named {@code <prefix><projectId>} whose project no longer exists (or is no
+ *       longer PG logical CDC) are dropped only when inactive, only for the current
+ *       database, and only after {@code orphan-slot-grace-hours} have elapsed. A slot whose
+ *       project still runs PG logical CDC on another source config is never auto-dropped:
+ *       multiple source configs on one cluster see each other's slots.</li>
  * </ol>
  *
  * <p>Never throws out of the scheduled method: one unreachable source must not stop the
@@ -67,6 +68,8 @@ public class PgSlotMaintenanceService {
     private final Map<Long, Long> disabledSince = new ConcurrentHashMap<>();
     /** Projects whose slot was already released by this sweep; retried best-effort if source was down. */
     private final Set<Long> released = ConcurrentHashMap.newKeySet();
+    /** First sweep time a slot was seen orphaned (key: sourceDbId:slotName). */
+    private final Map<String, Long> orphanSince = new ConcurrentHashMap<>();
 
     /** Sweep opens source connections one by one; run it off the shared scheduler threads. */
     private final ExecutorService sweepExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -187,6 +190,10 @@ public class PgSlotMaintenanceService {
         if (prefix == null || prefix.isEmpty()) {
             prefix = "jync_";
         }
+        int graceHours = Math.max(0, properties.getCdc().getPg().getOrphanSlotGraceHours());
+        long graceMs = graceHours * 3_600_000L;
+        long now = System.currentTimeMillis();
+        Set<String> stillOrphaned = new HashSet<>();
         for (DatabaseConfig source : databaseConfigRepository.findAll()) {
             if (source.getRole() != ConnectionRole.SOURCE || !isPgFamily(source)) {
                 continue;
@@ -194,8 +201,15 @@ public class PgSlotMaintenanceService {
             try (Connection conn = dataSourceManager.getConnection(source);
                  PreparedStatement ps = conn.prepareStatement(
                          "SELECT slot_name, active FROM pg_replication_slots"
-                                 + " WHERE slot_name LIKE ?")) {
-                ps.setString(1, prefix.replace("'", "''") + "%");
+                                 + " WHERE slot_name LIKE ?"
+                                 // Slots are cluster-wide; only slots belonging to the
+                                 // current database can belong to this source config.
+                                 // Without this filter every other database's slot on
+                                 // the same PostgreSQL cluster looked orphaned and was
+                                 // dropped during a sweep (multiple source configs on
+                                 // one server lost all their slots after an upgrade).
+                                 + " AND database = current_database()")) {
+                ps.setString(1, prefix + "%");
                 Map<Long, Boolean> slots = new HashMap<>();
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -216,35 +230,66 @@ public class PgSlotMaintenanceService {
                 }
                 for (Map.Entry<Long, Boolean> entry : slots.entrySet()) {
                     long projectId = entry.getKey();
-                    if (ownsSlot(projectId, source.getId())) {
+                    Project project = projectRepository.findById(projectId).orElse(null);
+                    if (ownsSlot(project, source.getId())) {
                         continue;
                     }
+                    if (project != null) {
+                        CaptureStrategy parsed = CaptureStrategyParser.parseOrNull(
+                                project.getSyncConfig());
+                        if (parsed == null || parsed == CaptureStrategy.PG_LOGICAL_CDC) {
+                            // Another source config still drives this PG slot (for example the
+                            // same PostgreSQL cluster registered under two connection entries,
+                            // or a renamed connection config), or the strategy row is
+                            // unreadable and would otherwise degrade to POLLING. Never
+                            // auto-drop a slot that can still belong to a live PG CDC project.
+                            log.debug("Not auto-dropping PG slot '{}' on source '{}': project {}"
+                                    + " is PG_LOGICAL_CDC or has unreadable config with"
+                                    + " sourceDbId {}", prefix + projectId, source.getName(),
+                                    projectId, project.getSourceDbId());
+                            continue;
+                        }
+                    }
+                    String orphanName = prefix + projectId;
+                    String key = source.getId() + ":" + orphanName;
+                    stillOrphaned.add(key);
+                    long firstSeen = orphanSince.computeIfAbsent(key, k -> now);
                     if (Boolean.TRUE.equals(entry.getValue())) {
                         log.warn("PG replication slot '{}' is orphaned (project deleted,"
                                 + " switched strategy or source) but is still active"
                                 + " (source '{}'); it will be dropped once the consumer exits",
-                                prefix + projectId, source.getName());
+                                orphanName, source.getName());
+                        continue;
+                    }
+                    if (graceMs > 0 && now - firstSeen < graceMs) {
+                        log.info("Orphan PG replication slot '{}' on source '{}' deferred for"
+                                + " {}h grace period (first seen {} min ago); no drop yet",
+                                orphanName, source.getName(), graceHours,
+                                Math.max(1, (now - firstSeen) / 60_000L));
                         continue;
                     }
                     PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
-                    log.info("Dropped orphan PG replication slot '{}' (project deleted,"
-                            + " switched strategy or source) on source '{}'",
-                            prefix + projectId, source.getName());
+                    orphanSince.remove(key);
+                    log.warn("Dropped orphan PG replication slot '{}' on source '{}' after"
+                            + " grace period (project deleted or switched strategy/source);"
+                            + " check active projects before they restart if this was unexpected",
+                            orphanName, source.getName());
                 }
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not scan PG slots on source '{}' ({}): {}",
                         source.getName(), source.getId(), e.getMessage());
             }
         }
+        orphanSince.keySet().retainAll(stillOrphaned);
     }
 
     /**
-     * Whether the project still exists AND still uses this source configuration with the
-     * PG logical strategy. A project that switched to another source or strategy leaves the
-     * old slot behind even though the project row itself exists; the retry sweep drops it.
+     * Whether the project exists AND still uses this source configuration with the PG
+     * logical strategy. A live PG logical project on another source config is kept by the
+     * caller as well; only a deleted project or one no longer using PG logical CDC enters
+     * the orphan path.
      */
-    private boolean ownsSlot(long projectId, Long sourceConfigId) {
-        Project project = projectRepository.findById(projectId).orElse(null);
+    private boolean ownsSlot(Project project, Long sourceConfigId) {
         if (project == null) {
             return false;
         }

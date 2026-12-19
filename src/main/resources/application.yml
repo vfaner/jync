@@ -445,6 +445,10 @@ sync:
       group-commit-flush-ms: 1000
     # PostgreSQL 逻辑复制(v1.7.0)。
     pg:
+      # 孤儿槽（项目已删除，或已不再使用 PG 逻辑 CDC）连续多久仍处于非活跃后才自动删除；
+      # 仅扫描当前数据库；仍在使用 PG 逻辑 CDC 的项目不会因源连接配置变化被自动删槽。
+      # 0 = 立即删除。
+      orphan-slot-grace-hours: 24
       # 低写入源库即使没有数据变更也会产生 WAL(其他库、
       # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
       # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到

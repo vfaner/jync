@@ -193,6 +193,69 @@ public class CdcApiController {
     }
 
     /**
+     * Batch rebuild for PG/Kingbase CDC projects parked by a missing slot or a changed
+     * source instance. Each project still goes through the same per-project rebaseline
+     * (stop -> reset -> fresh baseline) and its own editable/lease checks; one failure
+     * does not abort the rest, and the response reports the counts.
+     */
+    @PostMapping("/cdc-rebaseline-batch")
+    public ResponseEntity<Map<String, Object>> rebaselineBatch() {
+        List<Long> ids = operations.findPgSlotPurgeProjectIds();
+        int restarted = 0;
+        int reset = 0;
+        List<Map<String, Object>> failures = new ArrayList<>();
+        for (Long id : ids) {
+            try {
+                projectService.requireEditable(id, AccessGuard.current());
+                boolean didRestart = operations.rebaseline(id);
+                if (didRestart) {
+                    restarted++;
+                } else {
+                    reset++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Batch PG baseline rebuild failed for project {}: {}", id, e.getMessage());
+                Map<String, Object> failure = new LinkedHashMap<>();
+                failure.put("id", id);
+                failure.put("error", String.valueOf(e.getMessage()));
+                failures.add(failure);
+            }
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", failures.isEmpty());
+        body.put("success", true);
+        body.put("total", ids.size());
+        body.put("restarted", restarted);
+        body.put("reset", reset);
+        body.put("failed", failures.size());
+        if (!failures.isEmpty()) {
+            body.put("failures", failures);
+        }
+        String key;
+        Object[] args;
+        if (ids.isEmpty()) {
+            key = "msg.cdc.rebaseline.batchNone";
+            args = new Object[] {0, 0, 0};
+        } else if (failures.isEmpty()) {
+            key = "msg.cdc.rebaseline.batchDone";
+            args = new Object[] {restarted, reset, 0};
+        } else {
+            key = "msg.cdc.rebaseline.batchPartial";
+            args = new Object[] {restarted, reset, failures.size()};
+        }
+        body.put("message", localized(key, args));
+        return ResponseEntity.ok(body);
+    }
+
+    private String localized(String key, Object[] args) {
+        Locale locale = LocaleContextHolder.getLocale();
+        if (messageSource != null) {
+            return messageSource.getMessage(key, args, key, locale);
+        }
+        return MessageFormat.format(key, args);
+    }
+
+    /**
      * Releases a stopped PG-family project's replication slot (and its baseline state).
      * The next start rebuilds the baseline; the UI only offers this for disabled tasks.
      */

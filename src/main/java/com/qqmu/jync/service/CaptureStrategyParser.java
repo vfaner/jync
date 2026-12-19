@@ -197,6 +197,23 @@ public final class CaptureStrategyParser {
         return List.copyOf(supported);
     }
 
+    /**
+     * The stored strategy, or null when the config is absent or cannot be parsed at all.
+     * Unlike {@link #parse(String, Long)} this never degrades to {@code POLLING}: callers
+     * that must distinguish "switched to polling" from "corrupt row" (for example the
+     * destructive orphan-slot cleanup) need the difference.
+     */
+    public static CaptureStrategy parseOrNull(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return MAPPER.readValue(json, SyncConfig.class).getCaptureStrategyOrDefault();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** @param projectId when known, only used to make the degrade warning actionable. */
     public static CaptureStrategy parse(String json, Long projectId) {
         if (json == null || json.isBlank()) {

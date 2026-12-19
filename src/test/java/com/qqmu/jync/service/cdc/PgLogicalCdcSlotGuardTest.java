@@ -354,6 +354,10 @@ class PgLogicalCdcSlotGuardTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
         when(st.execute(contains("pg_drop_replication_slot")))
                 .thenThrow(new SQLException("replication slot \"jync_1\" does not exist", "42704"));
 
@@ -376,6 +380,10 @@ class PgLogicalCdcSlotGuardTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
         when(st.execute(contains("pg_drop_replication_slot")))
                 .thenThrow(new SQLException("replication slot \"jync_1\" is active for PID 42",
                         "55006"));
@@ -392,5 +400,29 @@ class PgLogicalCdcSlotGuardTest {
         } finally {
             LogCapture.detach(PgLogicalCdcConsumer.class, logs);
         }
+    }
+
+
+    @Test
+    void sourceIdentityDiffersIgnoresMissingComponentsButDetectsRealChanges() {
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=42;db=app", "sys=42;db=app")).isFalse();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=42;db=app", "sys=43;db=app")).isTrue();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=42;db=app", "sys=42;db=other")).isTrue();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=?;db=app", "sys=42;db=app")).isFalse();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "db=app", "sys=42;db=app")).isFalse();
+    }
+
+    @Test
+    void slotLookupIsScopedToTheCurrentDatabase() throws Exception {
+        sourceWithSlot(false);
+
+        PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null);
+
+        verify(check).executeQuery(contains("database = current_database()"));
     }
 }

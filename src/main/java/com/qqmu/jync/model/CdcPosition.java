@@ -103,6 +103,25 @@ public class CdcPosition {
     private String lsn;
 
     /**
+     * PostgreSQL logical slot name the baseline was actually created with. Recorded so a
+     * later global {@code sync.cdc.pg.slot-prefix} change does not make Jync look for a
+     * different slot and wrongly report the baseline's slot as missing; null for rows that
+     * predate this column or for non-PG strategies.
+     */
+    @Column(name = "pg_slot_name", length = 128)
+    private String pgSlotName;
+
+    /**
+     * Best-effort source identity captured when the PG baseline/slot was created
+     * ({@code sys=<system_identifier>;db=<current_database>}). When the same slot name is
+     * missing and the current source identity differs, the project points at a different
+     * source instance/database (restored metadata or switched connection) — report that
+     * instead of blaming a deleted slot.
+     */
+    @Column(name = "pg_source_identity", length = 191)
+    private String pgSourceIdentity;
+
+    /**
      * Per-table column layouts as of the last applied MySQL binlog transaction, encoded by
      * {@code CdcPositionStore}: {@code <keyLength>:<database>.<table><sha256-hex>} repeated.
      *

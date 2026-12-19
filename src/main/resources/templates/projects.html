@@ -11,6 +11,15 @@
             <p class="sub" th:text="#{project.listHint}">Source-to-target synchronization projects</p>
         </div>
         <div class="page-actions" th:if="${canWrite}">
+            <button type="button" class="btn btn-warn btn-sm"
+                    th:if="${pgSlotPurgeErrorCount != null and pgSlotPurgeErrorCount > 0}"
+                    data-role="api-btn" data-reload="true"
+                    th:attr="data-action=@{/api/projects/cdc-rebaseline-batch},
+                             data-confirm=#{cdc.rebaseline.batchConfirm(${pgSlotPurgeErrorCount})},
+                             data-busy-text=#{common.loading}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg>
+                <span th:text="#{cdc.rebaseline.batchButton(${pgSlotPurgeErrorCount})}">Rebuild PG baselines</span>
+            </button>
             <a class="btn btn-ghost btn-sm" th:href="@{/projects/import/template}"
                th:title="#{csv.template.xlsxHint}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg><span th:text="#{csv.template.xlsx}">Template</span>

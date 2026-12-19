@@ -68,10 +68,29 @@ class PgLogicalCdcConsumerTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
 
         PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties);
 
         verify(st).execute("SELECT pg_drop_replication_slot('jync_42')");
+    }
+
+    @Test
+    void dropSlotQuietlyNeverDropsASlotOwnedByAnotherDatabase() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(false);
+        when(st.executeQuery(anyString())).thenReturn(rs);
+
+        PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties);
+
+        verify(st, never()).execute(contains("pg_drop_replication_slot"));
     }
 
     @Test

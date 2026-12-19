@@ -24,6 +24,8 @@ import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.Project;
+import com.qqmu.jync.model.SyncTask;
+import com.qqmu.jync.model.TaskStatus;
 import com.qqmu.jync.repository.AuditEventRepository;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
@@ -753,7 +755,7 @@ public class CdcOperationsService {
         try (Connection conn = dataSourceManager.getConnection(source);
              java.sql.PreparedStatement ps = conn.prepareStatement(
                      "SELECT restart_lsn, confirmed_flush_lsn FROM pg_replication_slots"
-                             + " WHERE slot_name = ?")) {
+                             + " WHERE slot_name = ? AND database = current_database()")) {
             ps.setString(1, slot);
             try (java.sql.ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
@@ -1131,6 +1133,30 @@ public class CdcOperationsService {
                         "@rebaseline:" + (restarted ? "rebuilt" : "reset")));
         adoptionEvidence.remove(projectId);
         return restarted;
+    }
+
+    /**
+     * PG/Kingbase logical CDC projects parked because their source replication slot is
+     * missing or the source instance changed (the PURGED family). Used by the batch
+     * "rebuild PG baselines" action; ordered by project id for deterministic runs.
+     */
+    public List<Long> findPgSlotPurgeProjectIds() {
+        List<Long> ids = new ArrayList<>();
+        for (SyncTask task : taskStore.findByStatus(TaskStatus.ERROR)) {
+            Long projectId = task.getProjectId();
+            String result = task.getLastSyncResult();
+            if (projectId == null || result == null || !result.contains("PG cdc purge")) {
+                continue;
+            }
+            Project project = projectRepository.findById(projectId).orElse(null);
+            if (project == null || CaptureStrategyParser.parse(project.getSyncConfig())
+                    != CaptureStrategy.PG_LOGICAL_CDC) {
+                continue;
+            }
+            ids.add(project.getId());
+        }
+        ids.sort(Long::compareTo);
+        return ids;
     }
 
     /**

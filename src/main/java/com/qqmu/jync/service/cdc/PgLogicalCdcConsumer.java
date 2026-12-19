@@ -236,6 +236,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * the log between this position and now is unrecoverable.
      */
     private volatile String committedLsn;
+    /** Best-effort source instance/database identity, read once per consumer run. */
+    private volatile String sourceIdentity;
+    /** Identity/slot name recorded in CdcPosition when this run started (may be null on legacy rows). */
+    private volatile String recordedPgSourceIdentity;
+    private volatile String recordedPgSlotName;
+    /** Set after a successful metadata write (or when stored values already match). */
+    private volatile boolean pgIdentityRecorded;
     /**
      * Wall-clock-independent gate for the retained-WAL gauge (one query per 30 s). Volatile
      * because the baseline-time sampler thread shares it with the drain loop: the two never
@@ -526,6 +533,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // the lease out through the thread's uncaught-exception handler.
             String slotName = slotName(projectId, properties);
             CdcPosition position = positionStore.find(projectId).orElse(null);
+            if (position != null) {
+                String recordedSlot = blankToNull(position.getPgSlotName());
+                if (recordedSlot != null && isSafeSlotName(recordedSlot)
+                        && !recordedSlot.equals(slotName)) {
+                    log.warn("PG project {} keeps baseline slot '{}' instead of configured '{}'"
+                            + " (slot-prefix changed after the baseline; update the config or"
+                            + " rebuild the baseline to rename it)",
+                            projectId, recordedSlot, slotName);
+                    slotName = recordedSlot;
+                }
+                recordedPgSlotName = recordedSlot;
+                recordedPgSourceIdentity = blankToNull(position.getPgSourceIdentity());
+            }
             if (position == null || !Boolean.TRUE.equals(position.isBaselineDone())) {
                 // F-8(docker 实测):slot 必须在基线之前建好。pg_create_logical_replication_slot
                 // 只保留创建点之后的 WAL;旧代码首轮 drain 才懒建 slot,基线完成后、建槽前
@@ -550,9 +570,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     // for a resume; recreating a missing/invalid slot at "now" would skip
                     // every change between that anchor and now, so forbid the silent
                     // recreate and park with the purge verdict instead.
+                    String currentIdentity = ensureSourceIdentity(slotConn);
+                    checkSourceIdentity(slotName, currentIdentity);
                     ensureSlot(slotConn, slotName,
                             position == null ? null : position.getLsn(),
                             position == null, decodingPlugin);
+                    rememberPgSlotIdentity(slotName, currentIdentity);
                 }
                 // The drain loop samples the slot's retained WAL once per cycle, but the
                 // chunked full load below can run for hours without reaching that loop. A
@@ -567,6 +590,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     stopBaselineWalSampler(walSampler);
                 }
                 position = positionStore.find(projectId).orElse(null);
+                // The fresh baseline row now exists; record the slot identity on it.
+                rememberPgSlotIdentity(slotName, sourceIdentity);
             }
             if (position == null || position.getLsn() == null) {
                 throw new IllegalStateException("PG logical baseline completed without a"
@@ -642,7 +667,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     long slotNowNs = System.nanoTime();
                     if (lastSlotValidationNs == 0L
                             || slotNowNs - lastSlotValidationNs >= SLOT_VALIDATE_INTERVAL_NS) {
+                        String currentIdentity = ensureSourceIdentity(conn);
+                        checkSourceIdentity(slotName, currentIdentity);
                         ensureSlot(conn, slotName, committedLsn, false, decodingPlugin);
+                        rememberPgSlotIdentity(slotName, currentIdentity);
                         lastSlotValidationNs = System.nanoTime();
                     }
                     if (!slotAligned) {
@@ -1176,7 +1204,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT plugin FROM pg_replication_slots WHERE slot_name = '"
-                             + quotedSlot + "'")) {
+                             + quotedSlot + "' AND database = current_database()")) {
             return rs.next() ? rs.getString(1) : null;
         }
     }
@@ -2142,7 +2170,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
              ResultSet rs = st.executeQuery(
                      "SELECT confirmed_flush_lsn::text FROM pg_replication_slots"
                              + " WHERE slot_name = '"
-                             + slotName.replace("'", "''") + "'")) {
+                             + slotName.replace("'", "''")
+                             + "' AND database = current_database()")) {
             if (!rs.next()) {
                 return null;
             }
@@ -2625,6 +2654,144 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Reads a best-effort source instance identity: PostgreSQL's system identifier plus
+     * the current database. Older/forked kernels without {@code pg_control_system()} simply
+     * return the database part (or null) — identity checks degrade to slot-name checks.
+     */
+    static String readPgSourceIdentity(Connection conn) {
+        if (conn == null) {
+            return null;
+        }
+        String sys = null;
+        for (String sql : new String[] {
+                "SELECT system_identifier::text FROM pg_control_system()",
+                "SELECT system_identifier::text FROM sys_control_system()"}) {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st == null ? null : st.executeQuery(sql)) {
+                if (rs != null && rs.next()) {
+                    String value = rs.getString(1);
+                    if (value != null && !value.isBlank()) {
+                        sys = value.trim();
+                        break;
+                    }
+                }
+            } catch (SQLException | RuntimeException ignored) {
+                // Function absent on this kernel / mocked connection: try the next form.
+            }
+        }
+        String db = null;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st == null ? null : st.executeQuery("SELECT current_database()")) {
+            if (rs != null && rs.next()) {
+                String value = rs.getString(1);
+                if (value != null && !value.isBlank()) {
+                    db = value.trim();
+                }
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // Best effort only.
+        }
+        if (sys == null && db == null) {
+            return null;
+        }
+        return "sys=" + (sys == null ? "?" : sys) + ";db=" + (db == null ? "?" : db);
+    }
+
+    /** Reads and caches the current source identity once per consumer run. */
+    private String ensureSourceIdentity(Connection conn) {
+        String cached = sourceIdentity;
+        if (cached != null) {
+            return cached;
+        }
+        String identity = readPgSourceIdentity(conn);
+        if (identity != null) {
+            sourceIdentity = identity;
+        }
+        return identity;
+    }
+
+    /**
+     * A different source instance/database while the local baseline still claims commits on
+     * the old one: report that plainly instead of a misleading "slot no longer exists".
+     */
+    private void checkSourceIdentity(String slotName, String currentIdentity) throws SQLException {
+        if (sourceIdentityDiffers(recordedPgSourceIdentity, currentIdentity)) {
+            throw new SQLException("PG cdc purge: source instance changed since the baseline"
+                    + " was built (slot '" + slotName + "' was recorded on "
+                    + recordedPgSourceIdentity + ", current source is " + currentIdentity
+                    + "). The old slot and WAL are not on this source — rebuild the CDC"
+                    + " baseline from a fresh snapshot.");
+        }
+    }
+
+    /**
+     * Compares two best-effort identities without turning an unavailable component into a
+     * false mismatch: the database must match when both sides know it, and the system
+     * identifier must match only when both sides obtained one (not {@code ?}).
+     */
+    static boolean sourceIdentityDiffers(String recorded, String current) {
+        if (recorded == null || current == null || recorded.equals(current)) {
+            return false;
+        }
+        String recordedDb = identityPart(recorded, "db=");
+        String currentDb = identityPart(current, "db=");
+        if (recordedDb != null && currentDb != null && !recordedDb.equals(currentDb)) {
+            return true;
+        }
+        String recordedSys = identityPart(recorded, "sys=");
+        String currentSys = identityPart(current, "sys=");
+        return recordedSys != null && currentSys != null
+                && !"?".equals(recordedSys) && !"?".equals(currentSys)
+                && !recordedSys.equals(currentSys);
+    }
+
+    private static String identityPart(String identity, String prefix) {
+        for (String part : identity.split(";")) {
+            if (part.startsWith(prefix)) {
+                String value = part.substring(prefix.length()).trim();
+                return value.isEmpty() ? null : value;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Persists the slot name and source identity once per run (and retries after a failed
+     * metadata write). Legacy rows with no identity are backfilled here on the first
+     * healthy validation, so a later source switch can be diagnosed as such.
+     */
+    private void rememberPgSlotIdentity(String slotName, String currentIdentity) {
+        if (pgIdentityRecorded) {
+            return;
+        }
+        boolean needsSlot = slotName != null && !slotName.equals(recordedPgSlotName);
+        boolean needsIdentity = currentIdentity != null
+                && !currentIdentity.equals(recordedPgSourceIdentity);
+        if (!needsSlot && !needsIdentity) {
+            pgIdentityRecorded = true;
+            return;
+        }
+        try {
+            boolean persisted = positionStore.recordPgSlotIdentity(
+                    project.getId(), slotName, currentIdentity);
+            if (!persisted) {
+                // The row does not exist yet (fresh baseline): retry after the baseline
+                // writes its anchor instead of marking the identity as recorded.
+                return;
+            }
+            recordedPgSlotName = slotName;
+            if (currentIdentity != null) {
+                recordedPgSourceIdentity = currentIdentity;
+            }
+            pgIdentityRecorded = true;
+        } catch (RuntimeException e) {
+            // Metadata write is diagnostic only; never fail a healthy stream over it.
+            log.debug("Could not record PG slot identity for project {}: {}",
+                    project.getId(), e.getMessage());
+        }
+    }
+
+    /**
      * @param committedLsn the position already committed to the target, or null/blank
      *                     before the first commit; see the purge guard below
      */
@@ -2664,7 +2831,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT restart_lsn, plugin FROM pg_replication_slots WHERE slot_name = '"
-                             + quotedSlot + "'")) {
+                             + quotedSlot + "' AND database = current_database()")) {
             if (rs.next()) {
                 String restartLsn = rs.getString(1);
                 String existingPlugin = rs.getString(2);
@@ -3236,7 +3403,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
              ResultSet rs = st.executeQuery(
                      "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)"
                              + " FROM pg_replication_slots WHERE slot_name = '"
-                             + slotName.replace("'", "''") + "'")) {
+                             + slotName.replace("'", "''")
+                             + "' AND database = current_database()")) {
             if (!rs.next()) {
                 return null;
             }
@@ -3254,7 +3422,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
              ResultSet rs = st.executeQuery(
                      "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)"
                              + " FROM pg_replication_slots WHERE slot_name = '"
-                             + slotName.replace("'", "''") + "'")) {
+                             + slotName.replace("'", "''")
+                             + "' AND database = current_database()")) {
             if (!rs.next()) {
                 return null;
             }
@@ -3468,8 +3637,30 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             slotName = slotName(projectId, properties);
             dropPublicationQuietly(conn, projectId, properties);
             try (Statement st = conn.createStatement()) {
-                st.execute("SELECT pg_drop_replication_slot('"
-                        + slotName.replace("'", "''") + "')");
+                // pg_drop_replication_slot drops by name across the whole cluster, while
+                // pg_replication_slots lists every database's slots. Check the slot belongs
+                // to THIS database first so releasing a project in one database can never
+                // drop another database's slot that happens to share the project id (for
+                // example a second Jync deployment on the same PostgreSQL server).
+                String quotedSlot = slotName.replace("'", "''");
+                boolean ownedByThisDatabase;
+                try (ResultSet rs = st.executeQuery(
+                        "SELECT database = current_database() FROM pg_replication_slots"
+                                + " WHERE slot_name = '" + quotedSlot + "'")) {
+                    if (!rs.next()) {
+                        log.debug("PG replication slot '{}' of project {} is already gone —"
+                                + " nothing to release", slotName, projectId);
+                        return;
+                    }
+                    ownedByThisDatabase = rs.getBoolean(1);
+                }
+                if (!ownedByThisDatabase) {
+                    log.warn("Not dropping PG replication slot '{}' of project {}: the slot"
+                            + " belongs to another database on the same server",
+                            slotName, projectId);
+                    return;
+                }
+                st.execute("SELECT pg_drop_replication_slot('" + quotedSlot + "')");
                 log.info("Released PG replication slot '{}' of project {}", slotName, projectId);
             }
         } catch (SQLException e) {

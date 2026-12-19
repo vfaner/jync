@@ -217,6 +217,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.wal-retention-warn-bytes` | `4294967296` | 复制槽滞留 WAL 的面板告警阈值（4 GiB） |
 | `sync.cdc.pg.slot-lag-warn-bytes` | `10737418240` | 复制槽解码延迟（`pg_current_wal_lsn() - confirmed_flush_lsn`）的面板告警阈值（10 GiB）；`0` 关闭告警但仍显示数值 |
 | `sync.cdc.pg.release-disabled-slot-hours` | `0` | 停用的 PG 逻辑 CDC 任务持续多少小时后自动释放源库复制槽并重置基线（下次启动重建）；`0` 关闭自动释放，仍可在任务详情页手动「释放复制槽」 |
+| `sync.cdc.pg.orphan-slot-grace-hours` | `24` | 孤儿 PG 复制槽（项目已删除，或已不再使用 PG 逻辑 CDC）连续多久仍为非活跃后才自动清理；仅处理当前数据库，仍在使用 PG 逻辑 CDC 的项目不会自动删槽。`0` = 立即删除 |
 | `sync.cluster.enabled` | `false` | 写入本节点的集群登记行并启用心跳（「系统管理 → 集群管理」）；默认关闭，可在页面开启且各节点共享；显式设置时固定页面开关。租约仲裁始终开启，与此项无关 |
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
