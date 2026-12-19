@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
+import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
@@ -68,6 +69,23 @@ public class OracleMetadataReader extends GenericMetadataReader {
     }
 
     private final ThreadLocal<Map<String, DmExcluded>> passDmExcluded = new ThreadLocal<>();
+
+    @Override
+    protected boolean isSystemObject(String catalog, String schema, String name) {
+        if (super.isSystemObject(catalog, schema, name)) {
+            return true;
+        }
+        if (name == null) {
+            return false;
+        }
+        String upper = name.toUpperCase(Locale.ROOT);
+        // Engine-generated objects inside a user schema, recognised only for Oracle family.
+        return upper.startsWith("BIN$")           // recycle bin
+                || upper.startsWith("MLOG$")      // materialized view logs
+                || upper.startsWith("RUPD$")      // updatable MV logs
+                || upper.startsWith("MVIEW$_")    // MV internals
+                || upper.startsWith("SYS_IOT_");  // IOT overflow tables
+    }
 
     @Override
     protected boolean isExcludedObject(Connection conn, String schema, ObjectType type,
@@ -298,9 +316,36 @@ public class OracleMetadataReader extends GenericMetadataReader {
      * unreadable dictionary must not fail the whole metadata read.
      */
     @Override
+    protected List<IndexMeta> readIndexes(Connection conn, String schema, String tableName,
+                                          Set<String> pkColumnsUpper) {
+        List<IndexMeta> indexes = super.readIndexes(conn, schema, tableName, pkColumnsUpper);
+        List<IndexMeta> kept = new ArrayList<>(indexes.size());
+        for (IndexMeta index : indexes) {
+            String name = index.getName();
+            if (name != null) {
+                String upper = name.toUpperCase(Locale.ROOT);
+                if (upper.startsWith("SYS_IL") || upper.startsWith("SYS_IOT")
+                        || upper.startsWith("SYS_LOB") || upper.startsWith("BIN$")
+                        || upper.startsWith("MLOG$") || upper.startsWith("RUPD$")
+                        || upper.startsWith("MVIEW$_")) {
+                    continue;
+                }
+            }
+            kept.add(index);
+        }
+        return kept;
+    }
+
+    @Override
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
+        if (tableName != null && tableName.startsWith("##") && isDmProduct(conn)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
         TableMeta table = super.readTable(conn, schema, tableName, includeDetail,
                 includeForeignKeys);
         if (table != null) {

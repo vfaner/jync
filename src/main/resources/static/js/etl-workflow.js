@@ -45,9 +45,21 @@
   var searchStatus = document.getElementById('wf-search-status');
   var minimap = document.getElementById('wf-minimap');
   var minimapSvg = document.getElementById('wf-minimap-svg');
+  var fullscreenBtn = document.getElementById('wf-fullscreen');
+  var fullscreenLabel = document.getElementById('wf-fullscreen-label');
+  var focusMode = false;
 
   var taskScheduled = {};
   var retryInput = document.getElementById('wf-node-retry');
+  var configRetry = document.getElementById('wf-config-retry');
+  var configBypass = document.getElementById('wf-config-bypass');
+  var configPoll = document.getElementById('wf-config-poll');
+  var bypassedInput = document.getElementById('wf-node-bypassed');
+  var pollExprInput = document.getElementById('wf-node-poll-expr');
+  var pollIntervalInput = document.getElementById('wf-node-wait-interval');
+  var pollTimeoutInput = document.getElementById('wf-node-wait-timeout');
+  var notifyChannel = document.getElementById('wf-node-notify-channel');
+  var notifyWebhookFields = document.getElementById('wf-notify-webhook-fields');
   var configCard = document.getElementById('wf-node-config');
   var configClose = document.getElementById('wf-node-config-close');
   var configDone = document.getElementById('wf-node-config-done');
@@ -121,6 +133,8 @@
       scriptSql: node.scriptSql || '',
       queryOutputName: node.queryOutputName || 'value',
       delaySeconds: node.delaySeconds != null ? String(node.delaySeconds) : '5',
+      timeoutSeconds: node.timeoutSeconds != null ? String(node.timeoutSeconds) : '300',
+      bypassed: node.bypassed === true,
       httpMethod: node.httpMethod || 'POST',
       httpUrl: node.httpUrl || '',
       httpBody: node.httpBody || '',
@@ -132,6 +146,7 @@
       httpHeadersSet: node.httpHeadersSet === true,
       notifyMessage: node.notifyMessage || '',
       notifyFormat: node.notifyFormat || 'AUTO',
+      notifyChannel: node.notifyChannel || 'WEBHOOK',
       // 服务端只说「有没有」，不给密文；undefined 的 notifyWebhookUrl 保存时原样保留。
       notifyWebhookSet: node.notifyWebhookSet === true
     });
@@ -249,6 +264,7 @@
     if (kind === 'SCRIPT') return labels.script || 'Script';
     if (kind === 'QUERY') return labels.query || 'Query';
     if (kind === 'WAIT') return labels.wait || 'Wait';
+    if (kind === 'WAIT_UNTIL') return labels.waitUntil || 'Wait until';
     if (kind === 'HTTP') return labels.http || 'API / HTTP';
     if (kind === 'NOTIFY') return labels.notify || 'Notify';
     return labels.task || 'ETL';
@@ -418,7 +434,8 @@
       var kind = document.createElement('span');
       kind.className = 'badge ' + (node.kind === 'CONDITION' ? 'badge-warn'
         : node.kind === 'SCRIPT' || node.kind === 'QUERY' ? 'badge-mute'
-        : node.kind === 'WAIT' || node.kind === 'NOTIFY' || node.kind === 'HTTP'
+        : node.kind === 'WAIT' || node.kind === 'WAIT_UNTIL'
+          || node.kind === 'NOTIFY' || node.kind === 'HTTP'
           ? 'badge-info' : 'badge-brand');
       kind.textContent = node.kind && node.kind !== 'TASK'
         ? kindLabel(node.kind) : (taskKinds[node.taskId] || 'ETL');
@@ -432,13 +449,23 @@
         }
       }
       // A condition is deterministic; a retry budget there would do nothing.
-      if (node.retry > 0 && node.kind !== 'CONDITION') {
+      if (node.retry > 0 && node.kind !== 'CONDITION' && node.kind !== 'WAIT'
+          && node.kind !== 'WAIT_UNTIL') {
         var retryBadge = document.createElement('span');
         retryBadge.className = 'badge badge-info';
         retryBadge.style.marginLeft = '6px';
         retryBadge.textContent = '\u21bb' + node.retry;
         retryBadge.title = (window.wfLabels && window.wfLabels.retryHint) || '';
         kind.appendChild(retryBadge);
+      }
+      if (node.bypassed) {
+        var byp = document.createElement('span');
+        byp.className = 'badge badge-warn';
+        byp.style.marginLeft = '6px';
+        byp.textContent = label('bypassed') || 'Bypassed';
+        byp.title = label('bypassHint') || '';
+        kind.appendChild(byp);
+        el.classList.add('is-bypassed');
       }
       var title = document.createElement('div');
       title.className = 'wf-node-title';
@@ -693,13 +720,28 @@
   function fillNodeConfig(node) {
     if (!configCard || !node) return;
     if (nodeNameInput) nodeNameInput.value = node.name || '';
+    if (bypassedInput) bypassedInput.checked = !!node.bypassed;
+    if (configRetry) {
+      var fixedRetry = node.kind === 'CONDITION' || node.kind === 'WAIT'
+        || node.kind === 'WAIT_UNTIL';
+      configRetry.hidden = fixedRetry;
+      if (retryInput) {
+        retryInput.disabled = fixedRetry;
+        retryInput.value = String(node.retry || 0);
+      }
+    }
     configCondition.hidden = node.kind !== 'CONDITION';
-    var sqlNode = node.kind === 'SCRIPT' || node.kind === 'QUERY';
+    var sqlNode = node.kind === 'SCRIPT' || node.kind === 'QUERY'
+      || node.kind === 'WAIT_UNTIL';
     configScript.hidden = !sqlNode;
     configQueryOutput.hidden = node.kind !== 'QUERY';
     if (scriptHint) scriptHint.hidden = node.kind !== 'SCRIPT';
     if (queryHint) queryHint.hidden = node.kind !== 'QUERY';
     if (configWait) configWait.hidden = node.kind !== 'WAIT';
+    if (configPoll) configPoll.hidden = node.kind !== 'WAIT_UNTIL';
+    if (pollExprInput) pollExprInput.value = node.conditionExpr || '';
+    if (pollIntervalInput) pollIntervalInput.value = node.delaySeconds || '5';
+    if (pollTimeoutInput) pollTimeoutInput.value = node.timeoutSeconds || '300';
     configHttp.hidden = node.kind !== 'HTTP';
     configNotify.hidden = node.kind !== 'NOTIFY';
     exprInput.value = node.conditionExpr || '';
@@ -728,6 +770,10 @@
     syncHttpHeaders(node);
     notifyMsg.value = node.notifyMessage || '';
     if (notifyFormat) notifyFormat.value = node.notifyFormat || 'AUTO';
+    if (notifyChannel) notifyChannel.value = node.notifyChannel || 'WEBHOOK';
+    if (notifyWebhookFields) {
+      notifyWebhookFields.hidden = notifyChannel && notifyChannel.value === 'EMAIL';
+    }
     syncNotifyUrl(node);
   }
 
@@ -893,20 +939,6 @@
       group.classList.toggle('is-selected',
         !!value && value.type === 'edge' && idx === value.index);
     });
-    // The toolbar's retry box follows the selected node; no node means no budget to edit.
-    if (retryInput) {
-      var picked = value && value.type === 'node'
-        ? nodes.filter(function (n) { return n.key === value.key; })[0] : null;
-      // A condition is deterministic: hide the input and explain instead of showing a
-      // disabled "0" that looks like a bug.
-      var fixedNode = !!picked && (picked.kind === 'CONDITION' || picked.kind === 'WAIT');
-      var retryWrap = document.getElementById('wf-retry-wrap');
-      var retryHint = document.getElementById('wf-retry-hint');
-      if (retryWrap) retryWrap.hidden = !picked || fixedNode;
-      if (retryHint) retryHint.hidden = !fixedNode;
-      retryInput.disabled = !picked || fixedNode;
-      retryInput.value = picked ? String(picked.retry || 0) : '0';
-    }
     if (isConfigOpen()) {
       var pickedNode = value && value.type === 'node' ? selectedNode() : null;
       if (pickedNode) fillNodeConfig(pickedNode);
@@ -1179,17 +1211,98 @@
     applyView();
   }
 
-  function centerZoom(factor) {
-    var rect = canvas.getBoundingClientRect();
-    zoomAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  /* 全屏画布：先加 CSS 视口全屏类（弹窗/菜单层级仍在画布之上），再尝试把
+     documentElement 切到浏览器原生全屏（覆盖整个屏幕）。原生全屏失败或浏览器不支持时
+     自动停留在 CSS 全屏；目标必须是 documentElement 而不是画布卡，否则挂在 body 下的
+     节点设置弹窗会被全屏子树遮住。 */
+  function nativeFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
   }
 
-  document.getElementById('wf-zoom-in').addEventListener('click', function () {
-    centerZoom(1.15);
-  });
-  document.getElementById('wf-zoom-out').addEventListener('click', function () {
-    centerZoom(0.87);
-  });
+  function syncFullscreenButton() {
+    if (!fullscreenBtn) return;
+    fullscreenBtn.setAttribute('aria-pressed', focusMode ? 'true' : 'false');
+    fullscreenBtn.title = focusMode
+      ? (label('fullscreenExitHint') || '')
+      : (label('fullscreenHint') || '');
+    if (fullscreenLabel) {
+      fullscreenLabel.textContent = focusMode
+        ? (label('fullscreenExit') || 'Exit fullscreen')
+        : (label('fullscreen') || 'Fullscreen');
+    }
+    var use = fullscreenBtn.querySelector('use');
+    if (use) {
+      use.setAttribute('href', focusMode ? '#arrows-angle-contract' : '#arrows-angle-expand');
+    }
+  }
+
+  function refreshCanvasLayout() {
+    function run() {
+      applyView();
+      renderMinimap();
+    }
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  }
+
+  function enterFocusMode() {
+    if (focusMode) return;
+    focusMode = true;
+    document.body.classList.add('wf-canvas-fullscreen');
+    syncFullscreenButton();
+    refreshCanvasLayout();
+    var root = document.documentElement;
+    var request = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (request) {
+      try {
+        var result = request.call(root);
+        if (result && typeof result.catch === 'function') result.catch(function () {});
+      } catch (e) {
+        // Browser refused or unsupported: keep the CSS viewport overlay.
+      }
+    }
+  }
+
+  function exitFocusMode() {
+    if (!focusMode) return;
+    focusMode = false;
+    document.body.classList.remove('wf-canvas-fullscreen');
+    syncFullscreenButton();
+    refreshCanvasLayout();
+  }
+
+  function leaveNativeFullscreen() {
+    if (!nativeFullscreenElement()) return;
+    var exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (!exit) return;
+    try {
+      var result = exit.call(document);
+      if (result && typeof result.catch === 'function') result.catch(function () {});
+    } catch (e) {
+      // Already left native fullscreen.
+    }
+  }
+
+  function toggleFocusMode() {
+    if (focusMode) {
+      exitFocusMode();
+      leaveNativeFullscreen();
+    } else {
+      enterFocusMode();
+    }
+  }
+
+  function handleFullscreenChange() {
+    // Esc or the OS leaves native fullscreen first; drop the CSS overlay to match.
+    if (focusMode && !nativeFullscreenElement()) exitFocusMode();
+  }
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+  if (fullscreenBtn) fullscreenBtn.addEventListener('click', toggleFocusMode);
+
   document.getElementById('wf-zoom-reset').addEventListener('click', function () {
     view = { x: 40, y: 30, z: 1 };
     applyView();
@@ -1375,12 +1488,15 @@
     }, 350);
   }
 
-  // 节点失败重试次数：作用于当前选中的节点，范围 0–10，与服务端保存时的收敛一致。
+  // 节点失败重试次数在节点设置弹窗内修改，范围 0–10，与服务端保存时的收敛一致。
   if (retryInput) {
     retryInput.addEventListener('change', function () {
-      if (!selected || selected.type !== 'node') { return; }
-      var node = nodes.filter(function (n) { return n.key === selected.key; })[0];
+      var node = selectedNode();
       if (!node) { return; }
+      if (node.kind === 'CONDITION' || node.kind === 'WAIT' || node.kind === 'WAIT_UNTIL') {
+        retryInput.value = '0';
+        return;
+      }
       var nextRetry = normalizeRetry(retryInput.value);
       if (node.retry !== nextRetry) {
         node.retry = nextRetry;
@@ -1390,7 +1506,13 @@
       retryInput.value = String(node.retry);
       var keep = selected;
       renderNodes();
-      select(keep);
+      if (keep && keep.type === 'node') {
+        var el = nodeEl(keep.key);
+        if (el) el.classList.add('is-selected');
+      }
+      if (searchInput && searchInput.value.trim()) applySearch();
+      drawEdges();
+      syncEdgeToolbar();
     });
   }
 
@@ -1419,7 +1541,8 @@
     });
     scriptConn.addEventListener('change', function () {
       var node = selectedNode();
-      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY')) {
+      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY'
+          || node.kind === 'WAIT_UNTIL')) {
         node.scriptConnectionId = scriptConn.value;
         updateScriptWarning(node);
         markDirty();
@@ -1428,7 +1551,8 @@
     });
     scriptSql.addEventListener('input', function () {
       var node = selectedNode();
-      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY')) {
+      if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY'
+          || node.kind === 'WAIT_UNTIL')) {
         node.scriptSql = scriptSql.value;
         touched();
       }
@@ -1448,6 +1572,64 @@
         if (node && node.kind === 'WAIT') {
           node.delaySeconds = waitSecondsInput.value;
           touched();
+        }
+      });
+    }
+    if (bypassedInput) {
+      bypassedInput.addEventListener('change', function () {
+        var node = selectedNode();
+        if (!node) return;
+        node.bypassed = bypassedInput.checked;
+        markDirty();
+        commitHistory();
+        renderNodes();
+        var keep = selected;
+        if (keep && keep.type === 'node') {
+          var el = nodeEl(keep.key);
+          if (el) el.classList.add('is-selected');
+        }
+        if (searchInput && searchInput.value.trim()) applySearch();
+        drawEdges();
+        syncEdgeToolbar();
+      });
+    }
+    if (pollExprInput) {
+      pollExprInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'WAIT_UNTIL') {
+          node.conditionExpr = pollExprInput.value;
+          touched();
+        }
+      });
+    }
+    if (pollIntervalInput) {
+      pollIntervalInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'WAIT_UNTIL') {
+          node.delaySeconds = pollIntervalInput.value;
+          touched();
+        }
+      });
+    }
+    if (pollTimeoutInput) {
+      pollTimeoutInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'WAIT_UNTIL') {
+          node.timeoutSeconds = pollTimeoutInput.value;
+          touched();
+        }
+      });
+    }
+    if (notifyChannel) {
+      notifyChannel.addEventListener('change', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'NOTIFY') {
+          node.notifyChannel = notifyChannel.value;
+          if (notifyWebhookFields) {
+            notifyWebhookFields.hidden = notifyChannel.value === 'EMAIL';
+          }
+          markDirty();
+          commitHistory();
         }
       });
     }
@@ -1839,6 +2021,8 @@
       scriptSql: src.scriptSql || '',
       queryOutputName: src.queryOutputName || 'value',
       delaySeconds: src.delaySeconds || '5',
+      timeoutSeconds: src.timeoutSeconds || '300',
+      bypassed: !!src.bypassed,
       httpMethod: src.httpMethod || 'POST',
       httpUrl: src.httpUrl || '',
       httpBody: src.httpBody || '',
@@ -1849,7 +2033,8 @@
       httpAssertValue: src.httpAssertValue || '',
       httpHeadersSet: false,
       notifyMessage: src.notifyMessage || '',
-      notifyFormat: src.notifyFormat || 'AUTO'
+      notifyFormat: src.notifyFormat || 'AUTO',
+      notifyChannel: src.notifyChannel || 'WEBHOOK'
     };
     // Text the user just typed (not stored ciphertext) is part of the visible node
     // settings and belongs on the copy too; only server-held secrets stay behind.
@@ -1883,6 +2068,7 @@
       hideNodeMenu();
       hideEdgeMenu();
       disarm();
+      if (focusMode) toggleFocusMode();
       return;
     }
     if (isConfigOpen() || isEdgeConfigOpen()) return;
@@ -1975,11 +2161,14 @@
         y: y,
         retry: 0,
         // A dropped condition starts with the most common check; blank would fail save.
-        conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0' : '',
+        conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0'
+          : (builtinKind === 'WAIT_UNTIL' ? 'var.value != ""' : ''),
         scriptConnectionId: '',
         scriptSql: '',
         queryOutputName: 'value',
-        delaySeconds: builtinKind === 'WAIT' ? '5' : '',
+        delaySeconds: (builtinKind === 'WAIT' || builtinKind === 'WAIT_UNTIL') ? '5' : '',
+        timeoutSeconds: builtinKind === 'WAIT_UNTIL' ? '300' : '',
+        bypassed: false,
         httpMethod: 'POST',
         httpUrl: '',
         httpBody: '',
@@ -1990,7 +2179,8 @@
         httpAssertValue: '',
         httpHeadersSet: false,
         notifyMessage: '',
-        notifyFormat: 'AUTO'
+        notifyFormat: 'AUTO',
+        notifyChannel: 'WEBHOOK'
       });
     } else {
       nodes.push({
@@ -2006,6 +2196,8 @@
         scriptSql: '',
         queryOutputName: 'value',
         delaySeconds: '',
+        timeoutSeconds: '',
+        bypassed: false,
         httpMethod: 'POST',
         httpUrl: '',
         httpBody: '',
@@ -2016,7 +2208,8 @@
         httpAssertValue: '',
         httpHeadersSet: false,
         notifyMessage: '',
-        notifyFormat: 'AUTO'
+        notifyFormat: 'AUTO',
+        notifyChannel: 'WEBHOOK'
       });
     }
     markDirty();
@@ -2075,16 +2268,22 @@
       nodes: nodes.map(function (node) {
         var kind = node.kind || 'TASK';
         var out = { key: node.key, kind: kind, name: (node.name || '').trim(),
-          x: node.x, y: node.y, retry: node.retry || 0 };
+          x: node.x, y: node.y, retry: node.retry || 0,
+          bypassed: node.bypassed === true };
         if (kind === 'TASK') {
           out.taskId = Number(node.taskId);
         } else if (kind === 'CONDITION') {
           out.conditionExpr = node.conditionExpr || '';
-        } else if (kind === 'SCRIPT' || kind === 'QUERY') {
+        } else if (kind === 'SCRIPT' || kind === 'QUERY' || kind === 'WAIT_UNTIL') {
           out.scriptConnectionId = node.scriptConnectionId
             ? Number(node.scriptConnectionId) : null;
           out.scriptSql = node.scriptSql || '';
           if (kind === 'QUERY') out.queryOutputName = node.queryOutputName || 'value';
+          if (kind === 'WAIT_UNTIL') {
+            out.conditionExpr = node.conditionExpr || '';
+            out.delaySeconds = numberOrNull(node.delaySeconds);
+            out.timeoutSeconds = numberOrNull(node.timeoutSeconds);
+          }
         } else if (kind === 'WAIT') {
           out.delaySeconds = numberOrNull(node.delaySeconds);
         } else if (kind === 'HTTP') {
@@ -2100,6 +2299,7 @@
         } else if (kind === 'NOTIFY') {
           out.notifyMessage = node.notifyMessage || '';
           out.notifyFormat = node.notifyFormat || 'AUTO';
+          out.notifyChannel = node.notifyChannel || 'WEBHOOK';
           // null = 保留服务端已存密文；'' = 清除；文本 = 重新设置。
           out.notifyWebhookUrl = node.notifyWebhookUrl === undefined
             ? null : node.notifyWebhookUrl;
@@ -2254,6 +2454,7 @@
       redo();
     }
   });
+  window.addEventListener('resize', scheduleMinimap);
   scriptConnPicker = enhanceScriptConnPicker(scriptConn);
   applyView();
   syncEdgeToolbar();

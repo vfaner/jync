@@ -36,7 +36,9 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
+import com.qqmu.jync.service.alert.SmtpSettings;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.util.CryptoUtil;
 import tools.jackson.databind.JsonNode;
@@ -73,6 +75,10 @@ public class EtlWorkflowNodeActions {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowFeatureSwitches featureSwitches;
+
+    /** Optional email channel for NOTIFY nodes with notifyChannel=EMAIL. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AlertEmailNotifier emailNotifier;
 
     /** Node run id -> statement currently executing, for the workflow cancel path. */
     private final Map<Long, Statement> running = new ConcurrentHashMap<>();
@@ -985,6 +991,11 @@ public class EtlWorkflowNodeActions {
     }
 
     public void runNotify(EtlWorkflowNode node, Map<String, String> context) {
+        String text = message(node.getNotifyMessage(), context);
+        if ("EMAIL".equalsIgnoreCase(node.getNotifyChannel())) {
+            sendEmailNotify(node, context, text);
+            return;
+        }
         String url;
         AlertWebhookFormat format;
         String own = node.getNotifyWebhookUrlEnc();
@@ -1006,7 +1017,6 @@ public class EtlWorkflowNodeActions {
             configured = config.getFormat();
         }
         format = notifyFormat(node.getNotifyFormat(), custom, configured);
-        String text = message(node.getNotifyMessage(), context);
         // Use the per-call verdict: lastDelivery() is a JVM-wide slot shared with ordinary
         // alerts and other concurrent workflow nodes, so a concurrent delivery could
         // attribute its result (or a missing reason) to this node.
@@ -1019,6 +1029,46 @@ public class EtlWorkflowNodeActions {
                     ? "error.etl.workflow.notify.failed"
                     : "error.etl.workflow.notify.failed:" + detail);
         }
+    }
+
+    private void sendEmailNotify(EtlWorkflowNode node, Map<String, String> context, String text) {
+        if (alertConfig == null || emailNotifier == null) {
+            throw new IllegalStateException("error.etl.workflow.notify.emailUnavailable");
+        }
+        SmtpSettings settings;
+        try {
+            settings = alertConfig.emailSettingsOrNull();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("error.etl.workflow.notify.emailUnavailable");
+        }
+        if (settings == null) {
+            throw new IllegalStateException("error.etl.workflow.notify.emailChannel");
+        }
+        String subject = emailSubject(text, context);
+        AlertEmailNotifier.Delivery delivery;
+        try {
+            delivery = emailNotifier.deliverQuiet(settings, subject, text);
+        } catch (RuntimeException e) {
+            delivery = null;
+        }
+        if (delivery == null || !delivery.ok()) {
+            String detail = delivery == null ? null : delivery.detail();
+            throw new IllegalStateException(detail == null || detail.isBlank()
+                    ? "error.etl.workflow.notify.failed"
+                    : "error.etl.workflow.notify.failed:" + detail);
+        }
+    }
+
+    private static String emailSubject(String text, Map<String, String> context) {
+        String source = text == null ? "" : text.trim();
+        int newline = source.indexOf('\n');
+        String first = newline >= 0 ? source.substring(0, newline).trim() : source;
+        if (first.isEmpty()) {
+            String wf = context == null ? null : context.get("workflow");
+            first = wf == null || wf.isBlank() ? "Jync workflow notification"
+                    : wf + " notification";
+        }
+        return first.length() > 120 ? first.substring(0, 120) : first;
     }
 
     private static String message(String template, Map<String, String> context) {

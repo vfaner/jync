@@ -271,9 +271,13 @@ class GenericMetadataReaderTest {
 
     @Test
     void recycleBinAndEngineGeneratedNamesAreSystemObjectsWhereverTheyLive() {
-        // 这些是引擎在用户 schema 内自己生成的对象，只能按名字识别。
-        assertThat(reader.isSystemObject(null, "APP", "BIN$abc==$0")).isTrue();
-        assertThat(reader.isSystemObject(null, "APP", "MLOG$_T1")).isTrue();
+        // Oracle 内部对象只在 Oracle 系阅读器里按名字识别；SQLite 内部表通用过滤。
+        OracleMetadataReader oracle = new OracleMetadataReader();
+        assertThat(oracle.isSystemObject(null, "APP", "BIN$abc==$0")).isTrue();
+        assertThat(oracle.isSystemObject(null, "APP", "MLOG$_T1")).isTrue();
+        assertThat(oracle.isSystemObject(null, "APP", "RUPD$_T1")).isTrue();
+        assertThat(oracle.isSystemObject(null, "APP", "MVIEW$_123")).isTrue();
+        assertThat(reader.isSystemObject(null, "APP", "BIN$abc==$0")).isFalse();
         assertThat(reader.isSystemObject(null, "main", "sqlite_sequence")).isTrue();
     }
 

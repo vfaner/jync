@@ -22,6 +22,7 @@ public enum EtlWorkflowNodeKind {
     QUERY,
     HTTP,
     WAIT,
+    WAIT_UNTIL,
     NOTIFY;
 
     public static EtlWorkflowNodeKind parse(String value) {

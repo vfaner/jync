@@ -57,8 +57,12 @@ public class EtlWorkflowForm {
         private String scriptSql;
         /** QUERY output variable name (default value). */
         private String queryOutputName;
-        /** WAIT delay in seconds. */
+        /** WAIT/WAIT_UNTIL delay or poll interval in seconds. */
         private Integer delaySeconds;
+        /** WAIT_UNTIL total timeout in seconds. */
+        private Integer timeoutSeconds;
+        /** Skip node execution and treat it as success. */
+        private Boolean bypassed;
         /** HTTP node: request method. */
         private String httpMethod;
         /** HTTP node: target URL. */
@@ -77,6 +81,8 @@ public class EtlWorkflowForm {
         private String httpAssertValue;
         /** NOTIFY node: AUTO / GENERIC / WE_COM / DING_TALK / FEISHU. */
         private String notifyFormat;
+        /** NOTIFY node: WEBHOOK (default) or EMAIL. */
+        private String notifyChannel;
         /** NOTIFY message; supports ${workflow}, ${run}, ${status}. */
         private String notifyMessage;
         /**

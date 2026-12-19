@@ -22,9 +22,12 @@
         </div>
     </div>
 
-    <div class="card">
+    <!--/* 桌面端「工作流设置 + 内置节点」并排压在画布上方，避免画布被两张卡纵向推低；
+           窄屏（<1080px）自动叠成单列。 */-->
+    <div class="wf-top-row">
+    <div class="card wf-settings-card">
         <div class="card-body">
-            <div class="grid-3">
+            <div class="grid-3 wf-settings-grid">
                 <div class="field">
                     <label for="wf-name" th:text="#{wf.name}">Name</label>
                     <input class="input" id="wf-name" maxlength="128" required
@@ -71,6 +74,51 @@
         </div>
     </div>
 
+    <!--/* 内置节点横条：与设置卡在桌面端并排；节点设置仍走独立弹窗
+           （双击节点、右键菜单或画布工具栏打开），不再把画布向下撑开。 */-->
+    <div class="card wf-palette-card wf-builtin-card">
+        <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
+            <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
+        <div class="card-body">
+            <ul class="wf-palette" id="wf-kind-palette">
+                <li draggable="true" data-kind="CONDITION" th:title="#{wf.kind.conditionHint}">
+                    <span class="badge badge-warn" th:text="#{wf.kind.CONDITION}">Condition</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.CONDITION.desc}">Branch on upstream metrics</span>
+                </li>
+                <li draggable="true" data-kind="SCRIPT" th:if="${workflowScriptEnabled}"
+                    th:title="#{wf.kind.scriptHint}">
+                    <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.SCRIPT.desc}">Run SQL on a connection</span>
+                </li>
+                <li draggable="true" data-kind="QUERY" th:if="${workflowScriptEnabled}"
+                    th:title="#{wf.kind.queryHint}">
+                    <span class="badge badge-mute" th:text="#{wf.kind.QUERY}">Query</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.QUERY.desc}">Read-only SELECT variable</span>
+                </li>
+                <li draggable="true" data-kind="WAIT" th:title="#{wf.kind.waitHint}">
+                    <span class="badge badge-info" th:text="#{wf.kind.WAIT}">Wait</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.WAIT.desc}">Delay before continuing</span>
+                </li>
+                <li draggable="true" data-kind="WAIT_UNTIL" th:if="${workflowScriptEnabled}"
+                    th:title="#{wf.kind.waitUntilHint}">
+                    <span class="badge badge-info" th:text="#{wf.kind.WAIT_UNTIL}">Wait until</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.WAIT_UNTIL.desc}">Poll SQL until condition holds</span>
+                </li>
+                <li draggable="true" data-kind="HTTP" th:if="${workflowHttpEnabled}"
+                    th:title="#{wf.kind.httpHint}">
+                    <span class="badge badge-info" th:text="#{wf.kind.HTTP}">HTTP</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.HTTP.desc}">Call a business HTTP API</span>
+                </li>
+                <li draggable="true" data-kind="NOTIFY" th:title="#{wf.kind.notifyHint}">
+                    <span class="badge badge-info" th:text="#{wf.kind.NOTIFY}">Notify</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.NOTIFY.desc}">Send an alert notification</span>
+                </li>
+            </ul>
+            <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, then double-click or right-click it to edit its settings.</p>
+        </div>
+    </div>
+    </div>
+
     <div class="wf-editor">
         <!--/* 左栏只放任务面板一列：.wf-editor 是两列网格，子项必须恰好两个
                （左栏 + 右列 .wf-main），平铺多张卡会被排成 2×2 把画布挤进窄列。 */-->
@@ -102,71 +150,45 @@
         </div>
 
         <div class="wf-main">
-        <!--/* 内置节点横条：左栏专放任务面板，任务多时能显示更多行。
-               节点设置改为独立弹窗（双击节点、右键菜单或画布工具栏打开），
-               不再把画布卡片向下撑开。 */-->
-        <div class="wf-top">
-        <div class="card wf-palette-card wf-builtin-card">
-            <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
-                <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
-            <div class="card-body">
-                <ul class="wf-palette" id="wf-kind-palette">
-                    <li draggable="true" data-kind="CONDITION" th:title="#{wf.kind.conditionHint}">
-                        <span class="badge badge-warn" th:text="#{wf.kind.CONDITION}">Condition</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.CONDITION.desc}">Branch on upstream metrics</span>
-                    </li>
-                    <li draggable="true" data-kind="SCRIPT" th:if="${workflowScriptEnabled}"
-                        th:title="#{wf.kind.scriptHint}">
-                        <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.SCRIPT.desc}">Run SQL on a connection</span>
-                    </li>
-                    <li draggable="true" data-kind="QUERY" th:if="${workflowScriptEnabled}"
-                        th:title="#{wf.kind.queryHint}">
-                        <span class="badge badge-mute" th:text="#{wf.kind.QUERY}">Query</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.QUERY.desc}">Read-only SELECT variable</span>
-                    </li>
-                    <li draggable="true" data-kind="WAIT" th:title="#{wf.kind.waitHint}">
-                        <span class="badge badge-info" th:text="#{wf.kind.WAIT}">Wait</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.WAIT.desc}">Delay before continuing</span>
-                    </li>
-                    <li draggable="true" data-kind="HTTP" th:if="${workflowHttpEnabled}"
-                        th:title="#{wf.kind.httpHint}">
-                        <span class="badge badge-info" th:text="#{wf.kind.HTTP}">HTTP</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.HTTP.desc}">Call a business HTTP API</span>
-                    </li>
-                    <li draggable="true" data-kind="NOTIFY" th:title="#{wf.kind.notifyHint}">
-                        <span class="badge badge-info" th:text="#{wf.kind.NOTIFY}">Notify</span>
-                        <span class="wf-palette-desc" th:text="#{wf.kind.NOTIFY.desc}">Send an alert notification</span>
-                    </li>
-                </ul>
-                <p class="help" th:text="#{wf.palette.builtinHint}">Drop one, then double-click or right-click it to edit its settings.</p>
-            </div>
-        </div>
-
-        </div>
-
         <div class="card wf-canvas-card">
-            <div class="card-head">
+            <!--/* 标题与搜索固定同一行：搜索框放右侧，操作按钮下移为独立工具栏，
+                   避免工具组换行把搜索挤成整行。 */-->
+            <div class="card-head wf-canvas-head">
                 <h2><svg class="ico"><use href="#diagram-3"/></svg>
                     <span th:text="#{wf.title}">Canvas</span></h2>
-                <div class="card-head-tools">
+                <div class="wf-head-tools">
+                    <span class="small muted" id="wf-search-status" aria-live="polite" hidden></span>
+                    <input class="input wf-node-search" id="wf-node-search" type="search" autocomplete="off"
+                           th:placeholder="#{wf.searchNodes}" th:title="#{wf.searchNodesHint}"
+                           th:aria-label="#{wf.searchNodes}">
+                </div>
+            </div>
+            <div class="wf-canvas-toolbar" role="toolbar" th:aria-label="#{wf.toolbar}">
+                <div class="wf-tool-group">
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-undo"
                             th:title="#{wf.undo}" disabled><svg class="ico"><use href="#arrow-counterclockwise"/></svg></button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-redo"
                             th:title="#{wf.redo}" disabled><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
-                    <input class="input wf-node-search" id="wf-node-search" type="search" autocomplete="off"
-                           th:placeholder="#{wf.searchNodes}" th:title="#{wf.searchNodesHint}">
-                    <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-in"
-                            th:title="#{wf.zoomIn}"><svg class="ico"><use href="#arrows-angle-expand"/></svg></button>
-                    <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-out"
-                            th:title="#{wf.zoomOut}"><svg class="ico"><use href="#arrows-angle-contract"/></svg></button>
+                </div>
+                <div class="wf-tool-group">
+                    <!--/* 内容缩放交给鼠标滚轮；工具栏只保留复位 / 适应画布 / 全屏。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-reset"
-                            th:title="#{wf.zoomReset}"><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                            th:title="#{wf.zoomReset}">
+                        <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                        <span th:text="#{wf.zoomReset}">复位</span>
+                    </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-fit-view"
                             th:title="#{wf.fitViewHint}">
                         <svg class="ico"><use href="#arrows-angle-contract"/></svg>
                         <span th:text="#{wf.fitView}">Fit</span>
                     </button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-fullscreen"
+                            aria-pressed="false" th:title="#{wf.fullscreenHint}">
+                        <svg class="ico"><use href="#arrows-angle-expand"/></svg>
+                        <span id="wf-fullscreen-label" th:text="#{wf.fullscreen}">Fullscreen</span>
+                    </button>
+                </div>
+                <div class="wf-tool-group">
                     <!--/* 按依赖分层重排所有节点坐标；保存后坐标照常持久化。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-auto-layout"
                             th:title="#{wf.autoLayoutHint}">
@@ -206,17 +228,6 @@
                 <span class="help" style="margin:0;font-size:12px" th:text="#{wf.edge.hint}">hint</span>
                 <span class="badge badge-danger" id="wf-cycle-warn" hidden
                       th:text="#{wf.cycleWarning}">Dependency cycle</span>
-                <span class="small muted" id="wf-search-status" hidden></span>
-                <!--/* 选中节点后可设失败重试次数；0 表示跑一次即算最终结果。
-                       条件节点是确定性判断，不展示重试输入，改为一行说明。 */-->
-                <span id="wf-retry-wrap" style="display:inline-flex;align-items:center;gap:8px">
-                    <span class="small" style="color:var(--ink-mute)" th:text="#{wf.node.retry}">Retries</span>
-                    <input class="input" id="wf-node-retry" type="number" min="0" max="10" step="1"
-                           style="width:76px;height:32px;padding:0 8px" disabled
-                           th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
-                </span>
-                <span class="help" id="wf-retry-hint" hidden style="margin:0;font-size:12px"
-                      th:text="#{wf.node.retryFixedHint}">Conditions and waits never retry</span>
             </div>
             <div class="wf-canvas" id="wf-canvas">
                 <div class="wf-world" id="wf-world">
@@ -250,6 +261,20 @@
                                 <input class="input" id="wf-node-name" maxlength="64"
                                        th:placeholder="#{wf.node.namePlaceholder}">
                                 <div class="help" th:text="#{wf.node.nameHint}">Leave blank to show the task or node type.</div>
+                            </div>
+                            <div class="field" id="wf-config-retry">
+                                <label for="wf-node-retry" th:text="#{wf.node.retry}">Retries</label>
+                                <input class="input" id="wf-node-retry" type="number" min="0" max="10"
+                                       step="1" style="width:120px"
+                                       th:attr="aria-label=#{wf.node.retry},title=#{wf.node.retryHint}">
+                                <div class="help" th:text="#{wf.node.retryHint}">Automatic retries after a failed attempt (0–10; 0 disables).</div>
+                            </div>
+                            <div class="field" id="wf-config-bypass">
+                                <label class="check-inline" style="display:inline-flex">
+                                    <input type="checkbox" id="wf-node-bypassed">
+                                    <span th:text="#{wf.node.bypass}">Bypass this node</span>
+                                </label>
+                                <div class="help" th:text="#{wf.node.bypassHint}">Skip execution and treat this node as succeeded.</div>
                             </div>
                             <div class="field" id="wf-config-condition" hidden>
                                 <label for="wf-node-expr" th:text="#{wf.condition.expr}">Expression</label>
@@ -308,6 +333,21 @@
                                 <div class="help" id="wf-script-source-warning" hidden
                                      style="margin-top:6px;color:var(--warn);font-weight:600"
                                      th:text="#{wf.script.sourceWarning}">This connection is a source database of an ETL task in this workflow; running it modifies source data.</div>
+                            </div>
+                            <div class="field" id="wf-config-poll" hidden>
+                                <label for="wf-node-poll-expr" th:text="#{wf.poll.expr}">Condition expression</label>
+                                <input class="input mono" id="wf-node-poll-expr" maxlength="500"
+                                       placeholder='var.value == "READY"'>
+                                <div class="help" th:text="#{wf.poll.exprHint}">Evaluated each poll against result columns and value; stops when true.</div>
+                                <label for="wf-node-wait-interval" style="margin-top:10px"
+                                       th:text="#{wf.poll.interval}">Poll interval (seconds)</label>
+                                <input class="input" id="wf-node-wait-interval" type="number" min="1"
+                                       max="86400" step="1" value="5" style="width:120px">
+                                <label for="wf-node-wait-timeout" style="margin-top:10px"
+                                       th:text="#{wf.poll.timeout}">Timeout (seconds)</label>
+                                <input class="input" id="wf-node-wait-timeout" type="number" min="1"
+                                       max="86400" step="1" value="300" style="width:120px">
+                                <div class="help" th:text="#{wf.poll.hint}">Runs the read-only query above repeatedly until the condition is true or the timeout expires.</div>
                             </div>
                             <div class="field" id="wf-config-http" hidden>
                                 <label for="wf-node-http-method" th:text="#{wf.http.method}">Method</label>
@@ -374,31 +414,40 @@
                                 <textarea class="input" id="wf-node-notify-msg" rows="5"
                                           th:placeholder="#{wf.notify.placeholder}"></textarea>
                                 <div class="help" th:text="#{wf.notify.hint}">Sent to the alert webhook.</div>
-                                <!--/* 自定义 Webhook 是凭据：加密存储、不回显。已配置时输入框留空表示
-                                       保持不变，✕ 清除后回退到告警通道。 */-->
-                                <label for="wf-node-notify-url" style="margin-top:10px"
-                                       th:text="#{wf.notify.webhook}">Custom webhook (optional)</label>
-                                <div style="display:flex;gap:6px">
-                                    <input class="input mono" id="wf-node-notify-url" type="password"
-                                           autocomplete="off" maxlength="2048" style="flex:1"
-                                           th:placeholder="#{wf.notify.webhookPlaceholder}">
-                                    <button type="button" class="btn btn-ghost btn-sm"
-                                            id="wf-node-notify-url-clear" hidden
-                                            th:title="#{wf.notify.webhookClear}">
-                                        <svg class="ico"><use href="#x-lg"/></svg>
-                                    </button>
-                                </div>
-                                <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
-                                <label for="wf-node-notify-format" style="margin-top:10px"
-                                       th:text="#{wf.notify.format}">Format</label>
-                                <select class="input" id="wf-node-notify-format">
-                                    <option value="AUTO" th:text="#{wf.notify.formatAuto}">Auto</option>
-                                    <option value="GENERIC" th:text="#{alert.format.generic}">Generic</option>
-                                    <option value="WE_COM" th:text="#{alert.format.weCom}">WeCom</option>
-                                    <option value="DING_TALK" th:text="#{alert.format.dingTalk}">DingTalk</option>
-                                    <option value="FEISHU" th:text="#{alert.format.feishu}">Feishu</option>
+                                <label for="wf-node-notify-channel" style="margin-top:10px"
+                                       th:text="#{wf.notify.channel}">Channel</label>
+                                <select class="input" id="wf-node-notify-channel">
+                                    <option value="WEBHOOK" th:text="#{wf.notify.channelWebhook}">Webhook</option>
+                                    <option value="EMAIL" th:text="#{wf.notify.channelEmail}">Email (SMTP)</option>
                                 </select>
-                                <div class="help" th:text="#{wf.notify.formatHint}">AUTO follows channel defaults.</div>
+                                <div class="help" th:text="#{wf.notify.channelHint}">Email uses the SMTP channel configured under Settings → Alerts; no webhook is needed.</div>
+                                <div id="wf-notify-webhook-fields">
+                                    <!--/* 自定义 Webhook 是凭据：加密存储、不回显。已配置时输入框留空表示
+                                           保持不变，✕ 清除后回退到告警通道。 */-->
+                                    <label for="wf-node-notify-url" style="margin-top:10px"
+                                           th:text="#{wf.notify.webhook}">Custom webhook (optional)</label>
+                                    <div style="display:flex;gap:6px">
+                                        <input class="input mono" id="wf-node-notify-url" type="password"
+                                               autocomplete="off" maxlength="2048" style="flex:1"
+                                               th:placeholder="#{wf.notify.webhookPlaceholder}">
+                                        <button type="button" class="btn btn-ghost btn-sm"
+                                                id="wf-node-notify-url-clear" hidden
+                                                th:title="#{wf.notify.webhookClear}">
+                                            <svg class="ico"><use href="#x-lg"/></svg>
+                                        </button>
+                                    </div>
+                                    <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
+                                    <label for="wf-node-notify-format" style="margin-top:10px"
+                                           th:text="#{wf.notify.format}">Format</label>
+                                    <select class="input" id="wf-node-notify-format">
+                                        <option value="AUTO" th:text="#{wf.notify.formatAuto}">Auto</option>
+                                        <option value="GENERIC" th:text="#{alert.format.generic}">Generic</option>
+                                        <option value="WE_COM" th:text="#{alert.format.weCom}">WeCom</option>
+                                        <option value="DING_TALK" th:text="#{alert.format.dingTalk}">DingTalk</option>
+                                        <option value="FEISHU" th:text="#{alert.format.feishu}">Feishu</option>
+                                    </select>
+                                    <div class="help" th:text="#{wf.notify.formatHint}">AUTO follows channel defaults.</div>
+                                </div>
                             </div>
         </div>
         <div class="card-foot wf-config-foot">
@@ -480,6 +529,9 @@
         script: /*[[#{wf.kind.SCRIPT}]]*/ 'SQL / write-back',
         query: /*[[#{wf.kind.QUERY}]]*/ 'Query',
         wait: /*[[#{wf.kind.WAIT}]]*/ 'Wait',
+        waitUntil: /*[[#{wf.kind.WAIT_UNTIL}]]*/ 'Wait until',
+        bypassed: /*[[#{wf.node.bypassed}]]*/ 'Bypassed',
+        bypassHint: /*[[#{wf.node.bypassHint}]]*/ 'Skip execution and treat as succeeded',
         http: /*[[#{wf.kind.HTTP}]]*/ 'API / HTTP',
         notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
         httpTesting: /*[[#{wf.http.testing}]]*/ 'Sending…',
@@ -497,6 +549,10 @@
         duplicateHttpHeadersNotCopied: /*[[#{wf.duplicate.httpHeadersNotCopied}]]*/ 'Copy does not include stored headers',
         duplicateTaskExists: /*[[#{wf.duplicate.taskExists}]]*/ 'This task is already on the canvas',
         copySuffix: /*[[#{wf.node.copySuffix}]]*/ ' copy',
+        fullscreen: /*[[#{wf.fullscreen}]]*/ 'Fullscreen',
+        fullscreenExit: /*[[#{wf.fullscreenExit}]]*/ 'Exit fullscreen',
+        fullscreenHint: /*[[#{wf.fullscreenHint}]]*/ 'Fill the screen with the canvas; press Esc to exit',
+        fullscreenExitHint: /*[[#{wf.fullscreenExitHint}]]*/ 'Exit fullscreen (Esc)',
         unsavedWarn: /*[[#{dirty.title}]]*/ 'Configuration has unsaved changes'
     };
 </script>

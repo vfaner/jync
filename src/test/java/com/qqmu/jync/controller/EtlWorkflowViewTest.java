@@ -120,8 +120,23 @@ class EtlWorkflowViewTest {
                 .contains("id=\"wf-node-script-conn\"")
                 .contains("id=\"wf-node-name\"")
                 .contains("id=\"wf-node-notify-msg\"")
+                // Settings and built-in nodes share the top row above the editor, so the
+                // canvas is not pushed down by two stacked cards.
+                .contains("class=\"wf-top-row\"")
+                .contains("class=\"input wf-node-search\"")
+                .contains("class=\"wf-canvas-toolbar\"")
+                .contains("id=\"wf-zoom-reset\"")
+                .contains("id=\"wf-fullscreen\"")
+                .doesNotContain("id=\"wf-zoom-in\"")
+                .doesNotContain("id=\"wf-zoom-out\"")
                 .contains("/js/etl-workflow.js")
                 .doesNotContain("??wf.");
+        int topRow = html.indexOf("class=\"wf-top-row\"");
+        int kindPalette = html.indexOf("id=\"wf-kind-palette\"");
+        int editor = html.indexOf("class=\"wf-editor\"");
+        assertThat(topRow).isGreaterThan(-1);
+        assertThat(kindPalette).isGreaterThan(topRow);
+        assertThat(editor).isGreaterThan(kindPalette);
     }
 
     @Test

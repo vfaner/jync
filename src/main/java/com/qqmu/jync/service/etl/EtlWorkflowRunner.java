@@ -1053,6 +1053,11 @@ public class EtlWorkflowRunner {
             return;
         }
 
+        if (definition.bypassedOrDefault()) {
+            nodeRun.setDetail("wf.node.bypassed");
+            saveTerminal(nodeRun, true, null);
+            return;
+        }
         EtlWorkflowNodeKind kind = definition.kindOrDefault();
         if (kind == EtlWorkflowNodeKind.CONDITION) {
             // A predicate is deterministic and cheap: retrying cannot change the outcome.
@@ -1061,6 +1066,11 @@ public class EtlWorkflowRunner {
         }
         if (kind == EtlWorkflowNodeKind.WAIT) {
             executeWait(nodeRun, definition, workflowId);
+            return;
+        }
+        if (kind == EtlWorkflowNodeKind.WAIT_UNTIL) {
+            executeWaitUntil(nodeRun, definition, workflowId, connections, nodeById,
+                    byNode, predecessorIds);
             return;
         }
 
@@ -1338,6 +1348,21 @@ public class EtlWorkflowRunner {
                 rowsRead += etlRun.getRowsRead() == null ? 0 : etlRun.getRowsRead();
                 rowsWritten += etlRun.getAffectedRows() == null ? 0 : etlRun.getAffectedRows();
             }
+            String errorMessage = predecessor.getErrorMessage();
+            if (errorMessage != null
+                    && errorMessage.startsWith("error.etl.workflow.http.failed:HTTP ")) {
+                String code = errorMessage.substring(
+                        "error.etl.workflow.http.failed:HTTP ".length()).trim();
+                int space = code.indexOf(' ');
+                if (space > 0) {
+                    code = code.substring(0, space);
+                }
+                try {
+                    httpStatus = Long.parseLong(code);
+                } catch (NumberFormatException ignored) {
+                    // Non-numeric detail keeps the previous value.
+                }
+            }
             String detail = predecessor.getDetail();
             if (detail != null && detail.startsWith("wf.node.http.result:")) {
                 String[] parts = detail.substring("wf.node.http.result:".length())
@@ -1572,6 +1597,130 @@ public class EtlWorkflowRunner {
         }
         nodeRun.setDetail("wf.node.wait.result:" + seconds);
         saveTerminal(nodeRun, true, null);
+    }
+
+    /**
+     * Polls a read-only query until its columns satisfy the node's condition expression.
+     * Each poll is a normal read-only Query; variables from the last row are exposed as
+     * {@code var.NAME} both to the expression and to downstream nodes on success.
+     */
+    private void executeWaitUntil(EtlWorkflowNodeRun nodeRun, EtlWorkflowNode definition,
+                                  Long workflowId, EtlConnectionProvider connections,
+                                  Map<Long, EtlWorkflowNode> nodeById,
+                                  Map<Long, EtlWorkflowNodeRun> byNode,
+                                  Map<Long, List<Long>> predecessorIds) {
+        int intervalSec = definition.getDelaySeconds() == null ? 5
+                : Math.max(1, Math.min(86_400, definition.getDelaySeconds()));
+        int timeoutSec = definition.getTimeoutSeconds() == null ? 300
+                : Math.max(1, Math.min(86_400, definition.getTimeoutSeconds()));
+        long startedNs = System.nanoTime();
+        long deadlineMs = System.currentTimeMillis() + timeoutSec * 1000L;
+        long lastSharedCheck = 0L;
+        int attempts = 0;
+        while (true) {
+            if (guard.isLeaseLost(workflowKey(workflowId))) {
+                skip(nodeRun, "error.etl.workflow.leaseLost");
+                return;
+            }
+            if (cancelRequested.contains(nodeRun.getRunId())) {
+                skip(nodeRun, CANCEL_REASON);
+                return;
+            }
+            long nowForCheck = System.currentTimeMillis();
+            if (nowForCheck - lastSharedCheck >= 1_000L) {
+                lastSharedCheck = nowForCheck;
+                if (runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId())) {
+                    skip(nodeRun, CANCEL_REASON);
+                    return;
+                }
+            }
+            attempts++;
+            Map<String, String> vars;
+            try {
+                EtlWorkflow queryWorkflow = workflows.findById(workflowId).orElse(null);
+                EtlWorkflowNodeActions.QueryResult result = connections == null
+                        ? requireActions().runQuery(definition, nodeRun.getId(),
+                                queryWorkflow, null)
+                        : requireActions().runQuery(definition, nodeRun.getId(),
+                                queryWorkflow, connections);
+                vars = new LinkedHashMap<>();
+                Map<String, String> columns = result.outputVars();
+                if (columns == null || !columns.containsKey("value")) {
+                    vars.put("value", result.value());
+                }
+                if (columns != null) {
+                    vars.putAll(columns);
+                }
+                Map<String, String> evalVars = new HashMap<>();
+                for (Map.Entry<String, String> entry : vars.entrySet()) {
+                    String key = "var." + entry.getKey();
+                    evalVars.put(key, entry.getValue());
+                    evalVars.putIfAbsent(key.toLowerCase(java.util.Locale.ROOT),
+                            entry.getValue());
+                }
+                Map<String, Long> metrics = predecessorMetrics(nodeRun, byNode,
+                        predecessorIds);
+                boolean matched = WorkflowCondition.evaluate(definition.getConditionExpr(),
+                        metrics, evalVars);
+                if (matched) {
+                    nodeRun.setOutputVars(writeOutputVars(vars));
+                    long elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L;
+                    nodeRun.setDetail("wf.node.poll.result:" + attempts + "," + elapsedMs);
+                    saveTerminal(nodeRun, true, null);
+                    return;
+                }
+            } catch (Exception e) {
+                saveTerminal(nodeRun, false,
+                        e.getMessage() == null ? e.toString() : e.getMessage());
+                return;
+            }
+            long remainingMs = deadlineMs - System.currentTimeMillis();
+            if (remainingMs <= 0L) {
+                saveTerminal(nodeRun, false, "error.etl.workflow.poll.timeout");
+                return;
+            }
+            long sleepMs = Math.min(intervalSec * 1000L, remainingMs);
+            if (!waitSleep(sleepMs, nodeRun, workflowId)) {
+                return;
+            }
+        }
+    }
+
+    private boolean waitSleep(long totalMs, EtlWorkflowNodeRun nodeRun, Long workflowId) {
+        long endMs = System.currentTimeMillis() + totalMs;
+        long lastSharedCheck = 0L;
+        while (true) {
+            if (guard.isLeaseLost(workflowKey(workflowId))) {
+                skip(nodeRun, "error.etl.workflow.leaseLost");
+                return false;
+            }
+            boolean localCancel = cancelRequested.contains(nodeRun.getRunId());
+            boolean sharedCancel = false;
+            long now = System.currentTimeMillis();
+            if (!localCancel && now - lastSharedCheck >= 1_000L) {
+                lastSharedCheck = now;
+                sharedCancel = runs.existsByIdAndCancelRequestedAtIsNotNull(nodeRun.getRunId());
+            }
+            if (localCancel || sharedCancel) {
+                skip(nodeRun, CANCEL_REASON);
+                return false;
+            }
+            long remainingMs = endMs - now;
+            if (remainingMs <= 0L) {
+                return true;
+            }
+            try {
+                Thread.sleep(Math.min(250L, remainingMs));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                if (cancelled(nodeRun)) {
+                    skip(nodeRun, CANCEL_REASON);
+                } else {
+                    saveTerminal(nodeRun, false, INTERRUPTED);
+                }
+                return false;
+            }
+        }
     }
 
     /** Starts one queued scheduled firing after the current run releases the lease. */

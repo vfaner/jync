@@ -71,9 +71,13 @@ public class EtlWorkflowNode {
     @Column(name = "query_output_name", length = 64)
     private String queryOutputName;
 
-    /** WAIT: fixed delay in seconds (1..86400). */
+    /** WAIT/WAIT_UNTIL: delay or poll interval in seconds (1..86400). */
     @Column(name = "delay_seconds")
     private Integer delaySeconds;
+
+    /** WAIT_UNTIL: maximum total wait time in seconds (1..86400). */
+    @Column(name = "timeout_seconds")
+    private Integer timeoutSeconds;
 
     /** SCRIPT/QUERY: one SQL statement (the driver's multi-statement support still applies). */
     @JdbcType(LongTextJdbcType.class)
@@ -105,6 +109,14 @@ public class EtlWorkflowNode {
     /** NOTIFY: AUTO (own webhook generic / global channel format), GENERIC or product format. */
     @Column(name = "notify_format", length = 16)
     private String notifyFormat;
+
+    /** NOTIFY: WEBHOOK (default) or EMAIL. */
+    @Column(name = "notify_channel", length = 16)
+    private String notifyChannel;
+
+    /** When true the node is skipped and treated as success (useful for temporary bypass). */
+    @Column(name = "bypassed")
+    private Boolean bypassed = false;
 
     /** HTTP: target URL; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
     @Column(name = "http_url", length = 2048)
@@ -150,6 +162,10 @@ public class EtlWorkflowNode {
      */
     @Column(name = "retry_count")
     private Integer retryCount = 0;
+
+    public boolean bypassedOrDefault() {
+        return Boolean.TRUE.equals(bypassed);
+    }
 
     public EtlWorkflowNodeKind kindOrDefault() {
         return kind == null ? EtlWorkflowNodeKind.TASK : kind;

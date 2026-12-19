@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.IndexMeta;
 import com.qqmu.jync.dto.meta.ProcedureMeta;
+import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.ObjectType;
@@ -86,6 +87,14 @@ public class PostgresMetadataReader extends GenericMetadataReader {
     private final ThreadLocal<java.util.Map<String, ExtensionObjects>> passExtensionObjects =
             new ThreadLocal<>();
 
+    private record DirectExtensionCache(ExtensionObjects objects, long loadedAt) {
+    }
+
+    private static final long DIRECT_EXTENSION_TTL_MS = 30_000L;
+    private final java.util.Map<Connection, java.util.Map<String, DirectExtensionCache>>
+            directExtensionCache = java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<>());
+
     @Override
     protected void beginMetadataPass(Connection conn, String schema) {
         passIndexCatalogs.set(new java.util.HashMap<>());
@@ -131,9 +140,31 @@ public class PostgresMetadataReader extends GenericMetadataReader {
             }
             return ExtensionObjects.EMPTY;
         }
+        if (pass == null) {
+            long now = System.currentTimeMillis();
+            synchronized (directExtensionCache) {
+                java.util.Map<String, DirectExtensionCache> bySchema =
+                        directExtensionCache.get(conn);
+                DirectExtensionCache cached = bySchema == null ? null : bySchema.get(schemaName);
+                if (cached != null && now - cached.loadedAt() < DIRECT_EXTENSION_TTL_MS) {
+                    return cached.objects();
+                }
+            }
+        }
         ExtensionObjects loaded = readExtensionObjects(conn, schemaName);
         if (pass != null) {
             pass.put(schemaName, loaded);
+        } else {
+            synchronized (directExtensionCache) {
+                java.util.Map<String, DirectExtensionCache> bySchema =
+                        directExtensionCache.computeIfAbsent(conn,
+                                ignored -> new java.util.HashMap<>());
+                if (bySchema.size() >= 32) {
+                    bySchema.clear();
+                }
+                bySchema.put(schemaName, new DirectExtensionCache(loaded,
+                        System.currentTimeMillis()));
+            }
         }
         return loaded;
     }
@@ -228,6 +259,19 @@ public class PostgresMetadataReader extends GenericMetadataReader {
      * expression index cannot be expressed as a column list at all. The PostgreSQL catalog
      * exposes both, so merge them into the generic result by index name.
      */
+    @Override
+    protected TableMeta readTable(Connection conn, String schema, String tableName,
+                                  boolean includeDetail, boolean includeForeignKeys)
+            throws SQLException {
+        if (isExcludedObject(conn, schema, ObjectType.TABLE, tableName)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
+        return super.readTable(conn, schema, tableName, includeDetail, includeForeignKeys);
+    }
+
     @Override
     protected List<IndexMeta> readIndexes(Connection conn, String schema, String tableName,
                                           Set<String> pkColumnsUpper) {

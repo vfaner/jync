@@ -82,6 +82,13 @@ public class TdengineMetadataReader extends GenericMetadataReader {
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
         String database = database(conn, schema);
+        if ("information_schema".equalsIgnoreCase(database)
+                || "performance_schema".equalsIgnoreCase(database)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
         boolean stable = isStable(conn, database, tableName);
         List<ColumnMeta> columns = new ArrayList<>();
         List<String> tags = new ArrayList<>();

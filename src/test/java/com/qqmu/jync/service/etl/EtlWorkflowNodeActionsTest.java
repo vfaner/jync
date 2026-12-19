@@ -335,4 +335,32 @@ class EtlWorkflowNodeActionsTest {
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery("SELECT 1 /* ; */ FROM t")).isTrue();
     }
 
+
+    @Test
+    void emailNotifyUsesSmtpWithoutNeedingAWebhook() {
+        com.qqmu.jync.service.alert.AlertConfigService alertConfig =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        com.qqmu.jync.service.alert.AlertEmailNotifier emailNotifier =
+                mock(com.qqmu.jync.service.alert.AlertEmailNotifier.class);
+        com.qqmu.jync.service.alert.SmtpSettings settings =
+                new com.qqmu.jync.service.alert.SmtpSettings("smtp.example.com", 25,
+                        com.qqmu.jync.model.SmtpSecurity.NONE, null, null,
+                        "from@example.com", java.util.List.of("to@example.com"));
+        when(alertConfig.emailSettingsOrNull()).thenReturn(settings);
+        when(emailNotifier.deliverQuiet(any(), any(), any()))
+                .thenReturn(new com.qqmu.jync.service.alert.AlertEmailNotifier.Delivery(
+                        java.time.Instant.now(), true, null));
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                null, null, alertConfig, null, null, null, new SyncProperties());
+        ReflectionTestUtils.setField(actions, "emailNotifier", emailNotifier);
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setNotifyMessage("first line\nsecond line");
+        node.setNotifyChannel("EMAIL");
+
+        actions.runNotify(node, "wf", 3L, "SUCCESS");
+
+        verify(emailNotifier).deliverQuiet(any(), org.mockito.ArgumentMatchers.eq("first line"),
+                org.mockito.ArgumentMatchers.eq("first line\nsecond line"));
+    }
+
 }

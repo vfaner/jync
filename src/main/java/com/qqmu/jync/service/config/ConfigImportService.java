@@ -506,6 +506,7 @@ public class ConfigImportService {
                                     "error.config.import.workflowNodeInvalid");
                         }
                         entity.setNodeName(nodeName);
+                        entity.setBypassed(Boolean.TRUE.equals(node.bypassed()));
                         if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.TASK) {
                             require(taskIds.keySet(), node.taskId());
                             entity.setTaskId(map(taskIds, node.taskId()));
@@ -513,7 +514,8 @@ public class ConfigImportService {
                             // Built-in nodes have no task; the sentinel keeps the legacy
                             // NOT NULL column satisfiable.
                             if ((kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
-                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY)
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL)
                                     && !workflowScriptEnabled) {
                                 throw new ConfigPackageException(
                                         "error.etl.workflow.script.disabled");
@@ -540,7 +542,8 @@ public class ConfigImportService {
                             entity.setConditionExpr(node.conditionExpr());
                             Long scriptConnection = map(databaseIds, node.scriptConnectionId());
                             boolean sqlKind = kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
-                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY;
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL;
                             if (sqlKind && scriptConnection != null) {
                                 // The editor refuses a native Mongo connection for SCRIPT
                                 // (no JDBC behind it); a hand-edited package must not slip
@@ -559,11 +562,18 @@ public class ConfigImportService {
                                     kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
                                             ? node.queryOutputName() : null);
                             entity.setDelaySeconds(
-                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT
+                                    (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT
+                                            || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL)
                                             ? node.delaySeconds() : null);
+                            entity.setTimeoutSeconds(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL
+                                            ? node.timeoutSeconds() : null);
                             entity.setNotifyFormat(
                                     kind == com.qqmu.jync.model.EtlWorkflowNodeKind.NOTIFY
                                             ? node.notifyFormat() : null);
+                            entity.setNotifyChannel(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.NOTIFY
+                                            ? node.notifyChannel() : null);
                             entity.setHttpExpectStatus(
                                     kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
                                             ? node.httpExpectStatus() : null);
@@ -871,7 +881,9 @@ public class ConfigImportService {
                         } else if (node.kindOrDefault()
                                 == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
                                 || node.kindOrDefault()
-                                == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY) {
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
+                                || node.kindOrDefault()
+                                == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL) {
                             requirePresent(node.scriptConnectionId());
                             require(databaseIds, node.scriptConnectionId());
                         }
@@ -1014,6 +1026,18 @@ public class ConfigImportService {
                         && !node.queryOutputName().matches("[A-Za-z_][A-Za-z0-9_]{0,63}"));
             case WAIT -> node.delaySeconds() == null
                     || node.delaySeconds() < 1 || node.delaySeconds() > 86_400;
+            case WAIT_UNTIL -> node.scriptConnectionId() == null
+                    || blank(node.scriptSql())
+                    || node.scriptSql().length() > 100_000
+                    || !com.qqmu.jync.service.etl.EtlWorkflowNodeActions
+                            .isReadOnlyQuery(node.scriptSql())
+                    || blank(node.conditionExpr())
+                    || node.conditionExpr().length() > 500
+                    || !validCondition(node)
+                    || node.delaySeconds() == null
+                    || node.delaySeconds() < 1 || node.delaySeconds() > 86_400
+                    || node.timeoutSeconds() == null
+                    || node.timeoutSeconds() < 1 || node.timeoutSeconds() > 86_400;
             case HTTP -> !validHttpUrl(node.httpUrl())
                     || !com.qqmu.jync.service.etl.EtlWorkflowService
                             .isAllowedHttpMethod(node.httpMethod())
@@ -1034,6 +1058,10 @@ public class ConfigImportService {
                     || (node.notifyFormat() != null && !node.notifyFormat().isBlank()
                         && !java.util.Set.of("AUTO", "GENERIC", "WE_COM", "DING_TALK", "FEISHU")
                             .contains(node.notifyFormat().trim().toUpperCase(
+                                    java.util.Locale.ROOT)))
+                    || (node.notifyChannel() != null && !node.notifyChannel().isBlank()
+                        && !java.util.Set.of("WEBHOOK", "EMAIL")
+                            .contains(node.notifyChannel().trim().toUpperCase(
                                     java.util.Locale.ROOT)));
             default -> false;
         };

@@ -288,12 +288,24 @@ public class GenericMetadataReader implements MetadataReader {
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
+        // Direct callers (preview, CDC binding, column pickers) must not read a database
+        // built-in object even if an old selection or a manual form names one.
+        String catalog = null;
+        try {
+            catalog = catalogFor(conn, schema);
+        } catch (RuntimeException ignored) {
+            // Driver without catalog support: schema/name filters still apply below.
+        }
+        if (isSystemObject(catalog, schema, tableName)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
         DatabaseMetaData md = conn.getMetaData();
         TableMeta table = new TableMeta();
         table.setName(tableName);
         table.setSchema(schema);
-
-        String catalog = catalogFor(conn, schema);
 
         // Table comment. Same type list as the listing, not a hardcoded "TABLE": a reader that
         // widened it (PostgreSQL reports partitioned parents as "PARTITIONED TABLE") otherwise
@@ -751,6 +763,34 @@ public class GenericMetadataReader implements MetadataReader {
         return false;
     }
 
+    /**
+     * Whether an object is excluded from both listings and explicit selections: either a
+     * product extension/system-generated object or a database-engine object that
+     * {@link #isSystemObject} recognises. Explicit selections from older configs or
+     * hand-edited imports are filtered here too so built-in objects never participate in
+     * sync.
+     */
+    protected boolean isUnselectable(Connection conn, String schema, ObjectType type,
+                                     String name) {
+        String catalog = null;
+        try {
+            catalog = catalogFor(conn, schema);
+        } catch (RuntimeException ignored) {
+            // A driver that cannot report its catalog still gets schema/name filtering.
+        }
+        return isUnselectable(conn, schema, catalog, type, name);
+    }
+
+    /** Same as {@link #isUnselectable(Connection, String, ObjectType, String)} with a
+     *  pre-resolved catalog, so a readAll pass does not call JDBC getCatalog per object. */
+    protected boolean isUnselectable(Connection conn, String schema, String catalog,
+                                     ObjectType type, String name) {
+        if (isExcludedObject(conn, schema, type, name)) {
+            return true;
+        }
+        return isSystemObject(catalog, schema, name);
+    }
+
     @Override
     public DatabaseMeta readAllForData(Connection conn, String schema,
                                        List<String> tables, List<String> views,
@@ -796,12 +836,18 @@ public class GenericMetadataReader implements MetadataReader {
         // null = "all discovered"; an EMPTY list = "none". The two must stay distinct or an
         // unchecked picker silently syncs everything again.
         List<String> tableNames = tables != null ? tables : listTableNames(conn, schema);
+        String systemCatalog = null;
+        try {
+            systemCatalog = catalogFor(conn, schema);
+        } catch (RuntimeException ignored) {
+            // Catalog unavailable: schema/name rules still filter.
+        }
         if (includeTableDetail && !tableNames.isEmpty()) {
             preloadTableComments(conn, schema, tableNames);
         }
         try {
             for (String name : tableNames) {
-                if (isExcludedObject(conn, schema, ObjectType.TABLE, name)) {
+                if (isUnselectable(conn, schema, systemCatalog, ObjectType.TABLE, name)) {
                     meta.addUnreadableTable(name);
                     continue;
                 }
@@ -831,7 +877,7 @@ public class GenericMetadataReader implements MetadataReader {
         if (includeViews) {
             List<String> viewNames = views != null ? views : listViewNames(conn, schema);
             for (String name : viewNames) {
-                if (isExcludedObject(conn, schema, ObjectType.VIEW, name)) {
+                if (isUnselectable(conn, schema, systemCatalog, ObjectType.VIEW, name)) {
                     meta.addUnreadableView(name);
                     continue;
                 }
@@ -850,7 +896,7 @@ public class GenericMetadataReader implements MetadataReader {
             List<String> procNames = procedures != null ? procedures
                     : listProcedureNames(conn, schema);
             for (String name : procNames) {
-                if (isExcludedObject(conn, schema, ObjectType.PROCEDURE, name)) {
+                if (isUnselectable(conn, schema, systemCatalog, ObjectType.PROCEDURE, name)) {
                     meta.addUnreadableProcedure(name);
                     continue;
                 }
@@ -1078,17 +1124,25 @@ public class GenericMetadataReader implements MetadataReader {
             "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC", "REMOTE_SCHEDULER_AGENT",
             "MDSYS", "XDB", "CTXSYS", "WMSYS", "EXFSYS", "OLAPSYS",
             "ORDSYS", "ORDPLUGINS", "ORDDATA", "SI_INFORMTN_SCHEMA",
-            "DVSYS", "LBACSYS", "ANONYMOUS", "SYSMAN", "MGMT_VIEW",
+            "DVSYS", "DVF", "LBACSYS", "ANONYMOUS", "SYSMAN", "MGMT_VIEW",
             "OWBSYS", "OWBSYS_AUDIT", "ORACLE_OCM", "SYS$UMF",
             "FLOWS_FILES", "APEX_PUBLIC_USER", "APEX_INSTANCE_ADMIN_USER",
             "OJVMSYS", "DBSFWUSER", "GSMCATUSER", "GGSYS",
+            "DIP", "MDDATA", "SPATIAL_CSW_ADMIN_USR", "SPATIAL_WFS_ADMIN_USR",
+            "WKSYS", "WK_TEST", "WKPROXY", "OLAP_USER", "XS$NULL",
+            "BAASSYS", "DGPDB_INT", "GGSHAREDCAP", "VECSYS", "OPS$ORACLE",
+            // Dameng / YashanDB built-in administrative schemas (SYSDBA is intentionally
+            // absent: it is commonly the user's own working schema).
+            "SYSAUDITOR", "SYSSSO", "CTISYS",
+            "AUDITOR", "SECURITOR", "XA_SYS",
             // KingbaseES / openGauss built-in schemas.
             "SYS_CATALOG", "SYS_HM", "SYSAUDIT", "SYSMAC", "XLOG_RECORD_READ",
             "DBE_PERF", "DBE_PLDEBUGGER", "DBE_SQL_UTIL", "PKG_SERVICE", "SQLADVISOR",
-            "CSTORE", "DB4AI", "BLOCKCHAIN", "PG_BITMAPINDEX",
+            "CSTORE", "DB4AI", "BLOCKCHAIN", "PG_BITMAPINDEX", "ANON", "PERF",
+            "PERFORMANCE_SCHEMA",
             // DB2 built-in schemas.
             "SYSIBM", "SYSCAT", "SYSSTAT", "SYSFUN", "SYSPROC",
-            "SYSIBMADM", "SYSTOOLS", "SQLJ", "SYSIBMTS", "NULLID");
+            "SYSIBMADM", "SYSTOOLS", "SQLJ", "SYSIBMTS", "NULLID", "SYSPUBLIC");
 
     /** Oracle APEX versioned schemas ({@code APEX_030200}, {@code APEX_040200}…) and
      *  old HTMLDB {@code FLOWS_} schemas. */
@@ -1116,9 +1170,7 @@ public class GenericMetadataReader implements MetadataReader {
         // so "information_schema" would stop matching the constants below and the engine's
         // own tables would be listed — and synced — as business tables.
         String upperName = name.toUpperCase(java.util.Locale.ROOT);
-        if (upperName.startsWith("BIN$")           // Oracle recycle bin
-                || upperName.startsWith("MLOG$")   // Oracle materialized view logs
-                || upperName.startsWith("SQLITE_")) { // SQLite internal tables
+        if (upperName.startsWith("SQLITE_")) { // SQLite internal tables
             return true;
         }
         if (catalog != null

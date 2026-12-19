@@ -171,6 +171,8 @@ public class EtlWorkflowController {
             entry.put("scriptSql", node.getScriptSql());
             entry.put("queryOutputName", node.getQueryOutputName());
             entry.put("delaySeconds", node.getDelaySeconds());
+            entry.put("timeoutSeconds", node.getTimeoutSeconds());
+            entry.put("bypassed", node.bypassedOrDefault());
             entry.put("httpMethod", node.getHttpMethod());
             entry.put("httpUrl", node.getHttpUrl());
             entry.put("httpBody", node.getHttpBody());
@@ -182,6 +184,7 @@ public class EtlWorkflowController {
             entry.put("httpHeadersSet", node.getHttpHeadersEnc() != null);
             entry.put("notifyMessage", node.getNotifyMessage());
             entry.put("notifyFormat", node.getNotifyFormat());
+            entry.put("notifyChannel", node.getNotifyChannel());
             // The URL itself is a credential and stays server-side; the editor only learns
             // that one exists, so it can offer "clear" instead of an editable value.
             entry.put("notifyWebhookSet", node.getNotifyWebhookUrlEnc() != null);
@@ -1081,6 +1084,22 @@ public class EtlWorkflowController {
                 long seconds = Long.parseLong(detail.substring(waitPrefix.length()));
                 return messages.getMessage("wf.node.wait.result", new Object[]{seconds},
                         LocaleContextHolder.getLocale());
+            } catch (RuntimeException ignored) {
+                // Fall through to the generic rendering below.
+            }
+        }
+        if ("wf.node.bypassed".equals(detail)) {
+            return messages.getMessage("wf.node.bypassed", null,
+                    LocaleContextHolder.getLocale());
+        }
+        String pollPrefix = "wf.node.poll.result:";
+        if (detail.startsWith(pollPrefix)) {
+            String[] parts = detail.substring(pollPrefix.length()).split(",", 2);
+            try {
+                long attempts = Long.parseLong(parts[0]);
+                long elapsed = Long.parseLong(parts[1]);
+                return messages.getMessage("wf.node.poll.result",
+                        new Object[]{attempts, elapsed}, LocaleContextHolder.getLocale());
             } catch (RuntimeException ignored) {
                 // Fall through to the generic rendering below.
             }

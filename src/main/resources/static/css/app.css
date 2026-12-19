@@ -399,24 +399,48 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 
 /* ─── ETL 工作流画布 ─────────────────────────────────────
    节点/连线/端口全部走既有设计变量，暗色主题自动跟随。 */
+/* 顶部整行：工作流设置与内置节点左右并排，把下方画布整体抬高。 */
+.wf-top-row { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(360px, 1fr);
+  gap: 16px; align-items: stretch; margin-top: 18px; }
+.wf-top-row > .card { min-width: 0; height: 100%; }
+.wf-top-row > .card + .card { margin-top: 0; }
+.grid-3.wf-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1080px) { .wf-top-row { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .grid-3.wf-settings-grid { grid-template-columns: 1fr; } }
 .wf-editor { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start;
-  margin-top: 18px; }
+  margin-top: 16px; }
 @media (max-width: 900px) { .wf-editor { grid-template-columns: 1fr; } }
-/* 左栏包一层：任务面板 / 内置节点 / 节点设置纵向堆叠，保证 .wf-editor 的两列网格里
-   只有「左栏 + 画布」两个子项；卡片直接平铺会被排成 2×2 把画布挤进窄列。 */
-/* 左栏吸顶且有视口高度上限：任务再多时「内置节点」「节点设置」不会被顶到折叠线以下，
-   超高时左栏自己滚动，画布列照常占满右侧。 */
+/* 左栏包一层：任务面板一列，保证 .wf-editor 的两列网格里只有「左栏 + 画布」两个子项；
+   卡片直接平铺会被排成 2×2 把画布挤进窄列。 */
+/* 左栏吸顶且有视口高度上限：任务再多时不会被顶到折叠线以下，超高时自己滚动。 */
 .wf-side { display: flex; flex-direction: column; gap: 14px; min-width: 0;
   position: sticky; top: calc(var(--nav-h) + 16px);
   max-height: calc(100vh - var(--nav-h) - 32px); overflow: auto; }
-/* 右列：画布上方的横条（内置节点 + 节点设置）与画布卡纵向堆叠。 */
+/* 右列只放画布卡；节点设置改为模态框，避免长表单把画布整张往下撑开。 */
 .wf-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.wf-top { display: flex; gap: 14px; flex-wrap: wrap; align-items: stretch; }
-.wf-builtin-card { flex: 1 1 100%; }
-/* 节点设置改为模态框：避免长表单把下方的 ETL 工作流画布整张往下撑开。 */
+.wf-main > .card + .card { margin-top: 0; }
+.wf-canvas-card { display: flex; flex-direction: column; min-width: 0; }
+.card-head.wf-canvas-head { flex-wrap: nowrap; }
+.wf-canvas-head h2 { flex: 0 0 auto; }
+.wf-head-tools { display: flex; align-items: center; justify-content: flex-end;
+  gap: 8px; flex: 1 1 auto; min-width: 0; }
+.wf-head-tools .small { white-space: nowrap; flex: 0 0 auto; }
 .wf-dirty-badge[hidden] { display: none; }
 .wf-dirty-badge { align-self: center; }
-.wf-node-search { width: 170px; height: 32px; padding: 0 9px; font-size: 12.5px; }
+/* .input 在后面统一声明 width:100%，这里必须双类名提高优先级，否则搜索框会占满整行。 */
+.input.wf-node-search { width: clamp(160px, 20vw, 240px); max-width: 240px; flex: 0 1 220px;
+  min-width: 0; height: 32px; padding: 0 9px; font-size: 12.5px; }
+.wf-canvas-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 16px; border-bottom: 1px solid var(--line); }
+.wf-tool-group { display: inline-flex; align-items: center; gap: 6px; }
+.wf-tool-group + .wf-tool-group { padding-left: 8px; border-left: 1px solid var(--line); }
+@media (max-width: 640px) {
+  .card-head.wf-canvas-head { flex-wrap: wrap; }
+  .wf-head-tools { flex: 1 1 100%; justify-content: flex-start; }
+  .input.wf-node-search { width: 100%; max-width: none; flex: 1 1 auto; }
+  .wf-tool-group + .wf-tool-group { padding-left: 0; border-left: 0; }
+}
+.wf-node.is-bypassed { opacity: .72; border-style: dashed; }
 .wf-node.is-search-hit { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-warm) 42%, transparent); }
 .wf-minimap {
   position: absolute; right: 10px; bottom: 10px; width: 160px; height: 100px;
@@ -484,9 +508,12 @@ body.wf-config-open { overflow: hidden; }
   .wf-config-modal .wf-config-dialog { max-height: calc(100vh - 24px); }
   .wf-config-body { padding: 16px; }
 }
-/* 内置节点选项桌面端一行并排；窄屏由 flex-wrap 自动换行。 */
-#wf-kind-palette { flex-direction: row; flex-wrap: wrap; max-height: none; }
-#wf-kind-palette li { flex: 1 1 110px; }
+/* 内置节点在顶部卡片里按紧凑网格排布，窄屏自动减少列数。 */
+.wf-builtin-card .card-body { display: flex; flex-direction: column; }
+.wf-builtin-card .help { margin-top: auto; padding-top: 10px; }
+#wf-kind-palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px; margin-top: 0; max-height: none; overflow: visible; }
+#wf-kind-palette li { min-width: 0; }
 .wf-palette { list-style: none; margin: 10px 0 0; padding: 0; display: flex;
   flex-direction: column; gap: 6px; max-height: 560px; overflow: auto; }
 .wf-metrics-help { margin-top: 6px; }
@@ -509,6 +536,19 @@ body.wf-config-open { overflow: hidden; }
   background-size: var(--wf-dot-size, 22px) var(--wf-dot-size, 22px);
   background-position: var(--wf-dot-x, 0px) var(--wf-dot-y, 0px); }
 .wf-canvas.wf-dots-off { background-image: none; }
+/* 全屏画布：层级在导航(1030)之上、节点配置弹窗(1360)/右键菜单(1370)/toast(1450)之下，
+   全屏时仍能双击节点打开设置。 */
+body.wf-canvas-fullscreen { overflow: hidden; }
+body.wf-canvas-fullscreen .wf-canvas-card {
+  position: fixed; inset: 0; z-index: 1200; width: 100vw; height: 100vh; height: 100dvh;
+  margin: 0; border: 0; border-radius: 0; background: var(--bg); box-shadow: none;
+}
+body.wf-canvas-fullscreen .wf-canvas-card > .card-head,
+body.wf-canvas-fullscreen .wf-canvas-card > .wf-canvas-toolbar,
+body.wf-canvas-fullscreen .wf-canvas-card > .wf-edge-toolbar { flex: 0 0 auto; }
+body.wf-canvas-fullscreen .wf-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
+body.wf-canvas-fullscreen .wf-minimap { right: 16px; bottom: 16px; }
+body.wf-canvas-fullscreen .support-widget { display: none; }
 .wf-world { position: absolute; inset: 0; transform-origin: 0 0; }
 .wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .wf-edge { fill: none; stroke: var(--wf-edge); stroke-width: 1.6; pointer-events: none; }

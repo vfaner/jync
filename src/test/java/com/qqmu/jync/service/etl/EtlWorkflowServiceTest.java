@@ -872,4 +872,79 @@ class EtlWorkflowServiceTest {
         assertThat(workflow.getEnabled()).isFalse();
     }
 
+
+    @Test
+    void waitUntilEmailAndBypassFieldsArePersistedAndExported() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("poll-email");
+        EtlWorkflowForm.Node poll = new EtlWorkflowForm.Node();
+        poll.setKey("p");
+        poll.setKind("WAIT_UNTIL");
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("SELECT status FROM t WHERE id = 1");
+        poll.setConditionExpr("var.value == 'READY'");
+        poll.setDelaySeconds(5);
+        poll.setTimeoutSeconds(120);
+        EtlWorkflowForm.Node notify = new EtlWorkflowForm.Node();
+        notify.setKey("n");
+        notify.setKind("NOTIFY");
+        notify.setNotifyMessage("done");
+        notify.setNotifyChannel("EMAIL");
+        EtlWorkflowForm.Node cond = new EtlWorkflowForm.Node();
+        cond.setKey("c");
+        cond.setKind("CONDITION");
+        cond.setConditionExpr("rowsWritten > 0");
+        cond.setBypassed(true);
+        form.getNodes().addAll(List.of(poll, notify, cond));
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> cap = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(3)).save(cap.capture());
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.WAIT_UNTIL);
+            assertThat(n.getTimeoutSeconds()).isEqualTo(120);
+            assertThat(n.getDelaySeconds()).isEqualTo(5);
+            assertThat(n.getScriptSql()).contains("SELECT status");
+            assertThat(n.getConditionExpr()).isEqualTo("var.value == 'READY'");
+        });
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.NOTIFY);
+            assertThat(n.getNotifyChannel()).isEqualTo("EMAIL");
+        });
+        assertThat(cap.getAllValues()).anySatisfy(n -> {
+            assertThat(n.getKind()).isEqualTo(EtlWorkflowNodeKind.CONDITION);
+            assertThat(n.getBypassed()).isTrue();
+        });
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(cap.getAllValues());
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"kind\":\"WAIT_UNTIL\"")
+                .contains("\"timeoutSeconds\":120")
+                .contains("\"notifyChannel\":\"EMAIL\"")
+                .contains("\"bypassed\":true");
+    }
+
+    @Test
+    void aWaitUntilNodeRefusesNonSelectSqlAndMissingTimeout() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("bad-poll");
+        EtlWorkflowForm.Node poll = new EtlWorkflowForm.Node();
+        poll.setKey("p");
+        poll.setKind("WAIT_UNTIL");
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("DELETE FROM t");
+        poll.setConditionExpr("var.value == '1'");
+        poll.setDelaySeconds(5);
+        poll.setTimeoutSeconds(10);
+        form.getNodes().add(poll);
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.query.sql");
+        poll.setScriptSql("SELECT 1");
+        poll.setTimeoutSeconds(null);
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.poll.timeout");
+    }
+
 }

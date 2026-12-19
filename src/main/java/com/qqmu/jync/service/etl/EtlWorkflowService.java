@@ -391,19 +391,27 @@ public class EtlWorkflowService {
             entity.setPosY(node.getY());
             entity.setRetryCount(normalizeRetry(node.getRetry()));
             entity.setConditionExpr(kind == EtlWorkflowNodeKind.CONDITION
+                    || kind == EtlWorkflowNodeKind.WAIT_UNTIL
                     ? blankToNull(node.getConditionExpr()) : null);
             boolean sqlNode = kind == EtlWorkflowNodeKind.SCRIPT
-                    || kind == EtlWorkflowNodeKind.QUERY;
+                    || kind == EtlWorkflowNodeKind.QUERY
+                    || kind == EtlWorkflowNodeKind.WAIT_UNTIL;
             entity.setScriptConnectionId(sqlNode ? node.getScriptConnectionId() : null);
             entity.setScriptSql(sqlNode ? blankToNull(node.getScriptSql()) : null);
             entity.setQueryOutputName(kind == EtlWorkflowNodeKind.QUERY
                     ? normalizeQueryOutputName(node.getQueryOutputName()) : null);
-            entity.setDelaySeconds(kind == EtlWorkflowNodeKind.WAIT
-                    ? normalizeDelaySeconds(node.getDelaySeconds()) : null);
+            entity.setDelaySeconds(
+                    kind == EtlWorkflowNodeKind.WAIT || kind == EtlWorkflowNodeKind.WAIT_UNTIL
+                            ? normalizeDelaySeconds(node.getDelaySeconds()) : null);
+            entity.setTimeoutSeconds(kind == EtlWorkflowNodeKind.WAIT_UNTIL
+                    ? normalizeTimeoutSeconds(node.getTimeoutSeconds()) : null);
             entity.setNotifyMessage(kind == EtlWorkflowNodeKind.NOTIFY
                     ? blankToNull(node.getNotifyMessage()) : null);
             entity.setNotifyFormat(kind == EtlWorkflowNodeKind.NOTIFY
                     ? normalizeNotifyFormat(node.getNotifyFormat()) : null);
+            entity.setNotifyChannel(kind == EtlWorkflowNodeKind.NOTIFY
+                    ? normalizeNotifyChannel(node.getNotifyChannel()) : null);
+            entity.setBypassed(Boolean.TRUE.equals(node.getBypassed()));
             entity.setNotifyWebhookUrlEnc(kind == EtlWorkflowNodeKind.NOTIFY
                     ? notifyWebhookEnc(node, keptWebhooks) : null);
             entity.setHttpMethod(kind == EtlWorkflowNodeKind.HTTP
@@ -526,7 +534,8 @@ public class EtlWorkflowService {
             } else if (kind == EtlWorkflowNodeKind.CONDITION) {
                 entry.put("conditionExpr", node.getConditionExpr());
             } else if (kind == EtlWorkflowNodeKind.SCRIPT
-                    || kind == EtlWorkflowNodeKind.QUERY) {
+                    || kind == EtlWorkflowNodeKind.QUERY
+                    || kind == EtlWorkflowNodeKind.WAIT_UNTIL) {
                 entry.put("scriptConnectionId", node.getScriptConnectionId());
                 // Ids are per-deployment: a workflow exported from one instance and imported
                 // into another must resolve its script connection by name, exactly like TASK
@@ -539,6 +548,11 @@ public class EtlWorkflowService {
                 entry.put("scriptSql", node.getScriptSql());
                 if (kind == EtlWorkflowNodeKind.QUERY) {
                     entry.put("queryOutputName", node.getQueryOutputName());
+                }
+                if (kind == EtlWorkflowNodeKind.WAIT_UNTIL) {
+                    entry.put("conditionExpr", node.getConditionExpr());
+                    entry.put("delaySeconds", node.getDelaySeconds());
+                    entry.put("timeoutSeconds", node.getTimeoutSeconds());
                 }
             } else if (kind == EtlWorkflowNodeKind.WAIT) {
                 entry.put("delaySeconds", node.getDelaySeconds());
@@ -562,6 +576,12 @@ public class EtlWorkflowService {
                 if (node.getNotifyFormat() != null) {
                     entry.put("notifyFormat", node.getNotifyFormat());
                 }
+                if (node.getNotifyChannel() != null) {
+                    entry.put("notifyChannel", node.getNotifyChannel());
+                }
+            }
+            if (node.bypassedOrDefault()) {
+                entry.put("bypassed", true);
             }
             entry.put("x", node.getPosX());
             entry.put("y", node.getPosY());
@@ -621,7 +641,8 @@ public class EtlWorkflowService {
             node.setRetry(integer(nodeMap.get("retry")));
             node.setConditionExpr(text(nodeMap.get("conditionExpr")));
             node.setScriptConnectionId(longValue(nodeMap.get("scriptConnectionId")));
-            if (kind == EtlWorkflowNodeKind.SCRIPT || kind == EtlWorkflowNodeKind.QUERY) {
+            if (kind == EtlWorkflowNodeKind.SCRIPT || kind == EtlWorkflowNodeKind.QUERY
+                    || kind == EtlWorkflowNodeKind.WAIT_UNTIL) {
                 // Prefer the portable name (cross-instance exports); fall back to the raw
                 // id for older exports. Same ownership/ambiguity rules as TASK nodes.
                 String connectionName = text(nodeMap.get("scriptConnection"));
@@ -651,6 +672,9 @@ public class EtlWorkflowService {
             node.setScriptSql(text(nodeMap.get("scriptSql")));
             node.setQueryOutputName(text(nodeMap.get("queryOutputName")));
             node.setDelaySeconds(integer(nodeMap.get("delaySeconds")));
+            node.setTimeoutSeconds(integer(nodeMap.get("timeoutSeconds")));
+            node.setBypassed(Boolean.TRUE.equals(nodeMap.get("bypassed"))
+                    || "true".equalsIgnoreCase(String.valueOf(nodeMap.get("bypassed"))));
             node.setHttpMethod(text(nodeMap.get("httpMethod")));
             node.setHttpUrl(text(nodeMap.get("httpUrl")));
             node.setHttpBody(text(nodeMap.get("httpBody")));
@@ -661,6 +685,7 @@ public class EtlWorkflowService {
             node.setHttpAssertValue(text(nodeMap.get("httpAssertValue")));
             node.setNotifyMessage(text(nodeMap.get("notifyMessage")));
             node.setNotifyFormat(text(nodeMap.get("notifyFormat")));
+            node.setNotifyChannel(text(nodeMap.get("notifyChannel")));
             if (kind == EtlWorkflowNodeKind.TASK) {
                 String taskName = text(nodeMap.get("task"));
                 // Names are not unique metadata keys. Resolve against the tasks this actor
@@ -755,6 +780,8 @@ public class EtlWorkflowService {
             out.setScriptSql(node.getScriptSql());
             out.setQueryOutputName(node.getQueryOutputName());
             out.setDelaySeconds(node.getDelaySeconds());
+            out.setTimeoutSeconds(node.getTimeoutSeconds());
+            out.setBypassed(node.getBypassed());
             out.setHttpMethod(node.getHttpMethod());
             out.setHttpUrl(node.getHttpUrl());
             out.setHttpBody(node.getHttpBody());
@@ -765,6 +792,7 @@ public class EtlWorkflowService {
             out.setHttpAssertValue(node.getHttpAssertValue());
             out.setNotifyMessage(node.getNotifyMessage());
             out.setNotifyFormat(node.getNotifyFormat());
+            out.setNotifyChannel(node.getNotifyChannel());
             // Secrets stay behind on purpose (same rule as exportJson).
             out.setHttpHeaders(null);
             out.setNotifyWebhookUrl(null);
@@ -822,6 +850,40 @@ public class EtlWorkflowService {
         EtlWorkflow saved = workflows.save(workflow);
         events.publishEvent(new EtlWorkflowChangedEvent(id, false));
         return saved;
+    }
+
+    private void requireConnectionReference(EtlWorkflowForm.Node node, AccessGuard actor,
+                                             String owner) {
+        if (databaseConfigs == null) {
+            return;
+        }
+        com.qqmu.jync.model.DatabaseConfig config = databaseConfigs
+                .findById(node.getScriptConnectionId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "error.etl.workflow.script.connectionMissing"));
+        Ownership.requireReferenceable(config.getOwnerUsername(), config.getName(),
+                referenceGuard(owner, actor));
+        if (config.effectiveType() == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
+            throw new IllegalArgumentException("error.etl.workflow.script.connectionType");
+        }
+    }
+
+    private static Integer normalizeTimeoutSeconds(Integer raw) {
+        if (raw == null || raw < 1 || raw > 86_400) {
+            throw new IllegalArgumentException("error.etl.workflow.poll.timeout");
+        }
+        return raw;
+    }
+
+    private static String normalizeNotifyChannel(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "WEBHOOK";
+        }
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("WEBHOOK", "EMAIL").contains(upper)) {
+            throw new IllegalArgumentException("error.etl.workflow.notify.channelInvalid");
+        }
+        return upper;
     }
 
     private static String normalizeQueryOutputName(String raw) {
@@ -1029,6 +1091,26 @@ public class EtlWorkflowService {
                     throw new IllegalArgumentException("error.etl.workflow.wait.seconds");
                 }
             }
+            case WAIT_UNTIL -> {
+                if (!scriptAllowed) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.disabled");
+                }
+                if (node.getScriptConnectionId() == null) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.connection");
+                }
+                if (node.getScriptSql() == null || node.getScriptSql().isBlank()
+                        || node.getScriptSql().length() > 100_000
+                        || !EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql())) {
+                    throw new IllegalArgumentException("error.etl.workflow.query.sql");
+                }
+                WorkflowCondition.validate(node.getConditionExpr());
+                if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
+                    throw new IllegalArgumentException("error.etl.workflow.condition.tooLong");
+                }
+                normalizeDelaySeconds(node.getDelaySeconds());
+                normalizeTimeoutSeconds(node.getTimeoutSeconds());
+                requireConnectionReference(node, actor, owner);
+            }
             case HTTP -> {
                 if (!httpAllowed) {
                     throw new IllegalArgumentException("error.etl.workflow.http.disabled");
@@ -1097,6 +1179,7 @@ public class EtlWorkflowService {
                     throw new IllegalArgumentException("error.etl.workflow.notify.tooLong");
                 }
                 normalizeNotifyFormat(node.getNotifyFormat());
+                normalizeNotifyChannel(node.getNotifyChannel());
             }
             default -> {
                 // TASK is handled by the caller.

@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.stereotype.Component;
@@ -418,6 +419,25 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         return comments;
     }
 
+    /** MySQL-wire products' internal/system databases reported as JDBC catalogs. */
+    private static final java.util.Set<String> EXTRA_SYSTEM_DATABASES = java.util.Set.of(
+            "PERFORMANCE_SCHEMA", "TIDB_MONITOR", "OCEANBASE_CDB", "OCEANBASE_META",
+            "__INTERNAL_SCHEMA", "__RECYCLEBIN", "__LIBOBDBA", "__CDC_INNER",
+            "__OCEANBASE_INNER_DRC_USER", "__TENANT_VIRTUAL", "__ALL_VIRTUAL",
+            "__TENCENTDB__");
+
+    @Override
+    protected boolean isSystemObject(String catalog, String schema, String name) {
+        if (super.isSystemObject(catalog, schema, name)) {
+            return true;
+        }
+        if (catalog != null
+                && EXTRA_SYSTEM_DATABASES.contains(catalog.toUpperCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        return false;
+    }
+
     @Override
     protected String catalogFor(Connection conn, String schema) {
         // In MySQL the "schema" the user configured is really the catalog.
@@ -441,6 +461,68 @@ public class MySQLMetadataReader extends GenericMetadataReader {
     public String resolveDefaultSchema(Connection conn) throws SQLException {
         String catalog = conn.getCatalog();
         return catalog != null && !catalog.isBlank() ? catalog : super.resolveDefaultSchema(conn);
+    }
+
+    @Override
+    public List<String> listTableNames(Connection conn, String schema) throws SQLException {
+        if (isSystemObject(catalogFor(conn, schema), null, "table")) {
+            return List.of();
+        }
+        return super.listTableNames(conn, schema);
+    }
+
+    @Override
+    public List<String> listViewNames(Connection conn, String schema) throws SQLException {
+        if (isSystemObject(catalogFor(conn, schema), null, "view")) {
+            return List.of();
+        }
+        return super.listViewNames(conn, schema);
+    }
+
+    /**
+     * MySQL's stored routines are precisely the rows of information_schema.ROUTINES for the
+     * configured database; built-in SQL functions are not stored routines and JDBC drivers
+     * sometimes fold user-defined built-ins into getFunctions(). Query the dictionary
+     * directly so only business routines in this database are listed.
+     */
+    @Override
+    public List<String> listProcedureNames(Connection conn, String schema) throws SQLException {
+        String catalog = catalogFor(conn, schema);
+        if (isSystemObject(catalog, null, "routine")) {
+            return List.of();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT DISTINCT ROUTINE_NAME FROM information_schema.ROUTINES "
+                        + "WHERE ROUTINE_SCHEMA = COALESCE(?, DATABASE()) "
+                        + "ORDER BY ROUTINE_NAME")) {
+            com.qqmu.jync.service.metadata.MetadataTimeouts.apply(ps);
+            ps.setString(1, blankToNull(catalog));
+            java.util.Set<String> names = new java.util.LinkedHashSet<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null && !name.isBlank()
+                            && isStandaloneRoutine(name)
+                            && !isSystemObject(catalog, null, name)) {
+                        names.add(name);
+                    }
+                }
+            }
+            List<String> sorted = new java.util.ArrayList<>(names);
+            java.util.Collections.sort(sorted);
+            return sorted;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("MySQL routine listing failed ({}); falling back to JDBC metadata",
+                    e.getMessage());
+            List<String> fallback = super.listProcedureNames(conn, schema);
+            List<String> kept = new java.util.ArrayList<>(fallback.size());
+            for (String name : fallback) {
+                if (!isSystemObject(catalog, null, name)) {
+                    kept.add(name);
+                }
+            }
+            return kept;
+        }
     }
 
     @Override

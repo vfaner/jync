@@ -374,7 +374,10 @@ public final class ConfigPackageDtos {
                                      String httpExtractName,
                                      String httpExtractPath,
                                      String httpAssertPath,
-                                     String httpAssertValue) {
+                                     String httpAssertValue,
+                                     Integer timeoutSeconds,
+                                     String notifyChannel,
+                                     Boolean bypassed) {
 
         /** Pre-kind packages carry a null kind, which is a TASK node. */
         public EtlWorkflowNodeKind kindOrDefault() {

@@ -17,6 +17,7 @@ import com.qqmu.jync.dto.meta.ProcedureMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.model.ObjectType;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -36,6 +37,174 @@ public class SqlServerMetadataReader extends GenericMetadataReader {
     @Override
     protected String schemaPattern(String schema) {
         return schema == null || schema.isBlank() ? "dbo" : schema;
+    }
+
+    @Override
+    protected boolean isSystemObject(String catalog, String schema, String name) {
+        if (super.isSystemObject(catalog, schema, name)) {
+            return true;
+        }
+        // SQL Server Management Studio's database-diagram table lives in dbo and is not
+        // application data.
+        return name != null && "SYSDIAGRAMS".equalsIgnoreCase(name);
+    }
+
+    /** Microsoft-shipped objects in one schema, keyed by upper-case name per object family. */
+    private record MsShipped(java.util.Set<String> tables, java.util.Set<String> views,
+                             java.util.Set<String> routines) {
+        static final MsShipped EMPTY = new MsShipped(java.util.Set.of(), java.util.Set.of(),
+                java.util.Set.of());
+
+        boolean contains(ObjectType type, String name) {
+            if (name == null) {
+                return false;
+            }
+            String upper = name.toUpperCase(Locale.ROOT);
+            return switch (type) {
+                case TABLE -> tables.contains(upper);
+                case VIEW -> views.contains(upper);
+                case PROCEDURE, FUNCTION -> routines.contains(upper);
+                default -> false;
+            };
+        }
+    }
+
+    private final ThreadLocal<java.util.Map<String, MsShipped>> passMsShipped =
+            new ThreadLocal<>();
+
+    private record DirectMsShippedCache(MsShipped objects, long loadedAt) {
+    }
+
+    private static final long DIRECT_MS_SHIPPED_TTL_MS = 60_000L;
+    private final java.util.Map<Connection, java.util.Map<String, DirectMsShippedCache>>
+            directMsShippedCache = java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<>());
+
+    @Override
+    protected void beginMetadataPass(Connection conn, String schema) {
+        super.beginMetadataPass(conn, schema);
+        passMsShipped.set(new HashMap<>());
+    }
+
+    @Override
+    protected void endMetadataPass() {
+        passMsShipped.remove();
+        super.endMetadataPass();
+    }
+
+    @Override
+    protected boolean isExcludedObject(Connection conn, String schema, ObjectType type,
+                                       String name) {
+        return msShipped(conn, schema).contains(type, name);
+    }
+
+    private MsShipped msShipped(Connection conn, String schema) {
+        String key = schemaPattern(schema).toUpperCase(Locale.ROOT);
+        java.util.Map<String, MsShipped> pass = passMsShipped.get();
+        if (pass != null) {
+            MsShipped cached = pass.get(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        if (pass == null) {
+            long now = System.currentTimeMillis();
+            synchronized (directMsShippedCache) {
+                java.util.Map<String, DirectMsShippedCache> bySchema =
+                        directMsShippedCache.get(conn);
+                DirectMsShippedCache cached = bySchema == null ? null : bySchema.get(key);
+                if (cached != null && now - cached.loadedAt() < DIRECT_MS_SHIPPED_TTL_MS) {
+                    return cached.objects();
+                }
+            }
+        }
+        MsShipped loaded = loadMsShipped(conn, schema);
+        if (pass != null) {
+            pass.put(key, loaded);
+        } else {
+            synchronized (directMsShippedCache) {
+                java.util.Map<String, DirectMsShippedCache> bySchema =
+                        directMsShippedCache.computeIfAbsent(conn,
+                                ignored -> new java.util.HashMap<>());
+                if (bySchema.size() >= 32) {
+                    bySchema.clear();
+                }
+                bySchema.put(key, new DirectMsShippedCache(loaded,
+                        System.currentTimeMillis()));
+            }
+        }
+        return loaded;
+    }
+
+    private MsShipped loadMsShipped(Connection conn, String schema) {
+        if (conn == null) {
+            return MsShipped.EMPTY;
+        }
+        java.util.Set<String> tables = new java.util.HashSet<>();
+        java.util.Set<String> views = new java.util.HashSet<>();
+        java.util.Set<String> routines = new java.util.HashSet<>();
+        String sql = "SELECT o.name, o.type FROM sys.objects o "
+                + "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+                + "WHERE s.name = ? AND o.is_ms_shipped = 1";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (ps == null) {
+                return MsShipped.EMPTY;
+            }
+            MetadataTimeouts.apply(ps);
+            ps.setString(1, schemaPattern(schema));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String type = rs.getString(2);
+                    if (name == null || type == null) {
+                        continue;
+                    }
+                    String upper = name.toUpperCase(Locale.ROOT);
+                    switch (type.trim().toUpperCase(Locale.ROOT)) {
+                        case "U" -> tables.add(upper);
+                        case "V" -> views.add(upper);
+                        case "P", "PC", "FN", "IF", "TF", "FS", "FT" -> routines.add(upper);
+                        default -> { }
+                    }
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read SQL Server ms-shipped objects for {}: {}", schema,
+                    e.toString());
+            return MsShipped.EMPTY;
+        }
+        return new MsShipped(java.util.Set.copyOf(tables), java.util.Set.copyOf(views),
+                java.util.Set.copyOf(routines));
+    }
+
+    private List<String> filterMsShipped(Connection conn, String schema, List<String> names,
+                                         ObjectType type) {
+        MsShipped shipped = msShipped(conn, schema);
+        List<String> kept = new java.util.ArrayList<>(names.size());
+        for (String name : names) {
+            if (!shipped.contains(type, name)) {
+                kept.add(name);
+            }
+        }
+        return kept;
+    }
+
+    @Override
+    public List<String> listTableNames(Connection conn, String schema) throws SQLException {
+        return filterMsShipped(conn, schema, super.listTableNames(conn, schema),
+                ObjectType.TABLE);
+    }
+
+    @Override
+    public List<String> listViewNames(Connection conn, String schema) throws SQLException {
+        return filterMsShipped(conn, schema, super.listViewNames(conn, schema),
+                ObjectType.VIEW);
+    }
+
+    @Override
+    public List<String> listProcedureNames(Connection conn, String schema) throws SQLException {
+        return filterMsShipped(conn, schema, super.listProcedureNames(conn, schema),
+                ObjectType.PROCEDURE);
     }
 
     /** Same trade-off as the PostgreSQL reader: one schema-wide query, five-second cache. */
@@ -267,6 +436,12 @@ public class SqlServerMetadataReader extends GenericMetadataReader {
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
+        if (msShipped(conn, schema).contains(ObjectType.TABLE, tableName)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
         TableMeta table = super.readTable(conn, schema, tableName, includeDetail,
                 includeForeignKeys);
         if (table != null && includeDetail) {

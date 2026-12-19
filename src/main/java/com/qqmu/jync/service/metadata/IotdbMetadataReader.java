@@ -160,6 +160,13 @@ public class IotdbMetadataReader extends GenericMetadataReader {
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)
             throws SQLException {
+        String systemDatabase = database(conn, schema);
+        if ("information_schema".equalsIgnoreCase(systemDatabase)) {
+            TableMeta skipped = new TableMeta();
+            skipped.setName(tableName);
+            skipped.setSchema(schema);
+            return skipped;
+        }
         Map<String, List<ColumnSpec>> batch = preloadedColumns.get();
         List<ColumnSpec> specs = null;
         if (batch != null) {
@@ -174,7 +181,7 @@ public class IotdbMetadataReader extends GenericMetadataReader {
         // Direct callers (preview, content audit, column picker, auto-sync probe) do not go
         // through readAll, so enforce the millisecond contract here as well.
         IotdbJdbcSupport.requireMillisecondPrecision(conn);
-        String database = database(conn, schema);
+        String database = systemDatabase;
         List<ColumnSpec> described = new ArrayList<>();
         try (Statement statement = conn.createStatement()) {
             MetadataTimeouts.apply(statement);

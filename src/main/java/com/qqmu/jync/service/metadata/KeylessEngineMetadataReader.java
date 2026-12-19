@@ -33,8 +33,10 @@ public class KeylessEngineMetadataReader extends GenericMetadataReader {
     /** Built-in databases these engines report as catalog or schema rather than system schemas. */
     private static final java.util.Set<String> EXTRA_SYSTEM_DATABASES = java.util.Set.of(
             "SYSTEM",                 // ClickHouse
+            "_TEMPORARY_AND_EXTERNAL_TABLES", // ClickHouse temp tables database
             "_IMPALA_BUILTINS",       // Impala
-            "__INTERNAL_SCHEMA");     // Doris audit database
+            "__INTERNAL_SCHEMA",      // Doris audit database
+            "DORIS_AUDIT_DB__");      // older Doris audit database
 
     @Override
     protected boolean isSystemObject(String catalog, String schema, String name) {
