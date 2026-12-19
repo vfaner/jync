@@ -162,8 +162,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * function of the binding identity and the CT column set, so reuse them until either
      * changes.
      */
-    private record CachedReaders(CdcTableBinding binding, Set<String> availableCols,
-                                 List<String> columnOrder,
+    private record CachedReaders(CdcTableBinding binding, List<String> columnOrder,
                                  RowReader reader, RowReader keysOnly,
                                  List<String> missingColumns) {
     }
@@ -1401,15 +1400,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
-        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
-        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
-                properties.getLob().getMetricsLogIntervalMs());
-        stats.addSkippedUnsupported(missed);
-        if (hit.warnDue()) {
-            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
-                    + " run a full sync of the table to catch up.", missed, tableKey);
-        }
+        CdcTargetCapabilities.recordMissedPartialUpdates(stats, binding, missed,
+                properties.getLob().getMetricsLogIntervalMs(), log);
     }
 
     private String readMaxLsn(Connection conn) throws SQLException {
@@ -1713,22 +1705,6 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
 
     /**
-     * The per-window column plan of one capture instance's change-table ResultSet: the
-     * binding columns the CT carries, their ResultSet indexes, and their metadata —
-     * resolved once on the window's first row instead of per row and per column.
-     *
-     * <p>Reads the captured columns into a map keyed by column name (case-preserved).
-     *
-     * <p>Columns the CT does NOT carry are omitted from the row map, but they are never
-     * applied half-way: {@code scanCi} refuses a capture instance whose CT lacks any
-     * binding column before a single row is folded (the applier binds every binding
-     * column and a missing map key becomes an explicit NULL). The skip here is only a
-     * safety net for a schema that changes between the metadata read and the CT scan.
-     *
-     * <p>True SQLException (connection drop, type mismatch) propagates — the drain
-     * aborts and the watermark does not advance, so the same rows re-read on retry.
-     */
-    /**
      * Resolves (and caches) the readers for one capture instance after checking that the
      * capture instance still carries every column the cached binding expects.
      */
@@ -1784,7 +1760,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // row-level check counts the whole table as unsupported instead of dereferencing it.
         RowReader keysOnlyReader = binding == null || binding.pkNames().isEmpty() ? reader
                 : RowReader.of(rs, binding, availableCols, new HashSet<>(binding.pkNames()));
-        CachedReaders prepared = new CachedReaders(binding, availableCols, columnOrder, reader,
+        CachedReaders prepared = new CachedReaders(binding, columnOrder, reader,
                 keysOnlyReader, List.copyOf(missingCols));
         rowReadersByInstance.put(ci.captureInstance, prepared);
         return prepared;

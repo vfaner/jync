@@ -81,8 +81,7 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
     }
 
     private void recordPartialSkip(CdcTableBinding binding, int count) {
-        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        String tableKey = CdcTargetCapabilities.tableKey(binding);
         CdcRuntimeStats.MissingLobHit hit = null;
         if (stats != null) {
             hit = stats.recordMissingLob(tableKey, count, warnIntervalMs);

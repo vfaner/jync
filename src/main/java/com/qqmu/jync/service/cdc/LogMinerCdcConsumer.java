@@ -1229,17 +1229,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 row.tableName, parsed.unsupportedReason);
     }
 
-    /** A partial UPDATE whose key matched no target row needs a full reload. */
     private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
-        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
-        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
-                properties.getLob().getMetricsLogIntervalMs());
-        stats.addSkippedUnsupported(missed);
-        if (hit.warnDue()) {
-            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
-                    + " run a full sync of the table to catch up.", missed, tableKey);
-        }
+        CdcTargetCapabilities.recordMissedPartialUpdates(stats, binding, missed,
+                properties.getLob().getMetricsLogIntervalMs(), log);
     }
 
     /** Configured policy; anything unrecognised is read as the default, {@code skip}. */

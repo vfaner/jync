@@ -138,10 +138,6 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return partialUpsertView;
         }
 
-        boolean isPartial(List<Object> key) {
-            return partialKeys.contains(key);
-        }
-
         /** Net deletes, ready to apply; cached because a folded transaction is read several times. */
         public List<Map<String, Object>> deletes() {
             if (deleteView == null) {
@@ -714,8 +710,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (count <= 0) {
             return;
         }
-        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        String tableKey = CdcTargetCapabilities.tableKey(binding);
         CdcRuntimeStats.MissingLobHit hit = stats == null
                 ? null : stats.recordMissingLob(tableKey, count, PARTIAL_IMAGE_WARN_INTERVAL_MS);
         if (stats != null) {

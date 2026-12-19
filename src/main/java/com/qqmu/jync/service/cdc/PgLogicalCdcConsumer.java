@@ -3500,20 +3500,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         stats.addSkippedUnsupported(1);
     }
 
-    /**
-     * A partial UPDATE whose key matched no target row: the row cannot be inserted without
-     * the unchanged values, so it stays a missing-LOB skip until the table is reloaded.
-     */
     private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
-        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
-        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
-                properties.getLob().getMetricsLogIntervalMs());
-        stats.addSkippedUnsupported(missed);
-        if (hit.warnDue()) {
-            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
-                    + " run a full sync of the table to catch up.", missed, tableKey);
-        }
+        CdcTargetCapabilities.recordMissedPartialUpdates(stats, binding, missed,
+                properties.getLob().getMetricsLogIntervalMs(), log);
     }
 
 
