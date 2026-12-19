@@ -44,17 +44,18 @@ public class KafkaSourceDecoder {
     public java.util.Optional<KafkaSourceEvent> decode(String topic, int partition, long offset,
                                                        String keyValue, String valueText,
                                                        SyncConfig config) {
-        String where = topic + "-" + partition + "@" + offset;
-        JsonNode key = parse(keyValue, where, true);
-        JsonNode value = parse(valueText, where, false);
+        JsonNode key = parse(keyValue, topic, partition, offset, true);
+        JsonNode value = parse(valueText, topic, partition, offset, false);
         if (value == null) {
             if (key == null) {
-                throw invalid(where, "a tombstone has no key to identify its table and row");
+                throw invalid(where(topic, partition, offset),
+                        "a tombstone has no key to identify its table and row");
             }
             String table = text(key, "table");
             String schema = text(key, "schema");
             if (table == null || table.isBlank()) {
-                throw invalid(where, "a tombstone key must contain the table name;"
+                throw invalid(where(topic, partition, offset),
+                        "a tombstone key must contain the table name;"
                         + " the target's PK_ONLY key mode cannot be used with tombstones");
             }
             if (!selected(table, config)) {
@@ -62,16 +63,17 @@ public class KafkaSourceDecoder {
             }
             Map<String, Object> pk = object(key.get("pk"));
             if (pk == null || pk.isEmpty()) {
-                throw invalid(where, "the tombstone key has no pk object");
+                throw invalid(where(topic, partition, offset),
+                        "the tombstone key has no pk object");
             }
-            requireNonNullKey(where, pk);
+            requireNonNullKey(topic, partition, offset, pk);
             return java.util.Optional.of(new KafkaSourceEvent(schema, table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
 
         String op = text(value, "op");
         if (op == null) {
-            throw invalid(where, "the value has no op field");
+            throw invalid(where(topic, partition, offset), "the value has no op field");
         }
         String table = text(value, "table");
         String schema = text(value, "schema");
@@ -82,7 +84,7 @@ public class KafkaSourceDecoder {
             table = key == null ? null : text(key, "table");
         }
         if (table == null || table.isBlank()) {
-            throw invalid(where, "the event has no table field");
+            throw invalid(where(topic, partition, offset), "the event has no table field");
         }
         if (!selected(table, config)) {
             return java.util.Optional.empty();
@@ -94,23 +96,26 @@ public class KafkaSourceDecoder {
         }
         if ("DELETE".equals(normalized)) {
             if (pk == null || pk.isEmpty()) {
-                throw invalid(where, "a DELETE event has no pk object");
+                throw invalid(where(topic, partition, offset),
+                        "a DELETE event has no pk object");
             }
-            requireNonNullKey(where, pk);
+            requireNonNullKey(topic, partition, offset, pk);
             return java.util.Optional.of(new KafkaSourceEvent(schema, table,
                     KafkaSourceEvent.Op.DELETE, pk, pk));
         }
         if (!"UPSERT".equals(normalized) && !"SNAPSHOT".equals(normalized)) {
-            throw invalid(where, "unsupported op '" + op + "'");
+            throw invalid(where(topic, partition, offset), "unsupported op '" + op + "'");
         }
         Map<String, Object> after = object(value.get("after"));
         if (after == null || after.isEmpty()) {
-            throw invalid(where, "an UPSERT/SNAPSHOT event has no after object");
+            throw invalid(where(topic, partition, offset),
+                    "an UPSERT/SNAPSHOT event has no after object");
         }
         if (pk == null || pk.isEmpty()) {
-            throw invalid(where, "an UPSERT/SNAPSHOT event has no pk object");
+            throw invalid(where(topic, partition, offset),
+                    "an UPSERT/SNAPSHOT event has no pk object");
         }
-        requireNonNullKey(where, pk);
+        requireNonNullKey(topic, partition, offset, pk);
         // The key is the authoritative identity even when the after image omits a key
         // column; overlay it so the target binding always finds every key value.
         after.putAll(pk);
@@ -118,22 +123,35 @@ public class KafkaSourceDecoder {
                 KafkaSourceEvent.Op.UPSERT, after, pk));
     }
 
+    private static String where(String topic, int partition, long offset) {
+        return topic + "-" + partition + "@" + offset;
+    }
+
     /** A DELETE value may be a JSON object even when the key is missing; op still applies. */
-    private JsonNode parse(String raw, String where, boolean key) {
-        if (raw == null || raw.isBlank()) {
+    private JsonNode parse(String raw, String topic, int partition, long offset, boolean key) {
+        if (raw == null) {
             return null;
+        }
+        if (raw.isBlank()) {
+            // A tombstone is a null value, not an empty string: treating an empty payload as
+            // a DELETE would turn a malformed producer message into a real row deletion.
+            if (key) {
+                return null;
+            }
+            throw invalid(where(topic, partition, offset), "value is empty");
         }
         try {
             JsonNode node = mapper.readTree(raw);
             if (node == null || !node.isObject()) {
-                throw invalid(where, (key ? "key" : "value") + " is not a JSON object");
+                throw invalid(where(topic, partition, offset),
+                        (key ? "key" : "value") + " is not a JSON object");
             }
             return node;
         } catch (KafkaSourceFormatException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw invalid(where, (key ? "key" : "value") + " is not valid JSON: "
-                    + e.getMessage());
+            throw invalid(where(topic, partition, offset),
+                    (key ? "key" : "value") + " is not valid JSON: " + e.getMessage());
         }
     }
 
@@ -185,10 +203,12 @@ public class KafkaSourceDecoder {
         return node.toString();
     }
 
-    private static void requireNonNullKey(String where, Map<String, Object> pk) {
+    private static void requireNonNullKey(String topic, int partition, long offset,
+                                          Map<String, Object> pk) {
         for (Map.Entry<String, Object> entry : pk.entrySet()) {
             if (entry.getValue() == null) {
-                throw invalid(where, "pk column '" + entry.getKey() + "' is null");
+                throw invalid(where(topic, partition, offset),
+                        "pk column '" + entry.getKey() + "' is null");
             }
         }
     }

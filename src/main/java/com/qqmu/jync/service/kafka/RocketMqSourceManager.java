@@ -28,7 +28,6 @@ import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.repository.KafkaSourceOffsetRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
-import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.cdc.CdcTargetTransaction;
 import com.qqmu.jync.service.cdc.CdcTargetTransactionFactory;
 import com.qqmu.jync.service.projection.redis.RedisProjectionWriter;
@@ -122,8 +121,8 @@ public class RocketMqSourceManager {
                     lock::renew, null);
             SyncConfig config = ctx.getConfig();
             KafkaTarget source = sourceTarget(project);
-            String topic = requireTopic(config);
-            String group = resolveGroupId(config, project);
+            String topic = MqSourceBatch.requireTopic(config);
+            String group = MqSourceBatch.resolveGroupId(config, project.getId());
             DefaultMQPushConsumer consumer = clients.consumer(source, group, topic,
                     config.getKafkaSourceTags(), config.getKafkaSourceOffsetResetOrDefault());
             Processor processor = new Processor(project, config, ctx);
@@ -177,19 +176,38 @@ public class RocketMqSourceManager {
             try {
                 consumer.start();
             } catch (Exception e) {
+                // start() may already have allocated the MQClientInstance / Netty threads
+                // before failing; shut it down or they leak for the life of the process.
+                shutdownConsumer(consumer);
                 throw new IllegalStateException("RocketMQ consumer start failed: "
                         + e.getMessage(), e);
             }
+            Registration registration = new Registration(processor, consumer, lock);
             synchronized (this) {
                 if (shuttingDown.get() || registry.containsKey(projectId)
                         || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration) {
-                    consumer.shutdown();
+                    processor.stopped.set(true);
+                    shutdownConsumer(consumer);
                     lock.close();
                     return;
                 }
-                registry.put(projectId, new Registration(processor, consumer, lock));
+                registry.put(projectId, registration);
             }
-            taskStore.markCdcRunning(projectId);
+            try {
+                taskStore.markCdcRunning(projectId);
+            } catch (RuntimeException e) {
+                // The consumer is already running: remove it and release its lease instead of
+                // leaving an unregistered reader behind after the start call failed.
+                synchronized (this) {
+                    if (registry.get(projectId) == registration) {
+                        registry.remove(projectId);
+                    }
+                }
+                processor.stopped.set(true);
+                shutdownConsumer(consumer);
+                lock.close();
+                throw e;
+            }
             log.info("RocketMQ source consumer for project {} started on {} (topic {}, group {})",
                     projectId, lock.owner(), topic, group);
         } catch (RuntimeException e) {
@@ -262,7 +280,8 @@ public class RocketMqSourceManager {
         offsets.deleteByProjectId(project.getId());
         log.warn("RocketMQ source project {} target changed; reset consumer group '{}' offsets"
                         + " in RocketMQ before starting it again",
-                project.getId(), resolveGroupId(contextFactory.parseConfig(project), project));
+                project.getId(), MqSourceBatch.resolveGroupId(
+                        contextFactory.parseConfig(project), project.getId()));
     }
 
     private KafkaTarget sourceTarget(Project project) {
@@ -274,18 +293,12 @@ public class RocketMqSourceManager {
         return source;
     }
 
-    private static String requireTopic(SyncConfig config) {
-        String topic = config.getKafkaSourceTopic();
-        if (topic == null || topic.isBlank()) {
-            throw new IllegalStateException("error.project.kafkaSource.topic.required");
+    private static void shutdownConsumer(DefaultMQPushConsumer consumer) {
+        try {
+            consumer.shutdown();
+        } catch (RuntimeException e) {
+            log.debug("RocketMQ consumer shutdown failed: {}", e.toString());
         }
-        return topic.trim();
-    }
-
-    static String resolveGroupId(SyncConfig config, Project project) {
-        String configured = config.getKafkaSourceConsumerGroup();
-        return configured == null || configured.isBlank()
-                ? "jync-project-" + project.getId() : configured.trim();
     }
 
     public record Status(boolean running, String topic, String groupId, Instant lastPollAt,
@@ -294,17 +307,6 @@ public class RocketMqSourceManager {
 
     private record Registration(Processor processor, DefaultMQPushConsumer consumer,
                                 SyncLockService.LockHandle lock) {
-    }
-
-    private enum ItemOp {
-        UPSERT, DELETE
-    }
-
-    private record Item(KafkaSourceEvent event, ItemOp op) {
-    }
-
-    private record Group(CdcTableBinding binding, List<Map<String, Object>> rows,
-                         boolean delete) {
     }
 
     private final class Processor {
@@ -318,15 +320,14 @@ public class RocketMqSourceManager {
         private final AtomicBoolean stopped = new AtomicBoolean();
         private volatile Instant lastPollAt;
         private volatile String lastError;
-        private final java.util.Map<String, Integer> poisonAttempts = new java.util.HashMap<>();
-        private final java.util.Set<String> poisonSkipped = new java.util.HashSet<>();
+        private final MqSourcePoisonState poison = new MqSourcePoisonState();
 
         private Processor(Project project, SyncConfig config, SyncContext ctx) {
             this.project = project;
             this.config = config;
             this.ctx = ctx;
-            this.topic = requireTopic(config);
-            this.group = resolveGroupId(config, project);
+            this.topic = MqSourceBatch.requireTopic(config);
+            this.group = MqSourceBatch.resolveGroupId(config, project.getId());
             CdcRuntimeStats stats = new CdcRuntimeStats();
             this.targets = new CdcTargetTransactionFactory(stats,
                     properties.getQueryTimeoutSeconds(), redisTargets, redisWriter, null,
@@ -335,32 +336,9 @@ public class RocketMqSourceManager {
             this.targets.setRocketMqClients(clients);
         }
 
-        /** Same per-record skip policy as the Kafka source, applied to normalization. */
-        private boolean skipNormalization(String table, java.util.Map<String, Object> pk,
-                                          KafkaSourceFormatException e) {
-            // TreeMap: same identity must hash to the same key no matter what JSON field
-            // order the producer emitted (parity with the Kafka source's poison tracking).
-            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":"
-                    + new java.util.TreeMap<>(pk);
-            if (poisonSkipped.contains(key)) {
-                return true;
-            }
-            int attempts = poisonAttempts.merge(key, 1, Integer::sum);
-            if (attempts < POISON_SKIP_AFTER) {
-                bindings.invalidate(table);
-                return false;
-            }
-            log.error("RocketMQ source project {}: skipping record of table {} after {}"
-                    + " normalization failures ({}): {}", project.getId(), table, attempts,
-                    e.messageKey(), e.getMessage());
-            poisonAttempts.remove(key);
-            poisonSkipped.add(key);
-            return true;
-        }
-
         private void process(List<MessageExt> messages) throws Exception {
             lastPollAt = Instant.now();
-            List<Item> items = new ArrayList<>();
+            List<MqSourceBatch.Item> items = new ArrayList<>();
             for (MessageExt message : messages) {
                 String key = message.getKeys();
                 String value = message.getBody() == null ? null
@@ -372,8 +350,10 @@ public class RocketMqSourceManager {
                     if (decoded.isPresent()) {
                         KafkaSourceEvent event = decoded.get();
                         bindings.checkSchema(event.schema(), event.table());
-                        items.add(new Item(event, event.op() == KafkaSourceEvent.Op.DELETE
-                                ? ItemOp.DELETE : ItemOp.UPSERT));
+                        items.add(new MqSourceBatch.Item(event,
+                                event.op() == KafkaSourceEvent.Op.DELETE
+                                        ? MqSourceBatch.ItemOp.DELETE
+                                        : MqSourceBatch.ItemOp.UPSERT));
                     }
                 } catch (KafkaSourceFormatException e) {
                     if (message.getReconsumeTimes() + 1 < POISON_SKIP_AFTER) {
@@ -392,96 +372,38 @@ public class RocketMqSourceManager {
             if (items.isEmpty()) {
                 return;
             }
-            List<Group> groups = new ArrayList<>();
-            int index = 0;
-            while (index < items.size()) {
-                Item first = items.get(index);
-                int runEnd = index + 1;
-                while (runEnd < items.size()) {
-                    Item next = items.get(runEnd);
-                    if (!next.op().equals(first.op())
-                            || !next.event().table().equalsIgnoreCase(first.event().table())) {
-                        break;
-                    }
-                    runEnd++;
-                }
-                CdcTableBinding binding;
-                try {
-                    binding = binding(first);
-                } catch (KafkaSourceFormatException e) {
-                    if (first.op() == ItemOp.DELETE && "error.project.kafkaSource.tableMissing"
-                            .equals(e.messageKey())) {
-                        index = runEnd;
-                        continue;
-                    }
-                    throw e;
-                }
-                int end = index + 1;
-                while (end < runEnd
-                        && KafkaSourceTableBindings.covers(binding,
-                                items.get(end).event().row())) {
-                    end++;
-                }
-                boolean delete = first.op() == ItemOp.DELETE;
-                List<Map<String, Object>> rows = new ArrayList<>(end - index);
-                for (int i = index; i < end; i++) {
-                    KafkaSourceEvent event = items.get(i).event();
-                    try {
-                        rows.add(delete ? bindings.normalizeKey(binding, event.row())
-                                : bindings.normalize(binding, event.row()));
-                    } catch (KafkaSourceFormatException e) {
-                        if (!skipNormalization(first.event().table(), event.pk(), e)) {
-                            throw e;
-                        }
-                    }
-                }
-                if (!rows.isEmpty()) {
-                    groups.add(new Group(binding, rows, delete));
-                }
-                index = end;
-            }
+            List<MqSourceBatch.Group> groups = MqSourceBatch.group(project.getId(), items,
+                    bindings, poison, null);
             if (groups.isEmpty()) {
                 return;
             }
+            long upserts;
+            long deletes;
             try (CdcTargetTransaction target = targets.open(project, ctx)) {
-                for (Group group : groups) {
-                    if (group.delete()) {
-                        target.applyDeletes(group.binding(), group.rows());
-                    } else {
-                        target.applyUpserts(group.binding(), group.rows());
-                    }
-                }
+                long[] counts = MqSourceBatch.apply(target, groups);
+                upserts = counts[0];
+                deletes = counts[1];
                 target.commit();
             } catch (SQLException | RuntimeException e) {
-                for (Group group : groups) {
+                for (MqSourceBatch.Group group : groups) {
                     bindings.invalidate(group.binding().getTable());
                 }
                 throw e;
             }
             SyncResult result = new SyncResult();
-            result.setRowsInserted(groups.stream().filter(g -> !g.delete())
-                    .mapToLong(g -> g.rows().size()).sum());
-            result.setRowsDeleted(groups.stream().filter(Group::delete)
-                    .mapToLong(g -> g.rows().size()).sum());
+            result.setRowsInserted(upserts);
+            result.setRowsDeleted(deletes);
             result.setTablesProcessed(groups.size());
             taskStore.recordBatchOutcome(project.getId(), result);
-            poisonAttempts.clear();
-            poisonSkipped.clear();
         }
 
         /** Clears per-record retry state after a successful delivery, including empty batches. */
         private void clearPoisonState() {
-            poisonAttempts.clear();
-            poisonSkipped.clear();
+            poison.clear();
         }
 
         private boolean renewLease() {
             return ctx.renewLease();
-        }
-
-        private CdcTableBinding binding(Item item) throws SQLException {
-            return bindings.resolve(item.event().table(), item.event().row(),
-                    item.event().pk(), item.op() == ItemOp.UPSERT);
         }
     }
 }

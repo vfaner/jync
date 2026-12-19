@@ -10,6 +10,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.client.producer.SendCallback;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.common.message.Message;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -21,10 +25,14 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.kafka.JyncEventHeaders;
 import com.qqmu.jync.service.kafka.KafkaClients;
 import com.qqmu.jync.service.kafka.KafkaEventCodec;
 import com.qqmu.jync.service.kafka.KafkaTopics;
 import com.qqmu.jync.service.kafka.KafkaTargetService;
+import com.qqmu.jync.service.kafka.RocketMqClients;
+import com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector;
+import com.qqmu.jync.service.kafka.RocketMqTopics;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -45,7 +53,7 @@ public class KafkaEtlRunner {
     private final KafkaClients kafkaClients;
     private final SyncProperties properties;
     @Autowired(required = false)
-    private com.qqmu.jync.service.kafka.RocketMqClients rocketMqClients;
+    private RocketMqClients rocketMqClients;
     private final KafkaEventCodec codec = new KafkaEventCodec();
 
     @Autowired
@@ -142,22 +150,24 @@ public class KafkaEtlRunner {
                     for (int i = 0; i < columns.size(); i++) {
                         row.put(columns.get(i).name(), cursor.getObject(i + 1));
                     }
-                    String key = codec.key(binding, row, target.getKeyMode());
-                    if (key == null) {
+                    KafkaEventCodec.Encoded encoded = codec.encodeUpsert(binding, row,
+                            target.getKeyMode(), taskId(resolved), null);
+                    if (encoded == null || encoded.key() == null) {
                         // A row without a complete key cannot be published at all. A longer
                         // composite key is fine: the broker's max.request.size is the real
                         // bound, and CDC's Kafka sink has no extra key-length cap either.
                         throw new EtlProgramException("error.etl.kafka.keyInvalid");
                     }
-                    String value = codec.upsert(binding, row, taskId(resolved), null);
+                    String key = encoded.key();
+                    String value = encoded.value();
                     if (value == null) {
                         throw new EtlProgramException("error.etl.kafka.encode.failed");
                     }
                     ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
-                    record.headers().add("jync-op", opHeader);
-                    record.headers().add("jync-table", tableHeader);
-                    record.headers().add("jync-schema", schemaHeader);
-                    record.headers().add("jync-etl-task", taskHeader);
+                    record.headers().add(JyncEventHeaders.OP, opHeader);
+                    record.headers().add(JyncEventHeaders.TABLE, tableHeader);
+                    record.headers().add(JyncEventHeaders.SCHEMA, schemaHeader);
+                    record.headers().add(JyncEventHeaders.ETL_TASK, taskHeader);
                     producer.send(record, (metadata, exception) -> {
                         if (exception != null) {
                             sendFailures.incrementAndGet();
@@ -240,12 +250,11 @@ public class KafkaEtlRunner {
                     !EtlTaskValidation.isNativeMongo(sourceConfig),
                     java.time.Clock.systemDefaultZone(), null);
             List<String> keys = EtlUpsertSql.parse(resolved.getUpsertKeyColumns());
-            String topic = com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+            String topic = RocketMqTopics.resolve(
                     target.getTopicTemplate(),
                     resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
                     sourceConfig.getSchemaName(), resolved.getTargetTable());
-            org.apache.rocketmq.client.producer.DefaultMQProducer producer =
-                    rocketMqClients.producer(target);
+            DefaultMQProducer producer = rocketMqClients.producer(target);
             stage = EtlRunResult.Side.SOURCE;
             try (EtlSource source = sourceFactory.open(sourceConfig, connections);
                  EtlSourceCursor cursor = source.query(resolved, null)) {
@@ -259,6 +268,11 @@ public class KafkaEtlRunner {
                     throw new EtlProgramException("error.etl.upsertKey.required");
                 }
                 CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
+                String tags = target.getTags() == null || target.getTags().isBlank()
+                        ? null : target.getTags();
+                String tableProperty = nullSafe(resolved.getTargetTable());
+                String schemaProperty = nullSafe(sourceConfig.getSchemaName());
+                String taskProperty = String.valueOf(taskId(resolved));
                 stage = EtlRunResult.Side.TARGET;
                 while (cursor.next()) {
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
@@ -281,33 +295,28 @@ public class KafkaEtlRunner {
                     for (int i = 0; i < columns.size(); i++) {
                         row.put(columns.get(i).name(), cursor.getObject(i + 1));
                     }
-                    String key = codec.key(binding, row, target.getKeyMode());
-                    if (key == null) {
+                    KafkaEventCodec.Encoded encoded = codec.encodeUpsert(binding, row,
+                            target.getKeyMode(), taskId(resolved), null);
+                    if (encoded == null || encoded.key() == null) {
                         throw new EtlProgramException("error.etl.kafka.keyInvalid");
                     }
-                    String value = codec.upsert(binding, row, taskId(resolved), null);
+                    String key = encoded.key();
+                    String value = encoded.value();
                     if (value == null) {
                         throw new EtlProgramException("error.etl.kafka.encode.failed");
                     }
-                    org.apache.rocketmq.common.message.Message message =
-                            new org.apache.rocketmq.common.message.Message(topic,
-                                    target.getTags() == null || target.getTags().isBlank()
-                                            ? null : target.getTags(),
-                                    key, value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    message.putUserProperty("jync-op", KafkaEventCodec.OP_UPSERT);
-                    message.putUserProperty("jync-table", nullSafe(resolved.getTargetTable()));
-                    message.putUserProperty("jync-schema", nullSafe(sourceConfig.getSchemaName()));
-                    message.putUserProperty("jync-etl-task",
-                            String.valueOf(taskId(resolved)));
+                    Message message = new Message(topic, tags, key,
+                            value.getBytes(StandardCharsets.UTF_8));
+                    message.putUserProperty(JyncEventHeaders.OP, KafkaEventCodec.OP_UPSERT);
+                    message.putUserProperty(JyncEventHeaders.TABLE, tableProperty);
+                    message.putUserProperty(JyncEventHeaders.SCHEMA, schemaProperty);
+                    message.putUserProperty(JyncEventHeaders.ETL_TASK, taskProperty);
                     inFlight.incrementAndGet();
                     try {
-                        producer.send(message,
-                                com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector.BY_KEY,
-                                message.getKeys(),
-                                new org.apache.rocketmq.client.producer.SendCallback() {
+                        producer.send(message, RocketMqKeyQueueSelector.BY_KEY,
+                                message.getKeys(), new SendCallback() {
                                     @Override
-                                    public void onSuccess(
-                                            org.apache.rocketmq.client.producer.SendResult result) {
+                                    public void onSuccess(SendResult result) {
                                         settle(inFlight);
                                     }
 
@@ -419,7 +428,7 @@ public class KafkaEtlRunner {
         }
         // One bad template must fail before the query reads a single row.
         if (target.getMqTypeOrDefault() == com.qqmu.jync.model.MqType.ROCKETMQ) {
-            com.qqmu.jync.service.kafka.RocketMqTopics.resolve(
+            RocketMqTopics.resolve(
                     target.getTopicTemplate(),
                     task.getBatchId() != null ? task.getBatchId() : task.getId(),
                     schema, task.getTargetTable());

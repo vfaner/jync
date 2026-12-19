@@ -13,6 +13,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.rocketmq.common.message.MessageExt;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.dto.SyncConfig;
@@ -93,17 +94,50 @@ public class KafkaSourcePrecheckService {
 
     private void checkRocketMq(KafkaTarget source, String topic, SyncConfig config,
                                List<Check> checks, Project project) {
+        if (rocketMqClients == null) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
+                    "RocketMQ client is not wired"));
+            checkTarget(project, checks);
+            return;
+        }
         try {
-            if (rocketMqClients == null) {
-                checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
-                        "RocketMQ client is not wired"));
-                return;
-            }
             rocketMqClients.topicExists(source, topic);
             checks.add(new Check(Level.OK, "precheck.kafkaSource.partitions",
                     "RocketMQ topic " + topic));
         } catch (RuntimeException e) {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.topicMissing", topic));
+            checkTarget(project, checks);
+            return;
+        }
+        try {
+            List<MessageExt> samples = rocketMqClients.sampleMessages(source, topic,
+                    config.getKafkaSourceTags(), 200);
+            Set<String> tables = new LinkedHashSet<>();
+            int count = 0;
+            for (MessageExt message : samples) {
+                count++;
+                String key = message.getKeys();
+                String value = message.getBody() == null ? null
+                        : new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8);
+                try {
+                    decoder.decode(message.getTopic(), message.getQueueId(),
+                                    message.getQueueOffset(), key, value, config)
+                            .ifPresent(event -> tables.add(event.table()));
+                } catch (KafkaSourceFormatException e) {
+                    checks.add(new Check(Level.ERROR, e.messageKey(), e.getMessage()));
+                    checkTarget(project, checks);
+                    return;
+                }
+            }
+            if (count == 0) {
+                checks.add(new Check(Level.WARN, "precheck.kafkaSource.empty", topic));
+            } else {
+                checks.add(new Check(Level.OK, "precheck.kafkaSource.sample",
+                        count + " / " + String.join(", ", tables)));
+            }
+        } catch (RuntimeException e) {
+            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.sampleFailed",
+                    message(e)));
         }
         checkTarget(project, checks);
     }
@@ -123,12 +157,12 @@ public class KafkaSourcePrecheckService {
                     message(e)));
             return;
         }
-        String group = config.getKafkaSourceConsumerGroup() == null
-                || config.getKafkaSourceConsumerGroup().isBlank()
-                ? "jync-precheck-" + UUID.randomUUID()
-                : config.getKafkaSourceConsumerGroup().trim();
-        try (KafkaConsumer<String, String> consumer = clients.consumer(source, group,
-                config.getKafkaSourceOffsetResetOrDefault())) {
+        // One throwaway consumer does both metadata and sampling: the old path opened two
+        // consumers and fetched topic metadata twice for a single precheck request. Nothing is
+        // committed, and a throwaway group avoids inheriting the production group's offsets.
+        boolean metadataReady = false;
+        try (KafkaConsumer<String, String> consumer = clients.consumer(source,
+                "jync-precheck-" + UUID.randomUUID(), "earliest")) {
             List<PartitionInfo> partitions = consumer.partitionsFor(topic,
                     Duration.ofSeconds(10));
             if (partitions == null || partitions.isEmpty()) {
@@ -137,18 +171,9 @@ public class KafkaSourcePrecheckService {
             }
             checks.add(new Check(Level.OK, "precheck.kafkaSource.partitions",
                     topic + " (" + partitions.size() + ")"));
-        } catch (RuntimeException e) {
-            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
-                    message(e)));
-            return;
-        }
-        // Sample with a throwaway group so an empty topic, a permission error and a malformed
-        // event are reported before the project is started; nothing is committed.
-        try (KafkaConsumer<String, String> consumer = clients.consumer(source,
-                "jync-precheck-" + UUID.randomUUID(), "earliest")) {
-            List<TopicPartition> assignments = new ArrayList<>();
-            for (PartitionInfo partition : consumer.partitionsFor(topic,
-                    Duration.ofSeconds(10))) {
+            metadataReady = true;
+            List<TopicPartition> assignments = new ArrayList<>(partitions.size());
+            for (PartitionInfo partition : partitions) {
                 assignments.add(new TopicPartition(partition.topic(), partition.partition()));
             }
             consumer.assign(assignments);
@@ -173,8 +198,9 @@ public class KafkaSourcePrecheckService {
                         count + " / " + String.join(", ", tables)));
             }
         } catch (RuntimeException e) {
-            checks.add(new Check(Level.ERROR, "precheck.kafkaSource.sampleFailed",
-                    message(e)));
+            checks.add(new Check(Level.ERROR, metadataReady
+                    ? "precheck.kafkaSource.sampleFailed"
+                    : "precheck.kafkaSource.brokerFailed", message(e)));
         }
     }
 

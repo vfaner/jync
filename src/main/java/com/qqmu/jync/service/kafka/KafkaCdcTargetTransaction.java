@@ -122,37 +122,45 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
                 binding.getDatabase(), binding.getTable());
         ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
                 table -> ColumnCleanser.forTable(ctx.getConfig(), table));
+        Long projectId = projectId();
+        byte[] opHeader = op.getBytes(StandardCharsets.UTF_8);
+        byte[] tableHeader = nullSafe(binding.getTable()).getBytes(StandardCharsets.UTF_8);
+        byte[] schemaHeader = nullSafe(binding.getDatabase()).getBytes(StandardCharsets.UTF_8);
+        byte[] projectHeader = String.valueOf(projectId).getBytes(StandardCharsets.UTF_8);
+        boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
         long accepted = 0;
         for (Map<String, Object> source : rows) {
             if (source == null) {
                 continue;
             }
             Map<String, Object> row = cleanser.apply(source);
-            String key = codec.key(binding, row, target.getKeyMode());
-            if (key == null) {
-                skipped++;
-                continue;
-            }
-            boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
-            // A tombstone is intentionally a null value: compacted topics only drop the key
-            // on null, and the headers still carry the operation and source table.
-            String value = delete && target.isTombstoneDeletes() ? null
-                    : (delete ? codec.delete(binding, row, projectId(), null)
-                              : codec.upsert(binding, row, projectId(), null));
-            if (!delete || !target.isTombstoneDeletes()) {
-                if (value == null) {
+            String key;
+            String value;
+            if (delete && target.isTombstoneDeletes()) {
+                // A tombstone is intentionally a null value: compacted topics only drop the
+                // key on null, and the headers still carry the operation and source table.
+                key = codec.key(binding, row, target.getKeyMode());
+                if (key == null) {
                     skipped++;
                     continue;
                 }
+                value = null;
+            } else {
+                KafkaEventCodec.Encoded encoded = delete
+                        ? codec.encodeDelete(binding, row, target.getKeyMode(), projectId, null)
+                        : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null);
+                if (encoded == null || encoded.value() == null) {
+                    skipped++;
+                    continue;
+                }
+                key = encoded.key();
+                value = encoded.value();
             }
             ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
-            record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-table",
-                    nullSafe(binding.getTable()).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-schema",
-                    nullSafe(binding.getDatabase()).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-project",
-                    String.valueOf(projectId()).getBytes(StandardCharsets.UTF_8));
+            record.headers().add(JyncEventHeaders.OP, opHeader);
+            record.headers().add(JyncEventHeaders.TABLE, tableHeader);
+            record.headers().add(JyncEventHeaders.SCHEMA, schemaHeader);
+            record.headers().add(JyncEventHeaders.PROJECT, projectHeader);
             try {
                 producer.send(record, (metadata, exception) -> {
                     if (exception != null) {
@@ -165,8 +173,7 @@ public class KafkaCdcTargetTransaction implements CdcTargetTransaction {
             accepted++;
         }
         if (accepted > 0) {
-            Map<String, Long> tally = KafkaEventCodec.OP_DELETE.equals(op)
-                    ? deletesByTable : upsertsByTable;
+            Map<String, Long> tally = delete ? deletesByTable : upsertsByTable;
             tally.merge(binding.getTable(), accepted, Long::sum);
         }
     }

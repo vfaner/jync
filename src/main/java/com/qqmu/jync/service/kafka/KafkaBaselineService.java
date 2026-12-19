@@ -176,6 +176,8 @@ public class KafkaBaselineService {
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         com.qqmu.jync.service.cdc.CdcTableBinding binding = binding(table, ctx, sourceName);
         List<Object> lastPk = null;
+        String projectIdText = String.valueOf(ctx.getProject().getId());
+        String sourceSchema = ctx.getSourceSchema();
         long written = 0;
         long skipped = 0;
 
@@ -202,16 +204,16 @@ public class KafkaBaselineService {
                         rowsRead++;
                         lastRawKey = keyValues(pkColumns, row);
                         Map<String, Object> cleansed = cleanser.apply(row);
-                        String key = codec.key(binding, cleansed, target.getKeyMode());
-                        String value = codec.snapshot(binding, cleansed,
-                                ctx.getProject().getId());
-                        if (key == null || value == null) {
+                        KafkaEventCodec.Encoded encoded = codec.encodeSnapshot(binding,
+                                cleansed, target.getKeyMode(), ctx.getProject().getId());
+                        if (encoded == null || encoded.key() == null
+                                || encoded.value() == null) {
                             skipped++;
                             continue;
                         }
-                        publisher.send(topic, key, value, KafkaEventCodec.OP_SNAPSHOT,
-                                sourceName, ctx.getSourceSchema(),
-                                String.valueOf(ctx.getProject().getId()));
+                        publisher.send(topic, encoded.key(), encoded.value(),
+                                KafkaEventCodec.OP_SNAPSHOT, sourceName,
+                                sourceSchema, projectIdText);
                         written++;
                     }
                 }
@@ -327,6 +329,14 @@ public class KafkaBaselineService {
     private static final class KafkaPublisher implements Publisher {
         private final Producer<String, String> producer;
         private final AtomicReference<Exception> failure = new AtomicReference<>();
+        private String cachedOp;
+        private String cachedTable;
+        private String cachedSchema;
+        private String cachedProjectId;
+        private byte[] opHeader;
+        private byte[] tableHeader;
+        private byte[] schemaHeader;
+        private byte[] projectHeader;
 
         private KafkaPublisher(Producer<String, String> producer) {
             this.producer = producer;
@@ -335,12 +345,29 @@ public class KafkaBaselineService {
         @Override
         public void send(String topic, String key, String value, String op, String table,
                          String schema, String projectId) {
+            // Snapshot pages keep table/schema/project/op constant; encode those headers once
+            // instead of allocating four byte[] per published row.
+            if (!op.equals(cachedOp)) {
+                cachedOp = op;
+                opHeader = op.getBytes(StandardCharsets.UTF_8);
+            }
+            if (!nullSafe(table).equals(cachedTable)) {
+                cachedTable = nullSafe(table);
+                tableHeader = cachedTable.getBytes(StandardCharsets.UTF_8);
+            }
+            if (!nullSafe(schema).equals(cachedSchema)) {
+                cachedSchema = nullSafe(schema);
+                schemaHeader = cachedSchema.getBytes(StandardCharsets.UTF_8);
+            }
+            if (!nullSafe(projectId).equals(cachedProjectId)) {
+                cachedProjectId = nullSafe(projectId);
+                projectHeader = cachedProjectId.getBytes(StandardCharsets.UTF_8);
+            }
             ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
-            record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-table", nullSafe(table).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-schema", nullSafe(schema).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-project",
-                    nullSafe(projectId).getBytes(StandardCharsets.UTF_8));
+            record.headers().add(JyncEventHeaders.OP, opHeader);
+            record.headers().add(JyncEventHeaders.TABLE, tableHeader);
+            record.headers().add(JyncEventHeaders.SCHEMA, schemaHeader);
+            record.headers().add(JyncEventHeaders.PROJECT, projectHeader);
             producer.send(record, (metadata, exception) -> {
                 if (exception != null) {
                     failure.compareAndSet(null, exception);
@@ -388,10 +415,10 @@ public class KafkaBaselineService {
                             target.getTags() == null || target.getTags().isBlank()
                                     ? null : target.getTags(),
                             key, value.getBytes(StandardCharsets.UTF_8));
-            message.putUserProperty("jync-op", op);
-            message.putUserProperty("jync-table", nullSafe(table));
-            message.putUserProperty("jync-schema", nullSafe(schema));
-            message.putUserProperty("jync-project", nullSafe(projectId));
+            message.putUserProperty(JyncEventHeaders.OP, op);
+            message.putUserProperty(JyncEventHeaders.TABLE, nullSafe(table));
+            message.putUserProperty(JyncEventHeaders.SCHEMA, nullSafe(schema));
+            message.putUserProperty(JyncEventHeaders.PROJECT, nullSafe(projectId));
             synchronized (completion) {
                 inFlight++;
             }

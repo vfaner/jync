@@ -13,6 +13,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.kafka.JyncEventHeaders;
 import com.qqmu.jync.service.kafka.KafkaEventCodec;
 import com.qqmu.jync.service.kafka.KafkaTopics;
 import com.qqmu.jync.service.sync.ColumnCleanser;
@@ -39,6 +40,17 @@ public final class KafkaFanoutApplier implements EventApplier {
     private final CdcRuntimeStats stats;
     private final KafkaEventCodec codec = new KafkaEventCodec();
     private final Map<String, ColumnCleanser> cleansers = new HashMap<>();
+    /** Per-table topic and header bytes; a target's template is fixed for the run. */
+    private final Map<String, TopicHeaders> topicCache = new HashMap<>();
+    private static final byte[] OP_UPSERT_BYTES =
+            KafkaEventCodec.OP_UPSERT.getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OP_DELETE_BYTES =
+            KafkaEventCodec.OP_DELETE.getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OP_SNAPSHOT_BYTES =
+            KafkaEventCodec.OP_SNAPSHOT.getBytes(StandardCharsets.UTF_8);
+
+    private record TopicHeaders(String topic, byte[] table, byte[] schema) {
+    }
 
     public KafkaFanoutApplier(SyncContext sourceCtx, KafkaTarget target,
                               Producer<String, String> producer, CdcBindingResolver bindings,
@@ -65,6 +77,8 @@ public final class KafkaFanoutApplier implements EventApplier {
         AtomicReference<Exception> failure = new AtomicReference<>();
         Map<String, Long> upserts = new HashMap<>();
         Map<String, Long> deletes = new HashMap<>();
+        Long projectId = sourceCtx.projectId();
+        byte[] projectHeader = String.valueOf(projectId).getBytes(StandardCharsets.UTF_8);
         int skipped = 0;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
@@ -88,30 +102,47 @@ public final class KafkaFanoutApplier implements EventApplier {
             boolean delete = event.operation() == ChangeEvent.ChangeOperation.DELETE;
             String key;
             String value;
-            String op;
             String topic;
+            byte[] tableHeader;
+            byte[] schemaHeader;
             try {
-                key = codec.key(binding, row, target.getKeyMode());
-                if (key == null) {
-                    skipped++;
-                    continue;
-                }
-                op = snapshot ? KafkaEventCodec.OP_SNAPSHOT
-                        : (delete ? KafkaEventCodec.OP_DELETE : KafkaEventCodec.OP_UPSERT);
                 if (delete && !snapshot && target.isTombstoneDeletes()) {
+                    key = codec.key(binding, row, target.getKeyMode());
+                    if (key == null) {
+                        skipped++;
+                        continue;
+                    }
                     value = null;
-                } else if (snapshot) {
-                    value = codec.snapshot(binding, row, sourceCtx.projectId());
-                } else if (delete) {
-                    value = codec.delete(binding, row, sourceCtx.projectId(), null);
                 } else {
-                    value = codec.upsert(binding, row, sourceCtx.projectId(), null);
+                    KafkaEventCodec.Encoded encoded = snapshot
+                            ? codec.encodeSnapshot(binding, row, target.getKeyMode(), projectId)
+                            : (delete
+                                    ? codec.encodeDelete(binding, row, target.getKeyMode(),
+                                            projectId, null)
+                                    : codec.encodeUpsert(binding, row, target.getKeyMode(),
+                                            projectId, null));
+                    if (encoded == null || encoded.value() == null) {
+                        if (encoded == null) {
+                            skipped++;
+                        }
+                        continue;
+                    }
+                    key = encoded.key();
+                    value = encoded.value();
                 }
-                if (!(delete && !snapshot && target.isTombstoneDeletes()) && value == null) {
-                    continue;
+                String cacheKey = cacheKey(event.schema(), event.table());
+                TopicHeaders cached = topicCache.get(cacheKey);
+                if (cached == null) {
+                    String resolvedTopic = KafkaTopics.resolve(target.getTopicTemplate(),
+                            projectId, event.schema(), event.table());
+                    cached = new TopicHeaders(resolvedTopic,
+                            nullSafe(event.table()).getBytes(StandardCharsets.UTF_8),
+                            nullSafe(event.schema()).getBytes(StandardCharsets.UTF_8));
+                    topicCache.put(cacheKey, cached);
                 }
-                topic = KafkaTopics.resolve(target.getTopicTemplate(),
-                        sourceCtx.projectId(), event.schema(), event.table());
+                topic = cached.topic();
+                tableHeader = cached.table();
+                schemaHeader = cached.schema();
             } catch (IllegalArgumentException e) {
                 // The same row/encoding/topic fails on every retry: parking the target is
                 // the only safe outcome, matching the single-target Kafka classifier.
@@ -119,13 +150,12 @@ public final class KafkaFanoutApplier implements EventApplier {
                         + " cannot encode a row: " + e.getMessage(), e);
             }
             ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, value);
-            record.headers().add("jync-op", op.getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-table",
-                    nullSafe(event.table()).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-schema",
-                    nullSafe(event.schema()).getBytes(StandardCharsets.UTF_8));
-            record.headers().add("jync-project",
-                    String.valueOf(sourceCtx.projectId()).getBytes(StandardCharsets.UTF_8));
+            byte[] opHeader = snapshot ? OP_SNAPSHOT_BYTES
+                    : (delete ? OP_DELETE_BYTES : OP_UPSERT_BYTES);
+            record.headers().add(JyncEventHeaders.OP, opHeader);
+            record.headers().add(JyncEventHeaders.TABLE, tableHeader);
+            record.headers().add(JyncEventHeaders.SCHEMA, schemaHeader);
+            record.headers().add(JyncEventHeaders.PROJECT, projectHeader);
             try {
                 producer.send(record, (metadata, exception) -> {
                     if (exception != null) {
@@ -185,6 +215,11 @@ public final class KafkaFanoutApplier implements EventApplier {
                 stats.addTableDeletes(entry.getKey(), entry.getValue());
             }
         }
+    }
+
+    private static String cacheKey(String schema, String table) {
+        return (schema == null ? "\u0000" : schema) + '\u0000'
+                + (table == null ? "\u0000" : table);
     }
 
     private static String nullSafe(String value) {

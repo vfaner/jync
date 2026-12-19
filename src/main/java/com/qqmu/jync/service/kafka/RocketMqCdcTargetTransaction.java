@@ -138,38 +138,39 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
                 binding.getDatabase(), binding.getTable());
         ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
                 table -> ColumnCleanser.forTable(ctx.getConfig(), table));
+        long projectId = projectId();
+        String tableProperty = nullSafe(binding.getTable());
+        String schemaProperty = nullSafe(binding.getDatabase());
+        String projectProperty = String.valueOf(projectId);
+        boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
         long accepted = 0;
         for (Map<String, Object> source : rows) {
             if (source == null) {
                 continue;
             }
             Map<String, Object> row = cleanser.apply(source);
-            String key = codec.key(binding, row, target.getKeyMode());
-            if (key == null) {
+            KafkaEventCodec.Encoded encoded = delete
+                    ? codec.encodeDelete(binding, row, target.getKeyMode(), projectId, null)
+                    : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null);
+            if (encoded == null || encoded.value() == null) {
                 skipped++;
                 continue;
             }
-            boolean delete = KafkaEventCodec.OP_DELETE.equals(op);
-            String value = delete ? codec.delete(binding, row, projectId(), null)
-                    : codec.upsert(binding, row, projectId(), null);
-            if (value == null) {
-                skipped++;
-                continue;
-            }
+            String key = encoded.key();
+            String value = encoded.value();
             Message message = new Message(topic,
                     target.getTags() == null || target.getTags().isBlank()
                             ? null : target.getTags(),
                     key, value.getBytes(StandardCharsets.UTF_8));
-            message.putUserProperty("jync-op", op);
-            message.putUserProperty("jync-table", nullSafe(binding.getTable()));
-            message.putUserProperty("jync-schema", nullSafe(binding.getDatabase()));
-            message.putUserProperty("jync-project", String.valueOf(projectId()));
-            sendAsync(message, binding.getTable());
+            message.putUserProperty(JyncEventHeaders.OP, op);
+            message.putUserProperty(JyncEventHeaders.TABLE, tableProperty);
+            message.putUserProperty(JyncEventHeaders.SCHEMA, schemaProperty);
+            message.putUserProperty(JyncEventHeaders.PROJECT, projectProperty);
+            sendAsync(message, tableProperty);
             accepted++;
         }
         if (accepted > 0) {
-            Map<String, Long> tally = KafkaEventCodec.OP_DELETE.equals(op)
-                    ? deletesByTable : upsertsByTable;
+            Map<String, Long> tally = delete ? deletesByTable : upsertsByTable;
             tally.merge(binding.getTable(), accepted, Long::sum);
         }
     }

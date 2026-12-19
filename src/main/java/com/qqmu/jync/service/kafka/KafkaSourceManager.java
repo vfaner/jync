@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,7 +32,6 @@ import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.repository.KafkaSourceOffsetRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
-import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.cdc.CdcTargetTransaction;
 import com.qqmu.jync.service.cdc.CdcTargetTransactionFactory;
 import com.qqmu.jync.service.projection.redis.RedisProjectionWriter;
@@ -234,8 +232,8 @@ public class KafkaSourceManager {
      */
     public void resetConsumerGroup(Project project) {
         SyncConfig config = contextFactory.parseConfig(project);
-        String topic = requireTopic(config);
-        String group = resolveGroupId(config, project.getId());
+        String topic = MqSourceBatch.requireTopic(config);
+        String group = MqSourceBatch.resolveGroupId(config, project.getId());
         clients.deleteConsumerGroupOffsets(sourceTarget(project), group, topic);
         offsets.deleteByProjectId(project.getId());
     }
@@ -263,18 +261,6 @@ public class KafkaSourceManager {
                                 SyncLockService.LockHandle lock) {
     }
 
-    private enum ItemOp {
-        UPSERT,
-        DELETE
-    }
-
-    private record Item(KafkaSourceEvent event, ItemOp op) {
-    }
-
-    private record Group(CdcTableBinding binding, List<Map<String, Object>> rows,
-                         boolean delete) {
-    }
-
     /** One consumer thread; failures seek back to the committed group position and retry. */
     private final class ConsumerWorker implements Runnable {
 
@@ -298,8 +284,9 @@ public class KafkaSourceManager {
          * retry loop. Per record, not one shared slot: a batch can contain several poison
          * messages, and each must reach its own limit instead of resetting the other.
          */
-        private final Map<String, Integer> poisonAttempts = new LinkedHashMap<>();
-        private final Set<String> poisonSkipped = new java.util.LinkedHashSet<>();
+        private final MqSourcePoisonState poison = new MqSourcePoisonState();
+        /** Cached display offsets by topic+partition; avoids one repository read per poll. */
+        private final Map<String, KafkaSourceOffset> offsetRows = new LinkedHashMap<>();
 
         private ConsumerWorker(Project project, SyncConfig config, KafkaTarget source,
                                SyncContext ctx, SyncLockService.LockHandle lock) {
@@ -308,8 +295,8 @@ public class KafkaSourceManager {
             this.source = source;
             this.ctx = ctx;
             this.lock = lock;
-            this.topic = requireTopic(config);
-            this.groupId = resolveGroupId(config, project.getId());
+            this.topic = MqSourceBatch.requireTopic(config);
+            this.groupId = MqSourceBatch.resolveGroupId(config, project.getId());
             CdcRuntimeStats stats = new CdcRuntimeStats();
             this.targets = new CdcTargetTransactionFactory(stats,
                     properties.getQueryTimeoutSeconds(),
@@ -335,8 +322,7 @@ public class KafkaSourceManager {
                         lastError = null;
                         backoffMs = 1_000L;
                         // The batch was applied and committed; any skip state is stale.
-                        poisonAttempts.clear();
-                        poisonSkipped.clear();
+                        poison.clear();
                     } catch (WakeupException e) {
                         if (stopped.get()) {
                             break;
@@ -374,35 +360,6 @@ public class KafkaSourceManager {
             }
         }
 
-        /**
-         * Deterministic normalization failures (missing column, key cannot be built) are
-         * retried with the same record; after three attempts skip that record so later
-         * offsets can advance. The key is the event identity, since normalization happens
-         * after the consumer record has been decoded.
-         */
-        private boolean skipNormalization(String table, Map<String, Object> pk,
-                                          KafkaSourceFormatException e) {
-            // TreeMap: the pk map's iteration order is the JSON field order, which two
-            // equivalent events from different producers may not share; the poison counter
-            // must track the identity, not the ordering.
-            String key = "norm:" + table.toLowerCase(java.util.Locale.ROOT) + ":"
-                    + new java.util.TreeMap<>(pk);
-            if (poisonSkipped.contains(key)) {
-                return true;
-            }
-            int attempts = poisonAttempts.merge(key, 1, Integer::sum);
-            if (attempts < POISON_SKIP_AFTER) {
-                bindings.invalidate(table);
-                return false;
-            }
-            log.error("Kafka source project {}: skipping record of table {} after {}"
-                    + " normalization failures ({}): {}", project.getId(), table, attempts,
-                    e.messageKey(), e.getMessage());
-            poisonAttempts.remove(key);
-            poisonSkipped.add(key);
-            return true;
-        }
-
         private void pollOnce(KafkaConsumer<String, String> opened) throws Exception {
             ConsumerRecords<String, String> records = opened.poll(Duration.ofMillis(500));
             lastPollAt = Instant.now();
@@ -414,7 +371,7 @@ public class KafkaSourceManager {
                 starts.put(partition, records.records(partition).get(0).offset());
             }
             pollStartOffsets = starts;
-            List<Item> items = new ArrayList<>();
+            List<MqSourceBatch.Item> items = new ArrayList<>();
             for (ConsumerRecord<String, String> record : records) {
                 Optional<KafkaSourceEvent> decoded;
                 try {
@@ -422,18 +379,20 @@ public class KafkaSourceManager {
                     if (decoded.isPresent()) {
                         KafkaSourceEvent event = decoded.get();
                         bindings.checkSchema(event.schema(), event.table());
-                        items.add(new Item(event, event.op() == KafkaSourceEvent.Op.DELETE
-                                ? ItemOp.DELETE : ItemOp.UPSERT));
+                        items.add(new MqSourceBatch.Item(event,
+                                event.op() == KafkaSourceEvent.Op.DELETE
+                                        ? MqSourceBatch.ItemOp.DELETE
+                                        : MqSourceBatch.ItemOp.UPSERT));
                     }
                 } catch (KafkaSourceFormatException e) {
                     String key = record.topic() + "-" + record.partition()
                             + "@" + record.offset();
-                    if (poisonSkipped.contains(key)) {
+                    if (poison.isSkipped(key)) {
                         // Already skipped in this retry loop; another record is still failing.
                         continue;
                     }
-                    int attempts = poisonAttempts.merge(key, 1, Integer::sum);
-                    if (attempts < POISON_SKIP_AFTER) {
+                    int attempts = poison.incrementAttempts(key);
+                    if (attempts < MqSourceBatch.POISON_SKIP_AFTER) {
                         throw e;
                     }
                     // Skipping is deliberate after repeated deterministic failures; the
@@ -441,8 +400,7 @@ public class KafkaSourceManager {
                     log.error("Kafka source project {}: skipping poison record {} after {}"
                                     + " attempts ({}): {}", project.getId(), key,
                             attempts, e.messageKey(), e.getMessage());
-                    poisonAttempts.remove(key);
-                    poisonSkipped.add(key);
+                    poison.markSkipped(key);
                     continue;
                 }
             }
@@ -457,71 +415,8 @@ public class KafkaSourceManager {
             // transaction. Binding resolution may CREATE/ALTER the target table on its own
             // connection; doing that while a target transaction is already open can block on
             // that transaction's metadata lock (and on MySQL deadlock until timeout).
-            List<Group> groups = new ArrayList<>();
-            int index = 0;
-            while (index < items.size()) {
-                if (stopped.get()) {
-                    return;
-                }
-                Item first = items.get(index);
-                int runEnd = index + 1;
-                while (runEnd < items.size()) {
-                    Item next = items.get(runEnd);
-                    if (!next.op().equals(first.op())
-                            || !next.event().table().equalsIgnoreCase(first.event().table())) {
-                        break;
-                    }
-                    runEnd++;
-                }
-                boolean delete = first.op() == ItemOp.DELETE;
-                CdcTableBinding binding;
-                try {
-                    binding = binding(first);
-                } catch (KafkaSourceFormatException e) {
-                    if (delete && "error.project.kafkaSource.tableMissing"
-                            .equals(e.messageKey())) {
-                        // The table does not exist yet, so there is no row to delete; a later
-                        // UPSERT in the same topic creates it. Skipping here keeps a
-                        // delete-before-insert sequence from blocking the topic forever.
-                        log.info("Skipping a Kafka DELETE for table {} on project {}:"
-                                + " the target table does not exist yet", first.event().table(),
-                                project.getId());
-                        index = runEnd;
-                        continue;
-                    }
-                    throw e;
-                } catch (SQLException e) {
-                    bindings.invalidate(first.event().table());
-                    throw e;
-                }
-                // A producer rolling out a new column must not lose it just because the first
-                // record of this run was written with the old layout: split the run where the
-                // layout changes, so the new records get a re-read/extended binding.
-                int end = index + 1;
-                while (end < runEnd
-                        && KafkaSourceTableBindings.covers(binding,
-                                items.get(end).event().row())) {
-                    end++;
-                }
-                List<Map<String, Object>> rows = new ArrayList<>(end - index);
-                for (int i = index; i < end; i++) {
-                    KafkaSourceEvent event = items.get(i).event();
-                    try {
-                        rows.add(delete ? bindings.normalizeKey(binding, event.row())
-                                : bindings.normalize(binding, event.row()));
-                    } catch (KafkaSourceFormatException e) {
-                        // The event disagreed with the cached/read layout; rebuild it, and
-                        // after repeated failures skip this record instead of looping.
-                        if (!skipNormalization(first.event().table(), event.pk(), e)) {
-                            throw e;
-                        }
-                    }
-                }
-                if (!rows.isEmpty()) {
-                    groups.add(new Group(binding, rows, delete));
-                }
-                index = end;
-            }
+            List<MqSourceBatch.Group> groups = MqSourceBatch.group(project.getId(), items,
+                    bindings, poison, stopped::get);
             if (stopped.get()) {
                 return;
             }
@@ -530,24 +425,18 @@ public class KafkaSourceManager {
                 commitOffsets(opened, records);
                 return;
             }
-            long upserts = 0;
-            long deletes = 0;
+            long upserts;
+            long deletes;
             try (CdcTargetTransaction target = targets.open(project, ctx)) {
-                for (Group group : groups) {
-                    if (group.delete()) {
-                        target.applyDeletes(group.binding(), group.rows());
-                        deletes += group.rows().size();
-                    } else {
-                        target.applyUpserts(group.binding(), group.rows());
-                        upserts += group.rows().size();
-                    }
-                }
+                long[] counts = MqSourceBatch.apply(target, groups);
+                upserts = counts[0];
+                deletes = counts[1];
                 target.commit();
             } catch (SQLException | RuntimeException e) {
                 // The target may have been dropped/changed under a cached binding. Rebuild
                 // every binding on the retry so a missing table can be recreated instead of
                 // failing against the same stale layout forever.
-                for (Group group : groups) {
+                for (MqSourceBatch.Group group : groups) {
                     bindings.invalidate(group.binding().getTable());
                 }
                 throw e;
@@ -565,11 +454,6 @@ public class KafkaSourceManager {
             taskStore.recordBatchOutcome(project.getId(), result);
         }
 
-        private CdcTableBinding binding(Item item) throws SQLException {
-            return bindings.resolve(item.event().table(), item.event().row(),
-                    item.event().pk(), item.op() == ItemOp.UPSERT);
-        }
-
         private void commitOffsets(KafkaConsumer<String, String> opened,
                                    ConsumerRecords<String, String> records) {
             Map<TopicPartition, OffsetAndMetadata> commits = new LinkedHashMap<>();
@@ -578,10 +462,15 @@ public class KafkaSourceManager {
                 List<ConsumerRecord<String, String>> list = records.records(partition);
                 long next = list.get(list.size() - 1).offset() + 1;
                 commits.put(partition, new OffsetAndMetadata(next));
-                KafkaSourceOffset row = offsets
-                        .findByProjectIdAndTopicAndPartition(project.getId(),
-                                partition.topic(), partition.partition())
-                        .orElseGet(KafkaSourceOffset::new);
+                String offsetKey = offsetKey(partition.topic(), partition.partition());
+                KafkaSourceOffset row = offsetRows.get(offsetKey);
+                if (row == null) {
+                    row = offsets
+                            .findByProjectIdAndTopicAndPartition(project.getId(),
+                                    partition.topic(), partition.partition())
+                            .orElseGet(KafkaSourceOffset::new);
+                    offsetRows.put(offsetKey, row);
+                }
                 row.setProjectId(project.getId());
                 row.setTopic(partition.topic());
                 row.setPartition(partition.partition());
@@ -591,7 +480,25 @@ public class KafkaSourceManager {
             // Target rows are already committed; committing here is the at-least-once point
             // (a crash between the two replays this poll, and the target writes are idempotent).
             opened.commitSync(commits);
-            offsets.saveAll(rows);
+            List<KafkaSourceOffset> saved = offsets.saveAll(rows);
+            if (saved != null) {
+                for (KafkaSourceOffset row : saved) {
+                    if (row != null && row.getId() != null && row.getTopic() != null) {
+                        offsetRows.put(offsetKey(row.getTopic(), row.getPartition()), row);
+                    }
+                }
+            }
+            for (KafkaSourceOffset row : rows) {
+                // A freshly inserted row may still carry a null id if the repository returns
+                // a different managed instance; do not cache it as an update target.
+                if (row.getId() == null) {
+                    offsetRows.remove(offsetKey(row.getTopic(), row.getPartition()));
+                }
+            }
+        }
+
+        private static String offsetKey(String topic, int partition) {
+            return topic + '\u0000' + partition;
         }
 
         private void seekToCommitted(KafkaConsumer<String, String> opened) {
@@ -665,19 +572,5 @@ public class KafkaSourceManager {
         private Status status() {
             return new Status(!stopped.get(), topic, groupId, lastPollAt, lastError);
         }
-    }
-
-    private static String requireTopic(SyncConfig config) {
-        String topic = config.getKafkaSourceTopic();
-        if (topic == null || topic.isBlank()) {
-            throw new IllegalStateException("error.project.kafkaSource.topic.required");
-        }
-        return topic.trim();
-    }
-
-    static String resolveGroupId(SyncConfig config, Long projectId) {
-        String configured = config.getKafkaSourceConsumerGroup();
-        return configured == null || configured.isBlank()
-                ? "jync-project-" + projectId : configured.trim();
     }
 }

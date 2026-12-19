@@ -11,10 +11,11 @@ import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Component;
 
@@ -41,6 +42,98 @@ public final class KafkaEventCodec {
     public static final String OP_DELETE = "DELETE";
     public static final String OP_SNAPSHOT = "SNAPSHOT";
 
+    /** Combined record key and JSON value, encoded from one primary-key lookup. */
+    public record Encoded(String key, String value) {
+    }
+
+    /**
+     * Per-binding canonicalization policy, built once from column metadata. Looking up the
+     * column kind by exact name avoids the per-cell {@code toUpperCase}/{@code toLowerCase}
+     * allocations the previous implementation paid for every value.
+     */
+    private enum ColumnKind {
+        NONE, TEMPORAL, BIT, INTEGRAL
+    }
+
+    private static final class BindingPlan {
+        static final BindingPlan EMPTY = new BindingPlan(Map.of(), Map.of());
+
+        final Map<String, ColumnKind> exact;
+        final Map<String, ColumnKind> upper;
+
+        private BindingPlan(Map<String, ColumnKind> exact, Map<String, ColumnKind> upper) {
+            this.exact = exact;
+            this.upper = upper;
+        }
+
+        ColumnKind kind(String name) {
+            if (name == null || exact.isEmpty()) {
+                return ColumnKind.NONE;
+            }
+            ColumnKind kind = exact.get(name);
+            if (kind != null) {
+                return kind;
+            }
+            return upper.getOrDefault(name.toUpperCase(Locale.ROOT), ColumnKind.NONE);
+        }
+
+        static BindingPlan build(CdcTableBinding binding) {
+            if (binding == null || binding.getMeta() == null
+                    || binding.getMeta().getColumns() == null) {
+                return EMPTY;
+            }
+            Map<String, ColumnKind> exact = new HashMap<>();
+            Map<String, ColumnKind> upper = new HashMap<>();
+            for (ColumnMeta column : binding.getMeta().getColumns()) {
+                if (column == null || column.getName() == null) {
+                    continue;
+                }
+                ColumnKind kind = kindOf(column);
+                exact.putIfAbsent(column.getName(), kind);
+                upper.putIfAbsent(column.getName().toUpperCase(Locale.ROOT), kind);
+            }
+            return exact.isEmpty() ? EMPTY
+                    : new BindingPlan(Map.copyOf(exact), Map.copyOf(upper));
+        }
+
+        private static ColumnKind kindOf(ColumnMeta column) {
+            String typeName = column.getTypeName() == null
+                    ? "" : column.getTypeName().toLowerCase(Locale.ROOT);
+            int type = column.getJdbcType();
+            if (isTemporal(type, typeName)) {
+                return ColumnKind.TEMPORAL;
+            }
+            if (isBit(type, typeName)) {
+                return ColumnKind.BIT;
+            }
+            if (isIntegral(type)) {
+                return ColumnKind.INTEGRAL;
+            }
+            return ColumnKind.NONE;
+        }
+    }
+
+    private static final int PLAN_CACHE_MAX = 1024;
+    private static final Map<CdcTableBinding, BindingPlan> PLANS = new ConcurrentHashMap<>();
+
+    private static BindingPlan plan(CdcTableBinding binding) {
+        if (binding == null) {
+            return BindingPlan.EMPTY;
+        }
+        BindingPlan cached = PLANS.get(binding);
+        if (cached != null) {
+            return cached;
+        }
+        BindingPlan built = BindingPlan.build(binding);
+        if (PLANS.size() >= PLAN_CACHE_MAX) {
+            // Bound retention of old bindings after repeated DDLs/projects; rebuilding one
+            // plan is much cheaper than unbounded metadata retention.
+            PLANS.clear();
+        }
+        BindingPlan raced = PLANS.putIfAbsent(binding, built);
+        return raced == null ? built : raced;
+    }
+
     /** Null when the binding or row has no complete primary key, so there is nothing to key on. */
     public String key(CdcTableBinding binding, Map<String, Object> row) {
         return key(binding, row, KafkaKeyMode.TABLE_AND_PK);
@@ -49,7 +142,34 @@ public final class KafkaEventCodec {
     /** @param mode null behaves like {@link KafkaKeyMode#TABLE_AND_PK} (legacy rows) */
     public String key(CdcTableBinding binding, Map<String, Object> row, KafkaKeyMode mode) {
         Map<String, Object> pk = primaryKey(binding, row);
-        return pk == null ? null : keyJson(binding, pk, mode);
+        return pk == null ? null : keyJson(binding, pk, mode, plan(binding));
+    }
+
+    public Encoded encodeUpsert(CdcTableBinding binding, Map<String, Object> row,
+                                KafkaKeyMode mode, Long projectId, String position) {
+        return encode(OP_UPSERT, binding, row, mode, projectId, position, true);
+    }
+
+    public Encoded encodeSnapshot(CdcTableBinding binding, Map<String, Object> row,
+                                  KafkaKeyMode mode, Long projectId) {
+        return encode(OP_SNAPSHOT, binding, row, mode, projectId, null, true);
+    }
+
+    public Encoded encodeDelete(CdcTableBinding binding, Map<String, Object> row,
+                                KafkaKeyMode mode, Long projectId, String position) {
+        return encode(OP_DELETE, binding, row, mode, projectId, position, false);
+    }
+
+    private Encoded encode(String op, CdcTableBinding binding, Map<String, Object> row,
+                           KafkaKeyMode mode, Long projectId, String position,
+                           boolean includeAfter) {
+        Map<String, Object> pk = primaryKey(binding, row);
+        if (pk == null) {
+            return null;
+        }
+        BindingPlan plan = plan(binding);
+        return new Encoded(keyJson(binding, pk, mode, plan),
+                eventJson(op, binding, row, pk, projectId, position, includeAfter, plan));
     }
 
     public String upsert(CdcTableBinding binding, Map<String, Object> row, Long projectId,
@@ -72,6 +192,13 @@ public final class KafkaEventCodec {
         if (pk == null) {
             return null;
         }
+        return eventJson(op, binding, row, pk, projectId, position, includeAfter,
+                plan(binding));
+    }
+
+    private static String eventJson(String op, CdcTableBinding binding, Map<String, Object> row,
+                                    Map<String, Object> pk, Long projectId, String position,
+                                    boolean includeAfter, BindingPlan plan) {
         StringBuilder json = new StringBuilder(128 + row.size() * 16);
         json.append('{');
         field(json, "event", "jync.change", true);
@@ -80,10 +207,10 @@ public final class KafkaEventCodec {
         field(json, "table", binding.getTable(), false);
         field(json, "op", op, false);
         json.append(",\"pk\":");
-        appendObject(json, pk, binding);
+        appendObject(json, pk, plan);
         if (includeAfter) {
             json.append(",\"after\":");
-            appendObject(json, row, binding);
+            appendObject(json, row, plan);
         }
         if (position != null && !position.isBlank()) {
             field(json, "position", position, false);
@@ -94,7 +221,7 @@ public final class KafkaEventCodec {
     }
 
     private static String keyJson(CdcTableBinding binding, Map<String, Object> pk,
-                                  KafkaKeyMode mode) {
+                                  KafkaKeyMode mode, BindingPlan plan) {
         StringBuilder json = new StringBuilder(64);
         json.append('{');
         if (mode != KafkaKeyMode.PK_ONLY) {
@@ -103,7 +230,7 @@ public final class KafkaEventCodec {
             json.append(',');
         }
         json.append("\"pk\":");
-        appendObject(json, pk, binding);
+        appendObject(json, pk, plan);
         json.append('}');
         return json.toString();
     }
@@ -127,8 +254,9 @@ public final class KafkaEventCodec {
     }
 
     private static Object value(Map<String, Object> row, String name) {
-        if (row.containsKey(name)) {
-            return row.get(name);
+        Object direct = row.get(name);
+        if (direct != null || row.containsKey(name)) {
+            return direct;
         }
         for (Map.Entry<String, Object> entry : row.entrySet()) {
             if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
@@ -145,39 +273,30 @@ public final class KafkaEventCodec {
      * identical for both paths, so values are canonicalized against the column metadata
      * before either the key or the payload is written.
      */
-    private static Object canonical(CdcTableBinding binding, String column, Object value) {
+    private static Object canonical(BindingPlan plan, String column, Object value) {
         if (value == null) {
             return null;
         }
-        ColumnMeta meta = column(binding, column);
-        if (meta == null) {
-            return value;
-        }
-        String typeName = meta.getTypeName() == null
-                ? "" : meta.getTypeName().toLowerCase(Locale.ROOT);
-        int type = meta.getJdbcType();
-        if (isTemporal(type, typeName)) {
-            Object temporal = temporal(value);
-            return temporal == null ? value : temporal;
-        }
-        if (isBit(type, typeName) || (isIntegral(type) && value instanceof Boolean)) {
-            if (value instanceof Boolean bool) {
-                return bool ? 1 : 0;
+        switch (plan.kind(column)) {
+            case TEMPORAL: {
+                Object temporal = temporal(value);
+                return temporal == null ? value : temporal;
             }
-            if (value instanceof String text && ("true".equalsIgnoreCase(text)
-                    || "false".equalsIgnoreCase(text))) {
-                return "true".equalsIgnoreCase(text) ? 1 : 0;
-            }
+            case BIT:
+                if (value instanceof Boolean bool) {
+                    return bool ? 1 : 0;
+                }
+                if (value instanceof String text && ("true".equalsIgnoreCase(text)
+                        || "false".equalsIgnoreCase(text))) {
+                    return "true".equalsIgnoreCase(text) ? 1 : 0;
+                }
+                return value;
+            case INTEGRAL:
+                return value instanceof Boolean bool ? (bool ? 1 : 0) : value;
+            case NONE:
+            default:
+                return value;
         }
-        return value;
-    }
-
-    private static ColumnMeta column(CdcTableBinding binding, String name) {
-        if (binding == null) {
-            return null;
-        }
-        // Cached case-insensitive lookup on the binding: this runs per cell per row.
-        return binding.columnByName(name);
     }
 
     private static boolean isTemporal(int type, String typeName) {
@@ -231,6 +350,49 @@ public final class KafkaEventCodec {
     }
 
     private static String normalizeTemporalText(String text) {
+        // Standard JDBC/ISO forms take the direct parse path: the old trial chain threw
+        // three exceptions for every ISO timestamp text, which dominated temporal cells.
+        if (text.length() == 10 && text.charAt(4) == '-' && text.charAt(7) == '-') {
+            try {
+                return LocalDate.parse(text, DateTimeFormatter.ISO_LOCAL_DATE)
+                        .format(DateTimeFormatter.ISO_LOCAL_DATE);
+            } catch (RuntimeException ignored) {
+                // Non-ISO date text: use the legacy parser below.
+            }
+        } else if (text.length() > 10 && text.charAt(4) == '-'
+                && text.charAt(7) == '-') {
+            char separator = text.charAt(10);
+            if (separator == 'T') {
+                try {
+                    return LocalDateTime.parse(text, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                            .format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                } catch (RuntimeException ignored) {
+                    // Offset/other ISO forms were returned unchanged by the legacy chain.
+                    return text;
+                }
+            }
+            if (separator == ' ') {
+                try {
+                    return java.sql.Timestamp.valueOf(text).toLocalDateTime()
+                            .format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                } catch (IllegalArgumentException ignored) {
+                    // Fall through to the legacy parser below.
+                }
+            }
+        } else if (text.length() >= 8 && text.charAt(2) == ':'
+                && text.charAt(5) == ':' && text.indexOf('-') < 0) {
+            try {
+                return java.sql.Time.valueOf(text).toLocalTime()
+                        .format(DateTimeFormatter.ISO_LOCAL_TIME);
+            } catch (IllegalArgumentException ignored) {
+                try {
+                    return LocalTime.parse(text, DateTimeFormatter.ISO_LOCAL_TIME)
+                            .format(DateTimeFormatter.ISO_LOCAL_TIME);
+                } catch (RuntimeException ignored2) {
+                    // Fall through to the legacy parser below.
+                }
+            }
+        }
         try {
             return java.sql.Timestamp.valueOf(text).toLocalDateTime()
                     .format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
@@ -268,7 +430,7 @@ public final class KafkaEventCodec {
 
     /** Writes a row while canonicalizing each cell against the binding, without a map copy. */
     private static void appendObject(StringBuilder json, Map<String, Object> values,
-                                     CdcTableBinding binding) {
+                                     BindingPlan plan) {
         json.append('{');
         boolean first = true;
         for (Map.Entry<String, Object> entry : values.entrySet()) {
@@ -278,7 +440,7 @@ public final class KafkaEventCodec {
             first = false;
             appendQuoted(json, entry.getKey());
             json.append(':');
-            appendJson(json, canonical(binding, entry.getKey(), entry.getValue()));
+            appendJson(json, canonical(plan, entry.getKey(), entry.getValue()));
         }
         json.append('}');
     }

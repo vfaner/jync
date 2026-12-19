@@ -71,6 +71,8 @@ public final class CdcTableBinding {
     private volatile int[] pkRowSchemaIndexes;
     /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
     private volatile Map<String, ColumnMeta> columnByUpperName;
+    /** Exact column names cache; the common MQ source path is case-exact per cell. */
+    private volatile Set<String> exactColumnNames;
     /** Shared deterministic row layout for compact buffered rows. */
     private volatile CompactRow.RowSchema rowSchema;
     private volatile CompactRow.RowSchema keyRowSchema;
@@ -228,19 +230,6 @@ public final class CdcTableBinding {
     }
 
     /**
-     * Per-column decode facts in row-image order, resolved once from this snapshot.
-     *
-     * <p>{@link CdcRowMapper#mapRow} runs for every row of every transaction; resolving the
-     * charset, the ENUM/SET labels and the JSON / char-like type tests there upper-cased the
-     * column name and the type name several times per cell. A layout change rebuilds the
-     * binding, so the plan cannot outlive the schema it describes.
-     */
-    /**
-     * The column metadata for a case-insensitive name, or null. The MQ codec canonicalizes
-     * every cell of every row it writes; a linear scan over a wide table's columns per cell
-     * made that O(columns²) per row.
-     */
-    /**
      * True when every column name in {@code row} maps to a column of this binding
      * (case-insensitive). Uses the cached upper-case column lookup instead of building a
      * fresh HashSet per event row on the MQ source hot path.
@@ -250,13 +239,35 @@ public final class CdcTableBinding {
             return true;
         }
         for (String key : row.keySet()) {
-            if (key == null || columnByName(key) == null) {
+            if (key == null || (!exactColumn(key) && columnByName(key) == null)) {
                 return false;
             }
         }
         return true;
     }
 
+    private boolean exactColumn(String name) {
+        Set<String> exact = exactColumnNames;
+        if (exact == null) {
+            Set<String> built = new HashSet<>();
+            if (meta != null && meta.getColumns() != null) {
+                for (ColumnMeta column : meta.getColumns()) {
+                    if (column != null && column.getName() != null) {
+                        built.add(column.getName());
+                    }
+                }
+            }
+            exact = Set.copyOf(built);
+            exactColumnNames = exact;
+        }
+        return exact.contains(name);
+    }
+
+    /**
+     * The column metadata for a case-insensitive name, or null. The MQ codec canonicalizes
+     * every cell of every row it writes; a linear scan over a wide table's columns per cell
+     * made that O(columns²) per row.
+     */
     public ColumnMeta columnByName(String name) {
         if (name == null || meta == null || meta.getColumns() == null) {
             return null;
@@ -275,6 +286,14 @@ public final class CdcTableBinding {
         return byName.get(name.toUpperCase(Locale.ROOT));
     }
 
+    /**
+     * Per-column decode facts in row-image order, resolved once from this snapshot.
+     *
+     * <p>{@link CdcRowMapper#mapRow} runs for every row of every transaction; resolving the
+     * charset, the ENUM/SET labels and the JSON / char-like type tests there upper-cased the
+     * column name and the type name several times per cell. A layout change rebuilds the
+     * binding, so the plan cannot outlive the schema it describes.
+     */
     public List<CdcRowMapper.ColumnPlan> columnPlans() {
         List<CdcRowMapper.ColumnPlan> plans = columnPlans;
         if (plans == null) {

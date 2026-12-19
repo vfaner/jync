@@ -16,6 +16,7 @@ import org.apache.rocketmq.common.message.Message;
 
 import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
+import com.qqmu.jync.service.kafka.JyncEventHeaders;
 import com.qqmu.jync.service.kafka.RocketMqKeyQueueSelector;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.kafka.KafkaEventCodec;
@@ -47,6 +48,11 @@ public final class RocketMqFanoutApplier implements EventApplier {
     private final CdcRuntimeStats stats;
     private final KafkaEventCodec codec = new KafkaEventCodec();
     private final Map<String, ColumnCleanser> cleansers = new HashMap<>();
+    /** Per-table topic and user-property values; a target's template is fixed for the run. */
+    private final Map<String, TopicProperties> topicCache = new HashMap<>();
+
+    private record TopicProperties(String topic, String table, String schema) {
+    }
 
     public RocketMqFanoutApplier(SyncContext sourceCtx, KafkaTarget target,
                                  DefaultMQProducer producer, CdcBindingResolver bindings,
@@ -71,6 +77,10 @@ public final class RocketMqFanoutApplier implements EventApplier {
         AsyncGate gate = new AsyncGate();
         Map<String, Long> upserts = new HashMap<>();
         Map<String, Long> deletes = new HashMap<>();
+        Long projectId = sourceCtx.projectId();
+        String projectProperty = String.valueOf(projectId);
+        String tags = target.getTags() == null || target.getTags().isBlank()
+                ? null : target.getTags();
         int skipped = 0;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
@@ -96,36 +106,50 @@ public final class RocketMqFanoutApplier implements EventApplier {
             String value;
             String op;
             String topic;
+            String tableProperty;
+            String schemaProperty;
             try {
-                key = codec.key(binding, row, target.getKeyMode());
-                if (key == null) {
-                    skipped++;
-                    continue;
-                }
                 op = snapshot ? KafkaEventCodec.OP_SNAPSHOT
                         : (delete ? KafkaEventCodec.OP_DELETE : KafkaEventCodec.OP_UPSERT);
-                value = snapshot ? codec.snapshot(binding, row, sourceCtx.projectId())
-                        : (delete ? codec.delete(binding, row, sourceCtx.projectId(), null)
-                                  : codec.upsert(binding, row, sourceCtx.projectId(), null));
-                if (value == null) {
+                KafkaEventCodec.Encoded encoded = snapshot
+                        ? codec.encodeSnapshot(binding, row, target.getKeyMode(), projectId)
+                        : (delete
+                                ? codec.encodeDelete(binding, row, target.getKeyMode(),
+                                        projectId, null)
+                                : codec.encodeUpsert(binding, row, target.getKeyMode(),
+                                        projectId, null));
+                if (encoded == null || encoded.value() == null) {
+                    if (encoded == null) {
+                        skipped++;
+                    }
                     continue;
                 }
-                topic = RocketMqTopics.resolve(target.getTopicTemplate(),
-                        sourceCtx.projectId(), event.schema(), event.table());
+                key = encoded.key();
+                value = encoded.value();
+                String cacheKey = cacheKey(event.schema(), event.table());
+                TopicProperties cached = topicCache.get(cacheKey);
+                if (cached == null) {
+                    cached = new TopicProperties(
+                            RocketMqTopics.resolve(target.getTopicTemplate(), projectId,
+                                    event.schema(), event.table()),
+                            nullSafe(event.table()), nullSafe(event.schema()));
+                    topicCache.put(cacheKey, cached);
+                }
+                topic = cached.topic();
+                tableProperty = cached.table();
+                schemaProperty = cached.schema();
             } catch (IllegalArgumentException e) {
                 // The same row keeps failing on every replay: park the target instead of
                 // spinning the spool.
                 throw new FanoutFatalTargetException("RocketMQ fan-out target "
                         + target.getName() + " cannot encode a row: " + e.getMessage(), e);
             }
-            Message message = new Message(topic,
-                    target.getTags() == null || target.getTags().isBlank()
-                            ? null : target.getTags(),
-                    key, value.getBytes(StandardCharsets.UTF_8));
-            message.putUserProperty("jync-op", op);
-            message.putUserProperty("jync-table", nullSafe(event.table()));
-            message.putUserProperty("jync-schema", nullSafe(event.schema()));
-            message.putUserProperty("jync-project", String.valueOf(sourceCtx.projectId()));
+            Message message = new Message(topic, tags, key,
+                    value.getBytes(StandardCharsets.UTF_8));
+            message.putUserProperty(JyncEventHeaders.OP, op);
+            message.putUserProperty(JyncEventHeaders.TABLE, tableProperty);
+            message.putUserProperty(JyncEventHeaders.SCHEMA, schemaProperty);
+            message.putUserProperty(JyncEventHeaders.PROJECT, projectProperty);
             send(gate, message, event.table());
             Map<String, Long> tally = snapshot || !delete ? upserts : deletes;
             tally.merge(binding.getTable(), 1L, Long::sum);
@@ -206,6 +230,11 @@ public final class RocketMqFanoutApplier implements EventApplier {
                 stats.addTableDeletes(entry.getKey(), entry.getValue());
             }
         }
+    }
+
+    private static String cacheKey(String schema, String table) {
+        return (schema == null ? "\u0000" : schema) + '\u0000'
+                + (table == null ? "\u0000" : table);
     }
 
     private static String nullSafe(String value) {

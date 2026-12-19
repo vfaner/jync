@@ -1,15 +1,22 @@
 package com.qqmu.jync.service.kafka;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import jakarta.annotation.PreDestroy;
 
 import org.apache.rocketmq.acl.common.AclClientRPCHook;
 import org.apache.rocketmq.acl.common.SessionCredentials;
+import org.apache.rocketmq.client.consumer.DefaultMQPullConsumer;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
+import org.apache.rocketmq.client.consumer.PullResult;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
+import org.apache.rocketmq.common.message.MessageExt;
+import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.remoting.RPCHook;
 import org.springframework.stereotype.Component;
 
@@ -89,7 +96,6 @@ public class RocketMqClients {
         consumer.setConsumeFromWhere("LATEST".equalsIgnoreCase(offsetReset)
                 ? ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET
                 : ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
-        consumer.setConsumeMessageBatchMaxSize(32);
         try {
             consumer.subscribe(topic, tags == null || tags.isBlank() ? "*" : tags);
         } catch (Exception e) {
@@ -101,6 +107,88 @@ public class RocketMqClients {
             throw new IllegalStateException(clean(e, target), e);
         }
         return consumer;
+    }
+
+    /**
+     * Pulls up to {@code maxMessages} existing messages from the start of a topic without
+     * committing any consumer-group offsets. Used by source precheck to validate the event
+     * contract before a project is started; broker overloads/timeouts surface as
+     * {@link IllegalStateException}.
+     */
+    public List<MessageExt> sampleMessages(KafkaTarget target, String topic, String tags,
+                                           int maxMessages) {
+        if (maxMessages <= 0) {
+            return List.of();
+        }
+        DefaultMQPullConsumer consumer = startPullConsumer(target);
+        try {
+            Set<MessageQueue> queues = consumer.fetchSubscribeMessageQueues(topic);
+            if (queues == null || queues.isEmpty()) {
+                return List.of();
+            }
+            String expression = tags == null || tags.isBlank() ? "*" : tags;
+            List<MessageExt> samples = new ArrayList<>(Math.min(maxMessages, 32));
+            for (MessageQueue queue : queues) {
+                if (samples.size() >= maxMessages) {
+                    break;
+                }
+                long min = consumer.minOffset(queue);
+                long max = consumer.maxOffset(queue);
+                if (min >= max) {
+                    continue;
+                }
+                int want = (int) Math.min(Math.min(32L, max - min),
+                        maxMessages - samples.size());
+                if (want <= 0) {
+                    continue;
+                }
+                PullResult result = consumer.pull(queue, expression, min, want, 3_000L);
+                if (result == null || result.getMsgFoundList() == null) {
+                    continue;
+                }
+                for (MessageExt message : result.getMsgFoundList()) {
+                    samples.add(message);
+                    if (samples.size() >= maxMessages) {
+                        break;
+                    }
+                }
+            }
+            return samples;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(clean(e, target), e);
+        } catch (Exception e) {
+            throw new IllegalStateException(clean(e, target), e);
+        } finally {
+            try {
+                consumer.shutdown();
+            } catch (RuntimeException e) {
+                log.debug("RocketMQ precheck pull consumer shutdown failed: {}",
+                        e.toString());
+            }
+        }
+    }
+
+    private DefaultMQPullConsumer startPullConsumer(KafkaTarget target) {
+        DefaultMQPullConsumer consumer = new DefaultMQPullConsumer(
+                "jync-precheck-" + java.util.UUID.randomUUID(), hook(target));
+        consumer.setInstanceName("jync-pull-" + java.util.UUID.randomUUID());
+        consumer.setNamesrvAddr(namesrv(target));
+        if (target.getNamespace() != null && !target.getNamespace().isBlank()) {
+            consumer.setNamespace(target.getNamespace().trim());
+        }
+        consumer.setConsumerPullTimeoutMillis(3_000L);
+        try {
+            consumer.start();
+            return consumer;
+        } catch (Exception e) {
+            try {
+                consumer.shutdown();
+            } catch (RuntimeException ignored) {
+                // Best-effort cleanup; the original failure is what the caller reports.
+            }
+            throw new IllegalStateException(clean(e, target), e);
+        }
     }
 
     private DefaultMQProducer startProducer(KafkaTarget target) {

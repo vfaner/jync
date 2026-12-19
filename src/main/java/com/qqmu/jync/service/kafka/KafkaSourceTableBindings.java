@@ -50,13 +50,20 @@ final class KafkaSourceTableBindings {
         if (schema == null || schema.isBlank()) {
             return;
         }
-        String previous = schemas.putIfAbsent(table, schema);
+        // Grouping treats table names case-insensitively; schema identity must use the same
+        // key or "Orders" (schema A) and "orders" (schema B) would merge into one target table.
+        String key = tableKey(table);
+        String previous = schemas.putIfAbsent(key, schema);
         if (previous != null && !previous.equals(schema)) {
             throw new KafkaSourceFormatException(
                     "error.project.kafkaSource.schemaConflict",
                     "table " + table + " appears with schemas '" + previous + "' and '"
                             + schema + "'");
         }
+    }
+
+    private static String tableKey(String table) {
+        return table.toUpperCase(Locale.ROOT);
     }
 
     KafkaSourceTableBindings(SyncContext ctx, SyncConfig config) {
@@ -66,14 +73,15 @@ final class KafkaSourceTableBindings {
 
     CdcTableBinding resolve(String sourceTable, Map<String, Object> sample,
                             Map<String, Object> pk, boolean allowCreate) throws SQLException {
-        CdcTableBinding cached = cache.get(sourceTable);
+        String key = tableKey(sourceTable);
+        CdcTableBinding cached = cache.get(key);
         if (cached != null && covers(cached, sample)) {
             return cached;
         }
         if (cached != null) {
             // A later event carried a column the earlier binding did not know (the table was
             // first seen by a DELETE, or the producer added a field). Re-read/alter.
-            cache.remove(sourceTable);
+            cache.remove(key);
         }
         String targetTable = config.explicitTargetTableName(sourceTable);
         CdcTableBinding binding;
@@ -83,7 +91,7 @@ final class KafkaSourceTableBindings {
         } else {
             binding = readOrCreate(sourceTable, targetTable, sample, pk, allowCreate);
         }
-        cache.put(sourceTable, binding);
+        cache.put(key, binding);
         return binding;
     }
 
@@ -92,7 +100,9 @@ final class KafkaSourceTableBindings {
     }
 
     void invalidate(String sourceTable) {
-        cache.remove(sourceTable);
+        if (sourceTable != null) {
+            cache.remove(tableKey(sourceTable));
+        }
     }
 
     private CdcTableBinding readOrCreate(String sourceTable, String targetTable,
@@ -269,16 +279,43 @@ final class KafkaSourceTableBindings {
         return column;
     }
 
+    /**
+     * Fast path for the normal Jync contract: the event row already uses the binding's exact
+     * column names and column count. Avoids upper-casing every key and column for every row;
+     * mixed-case producers and extra/missing fields still take the case-insensitive path.
+     */
+    private static Map<String, Object> exactColumns(Map<String, Object> row,
+                                                   List<String> columns) {
+        if (row == null || row.size() != columns.size()) {
+            return null;
+        }
+        for (String column : columns) {
+            if (!row.containsKey(column)) {
+                return null;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>(columns.size() * 2);
+        for (String column : columns) {
+            out.put(column, row.get(column));
+        }
+        return out;
+    }
+
     /** Row keyed by the binding's column names, matching the event case-insensitively. */
     Map<String, Object> normalize(CdcTableBinding binding, Map<String, Object> row)
             throws KafkaSourceFormatException {
+        List<String> columns = binding.columnNames();
+        Map<String, Object> exact = exactColumns(row, columns);
+        if (exact != null) {
+            return exact;
+        }
         Map<String, Object> byUpper = new HashMap<>();
         for (Map.Entry<String, Object> entry : row.entrySet()) {
             byUpper.put(entry.getKey().toUpperCase(Locale.ROOT), entry.getValue());
         }
-        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, Object> out = new LinkedHashMap<>(columns.size() * 2);
         List<String> missing = new ArrayList<>();
-        for (String column : binding.columnNames()) {
+        for (String column : columns) {
             String key = column.toUpperCase(Locale.ROOT);
             if (byUpper.containsKey(key)) {
                 out.put(column, byUpper.get(key));
@@ -299,15 +336,21 @@ final class KafkaSourceTableBindings {
     /** Delete rows only need the key columns; the target applier ignores the rest. */
     Map<String, Object> normalizeKey(CdcTableBinding binding, Map<String, Object> pk)
             throws KafkaSourceFormatException {
+        List<String> keys = binding.pkNames();
+        Map<String, Object> exact = exactColumns(pk, keys);
+        if (exact != null) {
+            return exact;
+        }
         Map<String, Object> byUpper = new HashMap<>();
         for (Map.Entry<String, Object> entry : pk.entrySet()) {
             byUpper.put(entry.getKey().toUpperCase(Locale.ROOT), entry.getValue());
         }
-        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, Object> out = new LinkedHashMap<>(keys.size() * 2);
         List<String> missing = new ArrayList<>();
-        for (String column : binding.pkNames()) {
-            Object value = byUpper.get(column.toUpperCase(Locale.ROOT));
-            if (value == null && !byUpper.containsKey(column.toUpperCase(Locale.ROOT))) {
+        for (String column : keys) {
+            String upper = column.toUpperCase(Locale.ROOT);
+            Object value = byUpper.get(upper);
+            if (value == null && !byUpper.containsKey(upper)) {
                 missing.add(column);
             } else {
                 out.put(column, value);

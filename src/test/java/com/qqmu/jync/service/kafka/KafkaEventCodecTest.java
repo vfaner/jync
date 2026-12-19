@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +82,64 @@ class KafkaEventCodecTest {
     }
 
     @Test
+    void combinedKeyAndValueEncodingMatchesSeparateEncoding() {
+        java.util.List<com.qqmu.jync.dto.meta.ColumnMeta> columns = new java.util.ArrayList<>();
+        for (String[] spec : new String[][]{{"ID", "BIGINT"}, {"D", "DATE"},
+                {"FLAG", "BIT"}, {"N", "INTEGER"}, {"NAME", "VARCHAR"}}) {
+            com.qqmu.jync.dto.meta.ColumnMeta column =
+                    new com.qqmu.jync.dto.meta.ColumnMeta();
+            column.setName(spec[0]);
+            column.setTypeName(spec[1]);
+            column.setJdbcType(switch (spec[1]) {
+                case "BIGINT" -> Types.BIGINT;
+                case "DATE" -> Types.DATE;
+                case "BIT" -> Types.BIT;
+                case "INTEGER" -> Types.INTEGER;
+                default -> Types.VARCHAR;
+            });
+            columns.add(column);
+        }
+        TableMeta meta = new TableMeta();
+        meta.setName("orders");
+        meta.setPrimaryKeys(List.of("ID"));
+        meta.setColumns(columns);
+        CdcTableBinding binding = CdcTableBinding.of("shop", "orders", meta, "orders", null);
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", 7L);
+        row.put("d", "2026-01-02");
+        row.put("flag", true);
+        row.put("n", true);
+        row.put("name", "widget");
+
+        KafkaEventCodec.Encoded upsert = codec.encodeUpsert(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.TABLE_AND_PK, 9L, "pos-1");
+        assertThat(upsert.key()).isEqualTo(codec.key(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.TABLE_AND_PK));
+        assertThat(withoutAt(upsert.value()))
+                .isEqualTo(withoutAt(codec.upsert(binding, row, 9L, "pos-1")));
+        assertThat(upsert.value()).contains("\"d\":\"2026-01-02\"")
+                .contains("\"flag\":1").contains("\"n\":1");
+
+        KafkaEventCodec.Encoded snapshot = codec.encodeSnapshot(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.PK_ONLY, 9L);
+        assertThat(snapshot.key()).isEqualTo(codec.key(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.PK_ONLY));
+        assertThat(withoutAt(snapshot.value()))
+                .isEqualTo(withoutAt(codec.snapshot(binding, row, 9L)));
+
+        KafkaEventCodec.Encoded delete = codec.encodeDelete(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.TABLE_AND_PK, 9L, null);
+        assertThat(delete.key()).isEqualTo(codec.key(binding, row,
+                com.qqmu.jync.model.KafkaKeyMode.TABLE_AND_PK));
+        assertThat(withoutAt(delete.value()))
+                .isEqualTo(withoutAt(codec.delete(binding, row, 9L, null)));
+    }
+
+    private static String withoutAt(String json) {
+        return json.replaceAll(",\"at\":\"[^\"]+\"", "");
+    }
+
+    @Test
     void dateAndTimeTextsAreCanonicalizedAndControlCharactersEscaped() {
         java.util.List<com.qqmu.jync.dto.meta.ColumnMeta> columns = new java.util.ArrayList<>();
         for (String[] spec : new String[][]{{"ID", "BIGINT"}, {"D", "DATE"}, {"T", "TIME"},
@@ -113,6 +172,39 @@ class KafkaEventCodecTest {
         assertThat(event).contains("\"D\":\"2026-01-02\"")
                 .contains("\"T\":\"12:34:56\"")
                 .contains("a\\u0001b\\n");
+    }
+
+    @Test
+    void isoDateAndTimestampTextsUseTheFastCanonicalPath() {
+        List<ColumnMeta> columns = new ArrayList<>();
+        columns.add(column("ID", Types.BIGINT, "BIGINT"));
+        columns.add(column("D", Types.DATE, "DATE"));
+        columns.add(column("T", Types.TIME, "TIME"));
+        columns.add(column("TS", Types.TIMESTAMP, "TIMESTAMP"));
+        TableMeta meta = new TableMeta();
+        meta.setName("orders");
+        meta.setPrimaryKeys(List.of("ID"));
+        meta.setColumns(columns);
+        CdcTableBinding binding = CdcTableBinding.of("shop", "orders", meta, "orders", null);
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("ID", 1L);
+        row.put("D", "2026-01-02");
+        row.put("T", "12:34:56");
+        row.put("TS", "2026-01-02T03:04:05");
+
+        String event = codec.upsert(binding, row, 1L, null);
+
+        assertThat(event).contains("\"D\":\"2026-01-02\"")
+                .contains("\"T\":\"12:34:56\"")
+                .contains("\"TS\":\"2026-01-02T03:04:05\"");
+    }
+
+    private static ColumnMeta column(String name, int jdbcType, String typeName) {
+        ColumnMeta column = new ColumnMeta();
+        column.setName(name);
+        column.setJdbcType(jdbcType);
+        column.setTypeName(typeName);
+        return column;
     }
 
     @Test

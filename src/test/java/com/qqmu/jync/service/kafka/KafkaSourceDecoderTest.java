@@ -117,6 +117,19 @@ class KafkaSourceDecoderTest {
     }
 
     @Test
+    void anEmptyValueIsNotMistakenForATombstone() {
+        assertThatThrownBy(() -> decoder.decode(
+                "orders-topic", 0, 5L,
+                "{\"schema\":\"shop\",\"table\":\"orders\",\"pk\":{\"id\":9}}",
+                "", new SyncConfig()))
+                .isInstanceOfSatisfying(KafkaSourceFormatException.class, e -> {
+                    assertThat(e.messageKey())
+                            .isEqualTo("error.project.kafkaSource.event.invalid");
+                    assertThat(e.getMessage()).contains("value is empty");
+                });
+    }
+
+    @Test
     void anUpsertWithoutAfterIsRefused() {
         assertThatThrownBy(() -> decoder.decode(record(null,
                 "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1}}"),
