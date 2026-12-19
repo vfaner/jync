@@ -9,7 +9,7 @@
     <section class="progress-panel">
         <div class="progress-panel-head">
             <span class="progress-panel-icon" aria-hidden="true">
-                <svg class="ico"><use href="#graph-up"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
             </span>
             <div class="progress-panel-title">
                 <strong th:text="#{tablesync.fullTitle}">Full load</strong>
@@ -75,7 +75,7 @@
     <section class="progress-panel progress-panel-inc">
         <div class="progress-panel-head">
             <span class="progress-panel-icon" aria-hidden="true">
-                <svg class="ico"><use href="#activity"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
             </span>
             <div class="progress-panel-title">
                 <strong th:text="#{tablesync.incTitle}">Incremental</strong>

@@ -12,12 +12,12 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
             <span class="badge badge-warn wf-dirty-badge" id="wf-dirty-badge" hidden
                   th:text="#{dirty.badge}">Unsaved</span>
             <button type="button" class="btn btn-primary btn-sm" id="wf-save">
-                <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{wf.save}">Save</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg><span th:text="#{wf.save}">Save</span>
             </button>
         </div>
     </div>
@@ -77,7 +77,7 @@
     <!--/* 内置节点横条：与设置卡在桌面端并排；节点设置仍走独立弹窗
            （双击节点、右键菜单或画布工具栏打开），不再把画布向下撑开。 */-->
     <div class="card wf-palette-card wf-builtin-card">
-        <div class="card-head"><h2><svg class="ico"><use href="#diagram-3"/></svg>
+        <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
             <span th:text="#{wf.palette.builtin}">Built-in nodes</span></h2></div>
         <div class="card-body">
             <ul class="wf-palette" id="wf-kind-palette">
@@ -124,7 +124,7 @@
                （左栏 + 右列 .wf-main），平铺多张卡会被排成 2×2 把画布挤进窄列。 */-->
         <div class="wf-side">
         <div class="card wf-palette-card">
-            <div class="card-head"><h2><svg class="ico"><use href="#list-check"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                 <span th:text="#{wf.palette}">ETL tasks</span></h2></div>
             <div class="card-body">
                 <input class="input" id="wf-palette-search" type="search" autocomplete="off"
@@ -154,7 +154,7 @@
             <!--/* 标题与搜索固定同一行：搜索框放右侧，操作按钮下移为独立工具栏，
                    避免工具组换行把搜索挤成整行。 */-->
             <div class="card-head wf-canvas-head">
-                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{wf.title}">Canvas</span></h2>
                 <div class="wf-head-tools">
                     <span class="small muted" id="wf-search-status" aria-live="polite" hidden></span>
@@ -166,53 +166,53 @@
             <div class="wf-canvas-toolbar" role="toolbar" th:aria-label="#{wf.toolbar}">
                 <div class="wf-tool-group">
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-undo"
-                            th:title="#{wf.undo}" disabled><svg class="ico"><use href="#arrow-counterclockwise"/></svg></button>
+                            th:title="#{wf.undo}" disabled><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg></button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-redo"
-                            th:title="#{wf.redo}" disabled><svg class="ico"><use href="#arrow-clockwise"/></svg></button>
+                            th:title="#{wf.redo}" disabled><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg></button>
                 </div>
                 <div class="wf-tool-group">
                     <!--/* 内容缩放交给鼠标滚轮；工具栏只保留复位 / 适应画布 / 全屏。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-zoom-reset"
                             th:title="#{wf.zoomReset}">
-                        <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                         <span th:text="#{wf.zoomReset}">复位</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-fit-view"
                             th:title="#{wf.fitViewHint}">
-                        <svg class="ico"><use href="#arrows-angle-contract"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrows-angle-contract'"/></svg>
                         <span th:text="#{wf.fitView}">Fit</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-fullscreen"
                             aria-pressed="false" th:title="#{wf.fullscreenHint}">
-                        <svg class="ico"><use href="#arrows-angle-expand"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrows-angle-expand'"/></svg>
                         <span id="wf-fullscreen-label" th:text="#{wf.fullscreen}">Fullscreen</span>
                     </button>
                 </div>
                 <div class="wf-tool-group">
                     <button type="button" class="btn btn-primary btn-sm" id="wf-fullscreen-save"
                             th:title="#{wf.save}">
-                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{wf.save}">Save</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-add-node"
                             aria-haspopup="dialog" aria-expanded="false" th:title="#{wf.addNodeHint}">
-                        <svg class="ico"><use href="#plus-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                         <span th:text="#{wf.addNode}">Add node</span>
                     </button>
                     <!--/* 按依赖分层重排所有节点坐标；保存后坐标照常持久化。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-auto-layout"
                             th:title="#{wf.autoLayoutHint}">
-                        <svg class="ico"><use href="#diagram-3"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                         <span th:text="#{wf.autoLayout}">Auto layout</span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-edit-selected"
                             th:title="#{wf.node.edit}">
-                        <svg class="ico"><use href="#pencil"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                         <span th:text="#{wf.node.edit}">Edit node</span>
                     </button>
                     <button type="button" class="btn btn-warn btn-sm" id="wf-delete-selected"
                             th:title="#{wf.deleteSelected}">
-                        <svg class="ico"><use href="#trash"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                         <span th:text="#{wf.deleteSelected}">Delete selected</span>
                     </button>
                 </div>
@@ -258,7 +258,7 @@
         <strong th:text="#{wf.addNode}">Add node</strong>
         <button type="button" class="btn btn-ghost btn-sm" id="wf-add-close"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
     </div>
     <input class="input wf-add-search" id="wf-add-search" type="search" autocomplete="off"
@@ -284,7 +284,7 @@
         <button type="button" class="modal-close" id="wf-node-config-close"
                 th:title="#{common.close}" th:aria-label="#{common.close}">×</button>
         <div class="card-head">
-            <h2 id="wf-config-title"><svg class="ico"><use href="#pencil"/></svg>
+            <h2 id="wf-config-title"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                 <span th:text="#{wf.node.config}">Node settings</span></h2>
             <span class="help wf-config-hint" th:text="#{wf.node.editHint}">Double-click or right-click a node to edit; changes apply immediately and persist when saved.</span>
         </div>
@@ -467,7 +467,7 @@
                                         <button type="button" class="btn btn-ghost btn-sm"
                                                 id="wf-node-notify-url-clear" hidden
                                                 th:title="#{wf.notify.webhookClear}">
-                                            <svg class="ico"><use href="#x-lg"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
                                         </button>
                                     </div>
                                     <div class="help" th:text="#{wf.notify.webhookHint}">Stored encrypted.</div>
@@ -504,7 +504,7 @@
         <button type="button" class="modal-close" id="wf-edge-config-close"
                 th:title="#{common.close}" th:aria-label="#{common.close}">×</button>
         <div class="card-head">
-            <h2 id="wf-edge-config-title"><svg class="ico"><use href="#diagram-3"/></svg>
+            <h2 id="wf-edge-config-title"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                 <span th:text="#{wf.edge.config}">Edge settings</span></h2>
             <span class="help wf-config-hint" th:text="#{wf.edge.editHint}">Changes apply immediately; save the workflow to persist.</span>
         </div>

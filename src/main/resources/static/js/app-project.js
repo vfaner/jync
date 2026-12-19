@@ -14,6 +14,7 @@
   var el = Jync.el;
   var getJson = Jync.getJson;
   var icon = Jync.icon;
+  var iconHref = Jync.iconHref;
   var postJson = Jync.postJson;
   var setModalOpen = Jync.setModalOpen;
   var t = Jync.t;
@@ -172,8 +173,8 @@
 
     function showCancel() {
       btn.disabled = false;
-      btn.innerHTML = '<svg class="ico"><use href="#x-lg"/></svg><span>'
-          + t('tableReload.cancel') + '</span>';
+      btn.innerHTML = '<svg class="ico"><use href="' + iconHref('x-lg')
+          + '"/></svg><span>' + t('tableReload.cancel') + '</span>';
     }
 
     function poll() {

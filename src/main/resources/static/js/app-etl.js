@@ -11,6 +11,7 @@
   var JyncDialog = Jync.JyncDialog;
   var el = Jync.el;
   var getJson = Jync.getJson;
+  var iconHref = Jync.iconHref;
   var postJson = Jync.postJson;
   var setModalOpen = Jync.setModalOpen;
   var t = Jync.t;
@@ -149,9 +150,8 @@
         b.className = 'btn btn-ghost btn-xs pager-arrow';
         b.disabled = prev ? page <= 1 : page >= pages;
         b.title = t(prev ? 'log.previous' : 'log.next');
-        b.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-'
-            + (prev ? 'left' : 'right') + '"/></svg>';
-        b.addEventListener('click', function () {
+        b.innerHTML = '<svg class="ico" aria-hidden="true"><use href="'
+            + iconHref(prev ? 'chevron-left' : 'chevron-right') + '"/></svg>';        b.addEventListener('click', function () {
           if (b.disabled) return;
           page = target;
           applyFilter(false);

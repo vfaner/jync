@@ -6,7 +6,7 @@
 <div th:remove="tag">
 
     <div class="empty">
-        <div class="empty-ico"><svg class="ico"><use href="#exclamation-triangle-fill"/></svg></div>
+        <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg></div>
         <h3>
             <span th:text="#{error.page.heading}">Something went wrong</span><span
                 th:if="${status}" th:text="' · HTTP ' + ${status}"> · HTTP 500</span>

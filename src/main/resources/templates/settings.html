@@ -18,7 +18,7 @@
         <div>
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#cpu"/></svg> <span th:text="#{settings.runtime}">Runtime</span></h2>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg> <span th:text="#{settings.runtime}">Runtime</span></h2>
                 </div>
                 <div class="card-body">
                     <dl class="dl pairs">
@@ -84,7 +84,7 @@
             <!-- 项目地址（GitHub + Gitee）与作者联系方式：application.yml 中留空的行不显示 -->
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#code-square"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                         <span th:text="#{settings.projectAuthor}">Project &amp; author</span></h2>
                 </div>
                 <!-- 双列 dl：(GitHub,Gitee) / Docker Hub 通栏 / (QQ①,QQ②) / (QQ群,邮箱) / (微信,官网)；
@@ -94,7 +94,7 @@
                     <dl class="dl pairs authors">
                         <!-- 仓库行：dt 用品牌图标代替文字标签（alt 仍取 i18n 键），dd 只放超链接 -->
                         <div class="kv" th:if="${not #strings.isEmpty(githubUrl)}">
-                            <dt><img th:src="@{/assets/github.svg}" th:alt="#{settings.githubUrl}"
+                            <dt><img th:src="@{/assets/github.svg(v=${assetVersion})}" th:alt="#{settings.githubUrl}"
                                      alt="GitHub" width="15" height="15" class="gh-ico"></dt>
                             <dd>
                                 <a class="repo-link" th:href="${githubUrl}" target="_blank" rel="noopener noreferrer">
@@ -103,7 +103,7 @@
                             </dd>
                         </div>
                         <div class="kv" th:if="${not #strings.isEmpty(giteeUrl)}">
-                            <dt><img th:src="@{/assets/gitee.ico}" th:alt="#{settings.giteeUrl}"
+                            <dt><img th:src="@{/assets/gitee.ico(v=${assetVersion})}" th:alt="#{settings.giteeUrl}"
                                      alt="Gitee" width="15" height="15" class="gitee-ico"></dt>
                             <dd>
                                 <a class="repo-link" th:href="${giteeUrl}" target="_blank" rel="noopener noreferrer">
@@ -114,7 +114,7 @@
                         <!-- Docker Hub 官方镜像（Docker Sponsored OSS）：通栏一行，
                              图标作标签，认证以 chip 标出，链接与仓库行同样新标签页打开 -->
                         <div class="kv wide" th:if="${not #strings.isEmpty(dockerUrl)}">
-                            <dt><img th:src="@{/assets/docker.svg}" th:alt="#{settings.dockerUrl}"
+                            <dt><img th:src="@{/assets/docker.svg(v=${assetVersion})}" th:alt="#{settings.dockerUrl}"
                                      alt="Docker" width="15" height="15" class="docker-ico"></dt>
                             <dd>
                                 <a class="repo-link" th:href="${dockerUrl}" target="_blank" rel="noopener noreferrer">
@@ -177,7 +177,7 @@
                  仅管理员可见：JDBC 地址与密钥姿态描述的是这台实例的基础设施。 */-->
             <div class="card" th:if="${isAdmin}">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#database"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
                         <span th:text="#{settings.metadata}">Metadata database</span></h2>
                 </div>
                 <div class="card-body">
@@ -201,7 +201,7 @@
 
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#sliders2"/></svg> <span th:text="#{settings.syncDefaults}">Defaults</span></h2>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders2'"/></svg> <span th:text="#{settings.syncDefaults}">Defaults</span></h2>
                 </div>
                 <div class="card-body">
                     <dl class="dl pairs">
@@ -271,7 +271,7 @@
     <!-- 全量加载：项目详情页可逐项目覆盖，这里展示全局默认值 -->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#activity"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                 <span th:text="#{settings.fullLoad}">Full-load performance</span></h2>
         </div>
         <div class="card-body">
@@ -327,7 +327,7 @@
     <!-- 让并发与恢复机制对用户可见，而不是埋在代码里 -->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#shield-check"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                 <span th:text="#{settings.concurrency}">Concurrency and recovery</span></h2>
         </div>
         <div class="card-body">
@@ -418,7 +418,7 @@
     <!-- CDC 内部参数：只放运维排障时真会调的几项，完整清单留在 application.yml -->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#arrow-repeat"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                 <span th:text="#{settings.cdc}">CDC engine parameters</span></h2>
         </div>
         <div class="card-body">
@@ -488,7 +488,7 @@
     <!-- 大字段：v1.7.8 引入的流式/落盘子系统，只在排查内存或临时文件问题时才需要改 -->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#hdd-network"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                 <span th:text="#{settings.lob}">Large objects and streaming</span></h2>
         </div>
         <div class="card-body">
@@ -569,13 +569,13 @@
          th:data-version-state="${versionInfo.state.name()}"
          th:data-latest-version="${versionInfo.latestVersion}">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#tag"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#tag'"/></svg>
                 <span th:text="#{settings.version}">Version information</span></h2>
         </div>
         <div class="card-body">
             <div class="version-bar">
                 <span class="badge badge-ok" th:if="${versionInfo.state.name() == 'UP_TO_DATE'}">
-                    <svg class="ico"><use href="#check-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                     <span th:text="#{settings.upToDate}">Up to date</span>
                 </span>
                 <th:block th:if="${(versionInfo.state.name() == 'UPDATE_AVAILABLE')
@@ -586,13 +586,13 @@
                          版本号没变，可字节变了，能装的只有这一条路。 */-->
                     <button type="button" class="btn btn-warn btn-sm" th:if="${isAdmin}"
                             id="upgrade-open-btn" data-open-modal="upgrade-modal">
-                        <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                         <span th:text="#{settings.upgradeNow}">Upgrade in app</span>
                     </button>
                     <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer"
                        th:if="${isAdmin and versionInfo.releaseUrl != null}"
                        th:href="${versionInfo.releaseUrl}">
-                        <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                         <span th:text="#{settings.releasePage}">Release page</span>
                     </a>
                     <!--/* 同一版本号的重发提示可以忽略：自建 jar、镜像还没同步时它不会自己消失，
@@ -608,7 +608,7 @@
                     <a class="btn btn-warn btn-sm" target="_blank" rel="noopener noreferrer"
                        th:if="${!isAdmin and versionInfo.releaseUrl != null}"
                        th:href="${versionInfo.releaseUrl}">
-                        <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                         <span th:text="#{settings.updateNow}">Update now</span>
                     </a>
                     <span class="small soft">
@@ -629,27 +629,27 @@
                 <!--/* 新版 jar 已替换、等待重启时由升级轮询脚本点亮（服务端渲染时始终隐藏） */-->
                 <span class="badge badge-warn" id="upgrade-ready-badge" th:if="${isAdmin}" hidden
                       data-open-modal="upgrade-modal" role="button" tabindex="0">
-                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                     <span th:text="#{settings.upgradeRestartPending}">Restart to finish upgrade</span>
                 </span>
                 <span class="badge badge-mute" th:if="${versionInfo.state.name() == 'CHECKING'}">
-                    <svg class="ico spinning"><use href="#arrow-clockwise"/></svg>
+                    <svg class="ico spinning"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                     <span th:text="#{settings.checking}">Checking for updates…</span>
                 </span>
                 <!--/* UNKNOWN 有两种来源：真的两边都没查到，或开发构建（没有 build-info）根本
                        没法比较版本。后者网络可能完全正常，说「检查失败」会误导，单独给文案。 */-->
                 <span class="badge badge-mute"
                       th:if="${versionInfo.state.name() == 'UNKNOWN' and versionInfo.currentVersion == null}">
-                    <svg class="ico"><use href="#info-circle"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                     <span th:text="#{settings.devBuildSkip}">Development build — version comparison skipped</span>
                 </span>
                 <span class="badge badge-mute"
                       th:if="${versionInfo.state.name() == 'UNKNOWN' and versionInfo.currentVersion != null}">
-                    <svg class="ico"><use href="#info-circle"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                     <span th:text="#{settings.checkFailed}">Update check failed; will retry shortly</span>
                 </span>
                 <span class="badge badge-mute" th:if="${versionInfo.state.name() == 'DISABLED'}">
-                    <svg class="ico"><use href="#info-circle"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                     <span th:text="#{settings.checkDisabled}">Update check disabled</span>
                 </span>
             </div>
@@ -711,7 +711,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#database"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
                 <span th:text="#{settings.supportedDatabases}">Supported databases</span></h2>
             <span class="hint" th:text="#{settings.customHint}">Any other database via a custom driver jar</span>
         </div>

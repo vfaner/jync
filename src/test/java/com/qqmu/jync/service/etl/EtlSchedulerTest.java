@@ -217,6 +217,20 @@ class EtlSchedulerTest {
     }
 
     @Test
+    void aDisabledWorkflowIsNotStartedByAScheduledFiring() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(false);
+        workflow.setCronExpression(HOURLY);
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+
+        scheduler.triggerWorkflow(3L);
+
+        verify(workflowRunner, never()).start(any(), any());
+    }
+
+    @Test
     void aWorkflowThatNeverRanIsNotCaughtUpAtStartup() {
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(3L);

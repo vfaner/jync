@@ -6,7 +6,7 @@
      连接池与数据库承受能力约束：数据库敏感时把并行度设为 1、批次调小。 -->
 <div class="card" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#activity"/></svg> <span th:text="#{project.performance}">全量加载性能</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg> <span th:text="#{project.performance}">全量加载性能</span></h2>
     </div>
     <div class="card-body">
         <div class="field">
@@ -14,7 +14,7 @@
                 <label for="batchSize" th:text="#{option.batchSize}">Batch size</label>
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.batchSizeTip(${fullLoadBatchDefault})}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     <span class="tip-body" role="tooltip" id="batchSizeTip"
                           th:text="#{option.batchSizeTip(${fullLoadBatchDefault})}">tip</span>
                 </span>
@@ -30,7 +30,7 @@
                 <label for="fullLoadParallelism" th:text="#{option.fullLoadParallelism}">并行度</label>
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.fullLoadParallelismTip(${fullLoadParallelismDefault}, ${fullLoadSourcePool}, ${fullLoadTargetPool}, ${fullLoadParallelismCap})}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     <span class="tip-body" role="tooltip" id="fullLoadParallelismTip"
                           th:text="#{option.fullLoadParallelismTip(${fullLoadParallelismDefault}, ${fullLoadSourcePool}, ${fullLoadTargetPool}, ${fullLoadParallelismCap})}">tip</span>
                 </span>
@@ -52,7 +52,7 @@
                 <label for="bulkMergeBaseline" th:text="#{option.bulkMergeBaseline}">暂存表合并</label>
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.bulkMergeBaselineTip}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     <span class="tip-body" role="tooltip" id="bulkMergeBaselineTip"
                           th:text="#{option.bulkMergeBaselineTip}">tip</span>
                 </span>

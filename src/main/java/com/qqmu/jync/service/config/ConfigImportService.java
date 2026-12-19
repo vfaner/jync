@@ -1027,15 +1027,12 @@ public class ConfigImportService {
         } catch (IllegalArgumentException e) {
             throw new ConfigPackageException("error.project.kafkaSource.topic.invalid");
         }
-        String group = config.getKafkaSourceConsumerGroup();
-        if (group != null && !group.isBlank()) {
-            if (sourceKind == SyncSourceKind.ROCKETMQ) {
-                if (!group.trim().matches("[A-Za-z0-9_-]{1,120}")) {
-                    throw new ConfigPackageException("error.mq.rocketmq.group.invalid");
-                }
-            } else if (!group.trim().matches("[A-Za-z0-9._-]{1,249}")) {
-                throw new ConfigPackageException("error.project.kafkaSource.group.invalid");
-            }
+        // Import strips the exported consumer group before saving (a new installation
+        // must not join the source group), so no group validation belongs here.
+        if ((config.getFanoutTargetDbIds() != null && !config.getFanoutTargetDbIds().isEmpty())
+                || (config.getFanoutKafkaTargetIds() != null
+                    && !config.getFanoutKafkaTargetIds().isEmpty())) {
+            throw new ConfigPackageException("error.project.fanout.requires.binlog");
         }
         String offset = config.getKafkaSourceOffsetReset();
         if (offset != null && !offset.isBlank()

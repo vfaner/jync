@@ -13,11 +13,11 @@
         <div class="page-actions">
             <button type="button" class="btn btn-ghost btn-warn" th:if="${isAdmin}"
                     data-open-modal="log-purge-modal">
-                <svg class="ico"><use href="#trash"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                 <span th:text="#{log.purge}">Delete by date</span>
             </button>
             <a class="btn btn-ghost btn-sm" th:href="@{/change-logs(type='SYNC')}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{log.tab.sync}">Realtime sync</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{log.tab.sync}">Realtime sync</span>
             </a>
         </div>
     </div>
@@ -89,7 +89,7 @@
                                autocomplete="off" data-role="range-date"
                                th:value="${etlRangeText}"
                                th:placeholder="#{log.filter.rangePlaceholder}">
-                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <svg class="ico date-ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
                         <div class="date-pop" data-role="date-pop" hidden></div>
                     </div>
                     <input type="hidden" name="etlFrom" th:value="${etlFrom}">
@@ -108,7 +108,7 @@
         <div class="card" style="margin-bottom:16px"
              th:with="pagerBase=@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${etlTaskId},etlName=${etlName},etlSuccess=${etlSuccess},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#list-check"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                     <span th:text="#{log.etlTaskRuns}">ETL task runs</span></h2>
             </div>
             <div class="card-body tight">
@@ -165,7 +165,7 @@
                                 <a class="btn-icon" th:href="@{/etl/runs/{id}(id=${run.id})}"
                                    th:attr="data-tip=#{log.etlRun.openTip},data-tip-style='plain'"
                                    th:aria-label="#{log.etlRun.openTip}">
-                                    <svg class="ico"><use href="#eye"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                                 </a>
                             </td>
                         </tr>
@@ -182,7 +182,7 @@
         <div class="card"
              th:with="pagerBase=@{/change-logs(type='ETL',etlView='BATCHES',etlBatchId=${etlBatchId},etlName=${etlName},etlSuccess=${etlSuccess},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{log.etlBatchRuns}">ETL batch runs</span></h2>
             </div>
             <div class="card-body tight">
@@ -233,7 +233,7 @@
                                    th:href="@{/etl/batches/{id}/runs/{runId}(id=${run.batchId},runId=${run.runId})}"
                                    th:attr="data-tip=#{log.etlBatchRun.openTip},data-tip-style='plain'"
                                    th:aria-label="#{log.etlBatchRun.openTip}">
-                                    <svg class="ico"><use href="#eye"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                                 </a>
                             </td>
                         </tr>
@@ -249,7 +249,7 @@
         <div class="card"
              th:with="pagerBase=@{/change-logs(type='ETL',etlView='WORKFLOWS',etlName=${etlName},etlWorkflowStatus=${etlWorkflowStatus},etlTimeField=${etlTimeField},etlFrom=${etlFrom},etlTo=${etlTo})}">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{log.etlWorkflowRuns}">ETL workflow runs</span></h2>
             </div>
             <div class="card-body tight">
@@ -300,7 +300,7 @@
                                    th:href="@{/etl/workflows/{id}(id=${run.workflowId},run=${run.id})}"
                                    th:attr="data-tip=#{log.etlRun.openTip},data-tip-style='plain'"
                                    th:aria-label="#{log.etlRun.openTip}">
-                                    <svg class="ico"><use href="#eye"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                                 </a>
                             </td>
                         </tr>
@@ -345,7 +345,7 @@
         <div class="card"
              th:with="pagerBase=@{/change-logs(type='MIGRATION',migrationStatus=${migrationStatus})}">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                     <span th:text="#{log.migrationRuns}">Migration runs</span></h2>
             </div>
             <div class="card-body tight">
@@ -401,7 +401,7 @@
                                    th:href="@{/migrations/{type}/{id}/runs/{runId}(type=${migrationTypes.get(run.migrationTaskId).key()},id=${run.migrationTaskId},runId=${run.id})}"
                                    th:attr="data-tip=#{log.migrationRun.openTip},data-tip-style='plain'"
                                    th:aria-label="#{log.migrationRun.openTip}">
-                                    <svg class="ico"><use href="#eye"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                                 </a>
                             </td>
                         </tr>
@@ -437,7 +437,7 @@
                                data-role="purge-date" readonly autocomplete="off" aria-required="true"
                                th:max="${purgeMaxDate}"
                                th:placeholder="#{log.purge.date.placeholder}">
-                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <svg class="ico date-ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
                         <div class="date-pop" data-role="date-pop" hidden></div>
                     </div>
                 </div>

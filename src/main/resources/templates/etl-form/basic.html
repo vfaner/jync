@@ -3,7 +3,7 @@
 <body>
 <div class="card" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#arrow-repeat"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
             <span th:text="#{etl.form.basic}">Task</span></h2>
     </div>
     <div class="card-body">

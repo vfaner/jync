@@ -12,12 +12,12 @@
         </div>
         <div class="page-actions">
             <button type="submit" form="project-form" class="btn btn-primary btn-sm">
-                <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{common.save}">Save</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg><span th:text="#{common.save}">Save</span>
             </button>
             <!--/* 返回：优先回到来处（任务列表 / 任务详情），直接打开时回任务列表 */-->
             <button type="button" class="btn btn-ghost btn-sm" data-role="project-form-back"
                     th:attr="data-fallback=@{/projects}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </button>
         </div>
     </div>
@@ -28,7 +28,7 @@
 
     <div th:if="${#lists.isEmpty(sourceDatabases) and #lists.isEmpty(targetDatabases)}"
          class="alert alert-warn">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <div class="alert-body">
             <span th:text="#{project.noDatabases}">No connections defined yet.</span>
             <a th:href="@{/databases/new}" th:text="#{db.new}">New connection</a>
@@ -46,7 +46,7 @@
             <div class="card project-card">
                 <div class="card-head">
                     <h2>
-                        <svg class="ico"><use href="#info-circle"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                         <span th:text="#{project.basicInfo}">Basic information</span>
                     </h2>
                 </div>
@@ -64,7 +64,7 @@
                     </div>
                     <div class="field">
                         <label>
-                            <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                             <span th:text="#{project.sourceKind}">Source type</span><span class="req">*</span>
                         </label>
                         <div class="radio-row" th:unless="${topologyLocked}">
@@ -130,7 +130,7 @@
             <div class="card project-card">
                 <div class="card-head">
                     <h2>
-                        <svg class="ico"><use href="#database"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
                         <span th:text="#{project.targetSettings}">Target settings</span>
                     </h2>
                 </div>
@@ -139,7 +139,7 @@
                            有独立的连接实体，与 DatabaseConfig 的角色/方言无关。 */-->
                     <div class="field">
                         <label>
-                            <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                             <span th:text="#{project.targetKind}">Target type</span><span class="req">*</span>
                         </label>
                         <div class="radio-row">
@@ -227,7 +227,7 @@
                                            or project.targetKindOrDefault.name() != 'JDBC'}
                                           ? 'is-hidden' : ''">
                         <label for="fanoutTransport">
-                            <svg class="ico"><use href="#diagram-3"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                             <span th:text="#{option.fanoutTransport}">Event transport</span>
                         </label>
                         <select class="select" id="fanoutTransport" name="fanoutTransport"
@@ -275,7 +275,7 @@
                          th:if="${fanoutKafkaTargets != null and !#lists.isEmpty(fanoutKafkaTargets)}"
                          th:classappend="${project.targetKindOrDefault.name() == 'JDBC'} ? '' : 'is-hidden'">
                         <label>
-                            <svg class="ico"><use href="#send"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                             <span th:text="#{option.fanoutKafka}">Kafka targets</span>
                         </label>
                         <div class="check-grid">

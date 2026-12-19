@@ -11,35 +11,35 @@
         <!--/* 导出配置 CSV：一行可直接改后再导入的模板，2000 张表不必重头填 */-->
         <a class="btn btn-ghost btn-sm"
            th:href="@{/projects/{id}/export-csv(id=${project.id})}">
-            <svg class="ico"><use href="#download"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
             <span th:text="#{project.exportCsv}">Export config CSV</span>
         </a>
         <!--/* 转换复审入口：只在项目已配好两端时才有意义 */-->
         <a class="btn btn-ghost btn-sm"
            th:if="${project.sourceDbId != null and project.targetDbId != null}"
            th:href="@{/projects/{id}/conversions(id=${project.id})}">
-            <svg class="ico"><use href="#code-square"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
             <span th:text="#{conversion.list}">Conversion review</span>
         </a>
         <!--/* 性能页读的是项目自己的吞吐与延迟，按归属门控：管理员与项目归属账号可进，
                只读账号由过滤器链拒绝。 */-->
         <a class="btn btn-ghost btn-sm" th:if="${access.canEdit(project.ownerUsername)}"
            th:href="@{/projects/{id}/performance(id=${project.id})}">
-            <svg class="ico"><use href="#graph-up"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
             <span th:text="#{metrics.open}">Performance</span>
         </a>
         <a class="btn btn-ghost btn-sm" th:if="${access.canEdit(project.ownerUsername)}"
            th:href="@{/projects/{id}/edit(id=${project.id})}">
-            <svg class="ico"><use href="#pencil"/></svg><span th:text="#{common.edit}">Edit</span>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg><span th:text="#{common.edit}">Edit</span>
         </a>
         <a class="btn btn-ghost btn-sm" th:href="@{/projects}">
-            <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
         </a>
     </div>
 </div>
 
 <div th:if="${sourceWarning}" class="alert alert-warn">
-    <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
     <div class="alert-body" th:text="${#messages.msgOrNull(sourceWarning) ?: sourceWarning}">warning</div>
 </div>
 
@@ -47,7 +47,7 @@
      结果却是 0/1。逐个点名，方便在转换复审里补 CONCAT 的 DDL 覆盖。 -->
 <div th:if="${stringConcatWarnings != null and !#lists.isEmpty(stringConcatWarnings)}"
      class="alert alert-warn">
-    <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
     <div class="alert-body">
         <strong th:text="#{project.pipe.title}">warning</strong>
         <div th:text="#{project.pipe.body}">body</div>
@@ -65,7 +65,7 @@
 <!-- 全量比对每轮整表读写：显式选择会绕过自动解析的行数上限，即使没超上限，短间隔下
      也可能过重。两类表都先在这里说明代价；无主键表不在列表内（只做一次种子）。 -->
 <div th:if="${fullCompareLoad != null and !fullCompareLoad.empty}" class="alert alert-warn">
-    <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
     <div class="alert-body">
         <strong th:text="#{project.fullcompare.load.title}">warning</strong>
         <div th:text="#{project.fullcompare.load.body(

@@ -13,11 +13,11 @@
         <div class="page-actions">
             <button type="button" class="btn btn-ghost btn-sm" th:if="${batch.id != null}"
                     data-open-modal="batch-clone-modal">
-                <svg class="ico"><use href="#arrow-repeat"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                 <span th:text="#{etl.batch.clone}">Clone batch</span>
             </button>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
@@ -31,7 +31,7 @@
                       headKey=${colon >= 0 ? err.substring(0, colon) : err},
                       head=${#messages.msgOrNull(headKey)},
                       suffix=${colon >= 0 ? err.substring(colon + 1) : ''}">
-            <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
             <div class="alert-body">
                 <span th:text="${head != null} ? ${head + (#strings.isEmpty(suffix) ? '' : ' ' + suffix)}
                                                : ${#messages.msgOrNull(err) ?: err}">Error</span>
@@ -45,7 +45,7 @@
                 <input type="hidden" name="returnTo" th:value="${returnTo}">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#arrow-repeat"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                             <span th:text="#{etl.batch.title}">ETL batches</span></h2>
                     </div>
                     <div class="card-body">
@@ -81,7 +81,7 @@
                         <div class="grid-2" id="etl-batch-target-fields">
                             <div class="field">
                                 <label for="sourceDbId">
-                                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                                     <span th:text="#{etl.batch.source}">Source connection</span><span class="req">*</span>
                                 </label>
                                 <select class="select" id="sourceDbId" name="sourceDbId" required>
@@ -94,7 +94,7 @@
                             </div>
                             <div class="field" id="etl-batch-target-db-field">
                                 <label for="targetDbId">
-                                    <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                                     <span th:text="#{etl.batch.target}">Target connection</span><span class="req">*</span>
                                 </label>
                                 <select class="select" id="targetDbId" name="targetDbId" required>
@@ -109,7 +109,7 @@
                             </div>
                             <div class="field is-hidden" id="etl-batch-target-kafka-field">
                                 <label for="targetKafkaId">
-                                    <svg class="ico"><use href="#send"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                                     <span th:text="#{etl.targetKafka}">Kafka target</span><span class="req">*</span>
                                 </label>
                                 <select class="select" id="targetKafkaId" name="targetDbId">
@@ -173,7 +173,7 @@
 
                 <div class="btn-row" style="margin-top:16px">
                     <button type="submit" class="btn btn-primary">
-                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{common.save}">Save</span>
                     </button>
                     <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
@@ -191,7 +191,7 @@
 
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#gear"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#gear'"/></svg>
                             <span th:text="#{etl.batch.title}">ETL batches</span></h2>
                     </div>
                     <div class="card-body">
@@ -240,7 +240,7 @@
 
                         <div class="btn-row">
                             <button type="submit" class="btn btn-primary">
-                                <svg class="ico"><use href="#check-lg"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                                 <span th:text="#{common.save}">Save</span>
                             </button>
                             <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
@@ -251,7 +251,7 @@
 
             <div class="card" style="margin-top:16px">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#table"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
                         <span th:text="#{etl.batch.members}">Tables</span>
                         <span class="badge badge-mute" th:text="#{etl.batch.memberCount(${#lists.size(members)})}">0 tables</span></h2>
                 </div>
@@ -295,18 +295,18 @@
                                             <button type="submit" class="btn-icon is-ok"
                                                     th:disabled="${memberRunning[member.id]}"
                                                     th:title="#{etl.runNow}">
-                                                <svg class="ico"><use href="#play-fill"/></svg>
+                                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                             </button>
                                         </form>
                                         <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${member.id})}"
-                                           th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                           th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                         <form method="post" style="display:inline"
                                               th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
                                               th:attr="data-confirm=#{etl.batch.removeMember}">
                                             <button type="submit" class="btn-icon is-danger"
                                                     th:disabled="${memberRunning[member.id]}"
                                                     th:title="#{etl.batch.removeMember}">
-                                                <svg class="ico"><use href="#trash"/></svg>
+                                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                             </button>
                                         </form>
                                     </div>
@@ -322,7 +322,7 @@
                   style="margin-top:16px" th:if="${!#lists.isEmpty(members)}">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#toggles"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
                             <span th:text="#{etl.batch.bulkMode}">Set write mode for all tables</span></h2>
                     </div>
                     <div class="card-body">
@@ -354,7 +354,7 @@
                         </p>
                         <div class="btn-row">
                             <button type="submit" class="btn btn-primary btn-sm">
-                                <svg class="ico"><use href="#check-lg"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                                 <span th:text="#{etl.batch.bulkModeSubmit}">Apply</span>
                             </button>
                         </div>
@@ -366,14 +366,14 @@
                   style="margin-top:16px">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#plus-lg"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                             <span th:text="#{etl.batch.addTables}">Add tables</span></h2>
                     </div>
                     <div class="card-body">
                         <div th:replace="~{::batch-table-picker}"></div>
                         <div class="btn-row">
                             <button type="submit" class="btn btn-primary">
-                                <svg class="ico"><use href="#plus-lg"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                                 <span th:text="#{etl.batch.addTables}">Add tables</span>
                             </button>
                         </div>

@@ -11,7 +11,7 @@
             <p class="sub">
                 <span th:text="#{etl.listHint}">Copy the rows of your own extraction SQL on a schedule.</span>
                 <a class="sub-link" th:href="@{/etl/workflows}">
-                    <svg class="ico"><use href="#diagram-3-fill"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3-fill'"/></svg>
                     <span th:text="#{etl.workflowEntry}">ETL workflows</span>
                 </a>
             </p>
@@ -19,12 +19,12 @@
         <div class="page-actions">
             <th:block th:if="${canWrite}">
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/import/template}">
-                <svg class="ico"><use href="#download"/></svg><span th:text="#{csv.template}">Template</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg><span th:text="#{csv.template}">Template</span>
             </a>
             <form method="post" enctype="multipart/form-data" th:action="@{/etl/import}"
                   style="display:inline">
                 <label class="btn btn-ghost btn-sm" style="cursor:pointer">
-                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{csv.import.any}">Import CSV</span>
                     <input type="file" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
                            onchange="this.form.submit()">
@@ -32,11 +32,11 @@
             </form>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/etl/batches/new(returnTo=${returnTo})}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{etl.batch.new}">New batch</span>
             </a>
             <a class="btn btn-primary btn-sm"
                th:href="@{/etl/new(returnTo=${returnTo})}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.new}">New ETL task</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{etl.new}">New ETL task</span>
             </a>
             </th:block>
         </div>
@@ -62,13 +62,13 @@
             <div class="seg">
                 <a class="seg-btn" th:classappend="${view == 'TASKS'} ? 'is-active' : ''"
                    th:href="@{/etl(view='TASKS',q=${query},status=${status},size=${pager.size})}">
-                    <svg class="ico"><use href="#arrow-repeat"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                     <span th:text="#{etl.list.tabTasks}">Tasks</span>
                     <span class="badge badge-mute" th:text="${taskCount}">0</span>
                 </a>
                 <a class="seg-btn" th:classappend="${view == 'BATCHES'} ? 'is-active' : ''"
                    th:href="@{/etl(view='BATCHES',q=${query},status=${status},size=${pager.size})}">
-                    <svg class="ico"><use href="#diagram-3"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{etl.list.tabBatches}">Batches</span>
                     <span class="badge badge-mute" th:text="${batchCount}">0</span>
                 </a>
@@ -108,18 +108,18 @@
              th:with="pagerBase=@{/etl(view='TASKS',q=${query},status=${status})}">
             <div class="card-body tight">
                 <div th:if="${#lists.isEmpty(standaloneTasks) and (query != null or status != 'ALL')}" class="empty">
-                    <div class="empty-ico"><svg class="ico"><use href="#search"/></svg></div>
+                    <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg></div>
                     <h3 th:text="#{etl.search.emptyTasks}">No matching ETL tasks.</h3>
                     <a class="btn btn-ghost btn-sm"
                        th:href="@{/etl(view='TASKS',size=${pager.size})}"
                        th:text="#{etl.search.clear}">Clear</a>
                 </div>
                 <div th:if="${#lists.isEmpty(standaloneTasks) and query == null and status == 'ALL'}" class="empty">
-                    <div class="empty-ico"><svg class="ico"><use href="#arrow-repeat"/></svg></div>
+                    <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg></div>
                     <h3 th:text="#{etl.empty}">No ETL tasks yet.</h3>
                     <p th:text="#{etl.emptyHint}">An ETL task copies the result of your own query; it does not claim the target matches the source.</p>
                     <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/etl/new}">
-                        <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.new}">New ETL task</span>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{etl.new}">New ETL task</span>
                     </a>
                 </div>
 
@@ -185,7 +185,7 @@
                                      th:if="${task.lastRunResult != null
                                               and !#lists.isEmpty(@etlResultText.skippedColumns(task.lastRunResult))}"
                                      th:attr="data-tip=#{etl.result.skippedColumns.help}">
-                                    <use href="#info-circle"/></svg>
+                                    <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                             </td>
                             <td>
                                 <div class="btn-row" style="justify-content:flex-end">
@@ -195,7 +195,7 @@
                                           th:action="@{/etl/{id}/cancel(id=${task.id})}">
                                         <button type="submit" class="btn-icon is-warn"
                                                 th:title="#{etl.cancel}">
-                                            <svg class="ico"><use href="#x-lg"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
@@ -203,7 +203,7 @@
                                         <button type="submit" class="btn-icon is-ok"
                                                 th:disabled="${running[task.id]}"
                                                 th:title="#{etl.runNow}">
-                                            <svg class="ico"><use href="#play-fill"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
@@ -212,7 +212,7 @@
                                         <button type="submit" class="btn-icon is-ok"
                                                 th:disabled="${task.cronExpression == null or #strings.isEmpty(task.cronExpression)}"
                                                 th:title="#{etl.enable}">
-                                            <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
@@ -220,18 +220,18 @@
                                           th:if="${task.enabled}">
                                         <button type="submit" class="btn-icon is-warn"
                                                 th:title="#{etl.disable}">
-                                            <svg class="ico"><use href="#pause-fill"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                                         </button>
                                     </form>
                                     <a class="btn-icon"
                                        th:href="@{/etl/{id}/edit(id=${task.id}, returnTo=${returnTo})}"
-                                       th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                       th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/{id}/delete(id=${task.id})}"
                                           th:attr="data-confirm=#{common.confirm.delete(${task.name})}">
                                         <button type="submit" class="btn-icon is-danger"
                                                 th:title="#{common.delete}">
-                                            <svg class="ico"><use href="#trash"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                         </button>
                                     </form>
                                     </th:block>
@@ -251,7 +251,7 @@
             <div th:if="${#lists.isEmpty(batches) and (query != null or status != 'ALL')}" class="card" style="margin-bottom:16px">
                 <div class="card-body tight">
                     <div class="empty">
-                        <div class="empty-ico"><svg class="ico"><use href="#search"/></svg></div>
+                        <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg></div>
                         <h3 th:text="#{etl.search.emptyBatches}">No matching ETL batches.</h3>
                         <a class="btn btn-ghost btn-sm"
                            th:href="@{/etl(view='BATCHES',size=${pager.size})}"
@@ -262,11 +262,11 @@
             <div th:if="${#lists.isEmpty(batches) and query == null and status == 'ALL'}" class="card" style="margin-bottom:16px">
                 <div class="card-body tight">
                     <div class="empty">
-                        <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
+                        <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg></div>
                         <h3 th:text="#{etl.batch.empty}">No ETL batches yet.</h3>
                         <p th:text="#{etl.batch.emptyHint}">Put tables that share a source and target in one batch; they run one after another instead of each taking a schedule.</p>
                         <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/etl/batches/new}">
-                            <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{etl.batch.new}">New batch</span>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{etl.batch.new}">New batch</span>
                         </a>
                     </div>
                 </div>
@@ -283,11 +283,11 @@
                                            expandedBatchId=${expanded ? null : batch.id})}"
                            th:title="${expanded} ? #{etl.batch.collapse} : #{etl.batch.expand}"
                            th:aria-label="${expanded} ? #{etl.batch.collapse} : #{etl.batch.expand}">
-                            <svg class="ico"><use th:attr="href=${expanded ? '#chevron-down' : '#chevron-right'}"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${expanded ? '#chevron-down' : '#chevron-right'}"/></svg>
                         </a>
                         <div style="min-width:0">
                             <h2>
-                                <svg class="ico"><use href="#diagram-3"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                                 <a class="name-link etl-name" th:href="@{/etl/batches/{id}(id=${batch.id})}"
                                    th:attr="data-tip=${batch.name},data-tip-style='plain'"
                                    th:text="${batch.name}">batch</a>
@@ -341,7 +341,7 @@
                                 <button type="submit" class="btn-icon is-ok"
                                         th:disabled="${batchRunning[batch.id]}"
                                         th:title="#{etl.batch.run}">
-                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                 </button>
                             </form>
                             <form method="post" style="display:inline"
@@ -350,7 +350,7 @@
                                 <button type="submit" class="btn-icon is-ok"
                                         th:disabled="${batch.cronExpression == null or #strings.isEmpty(batch.cronExpression)}"
                                         th:title="#{etl.enable}">
-                                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                                 </button>
                             </form>
                             <form method="post" style="display:inline"
@@ -358,7 +358,7 @@
                                   th:action="@{/etl/batches/{id}/cancel(id=${batch.id})}">
                                 <button type="submit" class="btn-icon is-warn"
                                         th:title="#{etl.cancel}">
-                                    <svg class="ico"><use href="#x-lg"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
                                 </button>
                             </form>
                             <form method="post" style="display:inline"
@@ -366,18 +366,18 @@
                                   th:if="${batch.enabled}">
                                 <button type="submit" class="btn-icon is-warn"
                                         th:title="#{etl.disable}">
-                                    <svg class="ico"><use href="#pause-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                                 </button>
                             </form>
                             <a class="btn-icon"
                                th:href="@{/etl/batches/{id}/edit(id=${batch.id}, returnTo=${returnTo})}"
-                               th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                               th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                             <form method="post" style="display:inline"
                                   th:action="@{/etl/batches/{id}/delete(id=${batch.id})}"
                                   th:attr="data-confirm=#{etl.batch.confirm.delete(${batch.name}, ${members})}">
                                 <button type="submit" class="btn-icon is-danger"
                                         th:title="#{common.delete}">
-                                    <svg class="ico"><use href="#trash"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                 </button>
                             </form>
                         </th:block>
@@ -452,7 +452,7 @@
                                      th:if="${member.lastRunResult != null
                                               and !#lists.isEmpty(@etlResultText.skippedColumns(member.lastRunResult))}"
                                      th:attr="data-tip=#{etl.result.skippedColumns.help}">
-                                    <use href="#info-circle"/></svg>
+                                    <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                             </td>
                             <td>
                                 <div class="btn-row" style="justify-content:flex-end">
@@ -464,19 +464,19 @@
                                         <button type="submit" class="btn-icon is-ok"
                                                 th:disabled="${running[member.id]}"
                                                 th:title="#{etl.runNow}">
-                                            <svg class="ico"><use href="#play-fill"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                         </button>
                                     </form>
                                     <a class="btn-icon"
                                        th:href="@{/etl/{id}/edit(id=${member.id}, returnTo=${returnTo})}"
-                                       th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                       th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
                                           th:attr="data-confirm=#{etl.batch.removeMember}">
                                         <button type="submit" class="btn-icon is-danger"
                                                 th:disabled="${running[member.id]}"
                                                 th:title="#{etl.batch.removeMember}">
-                                            <svg class="ico"><use href="#trash"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                         </button>
                                     </form>
                                     </th:block>

@@ -31,7 +31,7 @@
               verifyIssues=${cdcPosition != null ? cdcPosition.externalBaselineVerifyIssues : null}">
     <div class="card-head">
         <div style="display:flex;align-items:center;gap:10px;min-width:0">
-            <h2><svg class="ico"><use href="#activity"/></svg> <span th:text="#{cdc.status.title}">CDC status</span></h2>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg> <span th:text="#{cdc.status.title}">CDC status</span></h2>
             <!--/* 连接状态圆点:connected 绿(呼吸动画)/断红。持有者才有圆点。
                    与标题同组靠左，避免 card-head 的 space-between 把它挤到卡片中间。 */-->
             <!--/* 基线全量阶段还没有建立日志流连接：用蓝色「基线全量中」而不是红色「已断开」，
@@ -161,7 +161,7 @@
                     <span th:text="#{cdc.status.txBudget}">Transaction buffer</span>
                     <span class="tip-icon" tabindex="0" role="img"
                           th:attr="aria-label=#{cdc.status.txBudget.help}, data-tip=#{cdc.status.txBudget.help}">
-                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     </span>
                 </dt>
                 <dd>
@@ -263,7 +263,7 @@
                         <span th:text="#{cdc.status.skipped.missinglob}">Changes skipped for missing columns</span>
                         <span class="tip-icon" tabindex="0" role="img"
                               th:attr="aria-label=#{cdc.status.skipped.missinglob.help}, data-tip=#{cdc.status.skipped.missinglob.help}">
-                            <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                            <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                         </span>
                     </dt>
                     <dd th:text="${stats.skippedMissingLob}">0</dd>
@@ -274,7 +274,7 @@
                         <span th:text="#{cdc.status.before}">Before images</span>
                         <span class="tip-icon" tabindex="0" role="img"
                               th:attr="aria-label=#{cdc.status.before.help}, data-tip=#{cdc.status.before.help}">
-                            <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                            <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                         </span>
                     </dt>
                     <dd th:text="#{cdc.status.before.summary(${stats.beforeEmitted}, ${stats.beforeOmitted}, ${stats.beforeOversize})}">0 old row available / 0 old row missing / 0 oversize omitted</dd>
@@ -300,7 +300,7 @@
                         <span th:text="#{cdc.status.sourceSlots}">Jync slots on source</span>
                         <span class="tip-icon" tabindex="0" role="img"
                               th:attr="aria-label=#{cdc.status.sourceSlots.help}, data-tip=#{cdc.status.sourceSlots.help}">
-                            <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                            <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                         </span>
                     </dt>
                     <dd>

@@ -15,7 +15,7 @@
     </div>
     <div class="page-actions">
         <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
-            <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
         </a>
     </div>
 </div>
@@ -23,7 +23,7 @@
 <th:block th:fragment="alerts" th:remove="tag">
 <!-- 批次成员：连接与调度归批次所有，这里只提示并留一个入口。 -->
 <div class="alert alert-info" data-role="batch-banner" th:if="${batch != null}">
-    <svg class="ico"><use href="#diagram-3"/></svg>
+    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
     <div class="alert-body">
         <span th:text="#{etl.batch.memberHint(${batch.name})}">This task belongs to a batch.</span>
         <!-- 批次名同时单独渲染：提示文案取不到译文时，操作者仍要能看到是哪一个批次。 -->

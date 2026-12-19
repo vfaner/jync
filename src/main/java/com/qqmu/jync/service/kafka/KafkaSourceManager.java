@@ -121,16 +121,18 @@ public class KafkaSourceManager {
             log.warn("Could not ensure the sync-task row for Kafka source project {}: {}",
                     projectId, e.getMessage());
         }
+        long stopGeneration;
+        synchronized (this) {
+            // Capture BEFORE acquiring the lease: a Stop that happens while we wait for the
+            // lock bumps the generation and must win over this stale start attempt.
+            stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
+        }
         SyncLockService.LockHandle lock = lockService.tryAcquireForDaemon(
                 projectId, properties.getCdc().getLockTtlMs());
         if (lock == null) {
             log.info("Kafka source project {} is consumed by another node; skipping here",
                     projectId);
             return;
-        }
-        long stopGeneration;
-        synchronized (this) {
-            stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
         }
         boolean pendingResetFailed = false;
         try {
@@ -154,7 +156,8 @@ public class KafkaSourceManager {
             ConsumerWorker worker = new ConsumerWorker(project, config, source, ctx, lock);
             synchronized (this) {
                 if (shuttingDown.get() || registry.containsKey(projectId)
-                        || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration) {
+                        || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration
+                        || !stillEnabled(projectId)) {
                     lock.close();
                     return;
                 }
@@ -194,8 +197,17 @@ public class KafkaSourceManager {
     }
 
     private boolean projectDisabled(Long projectId) {
-        return projectRepository != null && projectRepository.findById(projectId)
-                .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+        if (projectRepository == null) {
+            return false;
+        }
+        try {
+            return projectRepository.findById(projectId)
+                    .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+        } catch (RuntimeException e) {
+            // Best-effort failure reporting: a project lookup error must not mask the real
+            // startup failure or block the caller's exception path.
+            return false;
+        }
     }
 
     /**
@@ -222,8 +234,22 @@ public class KafkaSourceManager {
     private synchronized void markRunningIfCurrent(Long projectId, ConsumerWorker worker) {
         Registration registration = registry.get(projectId);
         if (registration != null && registration.worker() == worker && !worker.isStopped()) {
-            taskStore.markCdcRunning(projectId);
+            if (stillEnabled(projectId)) {
+                taskStore.markCdcRunning(projectId);
+            } else {
+                // A remote Stop disabled the project while the worker was opening its
+                // consumer; do not revive it and wake the worker out of its poll.
+                worker.stop();
+            }
         }
+    }
+
+    private boolean stillEnabled(Long projectId) {
+        if (projectRepository == null) {
+            return true;
+        }
+        return projectRepository.findById(projectId)
+                .map(p -> Boolean.TRUE.equals(p.getEnabled())).orElse(false);
     }
 
     /** The worker removes its own registration when the thread ends on its own. */

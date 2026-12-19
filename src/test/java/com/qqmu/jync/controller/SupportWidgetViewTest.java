@@ -86,7 +86,10 @@ class SupportWidgetViewTest {
         String html = createForm(UserRole.ADMIN);
 
         assertThat(html).contains("id=\"support-widget\"")
-                .contains("/js/support.js")
+                // 脚本按需加载：只挂 data-script-src，不再整页急切 <script>。
+                .contains("data-script-src=\"/js/support.js?v=")
+                .contains("/css/app-support.css?v=")
+                .doesNotContain("<script src=\"/js/support.js")
                 .contains("data-action=\"/api/support/chat\"")
                 // 切页面后用来重接正在进行的回答。
                 .contains("data-run-url=\"/api/support/runs\"")
@@ -120,7 +123,10 @@ class SupportWidgetViewTest {
         when(aiAvailability.isHardDisabled()).thenReturn(false);
         when(supportAssistant.isAvailable()).thenReturn(true);
 
-        assertThat(projectList(UserRole.VIEWER)).doesNotContain("id=\"support-widget\"");
+        String html = projectList(UserRole.VIEWER);
+        assertThat(html).doesNotContain("id=\"support-widget\"")
+                .doesNotContain("/js/support.js")
+                .doesNotContain("app-support.css");
     }
 
     @Test
@@ -128,7 +134,10 @@ class SupportWidgetViewTest {
         when(aiAvailability.isHardDisabled()).thenReturn(false);
         when(supportAssistant.isAvailable()).thenReturn(false);
 
-        assertThat(createForm(UserRole.ADMIN)).doesNotContain("id=\"support-widget\"");
+        String html = createForm(UserRole.ADMIN);
+        assertThat(html).doesNotContain("id=\"support-widget\"")
+                .doesNotContain("/js/support.js")
+                .doesNotContain("app-support.css");
     }
 
     @Test
@@ -136,6 +145,9 @@ class SupportWidgetViewTest {
         when(aiAvailability.isHardDisabled()).thenReturn(true);
         when(supportAssistant.isAvailable()).thenReturn(true);
 
-        assertThat(createForm(UserRole.ADMIN)).doesNotContain("id=\"support-widget\"");
+        String html = createForm(UserRole.ADMIN);
+        assertThat(html).doesNotContain("id=\"support-widget\"")
+                .doesNotContain("/js/support.js")
+                .doesNotContain("app-support.css");
     }
 }

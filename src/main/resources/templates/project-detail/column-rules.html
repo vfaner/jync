@@ -7,7 +7,7 @@
      拿不到 .card + .card 的上边距，由 .column-rules-card 自己补。 -->
 <div class="card column-rules-card" th:if="${access.canEdit(project.ownerUsername)}" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#sliders"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
             <span th:text="#{columnrule.title}">Column cleansing</span>
             <span class="badge badge-info" th:if="${!#lists.isEmpty(config.columnRules)}"
                   th:text="${#lists.size(config.columnRules)}">0</span></h2>
@@ -82,7 +82,7 @@
                                 <input type="hidden" name="index" th:value="${i.index}">
                                 <button type="submit" class="btn-icon"
                                         th:disabled="${project.enabled}" th:title="#{columnrule.delete}">
-                                    <svg class="ico"><use href="#trash"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                 </button>
                             </form>
                         </td>
@@ -161,7 +161,7 @@
                 <button type="submit" class="btn btn-primary btn-sm"
                         data-role="column-rule-submit"
                         th:disabled="${project.enabled}">
-                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                     <span th:text="#{columnrule.add}">Add rule</span>
                 </button>
             </div>

@@ -14,7 +14,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#lock-fill"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                 <span th:text="#{account.totp.status}">Status</span></h2>
         </div>
         <div class="card-body">

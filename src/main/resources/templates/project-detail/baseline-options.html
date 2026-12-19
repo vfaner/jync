@@ -12,7 +12,7 @@
             data-role="baseline-options-toggle"
             aria-expanded="false" aria-controls="baseline-options-body"
             th:classappend="${selectedCdc} ? '' : 'is-hidden'">
-        <svg class="ico baseline-options-chevron" aria-hidden="true"><use href="#chevron-right"/></svg>
+        <svg class="ico baseline-options-chevron" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
         <span class="baseline-options-title" th:text="#{project.syncOptions.baselineGroup}">Baseline full load</span>
         <span class="help" th:text="#{project.syncOptions.baselineGroupHelp}">help</span>
     </button>
@@ -50,7 +50,7 @@
                     <span class="tip-icon" tabindex="0" role="img"
                           th:attr="aria-label=#{option.allowDropTip},
                                    data-tip=#{option.allowDropTip}">
-                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     </span>
                 </strong>
                 <span class="help" th:text="#{option.allowDropHelp}">help</span>
@@ -65,7 +65,7 @@
                     <span class="tip-icon" tabindex="0" role="img"
                           th:attr="aria-label=#{option.syncDeletesTip},
                                    data-tip=#{option.syncDeletesTip}">
-                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     </span>
                 </strong>
                 <span class="help" th:text="#{option.syncDeletesHelp}">help</span>

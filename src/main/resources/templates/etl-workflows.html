@@ -14,17 +14,17 @@
             <form method="post" enctype="multipart/form-data"
                   th:action="@{/etl/workflows/import}" style="display:inline">
                 <label class="btn btn-ghost btn-sm" style="cursor:pointer">
-                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{wf.import}">Import JSON</span>
                     <input type="file" name="file" accept=".json,application/json" hidden
                            onchange="this.form.submit()">
                 </label>
             </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
             <a class="btn btn-primary btn-sm" th:href="@{/etl/workflows/new}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{wf.new}">New workflow</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{wf.new}">New workflow</span>
             </a>
         </div>
     </div>
@@ -32,11 +32,11 @@
     <div class="card">
         <div class="card-body tight">
             <div th:if="${#lists.isEmpty(workflows)}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg></div>
                 <h3 th:text="#{wf.none}">No workflows yet.</h3>
                 <a class="btn btn-primary btn-sm" th:if="${canWrite}"
                    th:href="@{/etl/workflows/new}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{wf.new}">New workflow</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{wf.new}">New workflow</span>
                 </a>
             </div>
 
@@ -98,7 +98,7 @@
                                     <button type="submit" class="btn-icon is-ok"
                                             th:disabled="${runningIds.contains(wf.id)}"
                                             th:title="#{wf.run}">
-                                        <svg class="ico"><use href="#play-fill"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                     </button>
                                 </form>
                                 <form method="post" style="display:inline"
@@ -106,25 +106,25 @@
                                     <input type="hidden" name="enabled" th:value="${!wf.enabled}">
                                     <button type="submit" class="btn-icon"
                                             th:title="${wf.enabled} ? #{wf.disable} : #{wf.enable}">
-                                        <svg class="ico"><use href="#toggles"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
                                     </button>
                                 </form>
                                 <form method="post" style="display:inline"
                                       th:action="@{/etl/workflows/{id}/duplicate(id=${wf.id})}">
                                     <button type="submit" class="btn-icon"
                                             th:title="#{wf.duplicateWorkflowHint}">
-                                        <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                                     </button>
                                 </form>
                                 <a class="btn-icon" th:href="@{/etl/workflows/{id}/edit(id=${wf.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                   th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                 <a class="btn-icon" th:href="@{/etl/workflows/{id}/export(id=${wf.id})}"
-                                   th:title="#{wf.export}"><svg class="ico"><use href="#download"/></svg></a>
+                                   th:title="#{wf.export}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg></a>
                                 <form method="post" style="display:inline"
                                       th:action="@{/etl/workflows/{id}/delete(id=${wf.id})}"
                                       th:attr="data-confirm=#{common.confirm.delete(${wf.name})}">
                                     <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     </button>
                                 </form>
                             </div>

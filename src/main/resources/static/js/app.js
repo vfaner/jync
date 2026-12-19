@@ -89,15 +89,26 @@
 
 
   /**
-   * 构造一个引用内联 SVG 精灵表的图标元素。
-   * 精灵表已随页面内联，因此 <use href="#id"> 不产生额外请求。
+   * 外置 SVG 精灵表：地址由布局 <meta name="icon-sprite"> 给出，图标只下载一次并命中
+   * 一年 immutable 缓存；meta 缺失时退回页内片段引用。
+   */
+  var iconSpriteMeta = document.querySelector('meta[name="icon-sprite"]');
+  var iconSprite = iconSpriteMeta && iconSpriteMeta.content ? iconSpriteMeta.content : '';
+
+  function iconHref(name) {
+    return (iconSprite ? iconSprite + '#' : '#') + name;
+  }
+
+
+  /**
+   * 构造一个引用外置 SVG 精灵表的图标元素。
    */
   function icon(name, cls) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'ico' + (cls ? ' ' + cls : ''));
     var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
     // href 需要用 setAttribute：SVG 元素没有可写的 href 属性
-    use.setAttribute('href', '#' + name);
+    use.setAttribute('href', iconHref(name));
     svg.appendChild(use);
     return svg;
   }
@@ -105,7 +116,8 @@
 
   /** 图标的 HTML 字符串形式，供需要拼 innerHTML 的地方使用 */
   function iconHtml(name, cls) {
-    return '<svg class="ico' + (cls ? ' ' + cls : '') + '"><use href="#' + name + '"/></svg>';
+    return '<svg class="ico' + (cls ? ' ' + cls : '') + '"><use href="'
+        + iconHref(name) + '"/></svg>';
   }
 
 
@@ -750,9 +762,11 @@
       var head = document.createElement('div');
       head.className = 'date-pop-head';
       var prev = labelledButton(t('date.prevMonth'), 'date-nav');
-      prev.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-left"/></svg>';
+      prev.innerHTML = '<svg class="ico" aria-hidden="true"><use href="'
+          + iconHref('chevron-left') + '"/></svg>';
       var next = labelledButton(t('date.nextMonth'), 'date-nav');
-      next.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#chevron-right"/></svg>';
+      next.innerHTML = '<svg class="ico" aria-hidden="true"><use href="'
+          + iconHref('chevron-right') + '"/></svg>';
       var maxDate = parseIso(max);
       if (maxDate && monthKey(view) >= monthKey(maxDate)) next.disabled = true;
       var title = document.createElement('div');
@@ -938,6 +952,7 @@
   Jync.FACES = FACES;
   Jync.faceHtml = faceHtml;
   Jync.icon = icon;
+  Jync.iconHref = iconHref;
   Jync.iconHtml = iconHtml;
   Jync.JyncDialog = JyncDialog;
   Jync.toast = toast;

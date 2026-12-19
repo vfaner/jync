@@ -17,7 +17,7 @@
                   th:if="${thisNodeState == 'ACTIVE'}"
                   th:attr="data-confirm=#{cluster.drainConfirm}" style="display:inline">
                 <button type="submit" class="btn btn-warn btn-sm">
-                    <svg class="ico"><use href="#pause-fill"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                     <span th:text="#{cluster.drain}">Drain this node</span>
                 </button>
             </form>
@@ -28,7 +28,7 @@
 
     <div class="card" style="margin-bottom:16px">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#hdd-network"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                 <span th:text="#{cluster.registry}">Cluster registry</span></h2>
         </div>
         <div class="card-body">
@@ -75,7 +75,7 @@
     </div>
 
     <div class="alert" th:unless="${clusterEnabled}">
-        <svg class="ico"><use href="#info-circle"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
         <div class="alert-body" th:text="#{cluster.disabled}">
             The cluster registry is off; this node writes no heartbeat and does not appear in
             the instance list. Existing leases are still shown below.
@@ -84,7 +84,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#hdd-network"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                 <span th:text="#{cluster.nodes}">Instances</span>
                 <span class="badge badge-mute" th:text="${#lists.size(nodes)}">0</span></h2>
             <span class="help small muted"
@@ -146,7 +146,7 @@
 
     <div class="card" style="margin-top:16px">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#lock-fill"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                 <span th:text="#{cluster.leases}">Execution leases</span>
                 <span class="badge badge-mute" th:text="${#lists.size(leases)}">0</span></h2>
         </div>

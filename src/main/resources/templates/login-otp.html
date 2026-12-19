@@ -8,11 +8,11 @@
     <meta name="color-scheme" content="light dark">
     <title th:text="|#{login.otp.title} · #{app.title}|">Two-factor · Jync</title>
     <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
-    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
+    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg(v=${assetVersion})}">
+    <meta name="icon-sprite" th:content="@{/vendor/icons.svg(v=${assetVersion})}">
     <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
-<th:block th:replace="~{fragments/icons :: sprite}"></th:block>
 <main class="login-wrap">
     <div class="login-brand">
         <span class="login-mark"><svg class="ico" viewBox="0 0 32 32" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><g fill="none"><path d="M12.5 8h9"/><path d="M20 8v11.5a5.5 5.5 0 0 1-5.5 5.5h-1.6a4.4 4.4 0 0 1-4.4-4.4v-1.4"/><path d="M6.1 21.4 8.5 18.7l2.4 2.7"/></g></svg></span>
@@ -21,7 +21,7 @@
     </div>
     <div class="login-card">
         <div class="alert alert-danger" th:if="${error}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="${#messages.msgOrNull(error) ?: error}">Invalid code.</div>
         </div>
         <form method="post" th:action="@{/login/otp}" autocomplete="off">

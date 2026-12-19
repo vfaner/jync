@@ -6,7 +6,7 @@
 <div class="card" id="progress-card"
      th:if="${project == null or project.targetKindOrDefault.name() != 'KAFKA'}">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#graph-up"/></svg> <span th:text="#{project.progress}">Progress</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg> <span th:text="#{project.progress}">Progress</span></h2>
         <div class="card-head-tools">
             <!--/* 游标说明只在轮询/全量比对下成立：日志 CDC 的变更来自日志流而不是
                    游标列，留着会让用户以为改游标列就能少读数据。 */-->
@@ -21,7 +21,7 @@
                     th:attr="data-action=@{/api/projects/{id}/row-count(id=${project.id})},
                              data-running=${project.enabled},
                              title=#{rowcount.hint}">
-                <svg class="ico"><use href="#check-lg"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                 <span th:text="#{rowcount.open}">Check row counts</span>
             </button>
             <button type="button" class="btn btn-ghost btn-sm"
@@ -29,7 +29,7 @@
                     data-open-modal="batch-check-modal"
                     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and !#lists.isEmpty(tableStatuses)}"
                     th:attr="title=#{batchCheck.hint}">
-                <svg class="ico"><use href="#list-check"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                 <span th:text="#{batchCheck.open}">Batch check</span>
             </button>
             <!-- 批量设置只改项目级游标优先级，不读源库、不逐表写配置；表多时也只需一次操作。
@@ -39,7 +39,7 @@
                     data-open-modal="cursor-priority-modal"
                     th:if="${access.canEdit(project.ownerUsername) and !isRedisTarget and !isKafkaTarget and cursorPriorityApplicable and !project.enabled and !lockHeld}"
                     th:attr="title=#{cursor.priority.openHint}">
-                <svg class="ico"><use href="#list-ul"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                 <span th:text="#{cursor.priority.open}">Bulk set cursor</span>
             </button>
         </div>
@@ -50,7 +50,7 @@
             <th:block th:replace="~{project-detail/table-progress-summary :: panels}"/>
         </div>
         <div th:if="${#lists.isEmpty(tableStatuses)}" class="empty">
-            <div class="empty-ico"><svg class="ico"><use href="#hourglass"/></svg></div>
+            <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hourglass'"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>
         </div>
         <!--/* 客户端筛选：表名 + 增量状态。状态徽标带 data-inc-state，轮询替换后重跑，
@@ -131,7 +131,7 @@
                                            and unindexedCursorTables.contains(s.name)}"
                                   th:attr="aria-label=#{project.cursorIndexHint},
                                            data-tip=#{project.cursorIndexHint}">
-                                <svg class="ico" aria-hidden="true"><use href="#exclamation-triangle-fill"/></svg>
+                                <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                             </span>
                         </div>
                     </td>
@@ -148,7 +148,7 @@
                                              data-current=${config.cursorColumnFor(s.name)},
                                              data-action=@{/api/projects/{id}/cursor-candidates(id=${project.id})},
                                              title=#{cursor.set}, aria-label=#{cursor.set}">
-                                <svg class="ico"><use href="#pencil"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                                 <span th:text="#{cursor.set}">Set cursor</span>
                             </button>
                         </span>
@@ -159,7 +159,7 @@
                                          data-action=@{/api/projects/{id}/preview(id=${project.id})},
                                          data-check-action=@{/api/projects/{id}/preview-check(id=${project.id})},
                                          title=#{preview.hint}">
-                            <svg class="ico"><use href="#eye"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                             <span th:text="#{preview.open}">Preview</span>
                         </button>
                         <!--/* 单表全量只在项目停止时出现：运行中重灌会与轮询/CDC 回放
@@ -181,7 +181,7 @@
                                          title=${cdcActive
                                              ? #messages.msg('tableReload.hintCdc')
                                              : #messages.msg('tableReload.hintPolling')}">
-                            <svg class="ico"><use href="#arrow-repeat"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                             <span th:text="#{tableReload.open}">Reload table</span>
                         </button>
                     </td>
@@ -201,7 +201,7 @@
 
 <div style="margin-top:16px">
     <a class="btn btn-ghost btn-sm" th:href="@{/change-logs(projectId=${project.id})}">
-        <svg class="ico"><use href="#clock-history"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
         <span th:text="#{project.viewAllLogs}">Full change log</span>
     </a>
 </div>
@@ -222,7 +222,7 @@
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-close-modal="cursor-picker-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{cursor.picker.title}">Select cursor column</h3>
@@ -248,7 +248,7 @@
     <div class="modal-dialog preview-dialog">
         <button type="button" class="modal-close" data-close-modal="preview-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 id="preview-title" th:text="#{preview.title}">Preview</h3>
@@ -309,7 +309,7 @@
     <div class="modal-dialog preview-dialog">
         <button type="button" class="modal-close" data-close-modal="row-count-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{rowcount.title}">Row counts</h3>
@@ -375,7 +375,7 @@
                         <button type="button" class="btn btn-ghost btn-xs"
                                 data-role="row-count-one"
                                 th:attr="title=#{rowcount.recheck}">
-                            <svg class="ico"><use href="#arrow-repeat"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                             <span th:text="#{rowcount.recheck}">Re-check</span>
                         </button>
                     </td>
@@ -434,7 +434,7 @@
     <div class="modal-dialog preview-dialog">
         <button type="button" class="modal-close" data-close-modal="batch-check-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{batchCheck.title}">Batch content check</h3>
@@ -528,7 +528,7 @@
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-close-modal="cursor-priority-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{cursor.priority.title}">Cursor column priority</h3>

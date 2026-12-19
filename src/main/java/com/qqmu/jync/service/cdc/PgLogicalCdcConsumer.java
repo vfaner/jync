@@ -1774,7 +1774,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // quirk) idempotent — buffered rows must never be flushed
                                 // as part of the wrong transaction.
                                 insideTransaction = true;
-                                budget.reset();
+                                if (!groupCommit || tx.isEmpty()) {
+                                    budget.reset();
+                                }
                                 if (!groupCommit) {
                                     // Grouping deliberately keeps the rows of earlier
                                     // transactions in this batch; their spilled LOB files
@@ -2435,7 +2437,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 if (line.txStart) {
                     insideTransaction = true;
-                    budget.reset();
+                    if (!groupCommit || tx.isEmpty()) {
+                        budget.reset();
+                    }
                     if (!groupCommit) {
                         tx.clear();
                         resetSpiller();

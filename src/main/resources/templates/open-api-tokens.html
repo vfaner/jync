@@ -24,7 +24,7 @@
     <div class="grid-2" style="gap:18px 16px">
         <div>
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                 <span th:text="#{openapi.tokens.new}">New token</span></h2></div>
             <div class="card-body">
                 <form method="post" th:action="@{/system/open-api/tokens/create}">
@@ -53,7 +53,7 @@
                     </div>
                     <div class="btn-row">
                         <button type="submit" class="btn btn-primary btn-sm">
-                            <svg class="ico"><use href="#plus-lg"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                             <span th:text="#{openapi.tokens.new}">Create</span>
                         </button>
                     </div>
@@ -63,7 +63,7 @@
         </div>
         <div>
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                 <span th:text="#{openapi.tokens.title}">Tokens</span></h2></div>
             <div class="card-body tight">
                 <div th:if="${#lists.isEmpty(apiTokens)}" class="empty">
@@ -114,14 +114,14 @@
                                           th:action="@{/system/open-api/tokens/{id}/revoke(id=${token.id})}"
                                           th:attr="data-confirm=#{common.confirm.delete(${token.name})}">
                                         <button type="submit" class="btn-icon is-warn" th:title="#{openapi.tokens.revoke}">
-                                            <svg class="ico"><use href="#x-circle-fill"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
                                           th:action="@{/system/open-api/tokens/{id}/delete(id=${token.id})}"
                                           th:attr="data-confirm=#{common.confirm.delete(${token.name})}">
                                         <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                            <svg class="ico"><use href="#trash"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                         </button>
                                     </form>
                                 </div>

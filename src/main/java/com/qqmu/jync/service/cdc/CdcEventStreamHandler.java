@@ -1613,6 +1613,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 new java.util.IdentityHashMap<>();
         java.util.IdentityHashMap<Map<String, Object>, Boolean> keptBefore =
                 new java.util.IdentityHashMap<>();
+        java.util.IdentityHashMap<Map<String, Object>, Boolean> currentBefore =
+                new java.util.IdentityHashMap<>();
+        for (TableChange change : buffered.values()) {
+            for (Map<String, Object> before : change.beforeImageValues()) {
+                currentBefore.put(before, Boolean.TRUE);
+            }
+        }
         for (TableChange change : snapshot.values()) {
             for (Map<String, Object> row : change.upserts.values()) {
                 kept.put(row, Boolean.TRUE);
@@ -1622,6 +1629,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             }
             for (Map<String, Object> before : change.beforeImageValues()) {
                 keptBefore.put(before, Boolean.TRUE);
+                if (!currentBefore.containsKey(before)) {
+                    // A delete inside the savepoint released this image; restoring it must
+                    // re-charge its bytes so repeated rollbacks stay bounded.
+                    budget.addAuxiliaryBytes(before);
+                }
             }
         }
         long removedRows = 0;

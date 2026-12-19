@@ -31,7 +31,7 @@
                 <button type="button" class="seg-btn" data-range="7d" th:text="#{metrics.range.week}">7d</button>
             </div>
             <a class="btn btn-ghost btn-sm" data-smart-back th:href="@{/databases}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
         </div>
@@ -44,7 +44,7 @@
          th:attr="hidden=${metrics.ok} ? 'hidden' : null,
                   data-timeout=#{error.db.health.timeout},
                   data-invalid=#{error.db.health.invalid}">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <div class="alert-body">
             <strong th:text="#{metrics.db.down.title}">Last probe failed</strong>
             <div data-down-message
@@ -65,28 +65,28 @@
 
     <div class="stat-grid">
         <div class="stat is-info">
-            <span class="stat-ico"><svg class="ico"><use href="#activity"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="latency" data-format="duration">—</div>
                 <div class="stat-l" th:text="#{metrics.db.card.latency}">Latency</div>
             </div>
         </div>
         <div class="stat is-ok">
-            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="tableCount" data-digits="0">—</div>
                 <div class="stat-l" th:text="#{metrics.db.card.tables}">Tables</div>
             </div>
         </div>
         <div class="stat is-info">
-            <span class="stat-ico"><svg class="ico"><use href="#list"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="rowCount" data-digits="0">—</div>
                 <div class="stat-l" th:text="#{metrics.db.card.rows}">Rows</div>
             </div>
         </div>
         <div class="stat is-warn">
-            <span class="stat-ico"><svg class="ico"><use href="#hdd-network"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="bytes" data-format="bytes">—</div>
                 <div class="stat-l" th:text="#{metrics.db.card.bytes}">Space used</div>
@@ -96,7 +96,7 @@
 
     <div class="card" style="margin-top:18px">
         <div class="card-head">
-            <h3><svg class="ico"><use href="#cpu"/></svg> <span th:text="#{metrics.db.runtime.title}">In-database runtime</span></h3>
+            <h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg> <span th:text="#{metrics.db.runtime.title}">In-database runtime</span></h3>
             <span class="hint" th:if="${runtimeSupported}" th:text="#{metrics.db.runtime.hint}">
                 Read from the database's own session and statistics views</span>
         </div>
@@ -144,7 +144,7 @@
     </div>
 
     <div class="card">
-        <div class="card-head"><h3><svg class="ico"><use href="#clock-history"/></svg> <span th:text="#{metrics.db.card.latency}">Latency</span></h3></div>
+        <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg> <span th:text="#{metrics.db.card.latency}">Latency</span></h3></div>
         <div class="card-body">
             <div class="chart-slot" data-chart="latency" data-duration="true"
                  th:attr="data-empty=#{metrics.noData}"></div>
@@ -152,7 +152,7 @@
     </div>
 
     <div class="card">
-        <div class="card-head"><h3><svg class="ico"><use href="#hdd-network"/></svg> <span th:text="#{metrics.db.card.bytes}">Space used</span></h3></div>
+        <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg> <span th:text="#{metrics.db.card.bytes}">Space used</span></h3></div>
         <div class="card-body">
             <div class="chart-slot" data-chart="bytes" data-color="var(--accent)" data-bytes="true"
                  th:attr="data-empty=#{metrics.noData}"></div>

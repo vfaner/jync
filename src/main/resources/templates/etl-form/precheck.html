@@ -3,7 +3,7 @@
 <body>
 <div class="card" style="margin-top:16px" th:if="${precheck != null or precheckError != null}" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#check-circle-fill"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
             <span th:text="#{etl.precheck.title}">Precheck</span></h2>
     </div>
     <div class="card-body">

@@ -17,8 +17,8 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /**
- * Every {@code <svg class="ico"><use href="#name"/></svg>} in a template names a symbol that
- * {@code fragments/icons.html} actually defines.
+ * Every icon {@code <use>} in a template names a symbol that the external sprite
+ * {@code static/vendor/icons.svg} actually defines.
  *
  * <p>Thymeleaf substitutes nothing when a sprite id is missing: the {@code <use>} simply points at
  * an element that does not exist, the SVG keeps its box and paints nothing, and the button renders
@@ -27,14 +27,22 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  */
 class IconSpriteReferenceTest {
 
-    private static final String SPRITE = "templates/fragments/icons.html";
-    private static final Pattern USE = Pattern.compile("<use\\s[^>]*?href=\"#([^\"]+)\"");
+    private static final String SPRITE = "static/vendor/icons.svg";
+    private static final Pattern USE_TAG = Pattern.compile("<use\\b[^>]*>");
+    /**
+     * Either a rendered inline reference ({@code href="#name"}) or a literal inside the
+     * Thymeleaf sprite concatenation ({@code th:href="@{/vendor/icons.svg...} + '#name'"}).
+     * Runtime-only ids like {@code ${'#' + node.icon}} carry no literal and are skipped here.
+     */
+    private static final Pattern USE_ID = Pattern.compile(
+            "(?:href=\"[^\"]*#([a-z0-9-]+)\"|'#([a-z0-9-]+)')");
+    private static final Pattern INLINE_HREF = Pattern.compile("<use\\b[^>]*\\shref=\"#");
     private static final Pattern SYMBOL = Pattern.compile("<symbol\\b[^>]*?\\bid=\"([^\"]+)\"");
     /** Comments mention {@code <use href="#name">} as prose; scanning them would invent uses. */
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
 
     @Test
-    @DisplayName("every <use href=\"#…\"> resolves to a defined symbol")
+    @DisplayName("every icon <use> resolves to a defined symbol in the external sprite")
     void everyIconReferenceResolves() throws Exception {
         Set<String> defined = symbolIds();
         Map<String, Set<String>> usedBy = referencesByTemplate();
@@ -49,7 +57,7 @@ class IconSpriteReferenceTest {
         });
 
         assertThat(unresolved)
-                .as("these <use href=\"#…\"> ids have no <symbol id=\"…\"> in %s, so the icon renders "
+                .as("these icon ids have no <symbol id=\"…\"> in %s, so the icon renders "
                         + "as an empty box: %s", SPRITE, defined)
                 .isEmpty();
     }
@@ -75,6 +83,40 @@ class IconSpriteReferenceTest {
                 .containsKey("pager.html");
     }
 
+    @Test
+    @DisplayName("no template falls back to an inline #id icon reference")
+    void noTemplateUsesInlineFragmentReferences() throws Exception {
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
+        Set<String> inlineUsers = new TreeSet<>();
+        for (Resource template : resolver.getResources("classpath:templates/**/*.html")) {
+            String body = COMMENT.matcher(new String(template.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8)).replaceAll("");
+            if (INLINE_HREF.matcher(body).find()) {
+                inlineUsers.add(template.getFilename());
+            }
+        }
+        assertThat(inlineUsers)
+                .as("<use href=\"#id\"> only resolves against the current document; the sprite "
+                        + "is external now, so every reference must carry the versioned sprite URL")
+                .isEmpty();
+        assertThat(new String(resolver.getResource("classpath:templates/layout.html")
+                .getInputStream().readAllBytes(), StandardCharsets.UTF_8))
+                .doesNotContain("fragments/icons");
+    }
+
+    @Test
+    @DisplayName("every standalone page shell publishes the sprite URL for JS-built icons")
+    void everyShellPublishesTheSpriteUrl() throws Exception {
+        for (String shell : new String[] {
+                "templates/layout.html", "templates/login.html",
+                "templates/login-external.html", "templates/login-otp.html",
+                "templates/error-metadata.html"}) {
+            assertThat(read(shell))
+                    .as("%s lets app.js/theme.js resolve icon <use> hrefs", shell)
+                    .contains("name=\"icon-sprite\"", "/vendor/icons.svg");
+        }
+    }
+
     private static Set<String> symbolIds() throws Exception {
         return matches(read(SPRITE), SYMBOL);
     }
@@ -88,7 +130,14 @@ class IconSpriteReferenceTest {
         for (Resource template : templates) {
             String body = COMMENT.matcher(new String(template.getInputStream().readAllBytes(),
                     StandardCharsets.UTF_8)).replaceAll("");
-            Set<String> ids = matches(body, USE);
+            Set<String> ids = new LinkedHashSet<>();
+            Matcher tags = USE_TAG.matcher(body);
+            while (tags.find()) {
+                Matcher ref = USE_ID.matcher(tags.group());
+                while (ref.find()) {
+                    ids.add(ref.group(1) != null ? ref.group(1) : ref.group(2));
+                }
+            }
             if (!ids.isEmpty()) {
                 usedBy.put(template.getFilename(), ids);
             }

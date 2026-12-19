@@ -110,7 +110,8 @@ class ProjectDetailCursorIndexViewTest {
         assertThat(page).contains("data-tip=\"该游标列在源库没有索引：每次增量读取都会全表扫描，"
                 + "建议在该列上建索引，或改用主键前导列。\"");
         assertThat(page).containsPattern("(?s)data-tip=\"[^\"]*没有索引[^\"]*\">\\s*"
-                + "<svg[^>]*>\\s*<use href=\"#exclamation-triangle-fill\"");
+                + "<svg[^>]*>\\s*<use href=\"/vendor/icons\\.svg\\?v=[^\"]*"
+                + "#exclamation-triangle-fill\"");
     }
 
     @Test

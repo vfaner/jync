@@ -28,12 +28,12 @@
     <!--/* 导入结果：计数来自 flash，警告是 i18n key 列表（源密钥是默认值、自定义 jar 缺失、
            HTTPS 被重置）。逐条翻译后展示，未收录的键原样显示。 */-->
     <div th:if="${importDatabases != null}" class="alert alert-ok">
-        <svg class="ico"><use href="#check-circle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
         <div class="alert-body"
              th:text="#{systemConfig.importResult(${importDatabases}, ${importProjects})}">Imported 2 connections and 3 projects.</div>
     </div>
     <div th:if="${importWarnings != null and !#lists.isEmpty(importWarnings)}" class="alert alert-warn">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <ul class="alert-body">
             <li th:each="warning : ${importWarnings}"
                 th:text="${#messages.msgOrNull(warning) ?: warning}">Warning</li>
@@ -47,29 +47,29 @@
                  四个事实分开显示，避免把文件状态说成运行状态。 -->
             <div class="card" data-sc-group="security">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#lock-fill"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                         <span th:text="#{systemConfig.tls}">TLS certificate</span></h2>
                 </div>
                 <div class="card-body">
                     <div th:if="${tls.disabled}" class="alert alert-warn" style="margin-bottom:16px">
-                        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                         <div class="alert-body" th:text="#{systemConfig.tlsDisabled}">TLS is disabled in the configuration file.</div>
                     </div>
                     <div th:if="${tls.problemKey != null}" class="alert alert-warn" style="margin-bottom:16px">
-                        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                         <div class="alert-body"
                              th:text="${#messages.msgOrNull(tls.problemKey) ?: tls.problemKey}">The saved certificate cannot be used.</div>
                     </div>
                     <div th:if="${tls.pendingRestart}" class="alert alert-warn" style="margin-bottom:16px">
-                        <svg class="ico"><use href="#info-circle"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                         <div class="alert-body" th:text="#{systemConfig.tlsPendingRestart}">Waiting for a restart.</div>
                     </div>
                     <div th:if="${tls.removalPending}" class="alert alert-warn" style="margin-bottom:16px">
-                        <svg class="ico"><use href="#info-circle"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                         <div class="alert-body" th:text="#{systemConfig.tlsRemovalPending}">The certificate was removed; restart to stop serving HTTPS.</div>
                     </div>
                     <div th:if="${tls.usingDefaultCryptoKey}" class="alert alert-warn" style="margin-bottom:16px">
-                        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                         <div class="alert-body" th:text="#{systemConfig.tlsDefaultKey}">The built-in key protects the stored passphrase.</div>
                     </div>
 
@@ -256,7 +256,7 @@
                                 </div>
                                 <div class="btn-row">
                                     <button class="btn btn-primary btn-sm" type="submit">
-                                        <svg class="ico"><use href="#lock-fill"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                                         <span th:text="#{systemConfig.tlsPemUpload}">Save PEM certificate</span>
                                     </button>
                                 </div>
@@ -306,7 +306,7 @@
                                 </div>
                                 <div class="btn-row">
                                     <button class="btn btn-primary btn-sm" type="submit">
-                                        <svg class="ico"><use href="#lock-fill"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                                         <span th:text="#{systemConfig.tlsUpload}">Save certificate</span>
                                     </button>
                                 </div>
@@ -321,7 +321,7 @@
                         <div class="btn-row">
                             <form method="post" th:action="@{/system-config/tls/delete}">
                                 <button class="btn btn-warn btn-sm" type="submit">
-                                    <svg class="ico"><use href="#trash"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     <span th:text="#{systemConfig.tlsRemove}">Remove certificate</span>
                                 </button>
                             </form>
@@ -332,7 +332,7 @@
             <!-- 审计完整性：开启后新写入的审计行带哈希链，可校验"自开启时刻起未被改动"。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#list-check"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                         <span th:text="#{systemConfig.auditChain}">Audit integrity</span></h2>
                 </div>
                 <div class="card-body">
@@ -369,7 +369,7 @@
                  「暂时显示」按钮按需回显一次并写审计。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{systemConfig.connectionDetails}">Connection endpoints</span></h2>
                 </div>
                 <div class="card-body">
@@ -418,7 +418,7 @@
             <!-- 口令策略：默认等于历史行为（6 位、无复杂度、不轮换）；开启后对新设与修改生效。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#lock-fill"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                         <span th:text="#{systemConfig.passwordPolicy}">Password policy</span></h2>
                 </div>
                 <div class="card-body">
@@ -456,7 +456,7 @@
             <!-- 日志外送：syslog UDP/TCP 或 HTTP JSON，把审计行副本送往 SIEM；异步、失败不影响本地审计。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#send"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                         <span th:text="#{systemConfig.auditForward}">Audit forwarding</span></h2>
                 </div>
                 <div class="card-body">
@@ -499,7 +499,7 @@
                  它是这一页最常用的传输安全开关。 -->
             <div class="card" data-sc-group="security">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{systemConfig.https}">Require HTTPS</span></h2>
                 </div>
                 <div class="card-body">
@@ -552,7 +552,7 @@
                  这一列（1fr，右侧）放短卡片；1.35fr 的左列留给 TLS 证书表单。 -->
             <div class="card" data-sc-group="package">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#download"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                         <span th:text="#{systemConfig.package}">Configuration package</span></h2>
                 </div>
                 <div class="card-body">
@@ -593,7 +593,7 @@
                                 </div>
                                 <div class="btn-row">
                                     <button class="btn btn-primary btn-sm" type="submit">
-                                        <svg class="ico"><use href="#download"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                                         <span th:text="#{systemConfig.export}">Export</span>
                                     </button>
                                 </div>
@@ -615,7 +615,7 @@
                                 </div>
                                 <div class="btn-row">
                                     <button class="btn btn-warn btn-sm" type="submit">
-                                        <svg class="ico"><use href="#download"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                                         <span th:text="#{systemConfig.import}">Import</span>
                                     </button>
                                 </div>
@@ -628,7 +628,7 @@
             <!-- 基线自检：只读清单 + 一键套用推荐值。不宣称"符合等保三级"，只列出软件侧可开启的技术点。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{systemConfig.baseline}">Security baseline</span></h2>
                 </div>
                 <div class="card-body">
@@ -653,7 +653,7 @@
                  存量 enc: 值按前缀识别、令牌双摘要验证，切换不需要迁移数据。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#key"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                         <span th:text="#{systemConfig.cryptoSuite}">Encryption suite</span></h2>
                 </div>
                 <div class="card-body">
@@ -693,7 +693,7 @@
             <!-- 会话与双因素：会话上限在登录时生效；TOTP 由用户在自己账户页注册，策略决定可用/强制。 -->
             <div class="card" data-sc-group="hardening">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#person"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#person'"/></svg>
                         <span th:text="#{systemConfig.sessionPolicy}">Sign-in and sessions</span></h2>
                 </div>
                 <div class="card-body">
@@ -732,7 +732,7 @@
             <!-- ETL 工作流副作用节点开关：管理员可关闭 API 调用与 SQL 回写节点。 -->
             <div class="card" data-sc-group="workflow">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                         <span th:text="#{systemConfig.etlWorkflow}">ETL workflow actions</span></h2>
                 </div>
                 <div class="card-body">
@@ -775,7 +775,7 @@
                  所以不需要再按角色判断。 -->
             <div class="card" data-sc-group="ops">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#download"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                         <span th:text="#{systemConfig.diagnostics}">Diagnostics bundle</span></h2>
                     <span class="hint" th:text="#{systemConfig.diagnosticsHint}">For support</span>
                 </div>
@@ -784,7 +784,7 @@
                        th:text="#{systemConfig.diagnosticsNote}">note</p>
                     <form method="post" th:action="@{/api/diagnostics/bundle}" data-download>
                         <button type="submit" class="btn btn-primary btn-sm">
-                            <svg class="ico"><use href="#download"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                             <span th:text="#{systemConfig.diagnosticsDownload}">Download bundle</span>
                         </button>
                     </form>
@@ -796,7 +796,7 @@
                  少了提示，没有可被锁死的恢复路径。配置文件显式设置时固定，页面只读。 -->
             <div class="card" data-sc-group="ops">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#arrow-clockwise"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                         <span th:text="#{systemConfig.updateCheck}">Update check</span></h2>
                 </div>
                 <div class="card-body">
@@ -841,7 +841,7 @@
                  sync.ai.enabled=false 是部署级硬关，优先级最高，页面开关不可覆盖。 -->
             <div class="card" data-sc-group="ops">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#cpu"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg>
                         <span th:text="#{systemConfig.ai}">AI assistant</span></h2>
                 </div>
                 <div class="card-body">
@@ -878,7 +878,7 @@
                  不能接收消息，需要企业内部应用机器人。 -->
             <div class="card" data-sc-group="ops">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#chat-dots"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chat-dots'"/></svg>
                         <span th:text="#{ai.bridge.title}">DingTalk robot</span></h2>
                 </div>
                 <div class="card-body">
@@ -931,7 +931,7 @@
                  Encrypt Key 加密、掩码回显），未保存过的键回落 sync.ai.bridge.feishu.*。 -->
             <div class="card" data-sc-group="ops">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#chat-dots"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chat-dots'"/></svg>
                         <span th:text="#{ai.feishuBridge.title}">Feishu robot</span></h2>
                 </div>
                 <div class="card-body">

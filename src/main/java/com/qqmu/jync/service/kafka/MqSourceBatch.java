@@ -122,8 +122,8 @@ final class MqSourceBatch {
                 } catch (KafkaSourceFormatException e) {
                     // The event disagreed with the cached/read layout; rebuild it, and
                     // after repeated failures skip this record instead of looping.
-                    if (!poison.skipNormalization(projectId, first.event().table(),
-                            event.pk(), e, bindings)) {
+                    if (!poison.skipNormalization(projectId, delete, binding,
+                            event.pk(), event.row(), e, bindings)) {
                         throw e;
                     }
                 }
@@ -183,6 +183,20 @@ final class MqSourceBatch {
         }
         // Include the normalized row content so a corrected event for the same PK is not
         // mistaken for the quarantined row; sorted keys keep retries byte-identical.
+        key.append(poisonFingerprint(row));
+        return key.toString();
+    }
+
+    static String normalizationPoisonKey(boolean delete, CdcTableBinding binding,
+                                         Map<String, Object> pk, Map<String, Object> row) {
+        StringBuilder key = new StringBuilder("norm:").append(delete ? "D:" : "U:");
+        appendField(key, binding.getTable());
+        key.append(poisonFingerprint(pk)).append(poisonFingerprint(row));
+        return key.toString();
+    }
+
+    private static String poisonFingerprint(Map<String, Object> row) {
+        StringBuilder out = new StringBuilder();
         java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
         if (row != null) {
             row.forEach((k, v) -> {
@@ -192,10 +206,10 @@ final class MqSourceBatch {
             });
         }
         for (Map.Entry<String, Object> entry : sorted.entrySet()) {
-            appendField(key, entry.getKey());
-            appendField(key, poisonValue(entry.getValue()));
+            appendField(out, entry.getKey());
+            appendField(out, poisonValue(entry.getValue()));
         }
-        return key.toString();
+        return out.toString();
     }
 
     private static String poisonValue(Object value) {

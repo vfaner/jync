@@ -512,14 +512,6 @@ public class ChangeLogDetailsLocalizer {
     private static final Pattern LEADING_ERROR_KEY = Pattern.compile(
             "^(error\\.[A-Za-z0-9_.-]+)(?::\\s*(.*))?$", Pattern.DOTALL);
 
-    private static final Pattern MQ_KAFKA_GROUP_RESET = Pattern.compile(
-            "^error\\.project\\.kafkaSource\\.groupResetPending: (.*)$", Pattern.DOTALL);
-    private static final Pattern MQ_KAFKA_START_FAILED = Pattern.compile(
-            "^error\\.project\\.kafkaSource\\.startFailed: (.*)$", Pattern.DOTALL);
-    private static final Pattern MQ_KAFKA_CONSUMER_FAILED = Pattern.compile(
-            "^error\\.project\\.kafkaSource\\.consumerFailed: (.*)$", Pattern.DOTALL);
-    private static final Pattern MQ_ROCKETMQ_START_FAILED = Pattern.compile(
-            "^error\\.project\\.mqSource\\.startFailed: (.*)$", Pattern.DOTALL);
 
     private final MessageSource messageSource;
 
@@ -642,26 +634,6 @@ public class ChangeLogDetailsLocalizer {
             if (text != null) {
                 return text;
             }
-        }
-        m = MQ_KAFKA_GROUP_RESET.matcher(details);
-        if (m.matches()) {
-            String text = get(locale, "error.project.kafkaSource.groupResetPending");
-            return text == null ? null : text + " " + m.group(1);
-        }
-        m = MQ_KAFKA_START_FAILED.matcher(details);
-        if (m.matches()) {
-            String text = get(locale, "error.project.kafkaSource.startFailed");
-            return text == null ? null : text + " " + m.group(1);
-        }
-        m = MQ_KAFKA_CONSUMER_FAILED.matcher(details);
-        if (m.matches()) {
-            String text = get(locale, "error.project.kafkaSource.consumerFailed");
-            return text == null ? null : text + " " + m.group(1);
-        }
-        m = MQ_ROCKETMQ_START_FAILED.matcher(details);
-        if (m.matches()) {
-            String text = get(locale, "error.project.mqSource.startFailed");
-            return text == null ? null : text + " " + m.group(1);
         }
         m = CONSUMER_START_FAILED.matcher(details);
         if (m.matches()) {

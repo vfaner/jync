@@ -18,14 +18,17 @@
 
   /* ─── 主题 ──────────────────────────────────────────────── */
 
+  var iconSpriteMeta = document.querySelector('meta[name="icon-sprite"]');
+  var iconSprite = iconSpriteMeta && iconSpriteMeta.content ? iconSpriteMeta.content : '';
+
   function applyTheme(mode) {
     document.documentElement.setAttribute('data-theme', mode);
     document.querySelectorAll('[data-theme-btn]').forEach(function (btn) {
-      // 图标是 SVG 精灵表引用，改的是 <use> 的 href 而不是 class
+      // 图标是外置 SVG 精灵表引用，改的是 <use> 的 href 而不是 class
       var use = btn.querySelector('svg use');
       if (use) {
-        var id = mode === 'dark' ? '#sun-fill' : '#moon-stars-fill';
-        use.setAttribute('href', id);
+        var name = mode === 'dark' ? 'sun-fill' : 'moon-stars-fill';
+        use.setAttribute('href', (iconSprite ? iconSprite + '#' : '#') + name);
       }
       // 提示文字说明「点了会变成什么」，而不是当前状态
       var next = mode === 'dark' ? btn.dataset.toLight : btn.dataset.toDark;

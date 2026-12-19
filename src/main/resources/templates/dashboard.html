@@ -23,7 +23,7 @@
                重画一遍只是把它们刚拿到的数字再画一次。 */-->
         <div class="page-actions" th:if="${canWrite}">
             <a class="btn btn-primary btn-sm" th:href="@{/projects/new}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{project.new}">New project</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{project.new}">New project</span>
             </a>
         </div>
     </div>
@@ -32,7 +32,7 @@
     <div class="stat-grid" id="stat-grid" th:fragment="statGrid"
          th:attr="data-refresh-url=@{/dashboard/live-stats}">
         <div class="stat">
-            <span class="stat-ico"><svg class="ico"><use href="#diagram-3-fill"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3-fill'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-count th:text="${stats.projectCount}">0</div>
                 <div class="stat-l" th:text="#{dashboard.projects}">Projects</div>
@@ -50,7 +50,7 @@
             </div>
         </div>
         <div class="stat is-info">
-            <span class="stat-ico"><svg class="ico"><use href="#arrow-left-right"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-count th:text="${stats.etlTaskCount}">0</div>
                 <div class="stat-l" th:text="#{dashboard.etlTasks}">ETL tasks</div>
@@ -61,7 +61,7 @@
             </div>
         </div>
         <div class="stat is-ok">
-            <span class="stat-ico"><svg class="ico"><use href="#hdd-network-fill"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network-fill'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-count th:text="${stats.databaseCount}">0</div>
                 <div class="stat-l" th:text="#{dashboard.databases}">Connections</div>
@@ -72,7 +72,7 @@
             </div>
         </div>
         <div class="stat is-warn">
-            <span class="stat-ico"><svg class="ico"><use href="#activity"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-count th:text="${stats.changesToday}">0</div>
                 <div class="stat-l" th:text="#{dashboard.changesToday}">Changes (24h)</div>
@@ -88,7 +88,7 @@
            标题在环片段之外，5 秒刷新只换环、不重画标题。 */-->
     <div class="server-head">
         <div class="sec-pill">
-            <svg class="ico"><use href="#hdd-network-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network-fill'"/></svg>
             <h2 th:text="#{dashboard.server.title}">Server resources</h2>
             <span class="live-dot" aria-hidden="true"></span>
         </div>
@@ -147,7 +147,7 @@
                 <button type="button" class="tip-more" data-role="top-cpu-toggle"
                         aria-expanded="false" th:attr="data-url=@{/dashboard/top-processes}">
                     <span th:text="#{dashboard.tip.cpu.top}">Top 5 processes</span>
-                    <svg class="ico" aria-hidden="true"><use href="#chevron-down"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="tip-proc" data-role="top-cpu-list" hidden></div>
             </div>
@@ -199,7 +199,7 @@
              th:attr="data-metrics-url=@{/dashboard/process-metrics}" data-range="24h">
         <div class="process-head">
             <div class="sec-pill">
-                <svg class="ico"><use href="#activity"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                 <h2 th:text="#{metrics.process.title}">Process resources</h2>
                 <span class="live-dot" aria-hidden="true"></span>
             </div>
@@ -277,7 +277,7 @@
                       data-etl-label=#{dashboard.etlLabel}">
             <div class="card-head">
                 <div class="sec-pill">
-                    <svg class="ico"><use href="#graph-up"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
                     <h2 th:text="#{dashboard.trend}">Activity trend</h2>
                     <span class="live-dot" aria-hidden="true"></span>
                 </div>
@@ -318,21 +318,21 @@
             <div class="card dash-panel overview-card" id="project-overview" th:fragment="projectOverview">
                 <div class="card-head">
                     <div class="sec-pill">
-                        <svg class="ico"><use href="#diagram-3"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                         <h2 th:text="#{dashboard.projectOverview}">Project overview</h2>
                         <span class="live-dot" aria-hidden="true"></span>
                     </div>
                     <a class="btn btn-ghost btn-xs" th:href="@{/projects}">
-                        <span th:text="#{common.all}">All</span><svg class="ico"><use href="#chevron-right"/></svg>
+                        <span th:text="#{common.all}">All</span><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
                     </a>
                 </div>
                 <div class="card-body tight">
                     <div th:if="${#lists.isEmpty(stats.projectSummaries)}" class="empty">
-                        <div class="empty-ico"><svg class="ico"><use href="#inbox"/></svg></div>
+                        <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#inbox'"/></svg></div>
                         <h3 th:text="#{dashboard.noProjects}">No projects yet.</h3>
                         <p th:text="#{project.createHint}">Create one to begin.</p>
                         <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/projects/new}">
-                            <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{project.new}">New project</span>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{project.new}">New project</span>
                         </a>
                     </div>
                     <div th:unless="${#lists.isEmpty(stats.projectSummaries)}" class="tbl-wrap">
@@ -399,23 +399,23 @@
              th:attr="data-refresh-url=@{/dashboard/activity-feed}">
             <div class="card-head">
                 <div class="sec-pill">
-                    <svg class="ico"><use href="#clock-history"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                     <h2 th:text="#{dashboard.recentActivity}">Recent activity</h2>
                     <span class="live-dot" aria-hidden="true"></span>
                 </div>
                 <a class="btn btn-ghost btn-xs" th:href="@{/change-logs}">
-                    <span th:text="#{project.viewAllLogs}">Full log</span><svg class="ico"><use href="#chevron-right"/></svg>
+                    <span th:text="#{project.viewAllLogs}">Full log</span><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
                 </a>
             </div>
             <div class="feed-body" id="activity-feed-list" th:fragment="activityFeedList">
                 <div th:if="${#lists.isEmpty(recentChanges)}" class="empty">
-                    <div class="empty-ico"><svg class="ico"><use href="#clock-history"/></svg></div>
+                    <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></div>
                     <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>
                 </div>
                 <ul class="feed feed-live" th:unless="${#lists.isEmpty(recentChanges)}">
                     <li th:each="log : ${recentChanges}" th:attr="data-log-id=${log.id}">
                         <span class="feed-ico" th:classappend="${log.success} ? 'ok' : 'bad'">
-                            <svg class="ico"><use th:attr="href=${log.success} ? '#check-lg' : '#x-lg'"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${log.success ? '#check-lg' : '#x-lg'}"/></svg>
                         </span>
                         <div class="feed-main">
                             <div class="feed-top">

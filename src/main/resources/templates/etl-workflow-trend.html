@@ -10,7 +10,7 @@
      th:attr="data-refresh-url=${trendRefresh}
                ? @{/etl/workflows/{id}/trend-card(id=${wfId}, range=${range})} : null">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#graph-up"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
             <span th:text="#{wf.trend.title}">Run trend</span></h2>
         <div class="card-head-tools">
             <div class="seg" style="margin-right:8px">

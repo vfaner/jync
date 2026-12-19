@@ -28,7 +28,7 @@
                 <button type="button" class="seg-btn" data-range="7d" th:text="#{metrics.range.week}">7d</button>
             </div>
             <a class="btn btn-ghost btn-sm" data-smart-back th:href="@{/projects/{id}(id=${project.id})}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
         </div>
@@ -41,28 +41,28 @@
 
     <div class="stat-grid">
         <div class="stat is-info">
-            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="rowsTotal" data-digits="0">—</div>
                 <div class="stat-l" th:text="#{metrics.card.rowsTotal}">Rows synced</div>
             </div>
         </div>
         <div class="stat is-warn">
-            <span class="stat-ico"><svg class="ico"><use href="#clock-history"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="lag" data-format="duration">—</div>
                 <div class="stat-l" th:text="#{metrics.card.lag}">Replication lag</div>
             </div>
         </div>
         <div class="stat is-danger">
-            <span class="stat-ico"><svg class="ico"><use href="#exclamation-triangle-fill"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n" data-current="failures" data-digits="0">—</div>
                 <div class="stat-l" th:text="#{metrics.card.failures}">Consecutive failures</div>
             </div>
         </div>
         <div class="stat is-ok">
-            <span class="stat-ico"><svg class="ico"><use href="#activity"/></svg></span>
+            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg></span>
             <div class="stat-body">
                 <div class="stat-n">
                     <span data-status class="chip"
@@ -78,21 +78,21 @@
     <div class="split-wide" style="margin-top:18px">
         <div>
             <div class="card" id="chart-rows">
-                <div class="card-head"><h3><svg class="ico"><use href="#graph-up"/></svg> <span th:text="#{metrics.chart.rows}">Rows synced</span></h3></div>
+                <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg> <span th:text="#{metrics.chart.rows}">Rows synced</span></h3></div>
                 <div class="card-body">
                     <div class="chart-slot" data-chart="rows"
                          th:attr="data-unit='',data-empty=#{metrics.noData}"></div>
                 </div>
             </div>
             <div class="card" id="chart-lag">
-                <div class="card-head"><h3><svg class="ico"><use href="#clock-history"/></svg> <span th:text="#{metrics.chart.lag}">Replication lag</span></h3></div>
+                <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg> <span th:text="#{metrics.chart.lag}">Replication lag</span></h3></div>
                 <div class="card-body">
                     <div class="chart-slot" data-chart="lag" data-duration="true" data-color="var(--warn)"
                          th:attr="data-empty=#{metrics.noData}"></div>
                 </div>
             </div>
             <div class="card" id="chart-failures">
-                <div class="card-head"><h3><svg class="ico"><use href="#exclamation-triangle-fill"/></svg> <span th:text="#{metrics.chart.failures}">Consecutive failures</span></h3></div>
+                <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg> <span th:text="#{metrics.chart.failures}">Consecutive failures</span></h3></div>
                 <div class="card-body">
                     <div class="chart-slot" data-chart="failures" data-color="var(--danger)"
                          th:attr="data-empty=#{metrics.noData}"></div>
@@ -102,7 +102,7 @@
         <div>
             <div class="card" id="chart-change-share">
                 <div class="card-head">
-                    <h3><svg class="ico"><use href="#arrow-left-right"/></svg> <span th:text="#{metrics.chart.changeShare}">Change types</span></h3>
+                    <h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg> <span th:text="#{metrics.chart.changeShare}">Change types</span></h3>
                 </div>
                 <div class="card-body">
                     <div class="chart-host" data-chart-share
@@ -112,7 +112,7 @@
                 </div>
             </div>
             <div class="card" id="chart-hot-objects">
-                <div class="card-head"><h3><svg class="ico"><use href="#speedometer2"/></svg> <span th:text="#{metrics.chart.hotObjects}">Hot tables</span></h3></div>
+                <div class="card-head"><h3><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#speedometer2'"/></svg> <span th:text="#{metrics.chart.hotObjects}">Hot tables</span></h3></div>
                 <div class="card-body">
                     <div class="chart-host" data-chart-hot
                          th:attr="data-empty=#{metrics.noChanges}"></div>

@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
  */
 class DarkThemeTextContrastTest {
 
-    private static final Path CSS = Path.of("src/main/resources/static/css/app.css");
+    private static final Path CSS_DIR = Path.of("src/main/resources/static/css");
 
     /** AA for normal text; these are 12.5–13.5px helper lines, not large text. */
     private static final double MIN_TEXT_CONTRAST = 4.5;
@@ -61,7 +61,7 @@ class DarkThemeTextContrastTest {
     @Test
     @DisplayName("every literal text color reaches 4.5:1 in both themes")
     void everyLiteralTextColorIsReadableInBothThemes() throws Exception {
-        List<Rule> rules = parse(Files.readString(CSS, StandardCharsets.UTF_8));
+        List<Rule> rules = parse(allCss());
         String lightBg = variable(rules, ":root", "--bg");
         String darkBg = variable(rules, "[data-theme=\"dark\"]", "--bg");
         Map<String, String> darkColors = darkOverrides(rules);
@@ -114,9 +114,9 @@ class DarkThemeTextContrastTest {
     @Test
     @DisplayName("the stylesheet parser sees the rules it reasons about")
     void theScanIsNotVacuous() throws Exception {
-        List<Rule> rules = parse(Files.readString(CSS, StandardCharsets.UTF_8));
+        List<Rule> rules = parse(allCss());
 
-        assertThat(rules).as("rules parsed from %s", CSS).hasSizeGreaterThan(150);
+        assertThat(rules).as("rules parsed from %s/*.css", CSS_DIR).hasSizeGreaterThan(150);
         assertThat(rules.stream().map(Rule::selector).toList())
                 .contains(".cdc-ok", ".cdc-fail", "[data-theme=\"dark\"]", ".btn-primary:hover:not(:disabled)");
         assertThat(variable(rules, ":root", "--bg")).isEqualTo("#ffffff");
@@ -128,6 +128,17 @@ class DarkThemeTextContrastTest {
     }
 
     // ─── CSS parsing ───────────────────────────────────────────────────────
+
+    /** All split stylesheets in one corpus so page-scoped rules keep the same audit. */
+    private static String allCss() throws Exception {
+        StringBuilder css = new StringBuilder();
+        try (var files = Files.list(CSS_DIR)) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".css")).sorted().toList()) {
+                css.append(Files.readString(file, StandardCharsets.UTF_8)).append('\n');
+            }
+        }
+        return css.toString();
+    }
 
     private record Rule(String selector, String body) {
     }

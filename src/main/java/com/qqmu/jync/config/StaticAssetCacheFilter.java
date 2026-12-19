@@ -13,8 +13,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
- * Immutable caching for the versioned CSS/JS URLs ({@code /js/app.js?v=<build>}). Templates
- * stamp every asset reference with the build token ({@code assetVersion}), so a given URL's
+ * Immutable caching for versioned static URLs ({@code /js/app.js?v=<build>},
+ * {@code /css/app.css?v=...}, {@code /assets/...?...}, {@code /vendor/...?...}). Templates
+ * stamp asset references with the build token ({@code assetVersion}), so a given URL's
  * content never changes — yet without an explicit header each navigation revalidated every
  * file. A year-long immutable header removes those round trips; unversioned requests (the
  * metadata error page, a hand-typed path) keep the default revalidation.
@@ -31,8 +32,10 @@ public class StaticAssetCacheFilter extends OncePerRequestFilter {
         String path = request.getServletPath();
         String version = request.getParameter("v");
         boolean versioned = version != null && !version.isBlank();
-        if (versioned && ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
-                && (path.startsWith("/js/") || path.startsWith("/css/"))) {
+        boolean staticAsset = path.startsWith("/js/") || path.startsWith("/css/")
+                || path.startsWith("/assets/") || path.startsWith("/vendor/");
+        if (versioned && staticAsset
+                && ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))) {
             response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         }
         chain.doFilter(request, response);

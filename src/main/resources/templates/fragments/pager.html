@@ -20,10 +20,10 @@
         <a class="btn btn-ghost btn-sm pager-arrow" th:if="${!pager.first}" th:title="#{log.previous}"
            th:href="${base + sep + 'page=' + (pager.page - 1) + '&size=' + pager.size
                       + '&spanL=' + pager.spanLeft + '&spanR=' + pager.spanRight}">
-            <svg class="ico"><use href="#chevron-left"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-left'"/></svg>
         </a>
         <span class="pager-arrow pager-arrow-off" th:if="${pager.first}">
-            <svg class="ico"><use href="#chevron-left"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-left'"/></svg>
         </span>
 
         <th:block th:each="slot : ${pager.items}">
@@ -44,10 +44,10 @@
         <a class="btn btn-ghost btn-sm pager-arrow" th:if="${!pager.last}" th:title="#{log.next}"
            th:href="${base + sep + 'page=' + (pager.page + 1) + '&size=' + pager.size
                       + '&spanL=' + pager.spanLeft + '&spanR=' + pager.spanRight}">
-            <svg class="ico"><use href="#chevron-right"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
         </a>
         <span class="pager-arrow pager-arrow-off" th:if="${pager.last}">
-            <svg class="ico"><use href="#chevron-right"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
         </span>
     </div>
 

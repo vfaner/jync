@@ -14,7 +14,7 @@
                 <span class="badge badge-brand" th:text="${#messages.msg('objectType.' + detail.routineType)}">PROCEDURE</span>
                 <span th:with="pk=${detail.sourceProduct != null ? 'db.type.' + detail.sourceProduct.name() : null}"
                       th:text="${pk != null} ? #{${pk}} : ''">Oracle</span>
-                <svg class="ico"><use href="#arrow-left-right"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                 <span th:with="pk=${detail.targetProduct != null ? 'db.type.' + detail.targetProduct.name() : null}"
                       th:text="${pk != null} ? #{${pk}} : ''">MySQL</span>
             </p>
@@ -22,14 +22,14 @@
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm"
                th:href="@{/projects/{id}/conversions(id=${projectId})}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
 
     <!--/* 同族转换是直通的，没有复审价值，先说清楚免得用户白花时间 */-->
     <div th:if="${detail.sameFamily}" class="alert alert-info">
-        <svg class="ico"><use href="#info-circle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle-fill'"/></svg>
         <div class="alert-body" th:text="#{conversion.sameFamilyNote}">
             Source and target share a dialect family; the mechanical conversion is a passthrough.
         </div>
@@ -38,7 +38,7 @@
     <!--/* 原始定义 vs 机械转换：并排两栏 */-->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#diagram-3"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                 <span th:text="#{conversion.compare}">Comparison</span></h2>
         </div>
         <div class="card-body">
@@ -69,7 +69,7 @@
     <!--/* 编辑器 + AI 起草 + 语法检查 + 落库 */-->
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#pencil"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                 <span th:text="#{conversion.override}">DDL Override</span></h2>
             <span th:if="${!#strings.isEmpty(detail.override)}" class="badge badge-ok"
                   th:text="#{conversion.overridden}">Overridden</span>
@@ -86,7 +86,7 @@
                         data-role="ai-draft"
                         th:attr="data-action=@{/api/projects/{id}/conversions/{kind}/{name}/draft(id=${projectId}, kind=${detail.kind}, name=${detail.name})},
                                  data-busy-text=#{conversion.drafting}">
-                    <svg class="ico"><use href="#cpu"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg>
                     <span th:text="#{conversion.draft}">AI draft</span>
                 </button>
                 <span th:unless="${detail.assistAvailable}" class="badge badge-mute"
@@ -100,14 +100,14 @@
                                  data-name=${detail.name},
                                  data-confirm=#{conversion.validateConfirm(${detail.name})},
                                  data-busy-text=#{conversion.validating}">
-                    <svg class="ico"><use href="#shield-check"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                     <span th:text="#{conversion.validate}">Syntax check</span>
                 </button>
             </div>
 
             <!--/* AI 输出只是候选：起草完成后提醒人工自测，不再逐条罗列模型自语 */-->
             <div id="draft-notice" class="alert alert-warn" style="display:none">
-                <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                 <div class="alert-body">
                     <span th:text="#{conversion.manualTestNotice}">Test manually first</span>
                 </div>
@@ -129,7 +129,7 @@
                 </div>
                 <div class="btn-row" th:if="${access.canEdit(projectOwner)}">
                     <button type="submit" class="btn btn-primary btn-sm" data-role="save-override">
-                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{conversion.saveOverride}">Save override</span>
                     </button>
                 </div>
@@ -140,7 +140,7 @@
                   th:action="@{/projects/{id}/conversions/{kind}/{name}/delete-override(id=${projectId}, kind=${detail.kind}, name=${detail.name})}"
                   th:attr="data-confirm=#{common.confirm.deleteOverride(${detail.name})}">
                 <button type="submit" class="btn btn-outline-danger btn-sm">
-                    <svg class="ico"><use href="#trash"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                     <span th:text="#{conversion.deleteOverride}">Remove override</span>
                 </button>
                 <span class="small muted" th:text="#{conversion.deleteOverrideHelp}">
@@ -152,7 +152,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#shield-check"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                 <span th:text="#{conversion.limitsTitle}">What this cannot tell you</span></h2>
         </div>
         <div class="card-body">

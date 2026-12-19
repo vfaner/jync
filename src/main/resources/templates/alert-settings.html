@@ -16,7 +16,7 @@
                按钮在表单外，靠 form 属性提交下面的表单。 */-->
         <div class="page-actions">
             <button type="submit" form="alert-settings-form" class="btn btn-primary">
-                <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{alert.save}">Save</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg><span th:text="#{alert.save}">Save</span>
             </button>
         </div>
     </div>
@@ -24,11 +24,11 @@
     <div style="max-width:1180px">
 
         <div class="alert alert-danger" th:if="${formError}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="${#messages.msg(formError)}">Error</div>
         </div>
         <div class="alert alert-ok" th:if="${message}">
-            <svg class="ico"><use href="#check-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
             <div class="alert-body" th:text="${#messages.msg(message)}">Saved.</div>
         </div>
 
@@ -38,7 +38,7 @@
                    冷却决定重复提醒节奏，都对 Webhook 与邮件同时生效。 */-->
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#sliders"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                         <span th:text="#{alert.generalCard}">General</span></h2>
                 </div>
                 <div class="card-body">
@@ -109,7 +109,7 @@
             <section data-alert-panel="completion" th:hidden="${activeTab != 'completion'}">
                 <div class="card" style="margin-top:14px">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#check-circle-fill"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
                             <span th:text="#{alert.tab.completion}">Completion notifications</span></h2>
                     </div>
                     <div class="card-body">
@@ -170,7 +170,7 @@
             <section data-alert-panel="categories" th:hidden="${activeTab != 'categories'}">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                             <span th:text="#{alert.categoriesCard}">Categories</span></h2>
                     </div>
                     <div class="card-body">
@@ -198,7 +198,7 @@
             <section data-alert-panel="webhook" th:hidden="${activeTab != 'webhook'}">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#activity"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                             <span th:text="#{alert.deliveryCard}">Delivery</span></h2>
                     </div>
                     <div class="card-body">
@@ -296,7 +296,7 @@
                             <button type="submit" class="btn btn-ghost"
                                     th:formaction="@{/alert-settings/test}"
                                     th:formnovalidate="true">
-                                <svg class="ico"><use href="#activity"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                                 <span th:text="#{alert.test}">Send a test message</span>
                             </button>
                         </div>
@@ -309,7 +309,7 @@
                      同一套规则——密文落库、永不回显；输入框留空表示保留已存口令。 -->
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#inbox"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#inbox'"/></svg>
                             <span th:text="#{alert.emailCard}">Email</span></h2>
                     </div>
                     <div class="card-body">
@@ -407,7 +407,7 @@
                             <button type="submit" class="btn btn-ghost"
                                     th:formaction="@{/alert-settings/test-email}"
                                     th:formnovalidate="true">
-                                <svg class="ico"><use href="#send"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                                 <span th:text="#{alert.testEmail}">Send a test email</span>
                             </button>
                         </div>

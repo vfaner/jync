@@ -26,7 +26,7 @@
     <div class="grid-2" style="gap:18px 16px">
         <div>
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                 <span th:text="#{openapi.webhooks.new}">New subscription</span></h2></div>
             <div class="card-body">
                 <form method="post" th:action="@{/system/open-api/webhooks/create}">
@@ -49,7 +49,7 @@
                     </div>
                     <div class="btn-row">
                         <button type="submit" class="btn btn-primary btn-sm">
-                            <svg class="ico"><use href="#plus-lg"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                             <span th:text="#{openapi.webhooks.new}">Create</span>
                         </button>
                     </div>
@@ -59,7 +59,7 @@
         </div>
         <div>
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#list-ul"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                 <span th:text="#{openapi.webhooks.title}">Subscriptions</span></h2></div>
             <div class="card-body tight">
                 <div th:if="${#lists.isEmpty(webhooks)}" class="empty">
@@ -101,21 +101,21 @@
                                     <form method="post" style="display:inline"
                                           th:action="@{/system/open-api/webhooks/{id}/test(id=${hook.id})}">
                                         <button type="submit" class="btn-icon" th:title="#{openapi.webhooks.test}">
-                                            <svg class="ico"><use href="#send"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
                                           th:action="@{/system/open-api/webhooks/{id}/toggle(id=${hook.id})}">
                                         <button type="submit" class="btn-icon"
                                                 th:title="${hook.enabled} ? #{etl.status.enabled} : #{etl.status.disabled}">
-                                            <svg class="ico"><use href="#toggles"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
                                         </button>
                                     </form>
                                     <form method="post" style="display:inline"
                                           th:action="@{/system/open-api/webhooks/{id}/delete(id=${hook.id})}"
                                           th:attr="data-confirm=#{common.confirm.delete(${hook.url})}">
                                         <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                            <svg class="ico"><use href="#trash"/></svg>
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                         </button>
                                     </form>
                                 </div>

@@ -3,7 +3,7 @@
 <body>
 <div class="card" style="margin-top:16px" data-role="options-mongo-kingbase" th:fragment="options">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#database"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
             <span th:text="#{migration.form.options}">Migration options</span></h2>
     </div>
     <div class="card-body">

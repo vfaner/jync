@@ -51,19 +51,19 @@
     <div class="card">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use th:attr="href=${view == 'SOURCE' ? '#box-arrow-up-right' : '#box-arrow-in-down-left'}"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${view == 'SOURCE' ? '#box-arrow-up-right' : '#box-arrow-in-down-left'}"/></svg>
                 <span th:text="${view == 'SOURCE' ? #messages.msg('db.section.sources') : #messages.msg('db.section.targets')}">Source connections</span>
                 <span class="hint" th:text="'(' + ${connections.totalElements} + ')'">(0)</span>
             </h2>
             <div class="card-head-tools" th:if="${canWrite}">
                 <a class="btn btn-ghost btn-sm" th:href="@{/databases/import/template}">
-                    <svg class="ico"><use href="#download"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                     <span th:text="#{csv.template}">Template</span>
                 </a>
                 <form method="post" enctype="multipart/form-data" th:action="@{/databases/import}"
                       style="display:inline">
                     <label class="btn btn-ghost btn-sm" style="cursor:pointer">
-                        <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                         <span th:text="#{csv.import.any}">Import CSV</span>
                         <input type="file" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
                                onchange="this.form.submit()">
@@ -71,12 +71,12 @@
                 </form>
                 <button type="button" class="btn btn-ghost btn-sm" th:if="${!connections.empty}"
                         data-health-refresh>
-                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                     <span th:text="#{db.health.recheck}">Check all</span>
                 </button>
                 <a class="btn btn-primary btn-sm"
                    th:href="@{/databases/new(role=${view})}">
-                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                     <span th:text="${view == 'SOURCE' ? #messages.msg('db.newSource') : #messages.msg('db.newTarget')}">New</span>
                 </a>
             </div>
@@ -90,17 +90,17 @@
                 <input class="input" type="search" name="q" th:value="${q}"
                        th:placeholder="#{db.search.placeholder}" autocomplete="off">
                 <button class="btn btn-ghost btn-sm" type="submit">
-                    <svg class="ico"><use href="#search"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                     <span th:text="#{common.search}">Search</span>
                 </button>
             </form>
 
             <div th:if="${connections.empty}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#box-arrow-up-right"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg></div>
                 <h3 th:text="${view == 'SOURCE' ? #messages.msg('db.noSources') : #messages.msg('db.noTargets')}">No connections yet.</h3>
                 <a class="btn btn-primary btn-sm" th:if="${canWrite}"
                    th:href="@{/databases/new(role=${view})}">
-                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                     <span th:text="${view == 'SOURCE' ? #messages.msg('db.newSource') : #messages.msg('db.newTarget')}">New</span>
                 </a>
             </div>
@@ -156,7 +156,7 @@
                                         th:attr="data-action=@{/api/databases/{id}/test(id=${config.id})},
                                                  data-busy-text=''"
                                         th:title="#{common.test}">
-                                    <svg class="ico"><use href="#plug"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg>
                                 </button>
                                 <!-- 脱敏档才有揭示入口：一次点击回显真实地址并写审计；STRICT 档
                                      列表不提供揭示，真实值只在编辑页可见。 -->
@@ -164,18 +164,18 @@
                                       th:if="${maskDetails and not strictReveal}"
                                       th:action="@{/databases/{id}/reveal(id=${config.id})}">
                                     <button type="submit" class="btn-icon" th:title="#{db.reveal}">
-                                        <svg class="ico"><use href="#eye"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                                     </button>
                                 </form>
                                 <a class="btn-icon" th:href="@{/databases/{id}/performance(id=${config.id})}"
-                                   th:title="#{metrics.openDb}"><svg class="ico"><use href="#graph-up"/></svg></a>
+                                   th:title="#{metrics.openDb}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg></a>
                                 <a class="btn-icon" th:href="@{/databases/{id}/edit(id=${config.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                   th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                 <form method="post" style="display:inline"
                                       th:action="@{/databases/{id}/delete(id=${config.id})}"
                                       th:attr="data-confirm=#{common.confirm.delete(${config.name})}">
                                     <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     </button>
                                 </form>
                             </div>
@@ -195,14 +195,14 @@
                    th:href="@{/databases(view=${view}, q=${q},
                               sourcePage=${view == 'SOURCE' ? connections.number - 1 : sourcePage},
                               targetPage=${view == 'TARGET' ? connections.number - 1 : targetPage})}">
-                    <svg class="ico"><use href="#chevron-left"/></svg><span th:text="#{log.previous}">Previous</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-left'"/></svg><span th:text="#{log.previous}">Previous</span>
                 </a>
                 <a class="btn btn-ghost btn-sm"
                    th:if="${!connections.last}"
                    th:href="@{/databases(view=${view}, q=${q},
                               sourcePage=${view == 'SOURCE' ? connections.number + 1 : sourcePage},
                               targetPage=${view == 'TARGET' ? connections.number + 1 : targetPage})}">
-                    <span th:text="#{log.next}">Next</span><svg class="ico"><use href="#chevron-right"/></svg>
+                    <span th:text="#{log.next}">Next</span><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
                 </a>
             </div>
         </div>

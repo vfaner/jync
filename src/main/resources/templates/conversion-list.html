@@ -14,14 +14,14 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/projects/{id}(id=${projectId})}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
 
     <!--/* 能力状态 */-->
     <div class="alert" th:classappend="${overview.assistAvailable} ? 'alert-ok' : 'alert-info'">
-        <svg class="ico"><use th:attr="href=${overview.assistAvailable} ? '#check-circle-fill' : '#info-circle-fill'"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${overview.assistAvailable ? '#check-circle-fill' : '#info-circle-fill'}"/></svg>
         <div class="alert-body">
             <strong th:text="${overview.assistAvailable} ? #{conversion.assistOn} : #{conversion.assistOff}">Status</strong>
             <div class="small muted" th:text="#{conversion.platformHint}">1 source → target</div>
@@ -32,7 +32,7 @@
     <div class="card">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use href="#code-square"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                 <span th:text="#{conversion.routines}">Routines</span>
             </h2>
             <span class="badge badge-brand" th:text="${#lists.size(overview.routines)}">0</span>
@@ -64,7 +64,7 @@
                         <td>
                             <a class="btn btn-ghost btn-sm"
                                th:href="@{/projects/{id}/conversions/PROCEDURE/{name}(id=${projectId}, name=${r.name})}">
-                                <svg class="ico"><use href="#pencil"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                                 <span th:text="#{conversion.review}">Review</span>
                             </a>
                         </td>
@@ -79,7 +79,7 @@
     <div class="card">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use href="#eye"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                 <span th:text="#{conversion.views}">Views</span>
             </h2>
             <span class="badge badge-brand" th:text="${#lists.size(overview.views)}">0</span>
@@ -109,7 +109,7 @@
                         <td>
                             <a class="btn btn-ghost btn-sm"
                                th:href="@{/projects/{id}/conversions/VIEW/{name}(id=${projectId}, name=${v.name})}">
-                                <svg class="ico"><use href="#pencil"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                                 <span th:text="#{conversion.review}">Review</span>
                             </a>
                         </td>
@@ -124,7 +124,7 @@
     <div class="card" th:if="${!#lists.isEmpty(overview.orphanedOverrides)}">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                 <span class="text-danger" th:text="#{conversion.orphaned}">Orphaned Overrides</span>
             </h2>
         </div>
@@ -153,7 +153,7 @@
                                   th:attr="data-confirm=#{common.confirm.cleanup(${ok})}">
                                 <input type="hidden" name="overrideKey" th:value="${ok}">
                                 <button type="submit" class="btn btn-ghost btn-sm">
-                                    <svg class="ico"><use href="#trash"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     <span th:text="#{common.delete}">Delete</span>
                                 </button>
                             </form>

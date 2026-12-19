@@ -4,9 +4,9 @@
 <!-- 对象选择 -->
 <div class="card" style="margin-top:18px" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#list-check"/></svg> <span th:text="#{project.syncObjects}">Objects</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg> <span th:text="#{project.syncObjects}">Objects</span></h2>
         <span class="badge badge-brand" th:if="${sourceObjects != null}">
-            <svg class="ico"><use href="#database"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
             <span th:text="${sourceObjects.schema}">schema</span>
         </span>
     </div>
@@ -20,7 +20,7 @@
         <div class="picker" data-role="picker">
             <div class="picker-head">
                 <span class="picker-title">
-                    <svg class="ico"><use href="#table"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
                     <span th:text="#{project.tables}">Tables</span>
                     <span class="badge badge-mute" data-count
                           th:attr="data-template=#{project.selectedCount('{0}','{1}')}"></span>
@@ -89,7 +89,7 @@
         <div class="picker" data-role="picker" th:if="${!isRedisTarget and !isKafkaTarget}">
             <div class="picker-head">
                 <span class="picker-title">
-                    <svg class="ico"><use href="#eye"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                     <span th:text="#{project.views}">Views</span>
                     <span class="badge badge-mute" data-count
                           th:attr="data-template=#{project.selectedCount('{0}','{1}')}"></span>
@@ -116,7 +116,7 @@
         <div class="picker" data-role="picker" th:if="${!isRedisTarget and !isKafkaTarget}">
             <div class="picker-head">
                 <span class="picker-title">
-                    <svg class="ico"><use href="#code-square"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                     <span th:text="#{project.procedures}">Procedures</span>
                     <span class="badge badge-mute" data-count
                           th:attr="data-template=#{project.selectedCount('{0}','{1}')}"></span>

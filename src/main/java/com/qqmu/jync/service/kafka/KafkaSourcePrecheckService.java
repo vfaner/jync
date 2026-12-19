@@ -40,6 +40,8 @@ public class KafkaSourcePrecheckService {
     private final RedisTargetService redisTargets;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RocketMqClients rocketMqClients;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.projection.redis.RedisPrecheckService redisPrecheck;
 
     public KafkaSourcePrecheckService(KafkaTargetService kafkaTargets, KafkaClients clients,
                                       KafkaSourceDecoder decoder,
@@ -121,7 +123,7 @@ public class KafkaSourcePrecheckService {
         }
         checks.add(new Check(Level.OK, "precheck.kafkaSource.broker", source.getName()));
         checkTopicAndFormat(source, topic, config, checks);
-        checkTarget(project, checks);
+        checkTarget(project, config, checks);
         return new Result(checks);
     }
 
@@ -130,7 +132,7 @@ public class KafkaSourcePrecheckService {
         if (rocketMqClients == null) {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
                     "RocketMQ client is not wired"));
-            checkTarget(project, checks);
+            checkTarget(project, config, checks);
             return;
         }
         try {
@@ -139,7 +141,7 @@ public class KafkaSourcePrecheckService {
         } catch (RuntimeException e) {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.brokerFailed",
                     message(e)));
-            checkTarget(project, checks);
+            checkTarget(project, config, checks);
             return;
         }
         try {
@@ -148,7 +150,7 @@ public class KafkaSourcePrecheckService {
                     "RocketMQ topic " + topic));
         } catch (RuntimeException e) {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.topicMissing", topic));
-            checkTarget(project, checks);
+            checkTarget(project, config, checks);
             return;
         }
         try {
@@ -167,7 +169,7 @@ public class KafkaSourcePrecheckService {
                             .ifPresent(event -> tables.add(event.table()));
                 } catch (KafkaSourceFormatException e) {
                     checks.add(new Check(Level.ERROR, e.messageKey(), e.getMessage()));
-                    checkTarget(project, checks);
+                    checkTarget(project, config, checks);
                     return;
                 }
             }
@@ -181,7 +183,7 @@ public class KafkaSourcePrecheckService {
             checks.add(new Check(Level.ERROR, "precheck.kafkaSource.sampleFailed",
                     message(e)));
         }
-        checkTarget(project, checks);
+        checkTarget(project, config, checks);
     }
 
     private void checkTopicAndFormat(KafkaTarget source, String topic, SyncConfig config,
@@ -250,18 +252,30 @@ public class KafkaSourcePrecheckService {
         }
     }
 
-    private void checkTarget(Project project, List<Check> checks) {
+    private void checkTarget(Project project, SyncConfig config, List<Check> checks) {
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             checks.add(new Check(Level.ERROR, "error.project.kafkaSource.targetLoop", null));
             return;
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
-            String redisName = project.getTargetRedisId() == null ? null
-                    : redisTargets.find(project.getTargetRedisId())
-                            .map(com.qqmu.jync.model.RedisTarget::getName).orElse(null);
-            checks.add(redisName != null
-                    ? new Check(Level.OK, "precheck.kafkaSource.redisOk", redisName)
-                    : new Check(Level.ERROR, "error.project.redis.target.required", null));
+            com.qqmu.jync.model.RedisTarget target = project.getTargetRedisId() == null ? null
+                    : redisTargets.find(project.getTargetRedisId()).orElse(null);
+            if (target == null) {
+                checks.add(new Check(Level.ERROR, "error.project.redis.target.required", null));
+                return;
+            }
+            checks.add(new Check(Level.OK, "precheck.kafkaSource.redisOk", target.getName()));
+            if (redisPrecheck != null) {
+                for (com.qqmu.jync.dto.PrecheckReport.Check c
+                        : redisPrecheck.precheckMqSource(project, target, config)) {
+                    Level level = switch (c.severity()) {
+                        case ERROR -> Level.ERROR;
+                        case WARN -> Level.WARN;
+                        default -> Level.OK;
+                    };
+                    checks.add(new Check(level, c.messageKey(), c.detail()));
+                }
+            }
             return;
         }
         DatabaseConfig target = project.getTargetDbId() == null ? null

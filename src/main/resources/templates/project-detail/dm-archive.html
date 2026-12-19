@@ -15,12 +15,12 @@
      th:if="${isDmSource}"
      th:classappend="${selectedStrategy == 'LOGMINER_CDC'} ? '' : 'is-hidden'">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#clock-history"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
             <span th:text="#{option.dmArchiveTitle}">DM log archiving</span></h2>
     </div>
     <div class="card-body">
         <div class="alert alert-warn">
-            <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
             <div class="alert-body" th:text="#{project.strategy.dmArchiveWait}">DM only mines archived logs.</div>
         </div>
         <div class="field">

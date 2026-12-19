@@ -12,6 +12,11 @@
 
   var STORE_KEY = 'jync.support';
   var MAX_TURNS = 20;
+  var iconSpriteMeta = document.querySelector('meta[name="icon-sprite"]');
+  var iconSprite = iconSpriteMeta && iconSpriteMeta.content ? iconSpriteMeta.content : '';
+  function iconRef(name) {
+    return (iconSprite ? iconSprite + '#' : '#') + name;
+  }
   var labels = {
     thinking: root.getAttribute('data-label-thinking') || '…',
     timeout: root.getAttribute('data-label-timeout') || 'Timed out',
@@ -85,7 +90,9 @@
   }
   function setMaxLabel(max) {
     var use = maxBtn.querySelector('use');
-    if (use) use.setAttribute('href', max ? '#arrows-angle-contract' : '#arrows-angle-expand');
+    if (use) {
+      use.setAttribute('href', iconRef(max ? 'arrows-angle-contract' : 'arrows-angle-expand'));
+    }
     var label = max ? labels.restore : maxBtn.getAttribute('data-label-max');
     if (label) {
       maxBtn.setAttribute('title', label);

@@ -22,7 +22,7 @@
 <div class="grid-2" th:if="${task.batchId == null}" id="etl-target-connection-fields">
     <div class="field">
         <label for="sourceDbId">
-            <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
             <span th:text="#{etl.source}">Source connection</span><span class="req">*</span>
         </label>
         <select class="select" id="sourceDbId" name="sourceDbId" required>
@@ -36,7 +36,7 @@
     </div>
     <div class="field" id="etl-target-db-field">
         <label for="targetDbId">
-            <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
             <span th:text="#{etl.target}">Target connection</span><span class="req">*</span>
         </label>
         <select class="select" id="targetDbId" name="targetDbId" required>
@@ -50,7 +50,7 @@
     </div>
     <div class="field is-hidden" id="etl-target-kafka-field">
         <label for="targetKafkaId">
-            <svg class="ico"><use href="#send"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
             <span th:text="#{etl.targetKafka}">Kafka target</span><span class="req">*</span>
         </label>
         <select class="select" id="targetKafkaId" name="targetDbId">
@@ -72,7 +72,7 @@
     <input type="hidden" name="targetKind" th:value="${task.targetKindOrDefault.name()}">
     <div class="field">
         <label>
-            <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
             <span th:text="#{etl.source}">Source connection</span>
         </label>
         <div class="input" th:text="${connectionNames.get(task.sourceDbId)} ?: '—'">—</div>
@@ -80,7 +80,7 @@
     </div>
     <div class="field">
         <label>
-            <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
             <span th:text="#{etl.target}">Target connection</span>
         </label>
         <div class="input"

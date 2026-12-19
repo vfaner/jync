@@ -15,7 +15,7 @@
         <div class="page-actions">
             <button type="button" class="btn btn-primary btn-sm"
                     data-open-modal="user-create-modal">
-                <svg class="ico"><use href="#plus-lg"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                 <span th:text="#{users.create}">New user</span>
             </button>
         </div>
@@ -54,7 +54,7 @@
                                             th:text="#{role.admin}">Admin</option>
                                 </select>
                                 <button class="btn-icon" type="submit" th:title="#{users.saveRole}">
-                                    <svg class="ico"><use href="#check-lg"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                                 </button>
                             </form>
                         </td>
@@ -66,25 +66,25 @@
                                 <button type="button" class="btn-icon" th:title="#{users.renameTitle}"
                                         th:attr="data-open-modal=${'user-rename-' + u.id},
                                                  aria-label=#{users.renameTitle}">
-                                    <svg class="ico"><use href="#pencil"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                                 </button>
                                 <button type="button" class="btn-icon" th:title="#{users.passwordTitle}"
                                         th:attr="data-open-modal=${'user-password-' + u.id},
                                                  aria-label=#{users.passwordTitle}">
-                                    <svg class="ico"><use href="#key"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                                 </button>
                                 <button type="button" class="btn-icon" th:title="#{users.transferTitle}"
                                         th:if="${s.ownedResources > 0}"
                                         th:attr="data-open-modal=${'user-transfer-' + u.id},
                                                  aria-label=#{users.transferTitle}">
-                                    <svg class="ico"><use href="#arrow-left-right"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                                 </button>
                                 <button type="button" class="btn-icon is-danger"
                                         th:title="#{users.deleteTitle}"
                                         th:if="${u.id != currentUserId}"
                                         th:attr="data-open-modal=${'user-delete-' + u.id},
                                                  aria-label=#{users.deleteTitle}">
-                                    <svg class="ico"><use href="#trash"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                 </button>
                             </div>
                         </td>

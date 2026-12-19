@@ -12,7 +12,7 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/ai}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
@@ -23,7 +23,7 @@
 
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#cpu"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg>
                         <span th:text="#{ai.endpointInfo}">Endpoint</span></h2>
                 </div>
                 <div class="card-body">
@@ -119,13 +119,13 @@
             <div class="card">
                 <div class="card-body btn-row">
                     <button type="submit" class="btn btn-primary">
-                        <svg class="ico"><use href="#check-lg"/></svg><span th:text="#{common.save}">Save</span>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg><span th:text="#{common.save}">Save</span>
                     </button>
                     <!--/* 直接用表单当前值探测，不必先保存 */-->
                     <button type="button" class="btn btn-ghost" data-role="test-conn" data-form="ai-form"
                             th:attr="data-action=@{/api/ai/test},data-busy-text=#{ai.testing},
                                      data-ok-key='ai.testSuccess',data-fail-key='ai.testFailed'">
-                        <svg class="ico"><use href="#plug"/></svg><span th:text="#{ai.test}">Test</span>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg><span th:text="#{ai.test}">Test</span>
                     </button>
                     <a class="btn btn-ghost" th:href="@{/ai}" th:text="#{common.cancel}">Cancel</a>
                 </div>

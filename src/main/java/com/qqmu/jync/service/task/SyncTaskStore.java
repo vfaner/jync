@@ -323,6 +323,10 @@ public class SyncTaskStore {
                 task.setLastSyncResult(null);
                 changed = true;
             }
+            if (task.getConsecutiveFailures() != null && task.getConsecutiveFailures() != 0) {
+                task.setConsecutiveFailures(0);
+                changed = true;
+            }
             if (changed) {
                 taskRepository.save(task);
             }

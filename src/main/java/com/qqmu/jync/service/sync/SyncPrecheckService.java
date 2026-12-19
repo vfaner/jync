@@ -212,13 +212,6 @@ public class SyncPrecheckService {
             checks.add(new PrecheckReport.Check(check.code(), severity, PROJECT,
                     project.getName(), check.code(), check.detail()));
         }
-        if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS && redisPrecheck != null) {
-            RedisTarget target = project.getTargetRedisId() == null || redisTargets == null
-                    ? null : redisTargets.find(project.getTargetRedisId()).orElse(null);
-            if (target != null) {
-                checks.addAll(redisPrecheck.precheckMqSource(project, target, config));
-            }
-        }
         return report(project, checks, startedNanos);
     }
 

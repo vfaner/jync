@@ -12,12 +12,12 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/migrations}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
             <a class="btn btn-primary btn-sm" th:if="${canWrite}"
                th:href="@{/migrations/connections/new}">
-                <svg class="ico"><use href="#plus-lg"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                 <span th:text="#{migration.connections.new}">New connection</span>
             </a>
         </div>
@@ -28,18 +28,18 @@
     <div class="card">
         <div class="card-head">
             <h2>
-                <svg class="ico"><use href="#database"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
                 <span th:text="#{migration.connections.title}">Connections</span>
                 <span class="hint" th:text="'(' + ${connections.totalElements} + ')'">(0)</span>
             </h2>
         </div>
         <div class="card-body tight">
             <div th:if="${connections.empty}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#database"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg></div>
                 <h3 th:text="#{migration.connections.empty}">No connections yet.</h3>
                 <a class="btn btn-primary btn-sm" th:if="${canWrite}"
                    th:href="@{/migrations/connections/new}">
-                    <svg class="ico"><use href="#plus-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                     <span th:text="#{migration.connections.new}">New connection</span>
                 </a>
             </div>
@@ -77,15 +77,15 @@
                                                  data-ok-key='migration.test.success',
                                                  data-fail-key='migration.test.failed'"
                                         th:title="#{common.test}">
-                                    <svg class="ico"><use href="#plug"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg>
                                 </button>
                                 <a class="btn-icon" th:href="@{/migrations/connections/{id}/edit(id=${connection.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                   th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                 <form method="post" style="display:inline"
                                       th:action="@{/migrations/connections/{id}/delete(id=${connection.id})}"
                                       th:attr="data-confirm=#{common.confirm.delete(${connection.name})}">
                                     <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     </button>
                                 </form>
                             </div>
@@ -101,11 +101,11 @@
             <div class="pager-btns">
                 <a class="btn btn-ghost btn-sm" th:if="${!connections.first}"
                    th:href="@{/migrations/connections(page=${connections.number - 1})}">
-                    <svg class="ico"><use href="#chevron-left"/></svg><span th:text="#{log.previous}">Previous</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-left'"/></svg><span th:text="#{log.previous}">Previous</span>
                 </a>
                 <a class="btn btn-ghost btn-sm" th:if="${!connections.last}"
                    th:href="@{/migrations/connections(page=${connections.number + 1})}">
-                    <span th:text="#{log.next}">Next</span><svg class="ico"><use href="#chevron-right"/></svg>
+                    <span th:text="#{log.next}">Next</span><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
                 </a>
             </div>
         </div>

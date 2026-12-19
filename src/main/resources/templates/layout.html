@@ -21,11 +21,24 @@
     <!--/* 首屏前应用主题（防白闪），与 login.html 共用一份片段 */-->
     <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
 
-    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
-    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png}">
-    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png}">
+    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg(v=${assetVersion})}">
+    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png(v=${assetVersion})}">
+    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png(v=${assetVersion})}">
+    <!--/* 外置 SVG 精灵表：带版本号后命中一年 immutable 缓存，页面不再内联 29KB
+          的 <symbol> 定义；JS 组装的 <use> 从这里读取基础地址。 */-->
+    <meta name="icon-sprite" th:content="@{/vendor/icons.svg(v=${assetVersion})}">
     <!--/* 带版本号防缓存：发版后浏览器若沿用旧 app.js，新接口会被静默退回旧路径 */-->
     <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
+    <!--/* 页面专用样式：与对应的页面脚本同条件加载，常态页面不再携带工作流画布/监控、
+          SQL 高亮与调试编辑器的规则。 */-->
+    <link rel="stylesheet" th:if="${activeNav == 'etl-workflows'}"
+          th:href="@{/css/app-workflow.css(v=${assetVersion})}">
+    <link rel="stylesheet" th:if="${activeNav == 'etl' or activeNav == 'projects'
+             or activeNav == 'databases' or activeNav == 'change-logs'
+             or activeNav == 'openApiDocs'}"
+          th:href="@{/css/app-sql.css(v=${assetVersion})}">
+    <link rel="stylesheet" th:if="${supportEnabled}"
+          th:href="@{/css/app-support.css(v=${assetVersion})}">
 
     <!--/* CSRF 令牌给 app.js 的 postJson 用。表单不需要这个 —— Thymeleaf 见到
            th:action 会自动注入隐藏域，全部 14 个表单都符合。只有 fetch() 要自己带头。 */-->
@@ -33,12 +46,6 @@
     <meta name="_csrf_header" th:content="${_csrf?.headerName}">
 </head>
 <body>
-
-<!--/* SVG 图标精灵表，内联在页面里：
-       <use href="#name"> 无需额外请求即可解析，也不会像图标字体那样因
-       字体文件相对路径解析错误而整体失效。由 build-icons.py 生成，
-       只包含本项目实际使用的图标。 */-->
-<th:block th:replace="~{fragments/icons :: sprite}"></th:block>
 
 <header class="nav">
     <div class="nav-inner">
@@ -56,7 +63,7 @@
 
         <nav class="nav-links" id="nav-links">
             <a th:href="@{/dashboard}" th:classappend="${activeNav == 'dashboard'} ? 'active' : ''">
-                <svg class="ico"><use href="#speedometer2"/></svg><span th:text="#{nav.dashboard}">Dashboard</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#speedometer2'"/></svg><span th:text="#{nav.dashboard}">Dashboard</span>
             </a>
             <!--/* 同步任务按工作方式分组：实时同步（原项目页）、ETL（客户 SQL + 定时/
                    手动）与专属迁移（独立连接 + 整索引复制）。组本身点亮表示「在这一组
@@ -67,25 +74,25 @@
                                   or activeNav == 'migrations'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#diagram-3"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{nav.projects}">Sync tasks</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:href="@{/projects}" th:classappend="${activeNav == 'projects'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#diagram-3"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                         <span th:text="#{nav.realtime}">Real-time sync</span>
                     </a>
                     <a class="menu-item" th:href="@{/etl}" th:classappend="${activeNav == 'etl'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#arrow-repeat"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                         <span th:text="#{nav.etl}">ETL tasks</span>
                     </a>
                     <a class="menu-item" th:href="@{/etl/workflows}" th:classappend="${activeNav == 'etl-workflows'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#diagram-3-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3-fill'"/></svg>
                         <span th:text="#{nav.etlWorkflows}">ETL workflows</span>
                     </a>
                     <a class="menu-item" th:href="@{/migrations}" th:classappend="${activeNav == 'migrations'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#arrow-left-right"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                         <span th:text="#{nav.migrations}">Dedicated migration</span>
                     </a>
                 </div>
@@ -96,27 +103,27 @@
                  th:classappend="${activeNav == 'databases' or activeNav == 'ai' or activeNav == 'oa' or activeNav == 'alerts'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#sliders"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                     <span th:text="#{nav.config}">Configuration</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:href="@{/databases}" th:classappend="${activeNav == 'databases'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#hdd-network"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                         <span th:text="#{nav.databases}">Connections</span>
                     </a>
                     <!--/* AI 菜单可由 sync.ai.enabled=false 整体隐藏，给锁死的内网部署一个干净的关法 */-->
                     <a class="menu-item" th:if="${aiEnabled}" th:href="@{/ai}" th:classappend="${activeNav == 'ai'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#cpu"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg>
                         <span th:text="#{nav.ai}">AI</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/external-auth}" th:classappend="${activeNav == 'oa'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#shield-check"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{nav.oa}">External authentication</span>
                     </a>
                     <!--/* 告警配置保存的是 Webhook 地址（一把 bearer 凭据），只对管理员可见 */-->
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/alert-settings}" th:classappend="${activeNav == 'alerts'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#activity"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                         <span th:text="#{nav.alerts}">Alert notifications</span>
                     </a>
                 </div>
@@ -128,21 +135,21 @@
                  th:classappend="${activeNav == 'change-logs' or activeNav == 'audits' or activeNav == 'system-logs'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#list-ul"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                     <span th:text="#{nav.logs}">Logs</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:href="@{/change-logs}" th:classappend="${activeNav == 'change-logs'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#clock-history"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                         <span th:text="#{nav.changeLogs}">Change Log</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/audits}" th:classappend="${activeNav == 'audits'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#shield-check"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{nav.audits}">Audit log</span>
                     </a>
                     <a class="menu-item" th:href="@{/system-logs}" th:classappend="${activeNav == 'system-logs'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#code-square"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                         <span th:text="#{nav.systemLogs}">System log</span>
                     </a>
                 </div>
@@ -157,24 +164,24 @@
                                       or activeNav == 'openApiDocs'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#plug"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg>
                     <span th:text="#{nav.openApi}">Open integration</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:href="@{/system/open-api/tokens}"
                        th:classappend="${activeNav == 'openApiTokens'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#key"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                         <span th:text="#{nav.openApiTokens}">API tokens</span>
                     </a>
                     <a class="menu-item" th:href="@{/system/open-api/webhooks}"
                        th:classappend="${activeNav == 'openApiWebhooks'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#send"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                         <span th:text="#{nav.openApiWebhooks}">Webhooks</span>
                     </a>
                     <a class="menu-item" th:href="@{/system/open-api/docs}"
                        th:classappend="${activeNav == 'openApiDocs'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#code-square"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                         <span th:text="#{nav.openApiDocs}">API docs</span>
                     </a>
                 </div>
@@ -183,9 +190,9 @@
                  th:classappend="${activeNav == 'settings' or activeNav == 'systemConfig' or activeNav == 'users' or activeNav == 'cluster'} ? 'is-active' : ''">
                 <button type="button" class="nav-trigger nav-link-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#gear"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#gear'"/></svg>
                     <span th:text="#{nav.system}">System</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                     <!--/* 折叠状态也能看到的橙色圆点；文案与请求参数都挂在这里，JS 再同步到
                            下拉项里的第二枚圆点。看板不强制重查（data-refresh=false），保持
                            原先「一次会话查一次」的网络节奏，内网无感。 */-->
@@ -199,19 +206,19 @@
                 </button>
                 <div class="nav-menu">
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/users}" th:classappend="${activeNav == 'users'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#person"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#person'"/></svg>
                         <span th:text="#{nav.users}">User management</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/system/cluster}" th:classappend="${activeNav == 'cluster'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#hdd-network"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                         <span th:text="#{nav.cluster}">Cluster</span>
                     </a>
                     <a class="menu-item" th:if="${isAdmin}" th:href="@{/system-config}" th:classappend="${activeNav == 'systemConfig'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#sliders"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                         <span th:text="#{nav.systemConfig}">System settings</span>
                     </a>
                     <a class="menu-item nav-settings" th:href="@{/settings}" th:classappend="${activeNav == 'settings'} ? 'is-active' : ''">
-                        <svg class="ico"><use href="#gear"/></svg><span th:text="#{nav.settings}">System info</span>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#gear'"/></svg><span th:text="#{nav.settings}">System info</span>
                         <!--/* 展开后的第二枚圆点：文案与请求参数都在顶部触发器那枚上，这里只负责显示；
                                app.js 把两枚一起揭开/收起。未开启更新检查时整块不渲染。 */-->
                         <span class="nav-update-dot" id="nav-update-badge"
@@ -232,14 +239,14 @@
 
             <button type="button" class="icon-btn" data-theme-btn
                     th:attr="data-to-dark=#{nav.theme.dark},data-to-light=#{nav.theme.light}">
-                <svg class="ico"><use href="#moon-stars-fill"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#moon-stars-fill'"/></svg>
             </button>
 
             <!--/* 赞赏：打开下方弹窗，收款码是本地图片，离线可用 */-->
             <!--/* 与语言/主题按钮同款纯图标：红心即入口，语义靠 title / aria-label 兜 */-->
             <button type="button" class="icon-btn donate-btn" data-role="open-donate"
                     th:title="#{nav.donate}" th:aria-label="#{nav.donate}">
-                <svg class="ico"><use href="#heart-fill"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#heart-fill'"/></svg>
             </button>
 
             <!--/* 当前用户下拉：修改密码（弹窗）/ 退出登录。VIEWER 也能改自己的密码，
@@ -249,31 +256,31 @@
             <div class="nav-group user-group" th:if="${currentUsername != null}">
                 <button type="button" class="user-chip nav-trigger"
                         aria-haspopup="true" aria-expanded="false">
-                    <svg class="ico"><use href="#shield-check"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                     <span class="uname" th:text="${currentUsername}">admin</span>
                     <span class="role"
                           th:classappend="${isAdmin} ? 'role-admin' : (${isOps} ? 'role-ops' : 'role-viewer')"
                           th:text="${isAdmin} ? #{role.admin} : (${isOps} ? #{role.ops} : #{role.viewer})">ADMIN</span>
-                    <svg class="ico nav-caret"><use href="#chevron-down"/></svg>
+                    <svg class="ico nav-caret"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-down'"/></svg>
                 </button>
                 <div class="nav-menu">
                     <!--/* OA 用户没有本地密码，不给他一个必然被拒的入口 */-->
                     <button type="button" class="menu-item" data-open-modal="cp-modal"
                             th:if="${externalUser == null or !externalUser}"
                             th:title="#{account.title}">
-                        <svg class="ico"><use href="#key"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                         <span th:text="#{account.title}">Change password</span>
                     </button>
                     <!--/* 双因素认证：本地账号才有；点进账户页自助注册或关闭 */-->
                     <a class="menu-item" th:href="@{/account/totp}"
                        th:if="${externalUser == null or !externalUser}"
                        th:title="#{account.totp.title}">
-                        <svg class="ico"><use href="#lock-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#lock-fill'"/></svg>
                         <span th:text="#{account.totp.title}">Two-factor</span>
                     </a>
                     <button type="submit" form="logout-form" class="menu-item is-danger" id="logout-btn"
                             th:title="#{nav.logout}">
-                        <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                         <span th:text="#{nav.logout}">Sign out</span>
                     </button>
                 </div>
@@ -286,7 +293,7 @@
 
             <button type="button" class="icon-btn nav-toggle" data-role="nav-toggle"
                     th:title="#{nav.menu}" th:aria-label="#{nav.menu}">
-                <svg class="ico"><use href="#list"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list'"/></svg>
             </button>
         </div>
     </div>
@@ -303,7 +310,7 @@
        「检查有没有被关过」的脚本也一起消失，不留无事可做的代码。 */-->
 <th:block th:if="${usingDefaultPassword or passwordExpired}">
     <div class="default-pw-banner" id="default-pw-banner">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <span th:if="${usingDefaultPassword}"
               th:text="#{warn.defaultPassword(${currentUsername})}">You are still using the default password.</span>
         <span th:unless="${usingDefaultPassword}"
@@ -314,7 +321,7 @@
                 th:text="#{warn.defaultPassword.action}">Change it now</button>
         <button type="button" class="banner-close" data-role="dismiss-default-pw"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
     </div>
     <!--/* 紧跟横幅的内联脚本：本次会话已关过就直接移除。放在这里而不是 app.js，
@@ -338,11 +345,11 @@
        所以这条只告知、不挂操作按钮。关闭语义与口令横幅一致：只本次会话。 */-->
 <th:block th:if="${usingDefaultCryptoKey}">
     <div class="default-key-banner" id="default-key-banner">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <span th:text="#{warn.defaultCryptoKey}">Connection passwords are encrypted with the default key.</span>
         <button type="button" class="banner-close" id="default-key-banner-close"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
     </div>
     <script data-no-rebind>
@@ -378,7 +385,7 @@
                   okHeadKey=${okColon >= 0 ? ok.substring(0, okColon) : ok},
                   okHead=${#messages.msgOrNull(okHeadKey)},
                   okSuffix=${okColon >= 0 ? ok.substring(okColon + 1) : ''}">
-        <svg class="ico"><use href="#check-circle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
         <div class="alert-body"
              th:text="${okHead != null} ? ${okHead + (#strings.isEmpty(okSuffix) ? '' : ' ' + okSuffix)}
                                         : ${#messages.msgOrNull(ok) ?: ok}">Saved</div>    </div>
@@ -388,7 +395,7 @@
            警示是信息性的，留在页顶横幅即可，属性写了反而是不兑现的承诺。 */-->
     <div th:if="${warning}" class="alert alert-warn"
          th:with="w=${warning.toString()}">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <div class="alert-body" th:text="${#messages.msgOrNull(w) ?: w}">Warning</div>
     </div>
     <!--/* 服务端抛出的错误可能是「i18n key:附加上下文」（如被占用的项目名列表），
@@ -401,7 +408,7 @@
             居中弹窗,于是中文错误页上压了一个英文弹窗。错误页自己的空状态块已经说明
             了情况(status 只有错误派发才有),这里跳过它。 */-->
     <div th:if="${error != null and status == null}" class="alert alert-danger">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <div class="alert-body"
              th:with="err=${error.toString()},
                       colon=${#strings.indexOf(err, ':')},
@@ -414,7 +421,7 @@
            id 供测试与脚本区分该横幅（error.forbidden 文案也存在于内联 JS 消息表里）。
            管理员不可能被角色拒绝；若旧地址栏/收藏夹仍带着 ?denied，不把误报弹给管理员。 */-->
     <div id="denied-alert" th:if="${param.denied != null and !isAdmin}" class="alert alert-danger">
-        <svg class="ico"><use href="#exclamation-triangle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
         <div class="alert-body"
              th:text="${isOps} ? #{error.accessDenied} : #{error.forbidden}">Forbidden</div>    </div>
 
@@ -457,7 +464,7 @@
         <button type="button" class="modal-close" data-close-modal="cp-modal"
                 th:if="${!usingDefaultPassword}"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{account.title}">Change password</h3>
@@ -499,7 +506,7 @@
                         th:if="${!usingDefaultPassword}"
                         th:text="#{common.cancel}">Cancel</button>
                 <button type="submit" class="btn btn-primary">
-                    <svg class="ico"><use href="#check-lg"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                     <span th:text="#{account.submit}">Change password</span>
                 </button>
             </div>
@@ -514,7 +521,7 @@
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-role="close-donate"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
 
         <div class="modal-head">
@@ -558,7 +565,7 @@
         <div class="donate-actions">
             <a class="btn btn-primary btn-sm" th:href="${githubUrl}"
                target="_blank" rel="noopener noreferrer">
-                <img th:src="@{/assets/github.svg}" alt="" width="15" height="15" class="gh-ico gh-ico-on-brand">
+                <img th:src="@{/assets/github.svg(v=${assetVersion})}" alt="" width="15" height="15" class="gh-ico gh-ico-on-brand">
                 <span th:text="#{donate.star}">Star it on GitHub</span>
             </a>
             <a class="btn btn-ghost btn-sm" th:href="|${githubUrl}/issues|"
@@ -585,7 +592,7 @@
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-close-modal="upgrade-modal"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{settings.upgradeTitle}">One-click upgrade</h3>
@@ -649,7 +656,7 @@ docker compose up -d</pre>
             <button type="button" class="btn btn-ghost" data-close-modal="upgrade-modal"
                     th:text="#{common.cancel}">Cancel</button>
             <button type="button" class="btn btn-warn" data-role="upgrade-start">
-                <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                 <span th:text="#{settings.upgradeStart}">Download and install</span>
             </button>
         </div>
@@ -657,7 +664,7 @@ docker compose up -d</pre>
             <button type="button" class="btn btn-ghost" data-close-modal="upgrade-modal"
                     th:text="#{settings.upgradeRestartLater}">Restart manually later</button>
             <button type="button" class="btn btn-warn" data-role="upgrade-restart">
-                <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                 <span th:text="#{settings.upgradeRestartNow}">Restart now</span>
             </button>
         </div>
@@ -682,7 +689,7 @@ docker compose up -d</pre>
     <div class="modal-dialog">
         <button type="button" class="modal-close" data-close-modal="update-available-modal"
                 th:title="#{common.close}" th:aria-label="#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3>
@@ -695,7 +702,7 @@ docker compose up -d</pre>
             <button type="button" class="btn btn-ghost" data-role="update-ignore"
                     th:text="#{update.prompt.ignore}">Ignore this version</button>
             <button type="button" class="btn btn-warn" data-role="update-now">
-                <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                 <span th:text="#{update.prompt.now}">Update now</span>
             </button>
         </div>
@@ -707,7 +714,9 @@ docker compose up -d</pre>
          中文响应发给英文页面。模板只有一份（templates/js/messages.html）。 */-->
     <script th:src="@{/js/messages.js(lang=${#locale},v=${assetVersion})}"></script>
 <script th:src="@{/js/theme.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/charts.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/charts.js(v=${assetVersion})}"
+        th:if="${activeNav == 'dashboard' or activeNav == 'databases'
+                 or activeNav == 'projects'}"></script>
 <!--/* app.js 按域拆分：基础层最先，app-init.js 必须最后（组装 JyncUI 并统一挂接
        DOMContentLoaded）。中间各域文件之间通过 window.Jync 命名空间取用彼此，
        顺序不可调换；AppJsSplitIntegrityTest 守着这两条约定。 */-->
@@ -723,14 +732,27 @@ docker compose up -d</pre>
         th:if="${activeNav == 'dashboard' or activeNav == 'projects'
                  or activeNav == 'etl-workflows'}"></script>
 <script th:src="@{/js/app-chrome.js(v=${assetVersion})}"></script>
+<!--/* 页面骨架的按页功能：升级弹窗、AI 起草/协议预填、日志刷新/清理。未加载时
+       app-init.js 的 eachBind/callBind 会安全跳过对应挂钩。 */-->
+<script th:src="@{/js/app-chrome-upgrade.js(v=${assetVersion})}"
+        th:if="${activeNav == 'settings' or activeNav == 'dashboard'}"></script>
+<script th:src="@{/js/app-chrome-ai.js(v=${assetVersion})}"
+        th:if="${activeNav == 'ai' or activeNav == 'projects'}"></script>
+<script th:src="@{/js/app-chrome-logs.js(v=${assetVersion})}"
+        th:if="${activeNav == 'change-logs' or activeNav == 'audits'
+                 or activeNav == 'system-logs'}"></script>
 <script th:src="@{/js/app-dashboard.js(v=${assetVersion})}"
         th:if="${activeNav == 'dashboard'}"></script>
 <script th:src="@{/js/app-init.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/sql-highlight.js(v=${assetVersion})}"></script>
-<!--/* AI 运维助手：只读视图者与 AI 关闭时整块不渲染；面板样式与脚本随之缺席。 */-->
+<script th:src="@{/js/sql-highlight.js(v=${assetVersion})}"
+        th:if="${activeNav == 'etl' or activeNav == 'projects'
+                 or activeNav == 'databases' or activeNav == 'change-logs'
+                 or activeNav == 'openApiDocs'}"></script>
+<!--/* AI 运维助手：只读视图者与 AI 关闭时整块不渲染；面板样式与脚本随之缺席。
+       脚本不在此急切加载：app-init.js 在入口悬停/聚焦/点击或会话里有未完成回答时
+       再按 data-script-src 拉取，常态页面省下约 10KB gzip。 */-->
 <th:block th:if="${supportEnabled}">
     <div th:replace="~{fragments/support-widget :: widget}"></div>
-    <script th:src="@{/js/support.js(v=${assetVersion})}"></script>
 </th:block>
 <th:block th:replace="${scripts} ?: _"></th:block>
 </body>

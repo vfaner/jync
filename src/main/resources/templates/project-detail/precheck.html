@@ -11,7 +11,7 @@
     <div class="modal-dialog preview-dialog">
         <button type="button" class="modal-close" data-close-modal="precheck-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{precheck.title}">Pre-sync check</h3>

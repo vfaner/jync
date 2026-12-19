@@ -11,7 +11,7 @@
     <div class="modal-dialog" style="max-width:560px">
         <button type="button" class="modal-close" data-close-modal="external-baseline-modal"
                 th:attr="aria-label=#{common.close}">
-            <svg class="ico"><use href="#x-lg"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
         </button>
         <div class="modal-head">
             <h3 th:text="#{cdc.external.title}">Adopt external baseline</h3>
@@ -36,7 +36,7 @@
                             <span class="tip-icon" tabindex="0" role="img"
                                   th:attr="aria-label=#{cdc.external.positionTip},
                                            data-tip=#{cdc.external.positionTip}">
-                                <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                                <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                             </span>
                             <span class="req">*</span>
                         </label>
@@ -51,7 +51,7 @@
                             <span class="tip-icon" tabindex="0" role="img"
                                   th:attr="aria-label=#{cdc.external.gtidTip},
                                            data-tip=#{cdc.external.gtidTip}">
-                                <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                                <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                             </span>
                         </label>
                         <textarea class="textarea mono" id="external-gtid" name="gtidSet"

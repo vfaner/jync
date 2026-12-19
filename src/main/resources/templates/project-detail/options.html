@@ -4,7 +4,7 @@
 <!-- 同步选项 -->
 <div class="card" style="margin-top:0" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#toggles"/></svg> <span th:text="#{project.syncOptions}">Options</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg> <span th:text="#{project.syncOptions}">Options</span></h2>
     </div>
     <div class="card-body">
         <!--/* 日志 CDC 下「表结构/表数据」不参与增量流(消费者只按所选表
@@ -60,7 +60,7 @@
                     <span class="tip-icon" tabindex="0" role="img"
                           th:attr="aria-label=#{option.autoSyncNewTablesTip},
                                    data-tip=#{option.autoSyncNewTablesTip}">
-                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     </span>
                 </strong>
                 <span class="help" th:text="#{option.autoSyncNewTablesHelp}">help</span>
@@ -72,7 +72,7 @@
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.targetIdentifierCaseHelp},
                                data-tip=#{option.targetIdentifierCaseHelp}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                 </span>
             </div>
             <select class="select" id="targetIdentifierCase" name="targetIdentifierCase">
@@ -101,7 +101,7 @@
                     <span class="tip-icon" tabindex="0" role="img"
                           th:attr="aria-label=#{option.cdcAutoAddColumnsTip},
                                    data-tip=#{option.cdcAutoAddColumnsTip}">
-                        <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                        <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                     </span>
                 </strong>
                 <span class="help" th:text="#{option.cdcAutoAddColumnsHelp}">help</span>

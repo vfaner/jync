@@ -29,25 +29,25 @@
                    th:text="#{etl.trend.range90d}">90d</a>
             </div>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
             <th:block th:if="${access.canEdit(task.ownerUsername)}">
                 <form method="post" style="display:inline" th:if="${!running}"
                       th:action="@{/etl/{id}/run(id=${task.id})}">
                     <button type="submit" class="btn btn-primary btn-sm">
-                        <svg class="ico"><use href="#play-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                         <span th:text="#{etl.runNow}">Run now</span>
                     </button>
                 </form>
                 <form method="post" style="display:inline" th:if="${running}"
                       th:action="@{/etl/{id}/cancel(id=${task.id})}">
                     <button type="submit" class="btn btn-ghost btn-sm">
-                        <svg class="ico"><use href="#x-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
                         <span th:text="#{etl.cancel}">Cancel run</span>
                     </button>
                 </form>
                 <a class="btn btn-ghost btn-sm" th:href="@{/etl/{id}/edit(id=${task.id})}">
-                    <svg class="ico"><use href="#pencil"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                     <span th:text="#{common.edit}">Edit</span>
                 </a>
             </th:block>
@@ -55,7 +55,7 @@
     </div>
 
     <div class="alert alert-info" th:if="${batch != null}">
-        <svg class="ico"><use href="#diagram-3"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
         <div class="alert-body">
             <span th:text="#{etl.batch.memberHint(${batch.name})}">This task belongs to a batch.</span>
             <a th:href="@{/etl/batches/{id}(id=${batch.id})}">
@@ -68,7 +68,7 @@
     <div class="grid-2">
         <div class="card">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{etl.detail.summary}">Task</span></h2>
             </div>
             <div class="card-body">
@@ -133,14 +133,14 @@
         <div class="etl-detail-side">
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#activity"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                         <span th:text="#{etl.summary.title}">Last 24 hours</span></h2>
                 </div>
                 <div class="card-body">
                     <div class="stat-grid"
                          style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin-bottom:0">
                         <div class="stat is-info">
-                            <span class="stat-ico"><svg class="ico"><use href="#arrow-repeat"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="${summary != null and summary.count != null ? summary.count : 0}">0</div>
@@ -148,7 +148,7 @@
                             </div>
                         </div>
                         <div class="stat is-ok">
-                            <span class="stat-ico"><svg class="ico"><use href="#check-lg"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="${summary != null and summary.success != null ? summary.success : 0}">0</div>
@@ -156,7 +156,7 @@
                             </div>
                         </div>
                         <div class="stat is-warn">
-                            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="${summary != null and summary.rowsWritten != null ? summary.rowsWritten : 0}">0</div>
@@ -169,7 +169,7 @@
 
             <div class="card" style="flex:1">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#clock-history"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                         <span th:text="#{etl.lastRun}">Last run</span></h2>
                     <span class="badge badge-ok" th:if="${running}"
                       th:text="#{etl.running}">Running</span>
@@ -200,7 +200,7 @@
                            一行“成功 · 读取 … · 跳过列 …”的文字摘要。 */-->
                     <div class="small muted" style="margin-bottom:10px">
                         <svg class="ico" style="width:13px;height:13px;vertical-align:-2px">
-                            <use href="#clock-history"/></svg>
+                            <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                         <span th:text="${lastRun.startedAt != null
                                          ? #temporals.format(lastRun.startedAt, 'yyyy-MM-dd HH:mm:ss')
                                          : (lastRun.occurredAt != null
@@ -214,7 +214,7 @@
                     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
                         <span class="badge badge-mute">
                             <svg class="ico" style="width:12px;height:12px">
-                                <use href="#play-fill"/></svg>
+                                <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                             <span th:text="${#messages.msg('etl.run.trigger.' + (lastRun.triggerType != null
                                               ? lastRun.triggerType : 'MANUAL'))}">Manual</span>
                         </span>
@@ -227,12 +227,12 @@
                     <div class="small muted" style="display:flex;gap:6px;align-items:flex-start;margin-bottom:12px"
                          th:if="${!#lists.isEmpty(@etlResultText.skippedColumns(task.lastRunResult))}">
                         <svg class="ico" style="width:13px;height:13px;flex:none;margin-top:2px">
-                            <use href="#info-circle"/></svg>
+                            <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
                         <span th:text="#{etl.result.skippedColumns.help}">skipped columns</span>
                     </div>
                     <div class="stat-grid" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
                         <div class="stat is-info">
-                            <span class="stat-ico"><svg class="ico"><use href="#clock-history"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="${lastRun.durationMs != null
@@ -242,7 +242,7 @@
                             </div>
                         </div>
                         <div class="stat is-ok">
-                            <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="|${lastRun.rowsRead != null ? lastRun.rowsRead : 0} / ${lastRun.affectedRows != null ? lastRun.affectedRows : 0}|">0 / 0</div>
@@ -250,7 +250,7 @@
                             </div>
                         </div>
                         <div class="stat is-warn">
-                            <span class="stat-ico"><svg class="ico"><use href="#speedometer2"/></svg></span>
+                            <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#speedometer2'"/></svg></span>
                             <div class="stat-body">
                                 <div class="stat-n"
                                      th:text="${lastRunRowsPerSecond != null
@@ -272,7 +272,7 @@
 
     <div class="card" th:if="${progress != null}" style="margin-top:16px" data-role="live-progress">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#speedometer2"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#speedometer2'"/></svg>
                 <span th:text="#{etl.monitor.liveProgress}">Live progress</span></h2>
         </div>
         <div class="card-body">
@@ -299,7 +299,7 @@
 
     <div class="card" style="margin-top:16px" th:if="${runs != null and !#lists.isEmpty(runs)}">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#graph-up"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
                 <span th:text="#{etl.trend.title}">Run trend</span></h2>
         </div>
         <div class="card-body">
@@ -358,7 +358,7 @@
 
     <div class="card" style="margin-top:16px" data-role="run-history">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#clock-history"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                 <span th:text="#{etl.monitor.taskHistory}">Task run history</span></h2>
         </div>
         <div class="card-body tight">
@@ -418,7 +418,7 @@
                   th:text="#{etl.history.showing(${#lists.size(historyRuns)}, ${historyTotal})}">Showing 5 of 5</span>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${task.id})}">
-                <svg class="ico"><use href="#list-check"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                 <span th:text="#{etl.history.viewAll}">View full history</span>
             </a>
         </div>

@@ -223,7 +223,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         this.groupWindow = properties.getCdc().getYstream().isGroupCommit()
                 ? new CdcGroupWindow(
                         properties.getCdc().getYstream().getGroupCommitTransactions(),
-                        properties.getCdc().getYstream().getGroupCommitMaxRows())
+                        properties.getCdc().getYstream().getGroupCommitMaxRows(), budget)
                 : null;
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
@@ -393,6 +393,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     // the raised limits before the replay starts.
                     budget = CdcBudgetEscalation.budgetFor(projectId, properties);
                     tx.setBudget(budget);
+                    if (groupWindow != null) {
+                        groupWindow.setBudget(budget);
+                    }
                     continue;
                 }
                 if (!repairDeferred
@@ -748,8 +751,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // by an unflushed group. Reset it only when nothing else is buffered.
                 if (groupWindow == null || !groupWindow.hasTransactions()) {
                     resetSpiller();
+                    // Keep the budget charged for transactions folded into an open group;
+                    // it is reset when that group commits in applyCommitted.
+                    budget.reset();
                 }
-                budget.reset();
                 return 0;
             case XACT_COMMIT:
                 return flushTransaction(event);

@@ -12,7 +12,7 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/projects}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
@@ -21,14 +21,14 @@
         <form method="post" th:action="@{/projects/bulk/preview}">
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                         <span th:text="#{project.bulk.options}">Plan</span></h2>
                 </div>
                 <div class="card-body">
                     <div class="grid-2">
                         <div class="field">
                             <label for="sourceDbId">
-                                <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                                 <span th:text="#{project.bulk.source}">Source connection</span><span class="req">*</span>
                             </label>
                             <select class="select" id="sourceDbId" name="sourceDbId" required>
@@ -43,7 +43,7 @@
                         </div>
                         <div class="field">
                             <label for="targetDbId">
-                                <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                                 <span th:text="#{project.bulk.target}">Target connection</span><span class="req">*</span>
                             </label>
                             <select class="select" id="targetDbId" name="targetDbId" required>
@@ -106,7 +106,7 @@
 
                     <div class="btn-row">
                         <button type="submit" class="btn btn-primary">
-                            <svg class="ico"><use href="#search"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                             <span th:text="#{project.bulk.preview}">Preview split</span>
                         </button>
                     </div>
@@ -116,7 +116,7 @@
 
         <div th:if="${plan != null}" class="card" style="margin-top:16px">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#list-check"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                     <span th:text="#{project.bulk.plan}">Preview</span></h2>
             </div>
             <div class="card-body">
@@ -187,7 +187,7 @@
                            th:value="${request.captureStrategy() != null ? request.captureStrategy() : ''}">
                     <input type="hidden" name="exactStats" th:value="${request.exactStats()}">
                     <button type="submit" class="btn btn-primary">
-                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{project.bulk.create}">Create tasks</span>
                     </button>
                 </form>
@@ -200,7 +200,7 @@
                            th:value="${request.captureStrategy() != null ? request.captureStrategy() : ''}">
                     <input type="hidden" name="exactStats" th:value="${request.exactStats()}">
                     <button type="submit" class="btn btn-ghost">
-                        <svg class="ico"><use href="#download"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                         <span th:text="#{project.bulk.export}">Export CSV</span>
                     </button>
                 </form>

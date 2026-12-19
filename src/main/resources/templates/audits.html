@@ -18,7 +18,7 @@
         <div class="page-actions">
             <button type="button" class="btn btn-ghost btn-warn" th:if="${isAdmin}"
                     data-open-modal="log-purge-modal">
-                <svg class="ico"><use href="#trash"/></svg><span th:text="#{log.purge}">Delete by date</span></button>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg><span th:text="#{log.purge}">Delete by date</span></button>
         </div>
     </div>
 
@@ -43,7 +43,7 @@
                                data-role="purge-date" readonly autocomplete="off" aria-required="true"
                                th:max="${purgeMaxDate}"
                                th:placeholder="#{log.purge.date.placeholder}">
-                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <svg class="ico date-ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
                         <div class="date-pop" data-role="date-pop" hidden></div>
                     </div>
                 </div>
@@ -77,7 +77,7 @@
                            autocomplete="off" data-role="range-date"
                            th:value="${rangeText}"
                            th:placeholder="#{log.filter.rangePlaceholder}">
-                    <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                    <svg class="ico date-ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
                     <div class="date-pop" data-role="date-pop" hidden></div>
                 </div>
                 <input type="hidden" name="from" th:value="${from}">
@@ -94,7 +94,7 @@
     <div class="card" th:with="pagerBase=@{/audits(from=${from},to=${to})}">
         <div class="card-body tight">
             <div th:if="${events.totalElements == 0}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#shield-check"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg></div>
                 <h3 th:text="#{audit.empty}">Nothing recorded yet.</h3>
             </div>
 

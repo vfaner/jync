@@ -153,6 +153,39 @@ class FrontendWiringIntegrityTest {
     }
 
     @Test
+    @DisplayName("每份样式表都在布局里引用；页面专用样式按页面条件加载")
+    void stylesheetsAreDeclaredAndPageScoped() throws IOException {
+        String layout = readAll("classpath:templates/layout.html").values().iterator().next();
+        Map<String, String> sheets = readAll("classpath*:static/css/*.css");
+        assertThat(sheets).as("样式表文件").isNotEmpty();
+        for (String url : sheets.keySet()) {
+            String name = url.substring(url.lastIndexOf('/') + 1);
+            assertThat(layout).as("%s 在 layout.html 中声明", name)
+                    .contains("/css/" + name + "(v=${assetVersion})");
+        }
+        // Base CSS is always loaded; per-page styles must carry a th:if condition.
+        Pattern link = Pattern.compile("(?s)<link\\b[^>]*>");
+        Matcher m = link.matcher(layout);
+        Map<String, String> pageStyles = new TreeMap<>();
+        while (m.find()) {
+            String tag = m.group();
+            for (String name : new String[] {"app-workflow.css", "app-sql.css", "app-support.css"}) {
+                if (tag.contains(name)) {
+                    pageStyles.put(name, tag);
+                }
+            }
+        }
+        assertThat(pageStyles).as("页面专用样式都必须能识别到")
+                .containsKeys("app-workflow.css", "app-sql.css", "app-support.css");
+        assertThat(pageStyles.get("app-workflow.css"))
+                .contains("th:if=", "etl-workflows");
+        assertThat(pageStyles.get("app-sql.css"))
+                .contains("th:if=", "openApiDocs", "change-logs", "databases");
+        assertThat(pageStyles.get("app-support.css"))
+                .contains("th:if=", "supportEnabled");
+    }
+
+    @Test
     @DisplayName("所有返回附件的 POST 表单都带 data-download（防提交置灰锁死按钮）")
     void everyPostAttachmentFormCarriesTheDataDownloadMarker() throws IOException {
         // app-init.js disables the submit button on every native POST submit and counts on

@@ -12,7 +12,7 @@
      th:with="customSched=${config.pollIntervalMs != null
                 or config.cronExpression != null}">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#clock"/></svg> <span th:text="#{project.schedule}">Schedule</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg> <span th:text="#{project.schedule}">Schedule</span></h2>
     </div>
     <div class="card-body">
         <label class="switch">

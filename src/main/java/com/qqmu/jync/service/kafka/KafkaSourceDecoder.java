@@ -83,7 +83,8 @@ public class KafkaSourceDecoder {
         // Only consult the key for missing fields when it looks like a Jync key object
         // (table or pk). A producer's business JSON key (e.g. {"id":1,"schema":123}) must
         // neither poison the record nor fabricate a schema/table.
-        boolean jyncKey = key != null && (key.has("table") || key.has("pk"));
+        JsonNode keyPk = key == null ? null : key.get("pk");
+        boolean jyncKey = keyPk != null && keyPk.isObject();
         if (schema == null && jyncKey) {
             schema = looseText(key, "schema");
         }

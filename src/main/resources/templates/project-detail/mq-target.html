@@ -10,7 +10,7 @@
                      th:if="${isKafkaTarget}"
                      th:attr="data-refresh-url=@{/projects/{id}/mq-card(id=${project.id})}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#send"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                             <span th:text="#{kafka.targets.title}">Kafka target</span></h2>
                     </div>
                     <div class="card-body" th:if="${kafkaTarget != null}">

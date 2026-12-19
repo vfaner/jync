@@ -568,7 +568,7 @@ public class EtlWorkflowController {
         return status.name();
     }
 
-    /** Icon ids from fragments/icons.html for each node status (RUNNING uses a CSS spinner). */
+    /** Icon ids from static/vendor/icons.svg for each node status (RUNNING uses a CSS spinner). */
     private static String statusIcon(String status) {
         return switch (status) {
             case "SUCCESS" -> "check-circle-fill";

@@ -15,7 +15,7 @@
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm"
                th:href="@{/migrations/{type}(type=${type.key()})}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{migration.title}">Dedicated migration</span>
             </a>
             <th:block th:if="${access.canEdit(task.ownerUsername)}">
@@ -23,7 +23,7 @@
                       th:action="@{/migrations/{type}/{id}/run(type=${type.key()}, id=${task.id})}"
                       th:unless="${running}">
                     <button type="submit" class="btn btn-primary btn-sm">
-                        <svg class="ico"><use href="#play-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                         <span th:text="#{migration.run}">Run now</span>
                     </button>
                 </form>
@@ -31,13 +31,13 @@
                       th:action="@{/migrations/{type}/{id}/cancel(type=${type.key()}, id=${task.id})}"
                       th:if="${running}">
                     <button type="submit" class="btn btn-ghost btn-sm">
-                        <svg class="ico"><use href="#pause-fill"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                         <span th:text="#{migration.cancel}">Cancel run</span>
                     </button>
                 </form>
                 <a class="btn btn-ghost btn-sm"
                    th:href="@{/migrations/{type}/{id}/edit(type=${type.key()}, id=${task.id})}">
-                    <svg class="ico"><use href="#pencil"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
                     <span th:text="#{common.edit}">Edit</span>
                 </a>
             </th:block>
@@ -47,7 +47,7 @@
     <div class="grid-2">
         <div class="card">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#diagram-3"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
                     <span th:text="#{migration.detail.summary}">Task</span></h2>
             </div>
             <div class="card-body">
@@ -96,7 +96,7 @@
 
         <div class="card">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#sliders"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                     <span th:text="#{migration.detail.options}">Options</span></h2>
             </div>
             <div class="card-body">
@@ -108,7 +108,7 @@
 
     <div class="card" style="margin-top:16px" data-role="run-history">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#clock-history"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                 <span th:text="#{migration.detail.runs}">Run history</span></h2>
         </div>
         <div class="card-body tight">

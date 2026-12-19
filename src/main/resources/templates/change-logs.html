@@ -35,19 +35,19 @@
             </form>
             <!--/* 刷新是读操作，三种角色都该有 —— 所以放在下面 isAdmin 那层外面。 */-->
             <button type="button" class="btn btn-ghost btn-sm" data-role="log-refresh">
-                <svg class="ico"><use href="#arrow-clockwise"/></svg><span th:text="#{log.refresh}">Refresh</span></button>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg><span th:text="#{log.refresh}">Refresh</span></button>
             <!--/* 第二页往后不自动刷新：日志按时间倒序，新条目一进来整页就往下挪，
                    自动刷新会让你读的那几行一直在换位置。禁用而不是悄悄不动，
                    title 里说清为什么。 */-->
             <button type="button" class="btn btn-ghost btn-sm" data-role="log-auto"
                     th:disabled="${pager.page > 1}"
                     th:title="${pager.page > 1} ? #{log.refresh.firstPageOnly} : null">
-                <svg class="ico"><use href="#arrow-repeat"/></svg><span th:text="#{log.refresh.auto}">Auto</span></button>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg><span th:text="#{log.refresh.auto}">Auto</span></button>
             <!--/* 没有「清空」：删除只能按日期选，且今天的记录永远留下。范围跟随当前
                    筛选（项目 / 仅失败），由弹窗里的隐藏域带给服务端。 */-->
             <button type="button" class="btn btn-ghost btn-warn" th:if="${isAdmin}"
                     data-open-modal="log-purge-modal">
-                <svg class="ico"><use href="#trash"/></svg><span th:text="#{log.purge}">Delete by date</span></button>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg><span th:text="#{log.purge}">Delete by date</span></button>
         </div>
     </div>
 
@@ -64,7 +64,7 @@
         <span id="log-count-mirror" hidden th:text="${pager.totalItems}">0</span>
         <div class="card-body tight">
             <div th:if="${logs.totalElements == 0}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#clock-history"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></div>
                 <h3 th:text="${failedOnly} ? #{log.noErrors} : #{log.noLogs}">No changes recorded.</h3>
             </div>
 
@@ -207,7 +207,7 @@
                                data-role="purge-date" readonly autocomplete="off" aria-required="true"
                                th:max="${purgeMaxDate}"
                                th:placeholder="#{log.purge.date.placeholder}">
-                        <svg class="ico date-ico" aria-hidden="true"><use href="#calendar"/></svg>
+                        <svg class="ico date-ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
                         <div class="date-pop" data-role="date-pop" hidden></div>
                     </div>
                 </div>

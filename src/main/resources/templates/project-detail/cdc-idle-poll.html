@@ -13,7 +13,7 @@
             or selectedStrategy == 'SQLSERVER_CDC'
             or selectedStrategy == 'YSTREAM_CDC'} ? '' : 'is-hidden'">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#clock"/></svg> <span th:text="#{option.cdcIdlePoll}">CDC idle poll interval</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg> <span th:text="#{option.cdcIdlePoll}">CDC idle poll interval</span></h2>
     </div>
     <div class="card-body">
         <div class="field">

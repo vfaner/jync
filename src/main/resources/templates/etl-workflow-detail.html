@@ -16,27 +16,27 @@
             <form method="post" style="display:inline"
                   th:action="@{/etl/workflows/{id}/run(id=${workflow.id})}">
                 <button type="submit" class="btn btn-ok btn-sm" th:disabled="${running}">
-                    <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg><span th:text="#{wf.run}">Run</span>
                 </button>
             </form>
             <form method="post" style="display:inline"
                   th:if="${activeRun != null and activeRun.cancelRequestedAt == null}"
                   th:action="@{/etl/workflows/runs/{id}/cancel(id=${activeRun.id})}">
                 <button type="submit" class="btn btn-warn btn-sm">
-                    <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{wf.run.cancel}">Cancel</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg><span th:text="#{wf.run.cancel}">Cancel</span>
                 </button>
             </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows/{id}/edit(id=${workflow.id})}">
-                <svg class="ico"><use href="#pencil"/></svg><span th:text="#{wf.edit}">Edit</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg><span th:text="#{wf.edit}">Edit</span>
             </a>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows/{id}/export(id=${workflow.id})}">
-                <svg class="ico"><use href="#download"/></svg><span th:text="#{wf.export}">Export</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg><span th:text="#{wf.export}">Export</span>
             </a>
             <form method="post" style="display:inline"
                   th:action="@{/etl/workflows/{id}/duplicate(id=${workflow.id})}">
                 <button type="submit" class="btn btn-ghost btn-sm"
                         th:title="#{wf.duplicateWorkflowHint}">
-                    <svg class="ico"><use href="#box-arrow-in-down-left"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                     <span th:text="#{wf.duplicateWorkflow}">Duplicate</span>
                 </button>
             </form>
@@ -45,12 +45,12 @@
                 <input type="hidden" name="enabled" th:value="${!workflow.enabled}">
                 <button type="submit" class="btn btn-ghost btn-sm"
                         th:title="${workflow.enabled} ? #{wf.disable} : #{wf.enable}">
-                    <svg class="ico"><use href="#toggles"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
                     <span th:text="${workflow.enabled} ? #{wf.disable} : #{wf.enable}">Toggle</span>
                 </button>
             </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{wf.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
         </div>
     </div>
@@ -72,7 +72,7 @@
     <th:block th:replace="~{etl-workflow-trend :: card}"/>
 
     <div class="card" style="margin-top:18px">
-            <div class="card-head"><h2><svg class="ico"><use href="#clock-history"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                 <span th:text="#{wf.runs}">Runs</span></h2></div>
             <div class="card-body tight">
                 <div th:if="${#lists.isEmpty(runs)}" class="empty">
@@ -118,7 +118,7 @@
                                   th:action="@{/etl/workflows/{id}/resume/{runId}(id=${workflow.id}, runId=${run.id})}">
                                 <button type="submit" class="btn btn-ghost btn-sm"
                                         th:title="#{wf.run.resumeTip}">
-                                    <svg class="ico"><use href="#arrow-clockwise"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-clockwise'"/></svg>
                                     <span th:text="#{wf.run.resume}">Resume</span>
                                 </button>
                             </form>
@@ -133,7 +133,7 @@
                       th:text="#{etl.history.showing(${#lists.size(runs)}, ${runTotal})}">Showing 5 of 5</span>
                 <a class="btn btn-ghost btn-sm"
                    th:href="@{/change-logs(type='ETL',etlView='WORKFLOWS',etlName=${workflow.name})}">
-                    <svg class="ico"><use href="#list-check"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                     <span th:text="#{etl.history.viewAll}">View full history</span>
                 </a>
             </div>

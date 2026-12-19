@@ -13,12 +13,12 @@
         <div class="page-actions" th:if="${canWrite}">
             <a class="btn btn-ghost btn-sm" th:href="@{/projects/import/template}"
                th:title="#{csv.template.xlsxHint}">
-                <svg class="ico"><use href="#download"/></svg><span th:text="#{csv.template.xlsx}">Template</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg><span th:text="#{csv.template.xlsx}">Template</span>
             </a>
             <form method="post" enctype="multipart/form-data" th:action="@{/projects/import}"
                   style="display:inline">
                 <label class="btn btn-ghost btn-sm" style="cursor:pointer">
-                    <svg class="ico"><use href="#box-arrow-up-right"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{csv.import.any}">Import CSV / Excel</span>
                     <input type="file" name="file"
                            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -27,10 +27,10 @@
                 </label>
             </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/projects/bulk}">
-                <svg class="ico"><use href="#diagram-3"/></svg><span th:text="#{project.bulk.button}">Bulk create</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg><span th:text="#{project.bulk.button}">Bulk create</span>
             </a>
             <a class="btn btn-primary btn-sm" th:href="@{/projects/new}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{project.new}">New project</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{project.new}">New project</span>
             </a>
         </div>
     </div>
@@ -54,17 +54,17 @@
                 <input class="input" type="search" name="q" th:value="${q}"
                        th:placeholder="#{project.search.placeholder}" autocomplete="off">
                 <button class="btn btn-ghost btn-sm" type="submit">
-                    <svg class="ico"><use href="#search"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                     <span th:text="#{common.search}">Search</span>
                 </button>
             </form>
             <div th:if="${#lists.isEmpty(projects)}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#diagram-3"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg></div>
                 <h3 th:text="#{dashboard.noProjects}">No projects yet.</h3>
                 <p th:text="${q != null and !q.isEmpty()}
                             ? #{project.noMatch(${q})} : #{project.createHint}">Create one to begin.</p>
                 <a class="btn btn-primary btn-sm" th:if="${canWrite}" th:href="@{/projects/new}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{project.new}">New project</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{project.new}">New project</span>
                 </a>
             </div>
 
@@ -121,13 +121,13 @@
                                         data-role="api-btn" data-reload="true"
                                         th:attr="data-action=@{/api/projects/{id}/start(id=${project.id})}"
                                         th:title="${noSyncWorkMessages.containsKey(project.id)} ? ${noSyncWorkMessages.get(project.id)} : #{project.start}">
-                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                 </button>
                                 <button type="button" class="btn-icon is-warn" th:if="${project.enabled}"
                                         data-role="api-btn" data-reload="true"
                                         th:attr="data-action=@{/api/projects/{id}/stop(id=${project.id})}"
                                         th:title="#{project.stop}">
-                                    <svg class="ico"><use href="#pause-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                                 </button>
                                 </th:block>
                                 <!--/* 详情入口 = 名称链接（悬停/点击皆可）；手动跑一轮收进
@@ -136,14 +136,14 @@
                                        与编辑一并按归属门控。 */-->
                                 <th:block th:if="${access.canEdit(project.ownerUsername)}">
                                 <a class="btn-icon" th:href="@{/projects/{id}/performance(id=${project.id})}"
-                                   th:title="#{metrics.open}"><svg class="ico"><use href="#graph-up"/></svg></a>
+                                   th:title="#{metrics.open}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg></a>
                                 <a class="btn-icon" th:href="@{/projects/{id}/edit(id=${project.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                   th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                 <form method="post" style="display:inline"
                                       th:action="@{/projects/{id}/delete(id=${project.id})}"
                                       th:attr="data-confirm=#{common.confirm.delete(${project.name})}">
                                     <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     </button>
                                 </form>
                                 </th:block>

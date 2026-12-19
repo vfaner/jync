@@ -141,12 +141,12 @@
     bindDatabaseHealth();
     bindDonate();
     bindGenericModals();
-    bindLogPurge();
-    bindRangeDatePickers();
+    callBind(bindLogPurge);
+    callBind(bindRangeDatePickers);
     bindNavUpdateBadge();
     bindUpdatePrompt();
     bindArtifactDismiss();
-    bindUpgrade();
+    callBind(bindUpgrade);
     bindUserMenu();
     callBind(bindSourceSqlFile);
     callBind(bindEtlSourceKind);
@@ -528,6 +528,52 @@
         syncCustomScheduleVisibility();
       }
     });
+
+    // AI 运维助手脚本按需加载：入口悬停/聚焦/触摸/点击时才拉取 support.js；会话状态
+    // 里已有打开面板或进行中的回答时立即加载以恢复现场。脚本到达前发生的那次点击，
+    // 在 onload 后补发一次 click，保证第一次点击就能打开面板。
+    var supportRoot = document.querySelector('.support-widget');
+    if (supportRoot) {
+      var supportScript = supportRoot.getAttribute('data-script-src');
+      var supportFab = supportRoot.querySelector('[data-role="support-toggle"]');
+      var supportLoad = 'idle';
+      var supportOpenOnLoad = false;
+      var loadSupport = function (openAfterLoad) {
+        if (supportLoad === 'ready') { return; }
+        if (openAfterLoad) { supportOpenOnLoad = true; }
+        if (supportLoad === 'loading' || !supportScript) { return; }
+        supportLoad = 'loading';
+        var script = document.createElement('script');
+        script.src = supportScript;
+        script.async = true;
+        script.onload = function () {
+          supportLoad = 'ready';
+          if (supportOpenOnLoad && supportFab) {
+            supportOpenOnLoad = false;
+            supportFab.click();
+          }
+        };
+        script.onerror = function () {
+          supportLoad = 'idle';
+          supportOpenOnLoad = false;
+          if (script.parentNode) { script.parentNode.removeChild(script); }
+        };
+        document.head.appendChild(script);
+      };
+      if (supportFab) {
+        ['pointerenter', 'mouseenter', 'focus', 'touchstart', 'click'].forEach(function (type) {
+          supportFab.addEventListener(type, function () {
+            loadSupport(type === 'click');
+          }, { passive: true });
+        });
+      }
+      var supportRestore = false;
+      try {
+        var savedSupport = JSON.parse(sessionStorage.getItem('jync.support') || '{}');
+        supportRestore = !!(savedSupport && (savedSupport.open || savedSupport.runId));
+      } catch (e) { /* 隐私模式或坏数据 */ }
+      if (supportRestore) { loadSupport(false); }
+    }
   });
 
   // 有意暴露的全局入口（承自改名前的 SyncToolUI）：供浏览器控制台调试与后续扩展使用。

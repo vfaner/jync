@@ -41,6 +41,8 @@ final class CdcTransactionBuffer {
     private boolean trackBefore;
     /** Optional byte budget charged when a new before image is retained. */
     private CdcTransactionBudget budget;
+    /** False for a merged group buffer: source buffers already charged its before images. */
+    private boolean chargeBefore = true;
     /** Lazily allocated on the first tracked change, so default-off buffers stay unchanged. */
     private Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> beforeImages;
 
@@ -50,6 +52,13 @@ final class CdcTransactionBuffer {
 
     void trackBudget(CdcTransactionBudget budget) {
         this.budget = budget;
+        this.chargeBefore = true;
+    }
+
+    /** For a group destination: release superseded images from the shared budget, never recharge. */
+    void trackBudgetWithoutCharging(CdcTransactionBudget budget) {
+        this.budget = budget;
+        this.chargeBefore = false;
     }
 
     boolean tracksBefore() {
@@ -104,7 +113,7 @@ final class CdcTransactionBuffer {
                 beforeImages.computeIfAbsent(binding, k -> new LinkedHashMap<>());
         if (!images.containsKey(key)) {
             images.put(key, before);
-            if (before != null && budget != null) {
+            if (before != null && budget != null && chargeBefore) {
                 budget.addAuxiliaryBytes(before);
             }
         }
@@ -428,6 +437,7 @@ final class CdcTransactionBuffer {
         CdcTransactionBuffer copy = new CdcTransactionBuffer();
         copy.trackBefore = trackBefore;
         copy.budget = budget;
+        copy.chargeBefore = chargeBefore;
         copyInto(upserts, copy.upserts);
         copyInto(deletes, copy.deletes);
         partialUpsertKeys.forEach((binding, keys) ->
@@ -459,9 +469,18 @@ final class CdcTransactionBuffer {
             Set<List<Object>> partial = other.partialUpsertKeys.get(binding);
             Map<List<Object>, Map<String, Object>> otherBefore = other.beforeImages == null
                     ? null : other.beforeImages.get(binding);
+            Map<List<Object>, Map<String, Object>> destinationBefore =
+                    beforeImages == null ? null : beforeImages.get(binding);
             for (Map.Entry<List<Object>, Map<String, Object>> row : entry.getValue().entrySet()) {
                 Map<String, Object> before = otherBefore == null
                         ? null : otherBefore.get(row.getKey());
+                if (before != null && budget != null && destinationBefore != null
+                        && destinationBefore.containsKey(row.getKey())) {
+                    // The destination already holds a before reservation/image (first update
+                    // wins, or an insert/delete marker), so rememberBefore will discard this
+                    // transaction's image; release its charge from the shared group budget.
+                    budget.releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(before));
+                }
                 if (partial != null && partial.contains(row.getKey())) {
                     partialUpsertByKey(binding, row.getKey(), row.getValue(), before);
                 } else {
@@ -542,11 +561,17 @@ final class CdcTransactionBuffer {
     /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
     void restoreFrom(CdcTransactionBuffer snapshot) {
         CdcTransactionBudget liveBudget = budget;
+        boolean liveChargeBefore = chargeBefore;
+        // A before image released by a delete inside the savepoint must be charged again
+        // when the snapshot restores it; otherwise repeated delete/rollback cycles retain
+        // images without counting them against maxTransactionBytes.
+        chargeRestoredBeforeImages(snapshot);
         clear();
         trackBefore = snapshot.trackBefore;
         // The live buffer may have been rebound to an escalated budget after a savepoint
         // snapshot was taken; restoring old rows must not downgrade that budget.
         budget = liveBudget;
+        chargeBefore = liveChargeBefore;
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
         snapshot.partialUpsertKeys.forEach((binding, keys) ->
@@ -554,6 +579,30 @@ final class CdcTransactionBuffer {
         if (snapshot.beforeImages != null) {
             beforeImages = new LinkedHashMap<>();
             copyBeforeInto(snapshot.beforeImages, beforeImages);
+        }
+    }
+
+    private void chargeRestoredBeforeImages(CdcTransactionBuffer snapshot) {
+        if (budget == null || snapshot.beforeImages == null) {
+            return;
+        }
+        java.util.IdentityHashMap<Map<String, Object>, Boolean> current =
+                new java.util.IdentityHashMap<>();
+        if (beforeImages != null) {
+            for (Map<List<Object>, Map<String, Object>> images : beforeImages.values()) {
+                for (Map<String, Object> before : images.values()) {
+                    if (before != null) {
+                        current.put(before, Boolean.TRUE);
+                    }
+                }
+            }
+        }
+        for (Map<List<Object>, Map<String, Object>> images : snapshot.beforeImages.values()) {
+            for (Map<String, Object> before : images.values()) {
+                if (before != null && !current.containsKey(before)) {
+                    budget.addAuxiliaryBytes(before);
+                }
+            }
         }
     }
 

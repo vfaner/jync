@@ -20,7 +20,7 @@
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm"
                th:href="@{/migrations/{type}(type=${type.key()})}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
         </div>
@@ -32,7 +32,7 @@
 
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                         <span th:text="#{migration.form.basic}">Task</span></h2>
                 </div>
                 <div class="card-body">
@@ -98,7 +98,7 @@
 
             <div class="card" style="margin-top:16px">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#clock"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg>
                         <span th:text="#{migration.form.schedule}">Schedule</span></h2>
                 </div>
                 <div class="card-body">
@@ -135,12 +135,12 @@
 
                     <div class="btn-row">
                         <button type="submit" class="btn btn-primary">
-                            <svg class="ico"><use href="#check-lg"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                             <span th:text="#{common.save}">Save</span>
                         </button>
                         <button type="submit" class="btn btn-ghost"
                                 th:formaction="@{/migrations/{type}/precheck(type=${type.key()})}">
-                            <svg class="ico"><use href="#search"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                             <span th:text="#{migration.precheck.run}">Precheck</span>
                         </button>
                         <a class="btn btn-ghost" th:href="@{/migrations/{type}(type=${type.key()})}"

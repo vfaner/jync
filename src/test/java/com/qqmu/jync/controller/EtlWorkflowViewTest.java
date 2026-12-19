@@ -568,9 +568,9 @@ class EtlWorkflowViewTest {
                 .contains("data-status=\"NONE\"")
                 .doesNotContain("data-status=\"WAITING\"")
                 .contains("wf-view-icon")
-                .contains("href=\"#pause-fill\"")
-                .contains("href=\"#arrow-repeat\"")
-                .contains("href=\"#x-lg\"")
+                .containsPattern("href=\"/vendor/icons\\.svg\\?v=[^\"]*#pause-fill\"")
+                .containsPattern("href=\"/vendor/icons\\.svg\\?v=[^\"]*#arrow-repeat\"")
+                .containsPattern("href=\"/vendor/icons\\.svg\\?v=[^\"]*#x-lg\"")
                 .contains("is-taken")
                 .contains("is-idle")
                 .contains("wf-legend-note");

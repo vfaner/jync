@@ -93,7 +93,10 @@ class AppJsSplitIntegrityTest {
                 .containsEntry("app-project.js", true)
                 .containsEntry("app-etl.js", true)
                 .containsEntry("app-live.js", true)
-                .containsEntry("app-dashboard.js", true);
+                .containsEntry("app-dashboard.js", true)
+                .containsEntry("app-chrome-upgrade.js", true)
+                .containsEntry("app-chrome-ai.js", true)
+                .containsEntry("app-chrome-logs.js", true);
     }
 
     @Test

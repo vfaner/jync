@@ -3,7 +3,7 @@
 <body>
 <div class="card" style="margin-top:16px" data-role="options-es" th:fragment="options">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#search"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
             <span th:text="#{migration.form.options}">Migration options</span></h2>
     </div>
     <div class="card-body">
@@ -21,7 +21,7 @@
                         th:attr="data-url=@{/api/migrations/indices},
                                  data-empty=#{migration.opt.discover.empty},
                                  data-choose-source=#{migration.opt.discover.chooseSource}">
-                    <svg class="ico"><use href="#search"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                     <span th:text="#{migration.opt.discover}">List indices from the source</span>
                 </button>
             </div>

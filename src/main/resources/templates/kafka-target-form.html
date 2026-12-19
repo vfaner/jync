@@ -12,7 +12,7 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/kafka/targets}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{common.back}">Back</span>
             </a>
         </div>
@@ -28,7 +28,7 @@
 
             <div class="card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#send"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                         <span th:text="#{kafka.target.form.endpoint}">Broker and topic</span></h2>
                 </div>
                 <div class="card-body">
@@ -210,7 +210,7 @@
 
             <div class="card" id="kafka-security-card">
                 <div class="card-head">
-                    <h2><svg class="ico"><use href="#shield-check"/></svg>
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                         <span th:text="#{kafka.target.form.security}">Security</span></h2>
                 </div>
                 <div class="card-body">
@@ -303,12 +303,12 @@
             <div class="card">
                 <div class="card-body btn-row">
                     <button type="submit" class="btn btn-primary">
-                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{common.save}">Save</span>
                     </button>
                     <button type="submit" class="btn btn-ghost"
                             th:formaction="@{/kafka/targets/verify}">
-                        <svg class="ico"><use href="#plug"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg>
                         <span th:text="#{common.test}">Test connection</span>
                     </button>
                     <a class="btn btn-ghost" th:href="@{/kafka/targets}"
@@ -320,7 +320,7 @@
 
         <aside class="card kafka-sample">
             <div class="card-head">
-                <h2><svg class="ico"><use href="#code-square"/></svg>
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                     <span th:text="#{kafka.sample.title}">Message example</span></h2>
             </div>
             <div class="card-body">

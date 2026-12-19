@@ -21,6 +21,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlTask;
+import com.qqmu.jync.model.EtlWorkflow;
 import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 
@@ -205,28 +206,31 @@ public class EtlScheduler {
         }
     }
 
-    private void triggerWorkflow(Long workflowId) {
+    void triggerWorkflow(Long workflowId) {
         triggerWorkflow(workflowId, EtlRunTrigger.SCHEDULE.name());
     }
 
     private void triggerWorkflow(Long workflowId, String triggerType) {
-        if (workflowRunner.isRunning(workflowId)) {
-            workflowRepository.findById(workflowId)
-                    .ifPresent(workflow -> handleBusyWorkflow(workflow, triggerType));
+        EtlWorkflow workflow = workflowRepository.findById(workflowId).orElse(null);
+        if (workflow == null || !Boolean.TRUE.equals(workflow.getEnabled())) {
+            // A cron firing racing a disable can still reach here after the trigger was
+            // cancelled; never start (or queue) a scheduled run for a disabled workflow.
             return;
         }
-        workflowRepository.findById(workflowId).ifPresent(workflow -> {
-            try {
-                workflowRunner.start(workflow, triggerType);
-            } catch (RuntimeException e) {
-                if (workflowRunner.isRunning(workflowId)) {
-                    handleBusyWorkflow(workflow, triggerType);
-                } else {
-                    log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
-                            e.getMessage());
-                }
+        if (workflowRunner.isRunning(workflowId)) {
+            handleBusyWorkflow(workflow, triggerType);
+            return;
+        }
+        try {
+            workflowRunner.start(workflow, triggerType);
+        } catch (RuntimeException e) {
+            if (workflowRunner.isRunning(workflowId)) {
+                handleBusyWorkflow(workflow, triggerType);
+            } else {
+                log.warn("Scheduled ETL workflow {} could not start: {}", workflowId,
+                        e.getMessage());
             }
-        });
+        }
     }
 
     /** SKIP (default) logs and forgets; QUEUE remembers at most one pending scheduled firing. */

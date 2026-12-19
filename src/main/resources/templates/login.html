@@ -15,14 +15,13 @@
 
     <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
 
-    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
-    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png}">
-    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png}">
+    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg(v=${assetVersion})}">
+    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png(v=${assetVersion})}">
+    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png(v=${assetVersion})}">
+    <meta name="icon-sprite" th:content="@{/vendor/icons.svg(v=${assetVersion})}">
     <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
-
-<th:block th:replace="~{fragments/icons :: sprite}"></th:block>
 
 <!--/* 两团光斑做背景，纯 CSS，无图片请求 */-->
 <div class="login-glow login-glow-a" aria-hidden="true"></div>
@@ -35,7 +34,7 @@
        th:text="${#locale.toString().startsWith('zh')} ? '中' : 'EN'">EN</a>
     <button type="button" class="icon-btn" data-theme-btn
             th:attr="data-to-dark=#{nav.theme.dark},data-to-light=#{nav.theme.light}">
-        <svg class="ico"><use href="#moon-stars-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#moon-stars-fill'"/></svg>
     </button>
 </div>
 
@@ -50,66 +49,66 @@
     <div class="login-card">
 
         <div class="alert alert-danger" th:if="${param.locked}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.locked}">
                 Too many failed attempts. Try again later.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.error}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.failed}">Wrong username or password.</div>
         </div>
         <!--/* 表单所在的会话已经过期：提交时 CSRF 校验不过，安全链把访问者送回这里。
                这句话就是「第一次登录没反应」的全部解释。 */-->
         <div class="alert alert-danger" th:if="${param.expired}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.expired}">
                 This sign-in page expired. Please sign in again.
             </div>
         </div>
         <div class="alert alert-ok" th:if="${param.logout}">
-            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.loggedOut}">Signed out.</div>
         </div>
         <div class="alert alert-ok" th:if="${param.changed}">
-            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.passwordChanged}">
                 Password changed. Sign in again.
             </div>
         </div>
         <div class="alert alert-ok" th:if="${param.renamed}">
-            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.usernameChanged}">
                 Login name changed. Sign in again with the new name.
             </div>
         </div>
         <div class="alert alert-ok" th:if="${param.roleChanged}">
-            <svg class="ico"><use href="#check-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.roleChanged}">
                 Your role changed. Sign in again.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.oaError}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.oaFailed}">
                 The OA rejected the username or password.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.oaLocked}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.oaLocked}">
                 Too many failed attempts. Try again later.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.oaDisabled}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.oaDisabled}">
                 OA sign-in is not enabled.
             </div>
         </div>
 
         <div class="alert alert-danger" th:if="${param.localDisabled != null or localDisabled}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.localDisabled}">
                 Local sign-in is turned off by the administrator. Use your organization's portal.
             </div>
@@ -134,13 +133,13 @@
                             data-role="toggle-password" data-target="password"
                             th:title="#{login.showPassword}"
                             th:aria-label="#{login.showPassword}">
-                        <svg class="ico"><use href="#eye"/></svg>
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                     </button>
                 </div>
             </div>
 
             <button type="submit" class="btn btn-primary btn-lg login-submit">
-                <svg class="ico"><use href="#shield-check"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                 <span th:text="#{login.submit}">Sign in</span>
             </button>
         </form>
@@ -167,13 +166,13 @@
                                 data-role="toggle-password" data-target="oa-password"
                                 th:title="#{login.showPassword}"
                                 th:aria-label="#{login.showPassword}">
-                            <svg class="ico"><use href="#eye"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
                         </button>
                     </div>
                 </div>
 
                 <button type="submit" class="btn btn-ghost btn-lg login-submit">
-                    <svg class="ico"><use href="#arrow-left-right"/></svg>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                     <span th:text="#{login.oa.submit}">Sign in with OA account</span>
                 </button>
                 <p class="login-oa-hint" th:text="#{login.oa.hint}">

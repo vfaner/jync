@@ -12,7 +12,7 @@
             color: var(--muted, #6b7280); margin-left: 8px; }
     </style>
     <summary class="card-head">
-        <h2><svg class="ico"><use href="#database"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg>
             <span th:text="${isKingbaseSource} ? #{project.kingbaseOptions} : #{project.pgOptions}">PostgreSQL 高级设置</span>
             <span class="pg-advanced-hint" th:text="#{project.pgOptionsHint}">默认已调优，通常无需修改</span>
         </h2>
@@ -24,7 +24,7 @@
                 <span class="tip-icon" tabindex="0" role="img"
                       th:with="pluginTip=${isKingbaseSource} ? #{option.pgPluginTipKingbase} : #{option.pgPluginTip}"
                       th:attr="aria-label=${pluginTip}, data-tip=${pluginTip}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                 </span>
             </div>
             <select class="select" id="pgPlugin" name="pgPlugin">
@@ -52,7 +52,7 @@
                 <label for="pgStreaming" th:text="#{option.pgStreaming}">传输方式</label>
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.pgStreamingTip}, data-tip=#{option.pgStreamingTip}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                 </span>
             </div>
             <select class="select" id="pgStreaming" name="pgStreaming">
@@ -72,7 +72,7 @@
                 <label for="pgGroupCommit" th:text="#{option.pgGroupCommit}">分组提交</label>
                 <span class="tip-icon" tabindex="0" role="img"
                       th:attr="aria-label=#{option.pgGroupCommitTip}, data-tip=#{option.pgGroupCommitTip}">
-                    <svg class="ico" aria-hidden="true"><use href="#question-circle"/></svg>
+                    <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                 </span>
             </div>
             <select class="select" id="pgGroupCommit" name="pgGroupCommit">

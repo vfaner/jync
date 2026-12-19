@@ -29,7 +29,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  */
 class TemplateUtilityClassCoverageTest {
 
-    private static final String CSS = "static/css/app.css";
+    private static final String CSS = "static/css/*.css";
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->|/\\*.*?\\*/", Pattern.DOTALL);
     private static final Pattern CLASS_ATTR = Pattern.compile("\\bclass=\"([^\"]*)\"");
     private static final Pattern TH_CLASS = Pattern.compile("th:class(?:append)?=\"([^\"]*)\"");
@@ -73,17 +73,22 @@ class TemplateUtilityClassCoverageTest {
     }
 
     private static Set<String> cssClasses() throws Exception {
-        String css = COMMENT.matcher(read(CSS)).replaceAll("");
         Set<String> classes = new LinkedHashSet<>();
-        Matcher block = Pattern.compile("([^{}]+)\\{").matcher(css);
-        while (block.find()) {
-            String selector = block.group(1).trim();
-            if (selector.startsWith("@")) {
-                continue;
-            }
-            Matcher cls = Pattern.compile("\\.([A-Za-z_][\\w-]*)").matcher(selector);
-            while (cls.find()) {
-                classes.add(cls.group(1));
+        Resource[] sheets = new PathMatchingResourcePatternResolver()
+                .getResources("classpath:" + CSS);
+        for (Resource sheet : sheets) {
+            String css = COMMENT.matcher(new String(sheet.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8)).replaceAll("");
+            Matcher block = Pattern.compile("([^{}]+)\\{").matcher(css);
+            while (block.find()) {
+                String selector = block.group(1).trim();
+                if (selector.startsWith("@")) {
+                    continue;
+                }
+                Matcher cls = Pattern.compile("\\.([A-Za-z_][\\w-]*)").matcher(selector);
+                while (cls.find()) {
+                    classes.add(cls.group(1));
+                }
             }
         }
         return classes;
@@ -126,11 +131,5 @@ class TemplateUtilityClassCoverageTest {
                 into.add(token);
             }
         }
-    }
-
-    private static String read(String classpathResource) throws Exception {
-        return new String(new PathMatchingResourcePatternResolver()
-                .getResource("classpath:" + classpathResource).getInputStream().readAllBytes(),
-                StandardCharsets.UTF_8);
     }
 }

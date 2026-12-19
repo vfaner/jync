@@ -6,7 +6,7 @@
      BINLOG_CDC（cdcRecommended），不会出现两张卡同时 checked。 -->
 <div class="card" style="margin-top:0" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#toggles"/></svg> <span th:text="#{project.strategy.title}">Capture strategy</span></h2>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg> <span th:text="#{project.strategy.title}">Capture strategy</span></h2>
     </div>
     <div class="card-body">
         <div class="strategy-pick" th:with="sel=${selectedStrategy}">

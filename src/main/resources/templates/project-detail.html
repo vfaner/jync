@@ -36,7 +36,7 @@
              style="margin-top:18px;border-left:3px solid var(--warn)">
             <div class="card-body">
                 <div class="help" style="margin:0">
-                    <svg class="ico" style="color:var(--warn);vertical-align:-3px;margin-right:4px"><use href="#exclamation-triangle-fill"/></svg>
+                    <svg class="ico" style="color:var(--warn);vertical-align:-3px;margin-right:4px"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
                     <span th:text="#{project.config.lockedWhileRunning}">Project is running. Stop it first to change capture strategy, table selection, or schedule.</span>
                 </div>
             </div>

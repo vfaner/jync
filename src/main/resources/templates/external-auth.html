@@ -22,11 +22,11 @@
     </div>
 
     <div class="alert alert-danger" th:if="${formError}">
-        <svg class="ico"><use href="#x-circle-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
         <div class="alert-body" th:text="${#messages.msg(formError)}">Error</div>
     </div>
     <div class="alert alert-ok" th:if="${message}">
-        <svg class="ico"><use href="#check-lg"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
         <div class="alert-body" th:text="${#messages.msg(message)}">Saved.</div>
     </div>
 
@@ -40,7 +40,7 @@
 
                 <div class="card oa-card-common" data-mode-section="COMMON" data-active="true">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#sliders"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                             <span th:text="#{oa.commonCard}">Common settings</span></h2>
                     </div>
                     <div class="card-body">
@@ -136,7 +136,7 @@
                 <div class="card oa-card-portal" data-mode-any="HEADER,TICKET"
                      th:attr="data-active=${config.mode != null and config.mode.name() != 'PASSWORD'}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                             <span th:text="#{oa.portalCard}">Portal</span></h2>
                     </div>
                     <div class="card-body">
@@ -155,7 +155,7 @@
                 <div class="card oa-card-save">
                     <div class="card-body btn-row">
                         <button type="submit" class="btn btn-primary">
-                            <svg class="ico"><use href="#check-lg"/></svg>
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                             <span th:text="#{oa.save}">Save</span>
                         </button>
                     </div>
@@ -163,7 +163,7 @@
 
                 <div class="card oa-card-test">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#code-square"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                             <span th:text="#{oa.testCard}">Connectivity test</span></h2>
                     </div>
                     <div class="card-body">
@@ -178,7 +178,7 @@
                 <div class="card oa-card-mode" data-mode-section="PASSWORD"
                      th:attr="data-active=${config.mode != null and config.mode.name() == 'PASSWORD'}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#shield-check"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                             <span th:text="#{oa.modeSection.PASSWORD}">Password</span></h2>
                     </div>
                     <div class="card-body">
@@ -221,7 +221,7 @@
                 <div class="card oa-card-mode" data-mode-section="HEADER"
                      th:attr="data-active=${config.mode != null and config.mode.name() == 'HEADER'}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#arrow-left-right"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                             <span th:text="#{oa.modeSection.HEADER}">Gateway header</span></h2>
                     </div>
                     <div class="card-body">
@@ -281,7 +281,7 @@
 
                         <div class="btn-row">
                             <button type="button" class="btn btn-ghost" data-test-header>
-                                <svg class="ico"><use href="#shield-check"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                                 <span th:text="#{oa.testHeader}">Test this request</span>
                             </button>
                         </div>
@@ -291,7 +291,7 @@
                 <div class="card oa-card-mode" data-mode-section="TICKET"
                      th:attr="data-active=${config.mode != null and config.mode.name() == 'TICKET'}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#tag"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#tag'"/></svg>
                             <span th:text="#{oa.modeSection.TICKET}">Ticket</span></h2>
                     </div>
                     <div class="card-body">
@@ -327,7 +327,7 @@
                             <input type="text" class="input" id="ticket-probe" maxlength="512"
                                    th:placeholder="#{oa.testTicketPlaceholder}">
                             <button type="button" class="btn btn-ghost" data-test-ticket>
-                                <svg class="ico"><use href="#check-lg"/></svg>
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                                 <span th:text="#{oa.testTicket}">Validate a ticket</span>
                             </button>
                         </div>
@@ -337,7 +337,7 @@
                 <div class="card oa-card-mapping" data-mode-any="PASSWORD,TICKET"
                      th:attr="data-active=${config.mode != null and config.mode.name() != 'HEADER'}">
                     <div class="card-head">
-                        <h2><svg class="ico"><use href="#list-ul"/></svg>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                             <span th:text="#{oa.mappingCard}">Response mapping (password / ticket)</span></h2>
                     </div>
                     <div class="card-body">

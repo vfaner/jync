@@ -17,12 +17,25 @@ final class CdcGroupWindow {
     private CdcTransactionBuffer buffer = new CdcTransactionBuffer();
     private final int maxTransactions;
     private final long maxRows;
+    private CdcTransactionBudget budget;
     private int transactions;
     private long rows;
 
     CdcGroupWindow(int maxTransactions, long maxRows) {
+        this(maxTransactions, maxRows, null);
+    }
+
+    CdcGroupWindow(int maxTransactions, long maxRows, CdcTransactionBudget budget) {
         this.maxTransactions = Math.max(1, maxTransactions);
         this.maxRows = maxRows;
+        setBudget(budget);
+    }
+
+    void setBudget(CdcTransactionBudget budget) {
+        this.budget = budget;
+        if (budget != null) {
+            buffer.trackBudgetWithoutCharging(budget);
+        }
     }
 
     /**
@@ -66,6 +79,9 @@ final class CdcGroupWindow {
         CdcTransactionBuffer taken = buffer;
         buffer = new CdcTransactionBuffer();
         buffer.trackBefore(taken.tracksBefore());
+        if (budget != null) {
+            buffer.trackBudgetWithoutCharging(budget);
+        }
         transactions = 0;
         rows = 0;
         return taken;

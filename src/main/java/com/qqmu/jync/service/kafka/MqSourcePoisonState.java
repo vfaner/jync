@@ -1,18 +1,18 @@
 package com.qqmu.jync.service.kafka;
 
+import com.qqmu.jync.service.cdc.CdcTableBinding;
+
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * Per-consumer retry/skip state for poisonous source records. Decode failures are keyed by
- * transport identity (topic/partition/offset or broker reconsume count); normalization
- * failures are keyed by table + primary key because they happen after decoding.
+ * transport identity (topic/partition/offset); normalization failures are keyed by operation,
+ * table, primary key and row content so distinct malformed records do not share attempts.
  */
 @Slf4j
 final class MqSourcePoisonState {
@@ -43,14 +43,12 @@ final class MqSourcePoisonState {
      * be skipped now (the caller has already reached the poison-attempt limit); false when
      * the caller should retry the batch after rebuilding the binding.
      */
-    boolean skipNormalization(long projectId, String table, Map<String, Object> pk,
+    boolean skipNormalization(long projectId, boolean delete, CdcTableBinding binding,
+                              Map<String, Object> pk, Map<String, Object> row,
                               KafkaSourceFormatException e,
                               KafkaSourceTableBindings bindings) {
-        // TreeMap: the pk map's iteration order is the JSON field order, which two
-        // equivalent events from different producers may not share; the poison counter
-        // must track the identity, not the ordering.
-        String key = "norm:" + table.toLowerCase(Locale.ROOT) + ":"
-                + new TreeMap<>(pk);
+        String table = binding.getTable();
+        String key = MqSourceBatch.normalizationPoisonKey(delete, binding, pk, row);
         if (skipped.contains(key)) {
             return true;
         }

@@ -12,7 +12,7 @@
 <div class="card" th:fragment="card" th:if="${access.canEdit(project.ownerUsername)}" id="redis-maintenance">
     <div class="card-head">
         <h2>
-            <svg class="ico"><use href="#arrow-counterclockwise"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg>
             <span th:text="#{redis.maintenance.title}">Cache maintenance</span>
         </h2>
     </div>
@@ -28,7 +28,7 @@
                          data-confirm-sweep=#{redis.rebuild.confirm.sweep},
                          title=#{redis.rebuild.hint},
                          data-busy-text=#{common.loading}">
-            <svg class="ico"><use href="#arrow-counterclockwise"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg>
             <span th:text="#{redis.rebuild.button}">Rebuild cache</span>
         </button>
 

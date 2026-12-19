@@ -320,7 +320,10 @@ public class RedisPrecheckService {
      */
     private void checkTtl(RedisProjectionConfig projection,
                           List<PrecheckReport.Check> checks) {
-        if (projection.getTtlSeconds() <= 0) {
+        if (projection.getTtlSeconds() < 0) {
+            checks.add(error("redis.ttl", PROJECT, "ttlSeconds",
+                    "precheck.redis.ttl.invalid", String.valueOf(projection.getTtlSeconds())));
+        } else if (projection.getTtlSeconds() == 0) {
             checks.add(new PrecheckReport.Check("redis.ttl", PrecheckReport.Severity.WARN,
                     PROJECT, "ttlSeconds", "precheck.redis.ttl.never", null));
         } else {

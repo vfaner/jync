@@ -14,6 +14,11 @@
   var emptyHint = document.getElementById('wf-canvas-empty');
   var saveUrl = window.wfSaveUrl || '/etl/workflows/save';
   var workflowId = window.wfWorkflowId || '';
+  var iconSpriteMeta = document.querySelector('meta[name="icon-sprite"]');
+  var iconSprite = iconSpriteMeta && iconSpriteMeta.content ? iconSpriteMeta.content : '';
+  function iconRef(name) {
+    return (iconSprite ? iconSprite + '#' : '#') + name;
+  }
 
   var initial = {};
   try { initial = JSON.parse(window.wfInitial || '{}'); } catch (e) { initial = {}; }
@@ -793,6 +798,9 @@
     search.addEventListener('input', filter);
     panel.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
+        // Close only the picker; do not bubble to the document handler, which would also
+        // close the enclosing node-settings modal.
+        ev.stopPropagation();
         setOpen(false);
         trigger.focus();
       }
@@ -1436,7 +1444,8 @@
     }
     var use = fullscreenBtn.querySelector('use');
     if (use) {
-      use.setAttribute('href', focusMode ? '#arrows-angle-contract' : '#arrows-angle-expand');
+      use.setAttribute('href', iconRef(focusMode
+          ? 'arrows-angle-contract' : 'arrows-angle-expand'));
     }
   }
 
@@ -1923,6 +1932,12 @@
             toast(label('httpTestStoredHeaders') || 'Stored headers are not sent in a test');
           }
           var labelOld = httpTestBtn.textContent;
+          var testKey = node.key;
+          function stillCurrent() {
+            var current = selectedNode();
+            return isConfigOpen() && current && current.key === testKey
+              && current.kind === 'HTTP';
+          }
           httpTestBtn.disabled = true;
           httpTestBtn.textContent = label('httpTesting') || '…';
           if (httpTestResult) {
@@ -1934,6 +1949,7 @@
           }).then(function (r) {
             return r.json().then(function (b) { return { status: r.status, body: b }; });
           }).then(function (res) {
+            if (!stillCurrent()) return;
             var b = res.body || {};
             if (!b.ok) {
               if (httpTestResult) {
@@ -1953,7 +1969,7 @@
               httpTestResult.textContent = text;
             }
           }).catch(function (err) {
-            if (httpTestResult) {
+            if (stillCurrent() && httpTestResult) {
               httpTestResult.className = 'small wf-bad';
               httpTestResult.textContent = '✗ ' + String(err && err.message ? err.message : err);
             }

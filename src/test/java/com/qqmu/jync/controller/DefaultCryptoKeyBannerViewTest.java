@@ -95,7 +95,7 @@ class DefaultCryptoKeyBannerViewTest {
         String html = render("/ai");
 
         assertThat(html).contains("href=\"/css/app.css?v=", "src=\"/js/app.js?v=",
-                "src=\"/js/sql-highlight.js?v=", "src=\"/js/theme.js?v=");
+                "src=\"/js/app-chrome.js?v=", "src=\"/js/theme.js?v=");
     }
 
     @Test

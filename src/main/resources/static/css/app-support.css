@@ -1,0 +1,126 @@
+/* AI 运维助手悬浮窗样式：仅 supportEnabled 的页面才通过 app-support.css 加载，
+   常态页面不再携带这组规则（约 2.6KB gzip）。变量与 .ico 来自先加载的 app.css。 */
+.low-end .support-panel { box-shadow: 0 1px 2px rgba(15, 23, 42, .08) !important; }
+body.wf-canvas-fullscreen .support-widget { display: none; }
+
+/* ==========================================================================
+   AI 运维助手悬浮窗
+   收起：右下角渐变按钮；抽屉：380×560；拖拽调大小；最大化覆盖当前页面。
+   z-index：FAB 1340，面板 1350 —— 高于 toast(1080)，低于普通模态框(1360)
+   与捐赠弹窗(1400)，因此打开任何对话框时助手都不会盖在遮罩上。
+   ========================================================================== */
+.support-widget { position: fixed; z-index: 1350; right: 20px; bottom: 20px; }
+.support-fab {
+  width: 56px; height: 56px; border: 0; border-radius: 50%; cursor: pointer;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, var(--brand-light), var(--accent));
+  box-shadow: var(--shadow-brand); transition: transform .15s ease, box-shadow .15s ease;
+}
+.support-fab:hover { transform: translateY(-2px); box-shadow: 0 14px 44px rgba(79,70,229,.35); }
+.support-fab .ico { width: 26px; height: 26px; }
+
+.support-panel {
+  position: fixed; right: 20px; bottom: 20px; width: 380px; height: 560px;
+  min-width: 320px; min-height: 420px; max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  overflow: hidden; animation: support-in .18s ease-out;
+}
+/* 作者样式的 display:flex 会压过 [hidden] 的 UA 规则，必须显式恢复。 */
+.support-panel[hidden] { display: none; }
+@keyframes support-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+.support-widget.is-open .support-fab { display: none; }
+.support-widget.is-max::before {
+  content: ''; position: fixed; inset: 0; background: rgba(15,23,42,.32);
+  z-index: 1345; backdrop-filter: blur(2px);
+}
+.support-widget.is-max .support-panel { inset: 24px; width: auto; height: auto; max-width: none; max-height: none; z-index: 1350; }
+.support-widget.is-max .support-resize { display: none; }
+
+.support-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 12px; color: #fff; cursor: move; user-select: none;
+  background: linear-gradient(120deg, var(--brand-dark), var(--brand-light) 55%, var(--accent));
+}
+.support-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; }
+.support-title .ico { width: 16px; height: 16px; }
+.support-actions { display: inline-flex; gap: 2px; }
+.support-icon-btn {
+  width: 26px; height: 26px; border: 0; border-radius: 7px; cursor: pointer;
+  display: grid; place-items: center; color: #fff; background: transparent;
+}
+.support-icon-btn:hover { background: rgba(255,255,255,.18); }
+.support-icon-btn .ico { width: 15px; height: 15px; }
+
+.support-log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: var(--bg-soft); }
+.support-msg {
+  max-width: 86%; padding: 9px 12px; border-radius: 14px; font-size: 14px; line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+.support-user { align-self: flex-end; color: #fff; background: linear-gradient(135deg, var(--brand), var(--brand-light)); border-bottom-right-radius: 4px; }
+.support-assistant { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.support-error { align-self: center; color: var(--danger); background: var(--fb-danger-08); font-size: 13px; }
+.support-error-detail { align-self: center; color: var(--ink-soft); background: var(--bg); border: 1px dashed var(--line); font-family: var(--mono); font-size: 12px; }
+.support-msg.is-thinking { color: var(--ink-mute); font-style: italic; }
+.support-tool { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); color: var(--ink-soft); font-size: 12px; }
+.support-tool.is-done { opacity: .75; }
+.support-tool.is-failed { color: var(--danger); }
+
+/* 助手回答按 Markdown 渲染；user 气泡仍是纯文本，保留输入的换行。 */
+.support-md-host { white-space: normal; }
+.support-md-p { margin: 0 0 6px; }
+.support-md-p:last-child { margin-bottom: 0; }
+.support-md-h { margin: 8px 0 4px; font-weight: 600; }
+.support-md-h:first-child { margin-top: 0; }
+.support-md-list { margin: 4px 0 6px; padding-left: 18px; }
+.support-md-list li { margin: 1px 0; }
+.support-md code { font-family: var(--mono); font-size: 12.5px; background: var(--bg-soft); border-radius: 4px; padding: 1px 4px; }
+.support-md-pre { margin: 6px 0; padding: 8px 10px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+.support-md-pre code { background: none; padding: 0; font-size: 12.5px; }
+.support-md-table { border-collapse: collapse; width: 100%; margin: 6px 0; font-size: 12.5px; }
+.support-md-table th, .support-md-table td { border: 1px solid var(--line); padding: 3px 6px; text-align: left; vertical-align: top; }
+.support-md-table th { background: var(--bg-soft); font-weight: 600; }
+.support-md a { color: var(--brand); text-decoration: underline; }
+
+.support-draft {
+  align-self: flex-start; width: 100%; padding: 12px; border-radius: var(--radius);
+  background: var(--fb-brand-06); border: 1px solid var(--fb-brand-20);
+}
+.support-draft strong { display: block; margin-bottom: 4px; }
+.support-draft p { margin: 0 0 10px; color: var(--ink-soft); font-size: 13px; }
+.support-draft-field { display: flex; gap: 8px; font-size: 13px; line-height: 1.7; }
+.support-draft-label { flex: 0 0 auto; min-width: 2.5em; color: var(--ink-mute); }
+.support-draft-field span + span { color: var(--ink); word-break: break-word; }
+.support-action-buttons { display: flex; gap: 8px; margin-top: 10px; }
+.support-action-result { margin-top: 8px; font-size: 13px; color: var(--ink-soft); }
+.support-action-result.is-ok { color: var(--ok); }
+.support-action-result.is-bad { color: var(--danger); }
+
+.support-form { display: flex; align-items: flex-end; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: var(--bg); }
+.support-input {
+  flex: 1; resize: none; min-height: 40px; max-height: 144px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; font: inherit; font-size: 14px;
+  line-height: 1.5; overflow-y: hidden;
+  color: var(--ink); background: var(--bg-soft);
+}
+.support-input:focus { outline: none; border-color: var(--brand-light); box-shadow: 0 0 0 3px var(--fb-brand-12); }
+.support-send {
+  width: 40px; height: 40px; border: 0; border-radius: 12px; cursor: pointer;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, var(--brand), var(--brand-light));
+}
+.support-send:disabled { opacity: .5; cursor: default; }
+.support-send .ico { width: 18px; height: 18px; }
+
+.support-resize {
+  position: absolute; left: 2px; top: 2px; width: 16px; height: 16px;
+  cursor: nwse-resize; opacity: .45;
+  background: linear-gradient(135deg, var(--line) 0 2px, transparent 2px 100%);
+}
+.support-resize:hover { opacity: 1; }
+
+@media (max-width: 640px) {
+  .support-widget { right: 12px; bottom: 12px; }
+  .support-panel { right: 8px; bottom: 8px; width: calc(100vw - 16px); height: min(560px, calc(100vh - 16px)); }
+}

@@ -12,14 +12,14 @@
         </div>
         <div class="page-actions" th:if="${isAdmin}">
             <a class="btn btn-primary btn-sm" th:href="@{/ai/new}">
-                <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{ai.new}">New provider</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{ai.new}">New provider</span>
             </a>
         </div>
     </div>
 
     <!--/* 能力状态条：启用后辅助转换即可用，但产出永远只是候选，需人工确认后才落库 */-->
     <div class="alert" th:classappend="${assistAvailable} ? 'alert-ok' : 'alert-info'">
-        <svg class="ico"><use th:attr="href=${assistAvailable} ? '#check-circle-fill' : '#info-circle-fill'"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${assistAvailable ? '#check-circle-fill' : '#info-circle-fill'}"/></svg>
         <div class="alert-body">
             <strong th:text="${assistAvailable} ? #{ai.assistOn} : #{ai.assistOff}">Status</strong>
             <div class="small muted" th:text="#{ai.assistNote}">
@@ -31,11 +31,11 @@
     <div class="card">
         <div class="card-body tight">
             <div th:if="${#lists.isEmpty(providers)}" class="empty">
-                <div class="empty-ico"><svg class="ico"><use href="#cpu"/></svg></div>
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#cpu'"/></svg></div>
                 <h3 th:text="#{ai.noProviders}">No AI provider configured.</h3>
                 <p th:text="#{ai.createHint}">Add one to enable AI-assisted conversion.</p>
                 <a class="btn btn-primary btn-sm" th:if="${isAdmin}" th:href="@{/ai/new}">
-                    <svg class="ico"><use href="#plus-lg"/></svg><span th:text="#{ai.new}">New provider</span>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{ai.new}">New provider</span>
                 </a>
             </div>
 
@@ -84,14 +84,14 @@
                                 <form th:unless="${p.enabled}" method="post" style="display:inline"
                                       th:action="@{/ai/{id}/enable(id=${p.id})}">
                                     <button type="submit" class="btn btn-primary btn-sm">
-                                        <svg class="ico"><use href="#play-fill"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                         <span th:text="#{ai.enable}">Enable</span>
                                     </button>
                                 </form>
                                 <form th:if="${p.enabled}" method="post" style="display:inline"
                                       th:action="@{/ai/{id}/disable(id=${p.id})}">
                                     <button type="submit" class="btn btn-ghost btn-sm">
-                                        <svg class="ico"><use href="#pause-fill"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pause-fill'"/></svg>
                                         <span th:text="#{ai.disable}">Disable</span>
                                     </button>
                                 </form>
@@ -100,15 +100,15 @@
                                         th:attr="data-action=@{/api/ai/{id}/test(id=${p.id})},
                                                  data-reload='true',data-busy-text=''"
                                         th:title="#{ai.test}">
-                                    <svg class="ico"><use href="#plug"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plug'"/></svg>
                                 </button>
                                 <a class="btn-icon" th:href="@{/ai/{id}/edit(id=${p.id})}"
-                                   th:title="#{common.edit}"><svg class="ico"><use href="#pencil"/></svg></a>
+                                   th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                 <form method="post" style="display:inline"
                                       th:action="@{/ai/{id}/delete(id=${p.id})}"
                                       th:attr="data-confirm=#{common.confirm.delete(${p.name})}">
                                     <button type="submit" class="btn-icon is-danger" th:title="#{common.delete}">
-                                        <svg class="ico"><use href="#trash"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
                                     </button>
                                 </form>
                             </div>
@@ -122,7 +122,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#shield-check"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                 <span th:text="#{ai.privacyTitle}">Before you enable this</span></h2>
         </div>
         <div class="card-body">

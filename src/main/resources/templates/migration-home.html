@@ -17,7 +17,7 @@
                    a viewer must not be offered a link the filter chain will refuse. */-->
             <a class="btn btn-ghost btn-sm" th:if="${canWrite}"
                th:href="@{/migrations/connections}">
-                <svg class="ico"><use href="#hdd-network"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network'"/></svg>
                 <span th:text="#{migration.manageConnections}">Manage connections</span>
             </a>
         </div>
@@ -30,7 +30,7 @@
            th:if="${card.available}"
            th:href="@{/migrations/{key}(key=${card.type.key()})}">
             <div class="type-card-head">
-                <svg class="ico"><use href="#arrow-left-right"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                 <span th:text="#{${card.type.messageKey()}}">Elasticsearch → Easysearch</span>
             </div>
             <p th:text="#{${card.type.descriptionKey()}}">
@@ -45,7 +45,7 @@
         <div class="type-card is-disabled" data-role="type-coming-soon"
              th:unless="${card.available}" th:each="card : ${cards}">
             <div class="type-card-head">
-                <svg class="ico"><use href="#arrow-left-right"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left-right'"/></svg>
                 <span th:text="#{${card.type.messageKey()}}">MongoDB → MongoDB</span>
             </div>
             <p th:text="#{${card.type.descriptionKey()}}">

@@ -14,14 +14,13 @@
 
     <script th:replace="~{fragments/theme-bootstrap :: script}"></script>
 
-    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg}">
-    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png}">
-    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png}">
+    <link rel="icon" type="image/svg+xml" th:href="@{/vendor/favicon.svg(v=${assetVersion})}">
+    <link rel="icon" type="image/png" sizes="32x32" th:href="@{/vendor/favicon-32.png(v=${assetVersion})}">
+    <link rel="apple-touch-icon" th:href="@{/vendor/apple-touch-icon.png(v=${assetVersion})}">
+    <meta name="icon-sprite" th:content="@{/vendor/icons.svg(v=${assetVersion})}">
     <link rel="stylesheet" th:href="@{/css/app.css(v=${assetVersion})}">
 </head>
 <body class="login-body">
-
-<th:block th:replace="~{fragments/icons :: sprite}"></th:block>
 
 <div class="login-glow login-glow-a" aria-hidden="true"></div>
 <div class="login-glow login-glow-b" aria-hidden="true"></div>
@@ -33,7 +32,7 @@
        th:text="${#locale.toString().startsWith('zh')} ? '中' : 'EN'">EN</a>
     <button type="button" class="icon-btn" data-theme-btn
             th:attr="data-to-dark=#{nav.theme.dark},data-to-light=#{nav.theme.light}">
-        <svg class="ico"><use href="#moon-stars-fill"/></svg>
+        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#moon-stars-fill'"/></svg>
     </button>
 </div>
 
@@ -46,25 +45,25 @@
 
     <div class="login-card">
         <div class="alert alert-danger" th:if="${param.ticketMissing}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.ticketMissing}">
                 The portal did not return a ticket. Start again from the portal.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.ticketError}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.ticketError}">
                 The ticket was rejected or has expired. Start again from the portal.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.ticketLocked}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.oaLocked}">
                 Too many failed attempts. Try again later.
             </div>
         </div>
         <div class="alert alert-danger" th:if="${param.localDisabled}">
-            <svg class="ico"><use href="#x-circle-fill"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
             <div class="alert-body" th:text="#{login.localDisabled}">
                 Local sign-in is turned off by the administrator. Use your organization's portal.
             </div>
@@ -77,7 +76,7 @@
             </p>
             <a class="btn btn-primary btn-lg login-submit" href="/login/local"
                th:if="${localEnabled}" th:href="@{/login/local}">
-                <svg class="ico"><use href="#shield-check"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#shield-check'"/></svg>
                 <span th:text="#{login.external.localLink}">Sign in with a local administrator account</span>
             </a>
         </div>

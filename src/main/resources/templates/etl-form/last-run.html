@@ -3,7 +3,7 @@
 <body>
 <div class="card" style="margin-top:16px" th:if="${task.id != null and task.lastRunResult != null}" th:fragment="card">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#clock-history"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
             <span th:text="#{etl.lastRun}">Last run</span></h2>
     </div>
     <div class="card-body">

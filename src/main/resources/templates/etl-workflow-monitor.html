@@ -10,7 +10,7 @@
      th:attr="data-refresh-url=${selectedRun != null and selectedRun.statusOrDefault.name() == 'RUNNING'}
                ? @{/etl/workflows/runs/{id}/card(id=${selectedRun.id})} : null">
     <div class="card-head">
-        <h2><svg class="ico"><use href="#activity"/></svg>
+        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
             <span th:text="#{wf.monitor.title}">Execution flow</span>
             <span class="hint" th:if="${selectedRun != null}"
                   th:text="'#' + ${selectedRun.id}">1</span>
@@ -98,7 +98,7 @@
                     <span class="wf-view-icon" aria-hidden="true">
                         <span th:if="${node.status == 'RUNNING'}" class="wf-view-spinner"></span>
                         <svg th:if="${node.status != 'RUNNING'}" class="ico">
-                            <use th:attr="href=${'#' + node.icon}"></use>
+                            <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${'#' + node.icon}"></use>
                         </svg>
                     </span>
                     <span class="wf-view-text">
@@ -141,7 +141,7 @@
                                                 or st == 'CANCELED'} ? 'badge-warn' : 'badge-danger')))">
                             <svg class="ico" th:classappend="${st == 'RUNNING'} ? 'wf-spin-ico' : ''"
                                  th:if="${wfStatusIcons != null and wfStatusIcons[st] != null}">
-                                <use th:attr="href=${'#' + wfStatusIcons[st]}"></use>
+                                <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + ${'#' + wfStatusIcons[st]}"></use>
                             </svg>
                             <span th:text="#{${'wf.nodeStatus.' + st}}">—</span>
                         </span>
@@ -159,17 +159,17 @@
                             <!--/* 内置节点（条件/脚本/通知）带 NO_TASK=0 哨兵，没有可打开的任务。 */-->
                             <a class="btn-icon" th:if="${nr.taskId != null and nr.taskId > 0}"
                                th:href="@{/etl/{id}(id=${nr.taskId})}"
-                               th:title="#{wf.node.openTask}"><svg class="ico"><use href="#box-arrow-up-right"/></svg></a>
+                               th:title="#{wf.node.openTask}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg></a>
                             <a class="btn-icon" th:if="${nr.etlRunId != null}"
                                th:href="@{/etl/runs/{id}(id=${nr.etlRunId})}"
-                               th:title="#{wf.run.id}"><svg class="ico"><use href="#clock-history"/></svg></a>
+                               th:title="#{wf.run.id}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></a>
                             <form method="post" style="display:inline"
                                   th:if="${wfNodeRerunAllowed and selectedRun != null}"
                                   th:action="@{/etl/workflows/{id}/runs/{runId}/rerun-node/{nodeRunId}(id=${wfMonitorId},runId=${selectedRun.id},nodeRunId=${nr.id})}"
                                   th:attr="data-confirm=#{wf.node.rerunConfirm}">
                                 <button type="submit" class="btn-icon"
                                         th:title="#{wf.node.rerunTip}">
-                                    <svg class="ico"><use href="#arrow-repeat"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                                 </button>
                             </form>
                         </div>

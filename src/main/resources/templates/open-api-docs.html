@@ -12,7 +12,7 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/system/open-api/openapi.json}">
-                <svg class="ico"><use href="#download"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
                 <span th:text="#{openapi.docs.download}">OpenAPI JSON</span>
             </a>
         </div>
@@ -29,7 +29,7 @@
 
     <section data-openapi-panel="docs">
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                 <span th:text="#{openapi.docs.title}">Endpoints</span></h2></div>
             <div class="card-body tight">
                 <div class="tbl-wrap">
@@ -58,7 +58,7 @@
                                         data-goto-debug="1"
                                         th:attr="data-debug-method=${ep.method},data-debug-path=${ep.path}"
                                         th:title="#{openapi.docs.debug}">
-                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                     <span th:text="#{openapi.docs.debug}">Debug</span>
                                 </button>
                             </td>
@@ -74,7 +74,7 @@
         <div class="grid-2" style="margin-top:18px;gap:18px 16px">
             <div>
             <div class="card">
-                <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                     <span th:text="#{openapi.docs.events}">Events</span></h2></div>
                 <div class="card-body">
                     <ul class="small" style="margin:0;padding-left:18px">
@@ -87,7 +87,7 @@
             </div>
             <div>
             <div class="card">
-                <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+                <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                     <span th:text="#{openapi.docs.auth}">Authentication</span></h2></div>
                 <div class="card-body">
                     <pre class="code-block">Authorization: Bearer jync_…</pre>
@@ -100,7 +100,7 @@
 
     <section data-openapi-panel="debug" hidden>
         <div class="card">
-            <div class="card-head"><h2><svg class="ico"><use href="#key"/></svg>
+            <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#key'"/></svg>
                 <span th:text="#{openapi.docs.debugToken}">API token</span></h2></div>
             <div class="card-body">
                 <div class="field" style="max-width:560px;margin-bottom:0">
@@ -116,7 +116,7 @@
         <!--/* 左列表右请求/响应：swagger-ui 的同款骨架，窄屏折成单列。 */-->
         <div class="debug-split" style="margin-top:18px">
             <div class="card">
-                <div class="card-head"><h2><svg class="ico"><use href="#code-square"/></svg>
+                <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                     <span th:text="#{openapi.debug.endpoints}">Endpoints</span></h2></div>
                 <div class="card-body tight">
                     <div class="debug-list">
@@ -134,7 +134,7 @@
 
             <div>
                 <div class="card">
-                    <div class="card-head"><h2><svg class="ico"><use href="#send"/></svg>
+                    <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                         <span th:text="#{openapi.debug.request}">Request</span></h2></div>
                     <div class="card-body">
                         <div class="empty" id="dbg-empty">
@@ -182,14 +182,14 @@
                                 <div class="help" id="dbg-body-hint"></div>
                                 <div class="btn-row" style="margin-top:8px">
                                     <button type="button" class="btn btn-ghost btn-sm" id="dbg-beautify">
-                                        <svg class="ico"><use href="#code-square"/></svg>
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
                                         <span th:text="#{openapi.debug.beautify}">Format</span>
                                     </button>
                                 </div>
                             </div>
                             <div class="btn-row" style="margin-top:14px">
                                 <button type="button" class="btn btn-primary" id="dbg-run">
-                                    <svg class="ico"><use href="#play-fill"/></svg>
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                     <span th:text="#{openapi.docs.debugRun}">Send request</span>
                                 </button>
                             </div>
@@ -198,7 +198,7 @@
                 </div>
 
                 <div class="card" style="margin-top:18px" id="dbg-result-card" hidden>
-                    <div class="card-head"><h2><svg class="ico"><use href="#activity"/></svg>
+                    <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
                         <span th:text="#{openapi.docs.debugResult}">Response</span>
                         <span class="badge badge-mute" id="dbg-status" style="margin-left:8px"></span></h2></div>
                     <div class="card-body">

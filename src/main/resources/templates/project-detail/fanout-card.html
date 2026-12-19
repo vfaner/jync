@@ -8,7 +8,7 @@
      th:attr="data-refresh-url=@{/projects/{id}/fanout-status(id=${project.id})}">
     <div class="card-head">
         <h2>
-            <svg class="ico"><use href="#diagram-3"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
             <span th:text="#{fanoutCard.title}">One source, many targets</span>
             <span class="badge badge-info"
                   th:text="#{fanoutCard.count(${#lists.size(fanoutStatuses)})}">3 targets</span>

@@ -12,14 +12,14 @@
         </div>
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/batches/{id}(id=${batch.id})}">
-                <svg class="ico"><use href="#arrow-left"/></svg><span th:text="#{common.back}">Back</span>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
     </div>
 
     <div class="card" style="margin-bottom:16px">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#clock-history"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                 <span th:text="#{etl.batch.run.detail.title}">Batch run</span></h2>
         </div>
         <div class="card-body">
@@ -48,7 +48,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#table"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
                 <span th:text="#{etl.batch.run.detail.members}">Member runs</span></h2>
         </div>
         <div class="card-body tight">

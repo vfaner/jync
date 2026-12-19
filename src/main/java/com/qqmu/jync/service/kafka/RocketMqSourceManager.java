@@ -108,16 +108,17 @@ public class RocketMqSourceManager {
             log.warn("Could not ensure the sync-task row for RocketMQ source project {}: {}",
                     projectId, e.getMessage());
         }
+        long stopGeneration;
+        synchronized (this) {
+            // Capture before waiting for the lease so a Stop that lands meanwhile wins.
+            stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
+        }
         SyncLockService.LockHandle lock = lockService.tryAcquireForDaemon(
                 projectId, properties.getCdc().getLockTtlMs());
         if (lock == null) {
             log.info("RocketMQ source project {} is consumed by another node; skipping here",
                     projectId);
             return;
-        }
-        long stopGeneration;
-        synchronized (this) {
-            stopGeneration = stopGenerations.getOrDefault(projectId, 0L);
         }
         boolean leaseHandled = false;
         try {
@@ -206,7 +207,8 @@ public class RocketMqSourceManager {
             Registration registration = new Registration(processor, consumer, lock);
             synchronized (this) {
                 if (shuttingDown.get() || registry.containsKey(projectId)
-                        || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration) {
+                        || stopGenerations.getOrDefault(projectId, 0L) != stopGeneration
+                        || !stillEnabled(projectId)) {
                     processor.stopped.set(true);
                     shutdownConsumer(consumer);
                     if (processor.releaseLeaseOrDefer()) {
@@ -242,11 +244,18 @@ public class RocketMqSourceManager {
             // set stopped and shut the consumer down. Check and mark under the manager lock so
             // a concurrent Stop cannot interleave between the check and markCdcRunning.
             boolean stoppedDuringStart = false;
+            boolean releaseLeaseHere = false;
             RuntimeException markFailure = null;
             synchronized (this) {
-                if (processor.stopped.get() || registry.get(projectId) != registration) {
+                Registration current = registry.get(projectId);
+                if (processor.stopped.get() || current != registration
+                        || !stillEnabled(projectId)) {
                     stoppedDuringStart = true;
                     processor.stopped.set(true);
+                    if (current == registration) {
+                        registry.remove(projectId);
+                        releaseLeaseHere = true;
+                    }
                 } else {
                     try {
                         taskStore.markCdcRunning(projectId);
@@ -257,6 +266,9 @@ public class RocketMqSourceManager {
             }
             if (stoppedDuringStart) {
                 shutdownConsumer(consumer);
+                if (releaseLeaseHere && processor.releaseLeaseOrDefer()) {
+                    lock.close();
+                }
                 leaseHandled = true;
                 return;
             }
@@ -306,9 +318,26 @@ public class RocketMqSourceManager {
         }
     }
 
+    private boolean stillEnabled(Long projectId) {
+        if (projectRepository == null) {
+            return true;
+        }
+        return projectRepository.findById(projectId)
+                .map(p -> Boolean.TRUE.equals(p.getEnabled())).orElse(false);
+    }
+
     private boolean projectDisabled(Long projectId) {
-        return projectRepository != null && projectRepository.findById(projectId)
-                .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+        if (projectRepository == null) {
+            return false;
+        }
+        try {
+            return projectRepository.findById(projectId)
+                    .map(p -> !Boolean.TRUE.equals(p.getEnabled())).orElse(true);
+        } catch (RuntimeException e) {
+            // Best-effort failure reporting: a project lookup error must not mask the real
+            // startup failure or block the caller's exception path.
+            return false;
+        }
     }
 
     private synchronized boolean isRegistered(Long projectId, Registration registration) {

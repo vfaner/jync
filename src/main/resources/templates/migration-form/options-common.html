@@ -46,7 +46,7 @@
                 th:attr="data-url=@{/api/migrations/indices},
                          data-empty=#{migration.opt.discover.empty},
                          data-choose-source=#{migration.opt.discover.chooseSource}">
-            <svg class="ico"><use href="#search"/></svg>
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
             <span th:text="#{migration.opt.discoverCollections}">List collections from the source</span>
         </button>
     </div>

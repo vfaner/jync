@@ -13,12 +13,12 @@
         <div class="page-actions">
             <a class="btn btn-ghost btn-sm"
                th:href="@{/change-logs(type='ETL',etlView='TASKS',etlTaskId=${run.etlTaskId})}">
-                <svg class="ico"><use href="#arrow-left"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
                 <span th:text="#{etl.history.viewAll}">View full history</span>
             </a>
             <a class="btn btn-ghost btn-sm" th:if="${task != null}"
                th:href="@{/etl/{id}(id=${task.id})}">
-                <svg class="ico"><use href="#list-check"/></svg>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
                 <span th:text="${task.name}">Task</span>
             </a>
         </div>
@@ -26,7 +26,7 @@
 
     <div class="card">
         <div class="card-head">
-            <h2><svg class="ico"><use href="#clock-history"/></svg>
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
                 <span th:text="#{etl.lastRun}">Last run</span></h2>
             <span class="badge" th:if="${run.skipped}" th:classappend="'badge-mute'"
                   th:text="#{etl.result.status.SKIPPED}">Skipped</span>
@@ -41,7 +41,7 @@
             <div class="stat-grid"
                  style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
                 <div class="stat is-info">
-                    <span class="stat-ico"><svg class="ico"><use href="#clock-history"/></svg></span>
+                    <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></span>
                     <div class="stat-body">
                         <div class="stat-n"
                              th:text="${run.durationMs != null
@@ -51,7 +51,7 @@
                     </div>
                 </div>
                 <div class="stat is-ok">
-                    <span class="stat-ico"><svg class="ico"><use href="#table"/></svg></span>
+                    <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg></span>
                     <div class="stat-body">
                         <div class="stat-n"
                              th:text="|${run.rowsRead != null ? run.rowsRead : 0} / ${run.affectedRows != null ? run.affectedRows : 0}|">0 / 0</div>
@@ -59,7 +59,7 @@
                     </div>
                 </div>
                 <div class="stat is-warn">
-                    <span class="stat-ico"><svg class="ico"><use href="#speedometer2"/></svg></span>
+                    <span class="stat-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#speedometer2'"/></svg></span>
                     <div class="stat-body">
                         <div class="stat-n"
                              th:text="${run.durationMs != null and run.durationMs > 0

@@ -704,7 +704,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         CdcGroupWindow group = properties.getCdc().getLogminer().isGroupCommit()
                 ? new CdcGroupWindow(
                         properties.getCdc().getLogminer().getGroupCommitTransactions(),
-                        properties.getCdc().getLogminer().getGroupCommitMaxRows())
+                        properties.getCdc().getLogminer().getGroupCommitMaxRows(), budget)
                 : null;
         long groupCsn = -1L;
         int applied = 0;
@@ -795,9 +795,10 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             tx.clear();
                             groupCsn = currentCsn;
                         }
-                        budget.reset();
                         if (!group.isEmpty()) {
                             flushGroup(projectId, groupCsn, group, budget);
+                        } else {
+                            budget.reset();
                         }
                         groupCsn = -1L;
                     }
@@ -827,7 +828,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     if (group != null) {
                         group.add(tx);
                         tx.clear();
-                        budget.reset();
+                        // Keep row/before-image bytes charged across the folded group; the
+                        // shared budget is released only when the group actually commits.
                         groupCsn = currentCsn;
                         if (group.shouldFlush() || spillPressure()) {
                             flushGroup(projectId, groupCsn, group, budget);
@@ -886,6 +888,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         continue;
                     }
                     parseFailures.set(0);
+                    if (includeBefore) {
+                        CdcBeforeImages.record(stats, true, null,
+                                "LogMiner UPDATE on " + binding.getDatabase() + "."
+                                        + binding.getTable());
+                    }
                     Map<String, Object> buffered = spiller().spill(binding, parsed.row);
                     tx.partialUpsert(binding, buffered);
                     budget.add(buffered);
@@ -1026,10 +1033,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // Only empty transactions were folded; drop their counters so the window does
             // not keep reporting "due" on every transaction boundary. Their fold may have
             // cancelled every row (insert+delete, REPLACE churn, an update superseding a
-            // large LOB), so the group's spill files must be released here too — otherwise
-            // spillPressure() keeps firing while no flush ever reclaims the bytes, and a
-            // net-empty LOB stream eventually trips the cap and parks the project.
+            // large LOB), so the group's spill files and retained budget must be released
+            // here too — otherwise spillPressure() keeps firing while no flush ever
+            // reclaims the bytes, and a net-empty LOB stream trips the cap forever.
             group.clear();
+            budget.reset();
             resetSpiller();
             return;
         }
