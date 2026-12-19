@@ -1,5 +1,6 @@
 package com.qqmu.jync.service.kafka;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -59,6 +60,8 @@ public class KafkaTargetService {
     private static final long HEALTH_TTL_MS = 60_000;
     /** Shared page budget: one unreachable broker must not hold up every other row. */
     private static final long HEALTH_BUDGET_MS = 10_000;
+    /** Finish each probe before the page budget cancels the future, so pool slots are freed. */
+    private static final long HEALTH_PROBE_TIMEOUT_MS = 8_000;
     private static final int HEALTH_PARALLELISM = 4;
     private final Map<Long, CachedHealth> healthCache = new ConcurrentHashMap<>();
 
@@ -469,7 +472,8 @@ public class KafkaTargetService {
             // report this row and let the other targets answer.
             return new Health(target.getId(), false, detailOf(e, null), 0L);
         }
-        VerifyResult result = probeTarget(target, password);
+        VerifyResult result = probeTarget(target, password,
+                Duration.ofMillis(HEALTH_PROBE_TIMEOUT_MS));
         return new Health(target.getId(), result.ok(), result.ok() ? null : result.detail(),
                 (System.nanoTime() - started) / 1_000_000L);
     }
@@ -486,16 +490,20 @@ public class KafkaTargetService {
      * either create a junk topic or report a false failure.
      */
     private VerifyResult probeTarget(KafkaTarget target, String password) {
+        return probeTarget(target, password, Duration.ofSeconds(15));
+    }
+
+    private VerifyResult probeTarget(KafkaTarget target, String password, Duration timeout) {
         try {
-            String clusterId = clients.verify(target, password);
-            if (KafkaTopics.isLiteral(target.getTopicTemplate())) {
-                String topic = KafkaTopics.resolve(target.getTopicTemplate(), 0L, null, null);
-                if (!clients.topicExists(target, password, topic)) {
-                    return new VerifyResult(false, "kafka.target.verify.failed",
-                            "Topic not found: " + topic);
-                }
+            String literalTopic = KafkaTopics.isLiteral(target.getTopicTemplate())
+                    ? KafkaTopics.resolve(target.getTopicTemplate(), 0L, null, null) : null;
+            KafkaClients.ProbeResult probe = clients.probe(target, password, literalTopic,
+                    timeout);
+            if (literalTopic != null && !probe.topicExists()) {
+                return new VerifyResult(false, "kafka.target.verify.failed",
+                        "Topic not found: " + literalTopic);
             }
-            return new VerifyResult(true, "kafka.target.verify.ok", clusterId);
+            return new VerifyResult(true, "kafka.target.verify.ok", probe.clusterId());
         } catch (RuntimeException e) {
             return new VerifyResult(false, "kafka.target.verify.failed",
                     detailOf(e, password));

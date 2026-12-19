@@ -4,6 +4,8 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import jakarta.annotation.PreDestroy;
 
@@ -65,12 +67,35 @@ public class KafkaClients {
      * auto-create disabled must still pass the form's connectivity test.
      */
     public String verify(KafkaTarget target, String rawPassword) {
-        try (AdminClient admin = AdminClient.create(adminProperties(target, rawPassword))) {
-            return admin.describeCluster().clusterId().get(
-                    ADMIN_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        return probe(target, rawPassword, null, ADMIN_TIMEOUT).clusterId();
+    }
+
+    /**
+     * One AdminClient for the broker check and, when {@code literalTopic} is non-null, the
+     * topic-existence check. The old health path created two AdminClients per target, so a
+     * dead broker produced two client threads and two sets of metadata-failure logs per probe.
+     * One shared deadline also keeps both calls inside the caller's health budget.
+     */
+    public ProbeResult probe(KafkaTarget target, String rawPassword, String literalTopic,
+                             Duration timeout) {
+        try (AdminClient admin = AdminClient.create(
+                adminProperties(target, rawPassword, timeout))) {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            String clusterId = await(admin.describeCluster().clusterId(), deadline);
+            boolean topicExists = literalTopic == null
+                    || await(admin.listTopics().names(), deadline).contains(literalTopic);
+            return new ProbeResult(clusterId, topicExists);
         } catch (Exception e) {
             throw new IllegalStateException(clean(e, rawPassword), e);
         }
+    }
+
+    private static <T> T await(Future<T> future, long deadlineNanos) throws Exception {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new java.util.concurrent.TimeoutException("AdminClient probe timed out");
+        }
+        return future.get(remaining, TimeUnit.NANOSECONDS);
     }
 
     /** Whether the broker already knows the concrete topic; does not create it. */
@@ -82,20 +107,33 @@ public class KafkaClients {
     public boolean topicExists(KafkaTarget target, String rawPassword, String topic) {
         try (AdminClient admin = AdminClient.create(adminProperties(target, rawPassword))) {
             return admin.listTopics().names().get(ADMIN_TIMEOUT.toMillis(),
-                    java.util.concurrent.TimeUnit.MILLISECONDS).contains(topic);
+                    TimeUnit.MILLISECONDS).contains(topic);
         } catch (Exception e) {
             throw new IllegalStateException(clean(e, rawPassword), e);
         }
     }
 
+    public record ProbeResult(String clusterId, boolean topicExists) {
+    }
+
     private Properties adminProperties(KafkaTarget target, String rawPassword) {
+        return adminProperties(target, rawPassword, ADMIN_TIMEOUT);
+    }
+
+    private Properties adminProperties(KafkaTarget target, String rawPassword, Duration timeout) {
         Properties props = new Properties();
         props.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, target.getBootstrapServers());
-        props.put(AdminClientConfig.CLIENT_ID_CONFIG,
-                target.getClientId() == null || target.getClientId().isBlank()
-                        ? "jync-kafka-verify" : target.getClientId());
-        props.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 10000);
-        props.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, (int) ADMIN_TIMEOUT.toMillis());
+        String clientId = target.getClientId();
+        if (clientId == null || clientId.isBlank()) {
+            clientId = target.getId() == null
+                    ? "jync-kafka-verify" : "jync-kafka-verify-" + target.getId();
+        }
+        props.put(AdminClientConfig.CLIENT_ID_CONFIG, clientId);
+        long timeoutMs = Math.max(1_000L, timeout.toMillis());
+        props.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG,
+                (int) Math.max(1_000L, Math.min(10_000L, timeoutMs - 500L)));
+        props.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG,
+                (int) Math.min(Integer.MAX_VALUE, timeoutMs));
         applySecurity(props, target, rawPassword);
         return props;
     }

@@ -3,7 +3,6 @@ package com.qqmu.jync.service.kafka;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -57,8 +56,8 @@ class KafkaTargetServiceTest {
                 mock(com.qqmu.jync.service.fanout.FanoutStreamCleanup.class));
         when(actor.username()).thenReturn("ops");
         when(actor.canEdit("ops")).thenReturn(true);
-        when(clients.verify(any(KafkaTarget.class), any())).thenReturn("cluster-1");
-        when(clients.topicExists(any(KafkaTarget.class), any(), anyString())).thenReturn(true);
+        when(clients.probe(any(KafkaTarget.class), any(), any(), any()))
+                .thenReturn(new KafkaClients.ProbeResult("cluster-1", true));
     }
 
     @Test
@@ -328,7 +327,7 @@ class KafkaTargetServiceTest {
         });
         assertThat(second).extracting(
                 KafkaTargetService.Health::ok).containsExactly(true);
-        verify(clients, times(2)).verify(any(KafkaTarget.class), any());
+        verify(clients, times(2)).probe(any(KafkaTarget.class), any(), any(), any());
     }
 
     @Test
