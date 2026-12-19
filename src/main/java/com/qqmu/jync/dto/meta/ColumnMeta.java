@@ -40,6 +40,14 @@ public class ColumnMeta {
 
     private boolean autoIncrement;
 
+    /**
+     * True when the source catalog reports a computed/generated column. SQL Server CDC
+     * change tables include computed columns but store NULL in every change row, so the
+     * CDC binding drops them while the full-load path keeps them. Other readers leave this
+     * false.
+     */
+    private boolean generated;
+
     private String remarks;
 
     /**

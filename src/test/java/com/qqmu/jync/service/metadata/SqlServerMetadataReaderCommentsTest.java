@@ -215,4 +215,20 @@ class SqlServerMetadataReaderCommentsTest {
         when(conn.prepareStatement(contains("UNION ALL"))).thenReturn(ps);
     }
 
+
+    @Test
+    void generatedColumnFlagComesFromJdbcGeneratedColumnMetadata() throws Exception {
+        ResultSet yes = mock(ResultSet.class);
+        when(yes.getString("IS_GENERATEDCOLUMN")).thenReturn("YES");
+        assertThat(reader.readGeneratedColumn(yes)).isTrue();
+
+        ResultSet no = mock(ResultSet.class);
+        when(no.getString("IS_GENERATEDCOLUMN")).thenReturn("NO");
+        assertThat(reader.readGeneratedColumn(no)).isFalse();
+
+        ResultSet oldDriver = mock(ResultSet.class);
+        when(oldDriver.getString("IS_GENERATEDCOLUMN"))
+                .thenThrow(new SQLException("column not found"));
+        assertThat(reader.readGeneratedColumn(oldDriver)).isFalse();
+    }
 }

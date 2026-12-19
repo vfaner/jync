@@ -5,9 +5,11 @@ import java.io.Serializable;
 import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -77,20 +79,67 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
          */
         private final Map<List<Object>, Map<String, Object>> upserts = new LinkedHashMap<>();
         private final Map<List<Object>, Map<String, Object>> deletes = new LinkedHashMap<>();
+        /**
+         * Keys of {@link #upserts} that came from a partial after-image
+         * (binlog_row_image=MINIMAL/NOBLOB) and must be applied as update-only statements.
+         * A later full image clears the mark; a later partial image merges into the row.
+         */
+        private final Set<List<Object>> partialKeys = new LinkedHashSet<>();
         /** Materialized views for the apply/fold phase; invalidated whenever the maps grow. */
         private List<Map<String, Object>> upsertView;
+        private List<Map<String, Object>> fullUpsertView;
+        private List<Map<String, Object>> partialUpsertView;
         private List<Map<String, Object>> deleteView;
 
         TableChange(CdcTableBinding binding) {
             this.binding = binding;
         }
 
-        /** Net upserts, ready to apply; cached because a folded transaction is read several times. */
+        /** Net upserts (full and partial), ready to apply; cached per folded revision. */
         public List<Map<String, Object>> upserts() {
             if (upsertView == null) {
                 upsertView = new ArrayList<>(upserts.values());
             }
             return upsertView;
+        }
+
+        /** Net upserts that carry every binding column and go through the normal upsert path. */
+        public List<Map<String, Object>> fullUpserts() {
+            if (partialKeys.isEmpty()) {
+                return upserts();
+            }
+            if (fullUpsertView == null) {
+                List<Map<String, Object>> rows = new ArrayList<>(upserts.size());
+                for (Map.Entry<List<Object>, Map<String, Object>> entry : upserts.entrySet()) {
+                    if (!partialKeys.contains(entry.getKey())) {
+                        rows.add(entry.getValue());
+                    }
+                }
+                fullUpsertView = rows;
+            }
+            return fullUpsertView;
+        }
+
+        /** Net upserts whose image omitted unchanged columns; applied update-only. */
+        public List<Map<String, Object>> partialUpserts() {
+            if (partialKeys.isEmpty()) {
+                return List.of();
+            }
+            if (partialUpsertView == null) {
+                List<Map<String, Object>> rows = new ArrayList<>(partialKeys.size());
+                for (List<Object> key : partialKeys) {
+                    Map<String, Object> row = upserts.get(key);
+                    if (row != null) {
+                        rows.add(row);
+                    }
+                }
+                partialUpsertView = rows;
+            }
+            return partialUpsertView;
+        }
+
+        boolean isPartial(List<Object> key) {
+            return partialKeys.contains(key);
         }
 
         /** Net deletes, ready to apply; cached because a folded transaction is read several times. */
@@ -112,6 +161,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         /** Drops cached materialized views after a row was folded into either map. */
         void invalidateViews() {
             upsertView = null;
+            fullUpsertView = null;
+            partialUpsertView = null;
             deleteView = null;
         }
 
@@ -129,6 +180,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private final SyncConfig config;
     private final String sourceSchema;
+    /** False for fan-out / Redis / MQ targets, which require complete row events. */
+    private boolean partialUpdatesEnabled = true;
     private final CdcTableMetaSupplier supplier;
     private final CdcRowMapper mapper;
     private final CdcRuntimeStats stats;
@@ -248,9 +301,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         return binding;
     }
 
-    private void invalidateBindingCache() {
-        cachedBindingTableId = -1L;
-        cachedBinding = null;
+    private void invalidateBindingCache(long tableId) {
+        // Only this table's cached entry is stale; row events of other tables keep their
+        // one-entry cache hot across interleaved TABLE_MAP events.
+        if (cachedBindingTableId == tableId) {
+            cachedBindingTableId = -1L;
+            cachedBinding = null;
+        }
     }
     /** "database.table" -> current transaction's buffered changes. */
     private final Map<String, TableChange> buffered = new LinkedHashMap<>();
@@ -446,6 +503,15 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         this.attachedClient = client;
     }
 
+    /**
+     * Enables the update-only path for partial row images. Disable it for targets that only
+     * accept complete rows (fan-out transport, Redis projection, Kafka/RocketMQ): partial
+     * rows are then skipped and counted at decode time instead of being buffered.
+     */
+    public void setPartialUpdatesEnabled(boolean enabled) {
+        this.partialUpdatesEnabled = enabled;
+    }
+
     /** Wires the empty-transaction position hook; {@code null} restores the no-op. */
     public void onEmptyTransaction(EmptyTransactionSink sink) {
         this.emptyTransactionSink = sink == null ? mark -> { } : sink;
@@ -624,31 +690,47 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         handleEvent(event);
     }
 
-    /**
-     * Jync applies complete images and relies on {@code binlog_row_image=FULL}. A partial
-     * image arrives compacted to the included columns; without this check the length
-     * mismatch is caught per row as "unmappable" and the transaction still commits,
-     * silently dropping every UPDATE/DELETE on a MINIMAL/NOBLOB source.
-     */
-    private void requireFullRowImage(CdcTableBinding binding, java.util.BitSet included,
-                                     String operation) {
+    private static boolean isFullImage(BitSet included, CdcTableBinding binding) {
         if (included == null) {
-            return;   // older connector/test shapes carry no bitmap; keep the previous path
+            return true;
         }
         int columns = binding.columnPlans().size();
-        if (included.cardinality() == columns) {
+        // A malformed bitmap with a bit outside the binding can still have the same
+        // cardinality as a full image; treating it as full would shift every later cell.
+        return included.length() <= columns && included.cardinality() == columns;
+    }
+
+    private static final long PARTIAL_IMAGE_WARN_INTERVAL_MS = 300_000L;
+
+    /**
+     * Records a change that arrived without enough columns to apply. An INSERT cannot be
+     * turned into an update-only statement, and a partial UPDATE that moved the PK has no
+     * target row under the new key: both are skipped and counted like PostgreSQL's
+     * unchanged-TOAST skips, never silently discarded. The table needs a full sync when
+     * the operator wants those rows caught up.
+     */
+    private void skipPartialChanges(CdcTableBinding binding, String operation, String reason,
+                                    int count) {
+        if (count <= 0) {
             return;
         }
-        throw CdcSchemaDrift.failure(binding.getDatabase(), binding.getTable(),
-                "received a " + operation + " row image with " + included.cardinality()
-                        + " of " + columns + " columns; binlog_row_image must be FULL"
-                        + " (MINIMAL/NOBLOB cannot be applied without losing changes)");
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = stats == null
+                ? null : stats.recordMissingLob(tableKey, count, PARTIAL_IMAGE_WARN_INTERVAL_MS);
+        if (stats != null) {
+            stats.addSkippedUnsupported(count);
+        }
+        if (hit == null || hit.warnDue()) {
+            log.warn("{} {} change(s) on {} skipped: {}; run a full sync of the table to catch up",
+                    count, operation, tableKey, reason);
+        }
     }
 
     /** Contract 1: record the map, then filter — schema, selection, applicability (B4). */
     private void onTableMap(TableMapEventData data, EventHeaderV4 header) {
         long tableId = data.getTableId();
-        invalidateBindingCache();
+        invalidateBindingCache(tableId);
         String database = data.getDatabase();
         String table = data.getTable();
         if (database == null || !database.equalsIgnoreCase(sourceSchema)) {
@@ -733,7 +815,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
-        requireFullRowImage(binding, data.getIncludedColumns(), "INSERT");
+        BitSet included = data.getIncludedColumns();
+        if (!isFullImage(included, binding)) {
+            // MINIMAL/NOBLOB still carries every column for INSERT, but a non-native
+            // producer may omit some; an INSERT cannot be expressed as an update-only
+            // statement, so skip and count instead of binding missing columns as NULL.
+            String reason = "INSERT image carries " + included.cardinality() + " of "
+                    + binding.columnPlans().size()
+                    + " columns (binlog_row_image=MINIMAL/NOBLOB)";
+            skipPartialChanges(binding, "INSERT", reason, data.getRows().size());
+            return;
+        }
         TableChange change = changeFor(binding);
         for (Serializable[] row : data.getRows()) {
             try {
@@ -753,25 +845,65 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
-        requireFullRowImage(binding, data.getIncludedColumnsBeforeUpdate(),
-                "UPDATE before-image");
-        requireFullRowImage(binding, data.getIncludedColumns(), "UPDATE after-image");
+        BitSet beforeImage = data.getIncludedColumnsBeforeUpdate();
+        BitSet afterImage = data.getIncludedColumns();
+        boolean afterFull = isFullImage(afterImage, binding);
+        if (!afterFull && !partialUpdatesEnabled) {
+            skipPartialChanges(binding, "UPDATE",
+                    "row image is partial (binlog_row_image=MINIMAL/NOBLOB) and the target"
+                            + " requires complete rows (fan-out/Redis/MQ); use"
+                            + " binlog_row_image=FULL", data.getRows().size());
+            return;
+        }
+        boolean beforeFull = isFullImage(beforeImage, binding);
         TableChange change = changeFor(binding);
+        int skippedKeyMoves = 0;
         for (Map.Entry<Serializable[], Serializable[]> entry : data.getRows()) {
             try {
                 // The before-image only feeds the PK comparison and a possible delete;
                 // spilling its payload would write a file nobody ever reads.
-                Map<String, Object> before = mapper.mapKeyRow(entry.getKey(), binding, stats);
-                Map<String, Object> after = mapper.mapRow(entry.getValue(), binding, stats, spiller());
-                appendUpsert(change, after);
-                if (CdcPrimaryKey.changed(before, after, binding)) {
-                    appendDelete(change, before);
+                Map<String, Object> before = beforeFull
+                        ? mapper.mapKeyRow(entry.getKey(), binding, stats)
+                        : mapper.mapKeyRow(entry.getKey(), beforeImage, binding, stats);
+                if (afterFull) {
+                    Map<String, Object> after = mapper.mapRow(entry.getValue(), binding,
+                            stats, spiller());
+                    appendUpsert(change, after);
+                    if (CdcPrimaryKey.changed(before, after, binding)) {
+                        appendDelete(change, before);
+                    }
+                } else {
+                    Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
+                            afterImage, binding, stats, spiller());
+                    requireKeyColumns(after, binding);
+                    if (CdcPrimaryKey.changed(before, after, binding)) {
+                        // The new key has no target row yet; update-only cannot create it
+                        // without the omitted columns. Skip the pair like PostgreSQL does.
+                        skippedKeyMoves++;
+                        continue;
+                    }
+                    appendPartialUpsert(change, after);
                 }
                 noteTrackedRowsBuffered();
             } catch (CdcUnmappableValueException e) {
                 // Either image unmappable: skip the whole pair — upserting the after-image
                 // without deleting the old key would orphan a row on a PK change.
                 countAndLogUnmappable(binding, "UPDATE", e);
+            }
+        }
+        if (skippedKeyMoves > 0) {
+            skipPartialChanges(binding, "UPDATE",
+                    "partial UPDATE image moved the primary key, so the change cannot be"
+                            + " applied update-only", skippedKeyMoves);
+        }
+    }
+
+    private static void requireKeyColumns(Map<String, Object> row, CdcTableBinding binding)
+            throws CdcUnmappableValueException {
+        for (String pk : binding.pkNames()) {
+            if (!row.containsKey(pk)) {
+                throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                        "partial row image omits primary key column '" + pk + "'");
             }
         }
     }
@@ -785,12 +917,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             logIgnoredRows(data.getTableId(), data.getRows().size());
             return;
         }
-        requireFullRowImage(binding, data.getIncludedColumns(), "DELETE");
+        BitSet included = data.getIncludedColumns();
+        boolean full = isFullImage(included, binding);
         TableChange change = changeFor(binding);
         for (Serializable[] row : data.getRows()) {
             try {
                 // A delete binds primary keys only: keep its row image out of the spiller.
-                appendDelete(change, mapper.mapKeyRow(row, binding, stats));
+                Map<String, Object> key = full
+                        ? mapper.mapKeyRow(row, binding, stats)
+                        : mapper.mapKeyRow(row, included, binding, stats);
+                appendDelete(change, key);
                 noteTrackedRowsBuffered();
             } catch (CdcUnmappableValueException e) {
                 countAndLogUnmappable(binding, "DELETE", e);
@@ -817,6 +953,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * per-branch buffering. A second branch, a tracked transaction or a DDL while a branch
      * is prepared therefore fails fatally ({@code XA_ORDERING}) instead of corrupting.
      */
+    private static final String[] ROLLBACK_SAVEPOINT_PREFIXES = {
+            "ROLLBACK TO SAVEPOINT ", "ROLLBACK WORK TO SAVEPOINT ",
+            "ROLLBACK TO ", "ROLLBACK WORK TO "};
+
     private void onQuery(EventHeaderV4 header, QueryEventData data) {
         String sql = data.getSql();
         String normalized = sql == null ? "" : sql.trim();
@@ -890,9 +1030,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         String rollbackToName = null;
-        for (String prefix : new String[] {
-                "ROLLBACK TO SAVEPOINT ", "ROLLBACK WORK TO SAVEPOINT ",
-                "ROLLBACK TO ", "ROLLBACK WORK TO "}) {
+        for (String prefix : ROLLBACK_SAVEPOINT_PREFIXES) {
             if (upper.startsWith(prefix)) {
                 rollbackToName = savepointName(control.substring(prefix.length()));
                 break;
@@ -1395,6 +1533,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             TableChange clone = new TableChange(source.binding);
             clone.upserts.putAll(source.upserts);
             clone.deletes.putAll(source.deletes);
+            clone.partialKeys.addAll(source.partialKeys);
             copy.put(entry.getKey(), clone);
         }
         return copy;
@@ -1437,6 +1576,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             TableChange restored = new TableChange(source.binding);
             restored.upserts.putAll(source.upserts);
             restored.deletes.putAll(source.deletes);
+            restored.partialKeys.addAll(source.partialKeys);
             buffered.put(entry.getKey(), restored);
         }
         return new long[]{removedRows, removedBytes};
@@ -1539,7 +1679,30 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // in source order without keeping the superseded copies.
         change.deletes.remove(key);
         change.upserts.remove(key);
+        change.partialKeys.remove(key);
         change.upserts.put(key, row);
+        change.invalidateViews();
+        budget.add(row);
+    }
+
+    /**
+     * Folds a partial after-image into the transaction buffer. With an existing entry the
+     * columns merge (a full entry stays full, a partial entry stays partial); a full image
+     * arriving later replaces the partial one and clears its update-only mark.
+     */
+    private void appendPartialUpsert(TableChange change, Map<String, Object> row) {
+        List<Object> key = CdcPrimaryKey.of(row, change.binding);
+        change.deletes.remove(key);
+        Map<String, Object> existing = change.upserts.remove(key);
+        if (existing == null) {
+            change.upserts.put(key, row);
+            change.partialKeys.add(key);
+        } else {
+            Map<String, Object> merged = change.binding.rowSchema().newRow(existing);
+            merged.putAll(row);
+            change.upserts.put(key, merged);
+            // The mark is unchanged: an existing full image stays full, a partial stays partial.
+        }
         change.invalidateViews();
         budget.add(row);
     }
@@ -1547,6 +1710,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private void appendDelete(TableChange change, Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, change.binding);
         change.upserts.remove(key);
+        change.partialKeys.remove(key);
         change.deletes.remove(key);
         change.deletes.put(key, row);
         change.invalidateViews();

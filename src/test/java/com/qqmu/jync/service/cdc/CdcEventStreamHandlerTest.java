@@ -17,6 +17,7 @@ import java.sql.Types;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 
@@ -1411,20 +1412,166 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
-    void aPartialRowImageParksInsteadOfSkippingEveryChange() {
+    void aPartialInsertImageIsSkippedAndCountedInsteadOfParking() {
         tableMap(32L, "app", "orders");
         WriteRowsEventData write = new WriteRowsEventData();
         write.setTableId(32L);
-        // binlog_row_image=MINIMAL: only the changed column is in the image.
+        // A partial INSERT cannot be applied update-only; skip it and count like PG.
         write.setIncludedColumns(java.util.BitSet.valueOf(new long[]{0b10L}));
         write.setRows(List.<Serializable[]>of(new Serializable[] {
                 "only-name".getBytes(StandardCharsets.UTF_8)}));
 
-        assertThatThrownBy(() -> handler.onEvent(
-                event(EventType.EXT_WRITE_ROWS, write, 700L)))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("CDC schema drift")
-                .hasMessageContaining("binlog_row_image must be FULL");
+        handler.onEvent(event(EventType.EXT_WRITE_ROWS, write, 700L));
+        xid(701L);
+
         assertThat(sink.changes).isEmpty();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    private static CdcTableBinding orders3Binding() {
+        TableMeta meta = new TableMeta();
+        meta.setName("orders3");
+        meta.getColumns().add(column("id", Types.BIGINT, true));
+        meta.getColumns().add(column("name", Types.VARCHAR, false));
+        meta.getColumns().add(column("note", Types.VARCHAR, false));
+        meta.getPrimaryKeys().add("id");
+        return CdcTableBinding.of("app", "orders3", meta, "orders3_dst", null);
+    }
+
+    private void partialUpdate(long tableId, long beforeBits, Serializable[] before,
+                               long afterBits, Serializable[] after) {
+        UpdateRowsEventData data = new UpdateRowsEventData();
+        data.setTableId(tableId);
+        data.setIncludedColumnsBeforeUpdate(java.util.BitSet.valueOf(new long[]{beforeBits}));
+        data.setIncludedColumns(java.util.BitSet.valueOf(new long[]{afterBits}));
+        data.setRows(List.of(new AbstractMap.SimpleEntry<>(before, after)));
+        handler.onEvent(event(EventType.EXT_UPDATE_ROWS, data, 720L));
+    }
+
+    private void partialDelete(long tableId, long bits, Serializable[] row) {
+        DeleteRowsEventData data = new DeleteRowsEventData();
+        data.setTableId(tableId);
+        data.setIncludedColumns(java.util.BitSet.valueOf(new long[]{bits}));
+        data.setRows(List.<Serializable[]>of(row));
+        handler.onEvent(event(EventType.EXT_DELETE_ROWS, data, 730L));
+    }
+
+    @Test
+    void aPartialUpdateAppliesOnlyTheColumnsInItsBitmap() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(33L, "app", "orders3");
+        // MINIMAL: before has PK only; after has PK + changed name (note omitted).
+        partialUpdate(33L, 0b001L, new Serializable[] {1L},
+                0b011L, new Serializable[] {1L, "new".getBytes(StandardCharsets.UTF_8)});
+        xid(725L);
+
+        assertThat(sink.changes).hasSize(1);
+        CdcEventStreamHandler.TableChange tc = sink.changes.get(0);
+        assertThat(tc.upserts()).hasSize(1);
+        assertThat(tc.fullUpserts()).isEmpty();
+        assertThat(tc.partialUpserts()).hasSize(1);
+        Map<String, Object> row = tc.partialUpserts().get(0);
+        assertThat(row).containsEntry("id", 1L).containsEntry("name", "new")
+                .doesNotContainKey("note");
+        assertThat(tc.deletes()).isEmpty();
+    }
+
+    @Test
+    void aPartialUpdateKeepsAnExplicitNullDistinctFromAnOmittedColumn() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(37L, "app", "orders3");
+        partialUpdate(37L, 0b001L, new Serializable[] {1L},
+                0b011L, new Serializable[] {1L, null});
+        xid(738L);
+
+        Map<String, Object> row = sink.changes.get(0).partialUpserts().get(0);
+        assertThat(row).containsKey("name").doesNotContainKey("note");
+        assertThat(row.get("name")).isNull();
+    }
+
+    @Test
+    void aBitmapWithABitBeyondTheBindingIsNotTreatedAsAFullImage() {
+        tableMap(38L, "app", "orders");
+        WriteRowsEventData write = new WriteRowsEventData();
+        write.setTableId(38L);
+        // Cardinality equals the binding column count, but the highest bit is outside it.
+        write.setIncludedColumns(java.util.BitSet.valueOf(new long[]{0b101L}));
+        write.setRows(List.<Serializable[]>of(new Serializable[] {
+                1L, "x".getBytes(StandardCharsets.UTF_8)}));
+        handler.onEvent(event(EventType.EXT_WRITE_ROWS, write, 739L));
+        xid(740L);
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void aPartialUpdateIsSkippedWhenTheTargetNeedsCompleteRows() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        handler.setPartialUpdatesEnabled(false);
+        tableMap(39L, "app", "orders3");
+        partialUpdate(39L, 0b001L, new Serializable[] {1L},
+                0b011L, new Serializable[] {1L, "new".getBytes(StandardCharsets.UTF_8)});
+        xid(741L);
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+
+        // A partial DELETE only needs the primary key and is still safe to publish.
+        partialDelete(39L, 0b001L, new Serializable[] {7L});
+        xid(742L);
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).deletes()).hasSize(1);
+    }
+
+    @Test
+    void aPartialDeleteStillBindsThePrimaryKey() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(34L, "app", "orders3");
+        partialDelete(34L, 0b001L, new Serializable[] {9L});
+        xid(735L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).deletes()).hasSize(1);
+        assertThat(sink.changes.get(0).deletes().get(0)).containsEntry("id", 9L);
+    }
+
+    @Test
+    void aPartialUpdateThatMovedThePrimaryKeyIsSkippedAndCounted() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(35L, "app", "orders3");
+        partialUpdate(35L, 0b001L, new Serializable[] {1L},
+                0b011L, new Serializable[] {2L, "new".getBytes(StandardCharsets.UTF_8)});
+        xid(736L);
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void aFullImageAfterAPartialImageClearsThePartialMark() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(36L, "app", "orders3");
+        partialUpdate(36L, 0b001L, new Serializable[] {1L},
+                0b011L, new Serializable[] {1L, "new".getBytes(StandardCharsets.UTF_8)});
+        write(36L, new Serializable[] {1L, "new".getBytes(StandardCharsets.UTF_8),
+                "full".getBytes(StandardCharsets.UTF_8)});
+        xid(737L);
+
+        assertThat(sink.changes).hasSize(1);
+        CdcEventStreamHandler.TableChange tc = sink.changes.get(0);
+        assertThat(tc.partialUpserts()).isEmpty();
+        assertThat(tc.fullUpserts()).hasSize(1);
+        assertThat(tc.fullUpserts().get(0)).containsEntry("note", "full");
     }
 }

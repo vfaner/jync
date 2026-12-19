@@ -98,7 +98,7 @@
               }
             });
             if (!nextUrl) {
-              stop();
+              stoppedByServer();
             }
             return;
           }
@@ -114,7 +114,7 @@
             }
           }
           if (!nextUrl) {
-            stop();
+            stoppedByServer();
           }
         })
         .catch(function () {
@@ -128,6 +128,17 @@
       if (timer) {
         clearInterval(timer);
         timer = null;
+      }
+    }
+
+    // The server dropped data-refresh-url (run finished / CDC stopped): stop polling and
+    // tell the page so it can refresh surrounding controls that are not part of the card.
+    function stoppedByServer() {
+      stop();
+      try {
+        card.dispatchEvent(new CustomEvent('jync:card-stopped', { bubbles: true }));
+      } catch (e) {
+        // CustomEvent unavailable: the polling still stops cleanly.
       }
     }
 

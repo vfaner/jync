@@ -310,4 +310,54 @@ class SqlServerTxFoldTest {
         assertThat(ids(buffer(fold, TX_A, b).upserts())).containsExactly(1L);
         assertThat(ids(buffer(fold, TX_B, b).upserts())).containsExactly(2L);
     }
+
+    @Test
+    void aPartialUpdateAfterImageStaysUpdateOnly() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        Map<String, Object> partial = new LinkedHashMap<>();
+        partial.put("id", 1L);
+        partial.put("name", "p");
+
+        assertThat(fold.accept(TX_A, b, 4, partial, true)).isTrue();
+
+        SqlServerTxFold.Buffer buf = buffer(fold, TX_A, b);
+        assertThat(buf.fullUpserts()).isEmpty();
+        assertThat(buf.partialUpserts()).hasSize(1);
+        assertThat(buf.partialUpserts().get(0)).containsEntry("name", "p");
+    }
+
+    @Test
+    void aFullImageAfterAPartialImageClearsThePartialMarkAndMerges() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        Map<String, Object> partial = new LinkedHashMap<>();
+        partial.put("id", 1L);
+        partial.put("name", "partial");
+        Map<String, Object> full = new LinkedHashMap<>();
+        full.put("id", 1L);
+        full.put("name", "full");
+
+        fold.accept(TX_A, b, 4, partial, true);
+        fold.accept(TX_A, b, 4, full, false);
+
+        SqlServerTxFold.Buffer buf = buffer(fold, TX_A, b);
+        assertThat(buf.partialUpserts()).isEmpty();
+        assertThat(buf.fullUpserts()).hasSize(1);
+        assertThat(buf.fullUpserts().get(0)).containsEntry("name", "full");
+    }
+
+    @Test
+    void aPartialUpdateMovingThePrimaryKeyIsSkippedInsteadOfDeletingTheOldRow() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        fold.accept(TX_A, b, 3, row(1L, "v"));
+        Map<String, Object> moved = new LinkedHashMap<>();
+        moved.put("id", 2L);
+        moved.put("name", "v");
+
+        assertThat(fold.accept(TX_A, b, 4, moved, true)).isFalse();
+
+        assertThat(fold.ordered()).isEmpty();
+    }
 }

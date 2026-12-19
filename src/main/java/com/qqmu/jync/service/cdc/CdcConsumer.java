@@ -104,6 +104,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      */
     private final CdcTargetRepairService targetRepair;
     private final CdcEventStreamHandler.TransactionSink sink;
+    /** Partial row images are applicable only on a direct JDBC target (not fan-out/MQ/Redis). */
+    private final boolean partialUpdatesEnabled;
     /** Opt-in: buffer several source transactions into one target transaction. */
     private final boolean mysqlGroupCommit;
     private final int groupTransactions;
@@ -233,6 +235,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 taskStore, properties.getCdc().getChangeWindowMs());
         // Any single target can commit a whole group; fan-out still needs per-transaction
         // delivery order, so it stays excluded.
+        this.partialUpdatesEnabled = CdcTargetCapabilities.supportsPartialUpdates(
+                project, ctx == null ? null : ctx.getConfig());
         this.mysqlGroupCommit = properties.getCdc().isMysqlGroupCommit()
                 && !fanoutTargets(ctx);
         this.groupTransactions = Math.max(1,
@@ -827,6 +831,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 table, e.toString());
                     }
                 });
+        handler.setPartialUpdatesEnabled(partialUpdatesEnabled);
         handler.keepJsonInline(ctx.resolveTargetFamily()
                 == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         handler.seedCurrentFile(lastFile);   // mid-file resume: no ROTATE for this file
@@ -1127,8 +1132,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     /** Folds one source transaction into the group's net-by-primary-key buffer. */
     private void foldIntoGroup(List<CdcEventStreamHandler.TableChange> changes) {
         for (CdcEventStreamHandler.TableChange change : changes) {
-            for (Map<String, Object> row : change.upserts()) {
+            for (Map<String, Object> row : change.fullUpserts()) {
                 groupBuffer.upsert(change.binding, row);
+            }
+            for (Map<String, Object> row : change.partialUpserts()) {
+                groupBuffer.partialUpsert(change.binding, row);
             }
             for (Map<String, Object> row : change.deletes()) {
                 groupBuffer.delete(change.binding, row);
@@ -1137,11 +1145,18 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     }
 
     /** Applies the folded rows to the open target transaction, then empties the buffer. */
-    private static void applyFolded(CdcTargetTransaction target,
-                                    CdcTransactionBuffer buffer) throws SQLException {
+    private void applyFolded(CdcTargetTransaction target,
+                             CdcTransactionBuffer buffer) throws SQLException {
         for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
-                : buffer.upserts().entrySet()) {
+                : buffer.fullUpserts().entrySet()) {
             target.applyUpserts(e.getKey(), e.getValue());
+        }
+        for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
+                : buffer.partialUpserts().entrySet()) {
+            int missed = target.applyPartialUpdates(e.getKey(), e.getValue());
+            if (missed > 0) {
+                recordMissedPartialUpdates(e.getKey(), missed);
+            }
         }
         for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                 : buffer.deletes().entrySet()) {
@@ -1197,12 +1212,41 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         return rows;
     }
 
-    private static void applyChanges(CdcTargetTransaction target,
-                                     List<CdcEventStreamHandler.TableChange> changes)
+    private void applyChanges(CdcTargetTransaction target,
+                              List<CdcEventStreamHandler.TableChange> changes)
             throws SQLException {
         for (CdcEventStreamHandler.TableChange tc : changes) {
-            target.applyUpserts(tc.binding, tc.upserts());
-            target.applyDeletes(tc.binding, tc.deletes());
+            List<Map<String, Object>> full = tc.fullUpserts();
+            if (!full.isEmpty()) {
+                target.applyUpserts(tc.binding, full);
+            }
+            List<Map<String, Object>> partial = tc.partialUpserts();
+            if (!partial.isEmpty()) {
+                int missed = target.applyPartialUpdates(tc.binding, partial);
+                if (missed > 0) {
+                    recordMissedPartialUpdates(tc.binding, missed);
+                }
+            }
+            List<Map<String, Object>> deletes = tc.deletes();
+            if (!deletes.isEmpty()) {
+                target.applyDeletes(tc.binding, deletes);
+            }
+        }
+    }
+
+    /**
+     * A partial UPDATE whose key matched no target row: the row cannot be inserted without
+     * the omitted columns, so it stays a missing-LOB skip until the table is reloaded.
+     */
+    private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
+                properties.getLob().getMetricsLogIntervalMs());
+        stats.addSkippedUnsupported(missed);
+        if (hit.warnDue()) {
+            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
+                    + " run a full sync of the table to catch up.", missed, tableKey);
         }
     }
 

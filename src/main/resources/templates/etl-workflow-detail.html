@@ -19,7 +19,8 @@
                     <svg class="ico"><use href="#play-fill"/></svg><span th:text="#{wf.run}">Run</span>
                 </button>
             </form>
-            <form method="post" style="display:inline" th:if="${activeRun != null}"
+            <form method="post" style="display:inline"
+                  th:if="${activeRun != null and activeRun.cancelRequestedAt == null}"
                   th:action="@{/etl/workflows/runs/{id}/cancel(id=${activeRun.id})}">
                 <button type="submit" class="btn btn-warn btn-sm">
                     <svg class="ico"><use href="#pause-fill"/></svg><span th:text="#{wf.run.cancel}">Cancel</span>
@@ -53,6 +54,12 @@
             </a>
         </div>
     </div>
+
+    <!--/* 空闲详情页的轻量状态观察点：定时任务新启动时自动刷新到新运行。 */-->
+    <span id="wf-run-watch" hidden
+          th:attr="data-url=@{/etl/workflows/{id}/run-state(id=${wfId})},
+                   data-latest=${wfLatestRunId},
+                   data-pinned=${wfPinnedRun}"></span>
 
     <!--/* 执行流与运行历史各占一整行：DAG 画布和节点表格都需要横向空间，
            并排两列时监控区只剩半屏宽，节点一多就挤在一起。 */-->
@@ -94,9 +101,10 @@
                         <td>
                             <span class="badge"
                                   th:classappend="${run.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
-                                                : (${run.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
+                                                : (${run.statusOrDefault.name() == 'RUNNING'} ? (${run.cancelRequestedAt != null} ? 'badge-warn' : 'badge-brand')
                                                 : (${run.statusOrDefault.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
-                                  th:text="#{${'wf.status.' + run.statusOrDefault.name()}}">—</span>
+                                  th:text="${run.statusOrDefault.name() == 'RUNNING' and run.cancelRequestedAt != null}
+                                           ? #{wf.status.CANCELING} : #{${'wf.status.' + run.statusOrDefault.name()}}">—</span>
                         </td>
                         <td class="muted small"
                             th:text="${run.startedAt == null ? '—' : #temporals.format(run.startedAt, 'MM-dd HH:mm:ss')}">—</td>
@@ -136,6 +144,14 @@
 <th:block th:fragment="scripts" th:remove="tag">
 <script th:if="${selectedRun != null and selectedRun.statusOrDefault.name() == 'RUNNING'}">
     (function () {
+        // When the card stops polling because the run finished, reload once so the page-head
+        // buttons (Run/Cancel) and run history table switch to the finished state too.
+        var card = document.getElementById('wf-run-card');
+        if (card) {
+            card.addEventListener('jync:card-stopped', function () {
+                window.location.reload();
+            });
+        }
         if (window.JyncUI && window.JyncUI.bindCardRefresh) {
             window.JyncUI.bindCardRefresh('wf-run-card', null);
         }
@@ -146,6 +162,37 @@
         if (window.JyncUI && window.JyncUI.bindCardRefresh) {
             window.JyncUI.bindCardRefresh('wf-trend-card', null);
         }
+    })();
+</script>
+<script th:if="${selectedRun == null or selectedRun.statusOrDefault.name() != 'RUNNING'}">
+    (function () {
+        var watch = document.getElementById('wf-run-watch');
+        if (!watch || watch.getAttribute('data-pinned') === 'true') return;
+        var url = watch.getAttribute('data-url');
+        var baseline = watch.getAttribute('data-latest') || '';
+        var timer = null;
+        function check() {
+            if (document.hidden) return;
+            fetch(url, { cache: 'no-store' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (state) {
+                    if (!state || !state.found) return;
+                    var latest = state.latestRunId == null ? '' : String(state.latestRunId);
+                    if (latest !== baseline || state.running) {
+                        window.location.reload();
+                    }
+                })
+                .catch(function () {});
+        }
+        function start() {
+            if (timer) clearInterval(timer);
+            timer = document.hidden ? null : setInterval(check, 5000);
+        }
+        document.addEventListener('visibilitychange', function () {
+            start();
+            if (!document.hidden) check();
+        });
+        start();
     })();
 </script>
 </th:block>

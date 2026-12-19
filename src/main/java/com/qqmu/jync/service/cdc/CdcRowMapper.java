@@ -100,6 +100,88 @@ public final class CdcRowMapper {
         return row;
     }
 
+    /**
+     * Maps a partial row image (binlog_row_image=MINIMAL/NOBLOB) into only the columns the
+     * bitmap carries. Present columns are marked present even when their value is SQL NULL;
+     * absent columns stay absent so the partial-update applier leaves them untouched.
+     */
+    public Map<String, Object> mapPartialRow(Serializable[] binlogRow, java.util.BitSet included,
+                                             CdcTableBinding binding, CdcRuntimeStats stats,
+                                             CdcLobSpiller spiller)
+            throws CdcUnmappableValueException {
+        if (included == null) {
+            return mapRow(binlogRow, binding, stats, spiller);
+        }
+        java.util.List<ColumnPlan> plans = binding.columnPlans();
+        requireCompactLength(binlogRow, included, plans.size(), binding);
+        CompactRow row = binding.rowSchema().newRow();
+        int cell = 0;
+        for (int col = included.nextSetBit(0); col >= 0; col = included.nextSetBit(col + 1)) {
+            if (col >= plans.size()) {
+                throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                        "binlog row image bit " + col + " is outside the "
+                                + plans.size() + "-column binding");
+            }
+            row.putDirect(col, mapValue(binlogRow[cell++], plans.get(col), stats));
+        }
+        return spiller.spill(binding, row);
+    }
+
+    /**
+     * Maps the primary-key columns present in a partial before-image / DELETE image. The
+     * bitmap is indexed by full table column position; the compact cell array contains only
+     * set bits. Missing any primary-key column is unmappable: the row has no identity.
+     */
+    public Map<String, Object> mapKeyRow(Serializable[] binlogRow, java.util.BitSet included,
+                                         CdcTableBinding binding, CdcRuntimeStats stats)
+            throws CdcUnmappableValueException {
+        java.util.List<ColumnPlan> plans = binding.columnPlans();
+        if (included == null
+                || (included.length() <= plans.size()
+                        && included.cardinality() == plans.size())) {
+            return mapKeyRow(binlogRow, binding, stats);
+        }
+        requireCompactLength(binlogRow, included, plans.size(), binding);
+        Map<String, Object> row = binding.keyRowSchema().newRow();
+        boolean[] pkFlags = binding.pkColumnFlags();
+        int cell = 0;
+        int mappedKeys = 0;
+        for (int col = included.nextSetBit(0); col >= 0; col = included.nextSetBit(col + 1)) {
+            if (col >= plans.size()) {
+                throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                        "binlog row image bit " + col + " is outside the "
+                                + plans.size() + "-column binding");
+            }
+            if (pkFlags[col]) {
+                ColumnPlan plan = plans.get(col);
+                row.put(plan.name(), mapValue(binlogRow[cell], plan, stats));
+                mappedKeys++;
+            }
+            cell++;
+        }
+        if (mappedKeys != binding.pkNames().size()) {
+            throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                    "partial row image omits primary key column(s): mapped " + mappedKeys
+                            + " of " + binding.pkNames().size());
+        }
+        return row;
+    }
+
+    private static void requireCompactLength(Serializable[] binlogRow, java.util.BitSet included,
+                                             int columns, CdcTableBinding binding)
+            throws CdcUnmappableValueException {
+        if (included.length() > columns) {
+            throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                    "binlog row image has bit " + (included.length() - 1)
+                            + " beyond the " + columns + "-column binding");
+        }
+        if (binlogRow.length != included.cardinality()) {
+            throw new CdcUnmappableValueException(binding.getTable(), "row-image",
+                    "binlog partial row has " + binlogRow.length + " cells but its bitmap"
+                            + " marks " + included.cardinality() + " columns");
+        }
+    }
+
     static Object mapValue(Serializable raw, ColumnPlan plan, CdcRuntimeStats stats)
             throws CdcUnmappableValueException {
         return mapValue(raw, plan.column(), plan.resolvedCharset(), stats, plan.enumDefinition(),

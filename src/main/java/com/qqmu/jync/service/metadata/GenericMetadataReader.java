@@ -383,6 +383,7 @@ public class GenericMetadataReader implements MetadataReader {
                 col.setRemarks(remarks);
                 col.setOrdinalPosition(rs.getInt("ORDINAL_POSITION"));
                 col.setAutoIncrement(readAutoIncrement(rs));
+                col.setGenerated(readGeneratedColumn(rs));
                 col.setPrimaryKey(pkUpper.contains(col.getName().toUpperCase()));
                 table.getColumns().add(col);
             }
@@ -552,6 +553,14 @@ public class GenericMetadataReader implements MetadataReader {
         return jdbcType == Types.TINYINT || jdbcType == Types.SMALLINT
                 || jdbcType == Types.INTEGER || jdbcType == Types.BIGINT
                 || jdbcType == Types.NUMERIC || jdbcType == Types.DECIMAL;
+    }
+
+    /**
+     * Whether the current JDBC column row is a computed/generated column. Defaults false;
+     * SQL Server overrides this using the standard IS_GENERATEDCOLUMN metadata column.
+     */
+    protected boolean readGeneratedColumn(ResultSet rs) throws SQLException {
+        return false;
     }
 
     /** {@code IS_AUTOINCREMENT} is optional in JDBC; absence is not an error. */

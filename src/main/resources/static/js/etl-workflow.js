@@ -24,7 +24,7 @@
   var edgeCondition = 'SUCCESS'; // type applied to the next edge / edited edge
   var seq = 0;
   var view = { x: 40, y: 30, z: 1 };
-  var selected = null;      // {type:'node', key} | {type:'edge', index}
+  var selected = null;      // {type:'node', key} | {type:'nodes', keys} | {type:'edge', index}
   var pendingFrom = null;   // node key whose output port is armed
   var linkPreview = null;   // temporary SVG path that follows the pointer
   var linkLast = null;      // last pointer position, replayed after an edge redraw
@@ -109,6 +109,17 @@
   var notifyMsg = document.getElementById('wf-node-notify-msg');
   var notifyUrl = document.getElementById('wf-node-notify-url');
   var notifyUrlClear = document.getElementById('wf-node-notify-url-clear');
+  var addNodeBtn = document.getElementById('wf-add-node');
+  var addPopover = document.getElementById('wf-add-popover');
+  var addCloseBtn = document.getElementById('wf-add-close');
+  var addSearch = document.getElementById('wf-add-search');
+  var addKindsBox = document.getElementById('wf-add-kinds');
+  var addTasksBox = document.getElementById('wf-add-tasks');
+  var addKindSection = document.getElementById('wf-add-kind-section');
+  var addTaskSection = document.getElementById('wf-add-task-section');
+  var addEmpty = document.getElementById('wf-add-empty');
+  var addTaskEmpty = document.getElementById('wf-add-task-empty');
+  var clipboardNodes = null;
   document.querySelectorAll('#wf-palette li').forEach(function (li) {
     taskNames[li.getAttribute('data-task-id')] = li.getAttribute('data-task-name');
     taskKinds[li.getAttribute('data-task-id')] = li.getAttribute('data-task-kind');
@@ -427,7 +438,7 @@
     world.querySelectorAll('.wf-node').forEach(function (el) { el.remove(); });
     nodes.forEach(function (node) {
       var el = document.createElement('div');
-      el.className = 'wf-node';
+      el.className = 'wf-node' + (isNodeSelected(node.key) ? ' is-selected' : '');
       el.setAttribute('data-key', node.key);
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
@@ -495,6 +506,47 @@
     if (current && current.kind === 'SCRIPT') {
       updateScriptWarning(current);
     }
+  }
+
+  function nodeByKey(key) {
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].key === key) return nodes[i];
+    }
+    return null;
+  }
+
+  function selectionNodeKeys(value) {
+    var v = value === undefined ? selected : value;
+    if (!v) return [];
+    if (v.type === 'node') return [v.key];
+    if (v.type === 'nodes') return (v.keys || []).slice();
+    return [];
+  }
+
+  function selectedNodeKeys() {
+    return selectionNodeKeys(selected);
+  }
+
+  function selectedNodes() {
+    return selectedNodeKeys().map(nodeByKey).filter(function (n) { return !!n; });
+  }
+
+  function isNodeSelected(key) {
+    return selectedNodeKeys().indexOf(key) >= 0;
+  }
+
+  function selectNodes(keys) {
+    var seen = {};
+    var unique = [];
+    (keys || []).forEach(function (key) {
+      if (!seen[key] && nodeByKey(key)) {
+        seen[key] = true;
+        unique.push(key);
+      }
+    });
+    if (!unique.length) select(null);
+    else if (unique.length === 1) select({ type: 'node', key: unique[0] });
+    else select({ type: 'nodes', keys: unique });
   }
 
   function selectedNode() {
@@ -930,9 +982,10 @@
 
   function select(value, skipEdgeRedraw) {
     selected = value;
+    var keys = selectionNodeKeys(value);
     world.querySelectorAll('.wf-node').forEach(function (el) {
       el.classList.toggle('is-selected',
-        !!value && value.type === 'node' && el.getAttribute('data-key') === value.key);
+        keys.indexOf(el.getAttribute('data-key')) >= 0);
     });
     svg.querySelectorAll('.wf-edge-g').forEach(function (group) {
       var idx = parseInt(group.getAttribute('data-edge-index'), 10);
@@ -967,7 +1020,9 @@
       event.preventDefault();
       event.stopPropagation();
       disarm();
-      select({ type: 'node', key: node.key });
+      if (!isNodeSelected(node.key)) {
+        select({ type: 'node', key: node.key });
+      }
       showNodeMenu(event.clientX, event.clientY);
     });
     el.addEventListener('mousedown', function (event) {
@@ -977,23 +1032,51 @@
       // Clicking a node body (to select or drag it) cancels a half-started link; clicking
       // an input port is handled above and must keep the link alive until mouseup.
       disarm();
-      select({ type: 'node', key: node.key });
+      if (event.shiftKey || event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        var toggled = selectedNodeKeys();
+        var at = toggled.indexOf(node.key);
+        if (at >= 0) toggled.splice(at, 1);
+        else toggled.push(node.key);
+        selectNodes(toggled);
+        return;
+      }
+      if (!isNodeSelected(node.key)) {
+        select({ type: 'node', key: node.key });
+      }
+      var dragKeys = selectedNodeKeys();
+      var origins = {};
+      dragKeys.forEach(function (key) {
+        var item = nodeByKey(key);
+        if (item) origins[key] = { x: item.x, y: item.y, el: nodeEl(key) };
+      });
       var startX = event.clientX;
       var startY = event.clientY;
-      var originX = node.x;
-      var originY = node.y;
       var moved = false;
       function move(ev) {
-        var nextX = Math.round((originX + (ev.clientX - startX) / view.z) / 10) * 10;
-        var nextY = Math.round((originY + (ev.clientY - startY) / view.z) / 10) * 10;
-        if (nextX === node.x && nextY === node.y) return;
-        node.x = nextX;
-        node.y = nextY;
-        el.style.left = node.x + 'px';
-        el.style.top = node.y + 'px';
-        moved = true;
-        markDirty();
-        drawEdges();
+        var dx = Math.round((ev.clientX - startX) / view.z / 10) * 10;
+        var dy = Math.round((ev.clientY - startY) / view.z / 10) * 10;
+        var changed = false;
+        dragKeys.forEach(function (key) {
+          var item = nodeByKey(key);
+          var origin = origins[key];
+          if (!item || !origin) return;
+          var nextX = origin.x + dx;
+          var nextY = origin.y + dy;
+          if (item.x === nextX && item.y === nextY) return;
+          item.x = nextX;
+          item.y = nextY;
+          if (origin.el) {
+            origin.el.style.left = nextX + 'px';
+            origin.el.style.top = nextY + 'px';
+          }
+          changed = true;
+        });
+        if (changed) {
+          moved = true;
+          markDirty();
+          drawEdges();
+        }
       }
       function up() {
         document.removeEventListener('mousemove', move);
@@ -1170,10 +1253,67 @@
     if (target) target.classList.add('is-target');
   }
 
-  // 画布空白处按下拖动即平移；滚轮围绕指针缩放。
+  /** Shift+drag on empty canvas draws a marquee and selects intersecting nodes. */
+  function startMarquee(event) {
+    event.preventDefault();
+    disarm();
+    var rect = canvas.getBoundingClientRect();
+    var startX = event.clientX;
+    var startY = event.clientY;
+    var additive = event.ctrlKey || event.metaKey;
+    var baseKeys = additive ? selectedNodeKeys() : [];
+    var box = document.createElement('div');
+    box.className = 'wf-marquee';
+    canvas.appendChild(box);
+    var moved = false;
+    function update(ev) {
+      var left = Math.min(startX, ev.clientX) - rect.left;
+      var top = Math.min(startY, ev.clientY) - rect.top;
+      var width = Math.abs(ev.clientX - startX);
+      var height = Math.abs(ev.clientY - startY);
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+      box.style.width = width + 'px';
+      box.style.height = height + 'px';
+      if (width > 3 || height > 3) moved = true;
+    }
+    function up(ev) {
+      document.removeEventListener('mousemove', update);
+      document.removeEventListener('mouseup', up);
+      if (box.parentNode) box.parentNode.removeChild(box);
+      if (!moved) {
+        if (!additive) select(null);
+        return;
+      }
+      var leftWorld = (Math.min(startX, ev.clientX) - rect.left - view.x) / view.z;
+      var topWorld = (Math.min(startY, ev.clientY) - rect.top - view.y) / view.z;
+      var rightWorld = (Math.max(startX, ev.clientX) - rect.left - view.x) / view.z;
+      var bottomWorld = (Math.max(startY, ev.clientY) - rect.top - view.y) / view.z;
+      var keys = baseKeys.slice();
+      nodes.forEach(function (item) {
+        var el = nodeEl(item.key);
+        var h = el ? el.offsetHeight : 64;
+        if (item.x < rightWorld && item.x + NODE_W > leftWorld
+            && item.y < bottomWorld && item.y + h > topWorld
+            && keys.indexOf(item.key) < 0) {
+          keys.push(item.key);
+        }
+      });
+      selectNodes(keys);
+    }
+    document.addEventListener('mousemove', update);
+    document.addEventListener('mouseup', up);
+    update(event);
+  }
+
+  // 画布空白处拖动平移；Shift+拖动空白处框选多个节点；滚轮围绕指针缩放。
   canvas.addEventListener('mousedown', function (event) {
     if (event.target !== canvas && event.target !== world && event.target !== svg) {
-      select(null);
+      if (!event.shiftKey) select(null);
+      return;
+    }
+    if (event.button === 0 && event.shiftKey) {
+      startMarquee(event);
       return;
     }
     disarm();
@@ -1268,6 +1408,7 @@
 
   function exitFocusMode() {
     if (!focusMode) return;
+    closeAddPopover();
     focusMode = false;
     document.body.classList.remove('wf-canvas-fullscreen');
     syncFullscreenButton();
@@ -1455,7 +1596,7 @@
       var h = el ? el.offsetHeight : 58;
       var r = document.createElementNS(ns, 'rect');
       r.setAttribute('class', 'wf-minimap-node'
-        + (selected && selected.type === 'node' && selected.key === node.key ? ' is-selected' : ''));
+        + (isNodeSelected(node.key) ? ' is-selected' : ''));
       r.setAttribute('x', (ox + (node.x - minX) * scale).toFixed(1));
       r.setAttribute('y', (oy + (node.y - minY) * scale).toFixed(1));
       r.setAttribute('width', Math.max(3, NODE_W * scale).toFixed(1));
@@ -1504,12 +1645,12 @@
         commitHistory();
       }
       retryInput.value = String(node.retry);
-      var keep = selected;
+      var keep = selectedNodeKeys();
       renderNodes();
-      if (keep && keep.type === 'node') {
-        var el = nodeEl(keep.key);
+      keep.forEach(function (key) {
+        var el = nodeEl(key);
         if (el) el.classList.add('is-selected');
-      }
+      });
       if (searchInput && searchInput.value.trim()) applySearch();
       drawEdges();
       syncEdgeToolbar();
@@ -1583,11 +1724,11 @@
         markDirty();
         commitHistory();
         renderNodes();
-        var keep = selected;
-        if (keep && keep.type === 'node') {
-          var el = nodeEl(keep.key);
+        var keep = selectedNodeKeys();
+        keep.forEach(function (key) {
+          var el = nodeEl(key);
           if (el) el.classList.add('is-selected');
-        }
+        });
         if (searchInput && searchInput.value.trim()) applySearch();
         drawEdges();
         syncEdgeToolbar();
@@ -1789,9 +1930,10 @@
   }
   if (editSelectedBtn) {
     editSelectedBtn.addEventListener('click', function () {
-      var node = selectedNode();
-      if (!node) { toast(label('noSelectionNode') || 'Select a node first'); return; }
-      openNodeConfig(node);
+      var list = selectedNodes();
+      if (!list.length) { toast(label('noSelectionNode') || 'Select a node first'); return; }
+      if (list.length > 1) { toast(label('selectSingleNode') || 'Select a single node to edit'); return; }
+      openNodeConfig(list[0]);
     });
   }
   if (configClose) configClose.addEventListener('click', closeNodeConfig);
@@ -1810,8 +1952,9 @@
     if (nodeMenuEdit) {
       nodeMenuEdit.addEventListener('click', function () {
         hideNodeMenu();
-        var node = selectedNode();
-        if (node) openNodeConfig(node);
+        var list = selectedNodes();
+        if (list.length === 1) openNodeConfig(list[0]);
+        else if (list.length > 1) toast(label('selectSingleNode') || 'Select a single node to edit');
       });
     }
     if (nodeMenuDuplicate) {
@@ -1870,10 +2013,17 @@
   document.addEventListener('mousedown', function (event) {
     if (nodeMenu && !nodeMenu.hidden && !nodeMenu.contains(event.target)) hideNodeMenu();
     if (edgeMenu && !edgeMenu.hidden && !edgeMenu.contains(event.target)) hideEdgeMenu();
+    if (addPopover && !addPopover.hidden && !addPopover.contains(event.target)
+        && (!addNodeBtn || !addNodeBtn.contains(event.target))) {
+      closeAddPopover();
+    }
   }, true);
   document.addEventListener('contextmenu', function (event) {
     if (nodeMenu && !nodeMenu.hidden && !nodeMenu.contains(event.target)) hideNodeMenu();
     if (edgeMenu && !edgeMenu.hidden && !edgeMenu.contains(event.target)) hideEdgeMenu();
+    if (addPopover && !addPopover.hidden && !addPopover.contains(event.target)) {
+      closeAddPopover();
+    }
   }, true);
 
   // 连线类型：没有选中连线时设置“下一条连线”的类型；选中连线时直接修改它。
@@ -1994,27 +2144,11 @@
     return candidate;
   }
 
-  function duplicateSelected() {
-    // 静默无反应会让用户以为按钮坏了：没选中节点（或选中的是连线）都说一声。
-    if (!selected || selected.type !== 'node') {
-      toast(label('noSelectionNode'));
-      return;
-    }
-    var src = selectedNode();
-    if (!src) return;
-    if (!src.kind || src.kind === 'TASK') {
-      toast(label('duplicateTaskRefused'));
-      return;
-    }
-    disarm();
-    seq += 1;
-    var copy = {
-      key: 'n' + Date.now() + '_' + seq,
+  /** Snapshot the visible settings of a built-in node for duplication/paste. */
+  function snapshotInternalNode(src) {
+    var snap = {
       kind: src.kind,
-      name: copyNodeName(src),
-      taskId: '',
-      x: src.x + 40,
-      y: src.y + 40,
+      name: src.name || '',
       retry: src.retry || 0,
       conditionExpr: src.conditionExpr || '',
       scriptConnectionId: src.scriptConnectionId || '',
@@ -2031,38 +2165,458 @@
       httpExtractPath: src.httpExtractPath || '',
       httpAssertPath: src.httpAssertPath || '',
       httpAssertValue: src.httpAssertValue || '',
-      httpHeadersSet: false,
       notifyMessage: src.notifyMessage || '',
       notifyFormat: src.notifyFormat || 'AUTO',
-      notifyChannel: src.notifyChannel || 'WEBHOOK'
+      notifyChannel: src.notifyChannel || 'WEBHOOK',
+      // Only kept so a paste can warn that server-held secrets were not copied.
+      httpHeadersSet: src.httpHeadersSet === true,
+      notifyWebhookSet: src.notifyWebhookSet === true
     };
     // Text the user just typed (not stored ciphertext) is part of the visible node
     // settings and belongs on the copy too; only server-held secrets stay behind.
-    if (src.httpHeaders !== undefined) {
-      copy.httpHeaders = src.httpHeaders;
+    if (src.httpHeaders !== undefined) snap.httpHeaders = src.httpHeaders;
+    if (src.notifyWebhookUrl !== undefined) snap.notifyWebhookUrl = src.notifyWebhookUrl;
+    return snap;
+  }
+
+  function cloneInternalNode(src, x, y) {
+    var copy = snapshotInternalNode(src);
+    seq += 1;
+    var out = {
+      key: 'n' + Date.now() + '_' + seq,
+      kind: copy.kind,
+      name: copyNodeName(src),
+      taskId: '',
+      x: x,
+      y: y,
+      retry: copy.retry,
+      conditionExpr: copy.conditionExpr,
+      scriptConnectionId: copy.scriptConnectionId,
+      scriptSql: copy.scriptSql,
+      queryOutputName: copy.queryOutputName,
+      delaySeconds: copy.delaySeconds,
+      timeoutSeconds: copy.timeoutSeconds,
+      bypassed: copy.bypassed,
+      httpMethod: copy.httpMethod,
+      httpUrl: copy.httpUrl,
+      httpBody: copy.httpBody,
+      httpExpectStatus: copy.httpExpectStatus,
+      httpExtractName: copy.httpExtractName,
+      httpExtractPath: copy.httpExtractPath,
+      httpAssertPath: copy.httpAssertPath,
+      httpAssertValue: copy.httpAssertValue,
+      httpHeadersSet: false,
+      notifyMessage: copy.notifyMessage,
+      notifyFormat: copy.notifyFormat,
+      notifyChannel: copy.notifyChannel,
+      notifyWebhookSet: false
+    };
+    if (copy.httpHeaders !== undefined) out.httpHeaders = copy.httpHeaders;
+    if (copy.notifyWebhookUrl !== undefined) out.notifyWebhookUrl = copy.notifyWebhookUrl;
+    return out;
+  }
+
+  function warnOmittedSecrets(sources) {
+    // 密文不下发浏览器，副本拿不到自定义 Webhook/请求头：不说一声用户会以为带过来了。
+    var webhookOmitted = false;
+    var headersOmitted = false;
+    sources.forEach(function (src) {
+      if (src.notifyWebhookSet && src.notifyWebhookUrl === undefined) webhookOmitted = true;
+      if (src.httpHeadersSet && src.httpHeaders === undefined) headersOmitted = true;
+    });
+    if (webhookOmitted) toast(label('duplicateWebhookNotCopied'));
+    if (headersOmitted) toast(label('duplicateHttpHeadersNotCopied'));
+  }
+
+  function splitCopies(list) {
+    var internal = [];
+    var hadTask = false;
+    list.forEach(function (node) {
+      if (!node.kind || node.kind === 'TASK') hadTask = true;
+      else internal.push(node);
+    });
+    return { internal: internal, hadTask: hadTask };
+  }
+
+  function duplicateSelected() {
+    // 静默无反应会让用户以为按钮坏了：没选中节点（或选中的是连线）都说一声。
+    var all = selectedNodes();
+    if (!all.length) {
+      toast(label('noSelectionNode'));
+      return;
     }
-    if (src.notifyWebhookUrl !== undefined) {
-      copy.notifyWebhookUrl = src.notifyWebhookUrl;
+    var split = splitCopies(all);
+    if (!split.internal.length) {
+      toast(label('duplicateTaskRefused'));
+      return;
     }
-    nodes.push(copy);
+    var copies = split.internal.map(function (src) {
+      return cloneInternalNode(src, src.x + 40, src.y + 40);
+    });
+    disarm();
+    copies.forEach(function (copy) { nodes.push(copy); });
     markDirty();
     commitHistory();
     render();
-    select({ type: 'node', key: copy.key });
-    // 密文不下发浏览器，副本拿不到自定义 Webhook/请求头：不说一声用户会以为带过来了。
-    if (src.notifyWebhookSet && src.notifyWebhookUrl === undefined) {
-      toast(label('duplicateWebhookNotCopied'));
+    selectNodes(copies.map(function (copy) { return copy.key; }));
+    if (split.hadTask) toast(label('copyTaskSkipped'));
+    warnOmittedSecrets(split.internal);
+  }
+
+  /** Ctrl/Cmd+C: snapshot the selected built-in nodes into the in-page clipboard. */
+  function copySelectedNodes() {
+    var all = selectedNodes();
+    if (!all.length) return false;
+    var split = splitCopies(all);
+    if (!split.internal.length) {
+      toast(label('duplicateTaskRefused'));
+      return true;
     }
-    if (src.httpHeadersSet && src.httpHeaders === undefined) {
-      toast(label('duplicateHttpHeadersNotCopied'));
+    var minX = Infinity;
+    var minY = Infinity;
+    split.internal.forEach(function (node) {
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+    });
+    clipboardNodes = split.internal.map(function (node) {
+      return {
+        snap: snapshotInternalNode(node),
+        dx: node.x - minX,
+        dy: node.y - minY
+      };
+    });
+    if (split.hadTask) toast(label('copyTaskSkipped'));
+    else toast(label('nodeCopied') || 'Node copied', 'ok');
+    return true;
+  }
+
+  /** Ctrl/Cmd+V: paste the in-page clipboard group near the current viewport center. */
+  function pasteNodes() {
+    if (!clipboardNodes || !clipboardNodes.length) return false;
+    closeAddPopover();
+    var rect = canvas.getBoundingClientRect();
+    var cx = rect.width ? (rect.width / 2 - view.x) / view.z : 40;
+    var cy = rect.height ? (rect.height / 2 - view.y) / view.z : 40;
+    var groupW = 0;
+    var groupH = 0;
+    clipboardNodes.forEach(function (item) {
+      groupW = Math.max(groupW, item.dx + NODE_W);
+      groupH = Math.max(groupH, item.dy + 64);
+    });
+    function groupOverlaps(x, y) {
+      return clipboardNodes.some(function (item) {
+        return placementOverlaps(x + item.dx, y + item.dy);
+      });
+    }
+    var baseX = Math.round((cx - groupW / 2) / 10) * 10;
+    var baseY = Math.round((cy - groupH / 2) / 10) * 10;
+    for (var tries = 0; tries < 60 && groupOverlaps(baseX, baseY); tries++) {
+      baseX += 24;
+      baseY += 24;
+    }
+    disarm();
+    var copies = [];
+    clipboardNodes.forEach(function (item) {
+      var copy = cloneInternalNode(item.snap, baseX + item.dx, baseY + item.dy);
+      nodes.push(copy);
+      copies.push(copy);
+    });
+    markDirty();
+    commitHistory();
+    render();
+    selectNodes(copies.map(function (copy) { return copy.key; }));
+    warnOmittedSecrets(clipboardNodes.map(function (item) { return item.snap; }));
+    return true;
+  }
+
+  /** Default shape of a newly created built-in node (drag-drop and toolbar picker). */
+  function createBuiltinNode(kind, x, y) {
+    seq += 1;
+    return {
+      key: 'n' + Date.now() + '_' + seq,
+      kind: kind,
+      name: '',
+      taskId: '',
+      x: x,
+      y: y,
+      retry: 0,
+      // A new condition starts with the most common check; blank would fail save.
+      conditionExpr: kind === 'CONDITION' ? 'rowsWritten > 0'
+        : (kind === 'WAIT_UNTIL' ? 'var.value != ""' : ''),
+      scriptConnectionId: '',
+      scriptSql: '',
+      queryOutputName: 'value',
+      delaySeconds: (kind === 'WAIT' || kind === 'WAIT_UNTIL') ? '5' : '',
+      timeoutSeconds: kind === 'WAIT_UNTIL' ? '300' : '',
+      bypassed: false,
+      httpMethod: 'POST',
+      httpUrl: '',
+      httpBody: '',
+      httpExpectStatus: '',
+      httpExtractName: '',
+      httpExtractPath: '',
+      httpAssertPath: '',
+      httpAssertValue: '',
+      httpHeadersSet: false,
+      notifyMessage: '',
+      notifyFormat: 'AUTO',
+      notifyChannel: 'WEBHOOK',
+      notifyWebhookSet: false
+    };
+  }
+
+  function createTaskNode(taskId, x, y) {
+    seq += 1;
+    return {
+      key: 'n' + Date.now() + '_' + seq,
+      kind: 'TASK',
+      name: '',
+      taskId: taskId,
+      x: x,
+      y: y,
+      retry: 0,
+      conditionExpr: '',
+      scriptConnectionId: '',
+      scriptSql: '',
+      queryOutputName: 'value',
+      delaySeconds: '',
+      timeoutSeconds: '',
+      bypassed: false,
+      httpMethod: 'POST',
+      httpUrl: '',
+      httpBody: '',
+      httpExpectStatus: '',
+      httpExtractName: '',
+      httpExtractPath: '',
+      httpAssertPath: '',
+      httpAssertValue: '',
+      httpHeadersSet: false,
+      notifyMessage: '',
+      notifyFormat: 'AUTO',
+      notifyChannel: 'WEBHOOK',
+      notifyWebhookSet: false
+    };
+  }
+
+  /** Shared tail for every "new node" path: disarm, mutate, record history, render. */
+  function insertNode(node) {
+    // A new node is a fresh operation: an armed link must not survive the re-render
+    // (its armed port element is rebuilt, so the state would be invisible).
+    disarm();
+    nodes.push(node);
+    markDirty();
+    commitHistory();
+    render();
+  }
+
+  function nodeHeight(node) {
+    var el = nodeEl(node.key);
+    return el ? el.offsetHeight : 64;
+  }
+
+  function placementOverlaps(x, y) {
+    var gap = 12;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (x < n.x + NODE_W + gap && x + NODE_W + gap > n.x
+          && y < n.y + nodeHeight(n) + gap && y + 64 + gap > n.y) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** World coordinates at the current viewport center, shifted until it is free. */
+  function viewportCenterPosition() {
+    var rect = canvas.getBoundingClientRect();
+    var cx = rect.width ? (rect.width / 2 - view.x) / view.z : 40;
+    var cy = rect.height ? (rect.height / 2 - view.y) / view.z : 40;
+    var x = Math.round((cx - NODE_W / 2) / 10) * 10;
+    var y = Math.round((cy - 30) / 10) * 10;
+    for (var i = 0; i < 60 && placementOverlaps(x, y); i++) {
+      x += 24;
+      y += 24;
+    }
+    return { x: x, y: y };
+  }
+
+  function addNodeAtCenter(kind, taskId) {
+    if (taskId) {
+      var already = nodes.some(function (n) {
+        return (!n.kind || n.kind === 'TASK') && String(n.taskId) === String(taskId);
+      });
+      if (already) {
+        toast(label('duplicateTaskExists'));
+        return false;
+      }
+    }
+    var pos = viewportCenterPosition();
+    var node = kind ? createBuiltinNode(kind, pos.x, pos.y)
+      : createTaskNode(taskId, pos.x, pos.y);
+    insertNode(node);
+    select({ type: 'node', key: node.key });
+    return true;
+  }
+
+  function buildAddPopover() {
+    if (!addPopover) return;
+    if (addKindsBox) {
+      addKindsBox.innerHTML = '';
+      document.querySelectorAll('#wf-kind-palette li').forEach(function (li) {
+        var kind = li.getAttribute('data-kind');
+        if (!kind) return;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wf-add-option';
+        btn.setAttribute('data-kind', kind);
+        var title = li.getAttribute('title') || '';
+        btn.setAttribute('data-default-title', title);
+        btn.title = title;
+        var badge = li.querySelector('.badge');
+        if (badge) btn.appendChild(badge.cloneNode(true));
+        var desc = li.querySelector('.wf-palette-desc');
+        var descEl = document.createElement('span');
+        descEl.className = 'wf-palette-desc';
+        descEl.textContent = desc ? desc.textContent.trim() : '';
+        btn.appendChild(descEl);
+        btn.setAttribute('data-search',
+          ((li.textContent || '') + ' ' + title + ' ' + kind).toLowerCase());
+        btn.addEventListener('click', function () {
+          closeAddPopover();
+          addNodeAtCenter(kind, '');
+        });
+        addKindsBox.appendChild(btn);
+      });
+    }
+    if (addTasksBox) {
+      addTasksBox.innerHTML = '';
+      document.querySelectorAll('#wf-palette li').forEach(function (li) {
+        var taskId = li.getAttribute('data-task-id');
+        if (!taskId) return;
+        var name = li.getAttribute('data-task-name') || '';
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wf-add-option';
+        btn.setAttribute('data-task-id', taskId);
+        var title = li.getAttribute('title') || name;
+        btn.setAttribute('data-default-title', title);
+        btn.title = title;
+        var badge = li.querySelector('.badge');
+        if (badge) btn.appendChild(badge.cloneNode(true));
+        var nameEl = document.createElement('span');
+        nameEl.className = 'wf-add-option-name';
+        nameEl.textContent = name;
+        btn.appendChild(nameEl);
+        if (li.getAttribute('data-scheduled') === 'true') {
+          var sched = document.createElement('span');
+          sched.className = 'badge badge-warn';
+          sched.textContent = label('scheduled') || '!';
+          btn.appendChild(sched);
+        }
+        btn.setAttribute('data-search',
+          ((li.textContent || '') + ' ' + name).toLowerCase());
+        btn.addEventListener('click', function () {
+          if (btn.disabled) return;
+          closeAddPopover();
+          addNodeAtCenter('', taskId);
+        });
+        addTasksBox.appendChild(btn);
+      });
     }
   }
 
+  function refreshAddPopover() {
+    if (addTasksBox) {
+      addTasksBox.querySelectorAll('.wf-add-option').forEach(function (btn) {
+        var taskId = btn.getAttribute('data-task-id');
+        var used = nodes.some(function (n) {
+          return (!n.kind || n.kind === 'TASK') && String(n.taskId) === String(taskId);
+        });
+        btn.disabled = used;
+        btn.title = used
+          ? (label('duplicateTaskExists') || btn.getAttribute('data-default-title') || '')
+          : (btn.getAttribute('data-default-title') || '');
+      });
+    }
+    filterAddPopover();
+  }
+
+  function filterAddPopover() {
+    if (!addPopover) return;
+    var query = addSearch ? addSearch.value.trim().toLowerCase() : '';
+    var kindVisible = 0;
+    var taskVisible = 0;
+    var hasTasks = false;
+    if (addKindsBox) {
+      addKindsBox.querySelectorAll('.wf-add-option').forEach(function (btn) {
+        var match = !query || (btn.getAttribute('data-search') || '').indexOf(query) >= 0;
+        btn.hidden = !match;
+        if (match) kindVisible += 1;
+      });
+    }
+    if (addTasksBox) {
+      var taskBtns = addTasksBox.querySelectorAll('.wf-add-option');
+      hasTasks = taskBtns.length > 0;
+      taskBtns.forEach(function (btn) {
+        var match = !query || (btn.getAttribute('data-search') || '').indexOf(query) >= 0;
+        btn.hidden = !match;
+        if (match) taskVisible += 1;
+      });
+    }
+    if (addKindSection) addKindSection.hidden = kindVisible === 0;
+    if (addTaskSection) addTaskSection.hidden = query ? taskVisible === 0 : false;
+    if (addTaskEmpty) addTaskEmpty.hidden = hasTasks || !!query;
+    if (addEmpty) addEmpty.hidden = !(query && kindVisible === 0 && taskVisible === 0);
+  }
+
+  function positionAddPopover() {
+    if (!addPopover || !addNodeBtn || addPopover.hidden) return;
+    var btnRect = addNodeBtn.getBoundingClientRect();
+    var popRect = addPopover.getBoundingClientRect();
+    var margin = 8;
+    var left = Math.min(Math.max(margin, btnRect.left),
+      Math.max(margin, window.innerWidth - popRect.width - margin));
+    var top = btnRect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, btnRect.top - popRect.height - 6);
+    }
+    addPopover.style.left = left + 'px';
+    addPopover.style.top = top + 'px';
+  }
+
+  function openAddPopover() {
+    if (!addPopover) return;
+    hideNodeMenu();
+    hideEdgeMenu();
+    if (addSearch) addSearch.value = '';
+    addPopover.hidden = false;
+    if (addNodeBtn) addNodeBtn.setAttribute('aria-expanded', 'true');
+    refreshAddPopover();
+    positionAddPopover();
+    if (addSearch) {
+      try { addSearch.focus({ preventScroll: true }); } catch (e) { addSearch.focus(); }
+    }
+  }
+
+  function closeAddPopover() {
+    if (!addPopover || addPopover.hidden) return;
+    addPopover.hidden = true;
+    if (addNodeBtn) addNodeBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleAddPopover() {
+    if (addPopover && !addPopover.hidden) closeAddPopover();
+    else openAddPopover();
+  }
+
   document.getElementById('wf-auto-layout').addEventListener('click', autoLayout);
-  document.getElementById('wf-duplicate-selected').addEventListener('click', duplicateSelected);
   document.getElementById('wf-delete-selected').addEventListener('click', deleteSelected);
+  if (addNodeBtn) addNodeBtn.addEventListener('click', toggleAddPopover);
+  if (addCloseBtn) addCloseBtn.addEventListener('click', closeAddPopover);
+  if (addSearch) addSearch.addEventListener('input', filterAddPopover);
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
+      if (addPopover && !addPopover.hidden) { closeAddPopover(); return; }
       if (isConfigOpen()) { closeNodeConfig(); return; }
       if (isEdgeConfigOpen()) { closeEdgeConfig(); return; }
       hideNodeMenu();
@@ -2074,10 +2628,29 @@
     if (isConfigOpen() || isEdgeConfigOpen()) return;
     var target = event.target || {};
     var tag = target.tagName || '';
+    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      || target.isContentEditable;
+    if (typing) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      var key = String(event.key || '').toLowerCase();
+      if (key === 'a') {
+        if (nodes.length) {
+          event.preventDefault();
+          selectNodes(nodes.map(function (n) { return n.key; }));
+        }
+        return;
+      }
+      if (key === 'c') {
+        if (copySelectedNodes()) event.preventDefault();
+        return;
+      }
+      if (key === 'v') {
+        if (pasteNodes()) event.preventDefault();
+        return;
+      }
+    }
     if ((event.key === 'Delete' || event.key === 'Backspace')
-        && !event.ctrlKey && !event.metaKey && !event.altKey
-        && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT'
-        && !target.isContentEditable) {
+        && !event.ctrlKey && !event.metaKey && !event.altKey) {
       deleteSelected();
     }
   });
@@ -2087,23 +2660,28 @@
       toast(label('noSelection'));
       return;
     }
-    // A link started from the node about to disappear must not stay armed: the next
+    var keys = selectedNodeKeys();
+    // A link started from a node about to disappear must not stay armed: the next
     // input-port release would otherwise push an edge whose source no longer exists.
     disarm();
-    if (selected.type === 'node') {
-      var key = selected.key;
-      nodes = nodes.filter(function (node) { return node.key !== key; });
+    if (keys.length) {
+      var removed = {};
+      keys.forEach(function (key) { removed[key] = true; });
+      nodes = nodes.filter(function (node) { return !removed[node.key]; });
       edges = edges.filter(function (edge) {
-        return edge.from !== key && edge.to !== key;
+        return !removed[edge.from] && !removed[edge.to];
       });
       markDirty();
       commitHistory();
       render();
-    } else {
+    } else if (selected.type === 'edge' && edges[selected.index]) {
       edges.splice(selected.index, 1);
       markDirty();
       commitHistory();
       drawEdges();
+    } else {
+      toast(label('noSelection'));
+      return;
     }
     select(null);
   }
@@ -2144,77 +2722,11 @@
         return;
       }
     }
-    // Dropping a new node is a fresh operation: an armed link must not survive the
-    // re-render (its armed port element is rebuilt, so the state would be invisible).
-    disarm();
     var rect = canvas.getBoundingClientRect();
     var x = Math.round(((event.clientX - rect.left - view.x) / view.z) / 10) * 10;
     var y = Math.round(((event.clientY - rect.top - view.y) / view.z) / 10) * 10;
-    seq += 1;
-    if (builtinKind) {
-      nodes.push({
-        key: 'n' + Date.now() + '_' + seq,
-        kind: builtinKind,
-        name: '',
-        taskId: '',
-        x: x,
-        y: y,
-        retry: 0,
-        // A dropped condition starts with the most common check; blank would fail save.
-        conditionExpr: builtinKind === 'CONDITION' ? 'rowsWritten > 0'
-          : (builtinKind === 'WAIT_UNTIL' ? 'var.value != ""' : ''),
-        scriptConnectionId: '',
-        scriptSql: '',
-        queryOutputName: 'value',
-        delaySeconds: (builtinKind === 'WAIT' || builtinKind === 'WAIT_UNTIL') ? '5' : '',
-        timeoutSeconds: builtinKind === 'WAIT_UNTIL' ? '300' : '',
-        bypassed: false,
-        httpMethod: 'POST',
-        httpUrl: '',
-        httpBody: '',
-        httpExpectStatus: '',
-        httpExtractName: '',
-        httpExtractPath: '',
-        httpAssertPath: '',
-        httpAssertValue: '',
-        httpHeadersSet: false,
-        notifyMessage: '',
-        notifyFormat: 'AUTO',
-        notifyChannel: 'WEBHOOK'
-      });
-    } else {
-      nodes.push({
-        key: 'n' + Date.now() + '_' + seq,
-        kind: 'TASK',
-        name: '',
-        taskId: taskId,
-        x: x,
-        y: y,
-        retry: 0,
-        conditionExpr: '',
-        scriptConnectionId: '',
-        scriptSql: '',
-        queryOutputName: 'value',
-        delaySeconds: '',
-        timeoutSeconds: '',
-        bypassed: false,
-        httpMethod: 'POST',
-        httpUrl: '',
-        httpBody: '',
-        httpExpectStatus: '',
-        httpExtractName: '',
-        httpExtractPath: '',
-        httpAssertPath: '',
-        httpAssertValue: '',
-        httpHeadersSet: false,
-        notifyMessage: '',
-        notifyFormat: 'AUTO',
-        notifyChannel: 'WEBHOOK'
-      });
-    }
-    markDirty();
-    commitHistory();
-    render();
+    insertNode(builtinKind ? createBuiltinNode(builtinKind, x, y)
+      : createTaskNode(taskId, x, y));
   });
 
   var saveBtn = document.getElementById('wf-save');
@@ -2454,7 +2966,11 @@
       redo();
     }
   });
-  window.addEventListener('resize', scheduleMinimap);
+  window.addEventListener('resize', function () {
+    scheduleMinimap();
+    if (addPopover && !addPopover.hidden) positionAddPopover();
+  });
+  buildAddPopover();
   scriptConnPicker = enhanceScriptConnPicker(scriptConn);
   applyView();
   syncEdgeToolbar();

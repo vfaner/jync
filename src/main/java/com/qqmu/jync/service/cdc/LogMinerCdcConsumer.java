@@ -1233,13 +1233,10 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
         String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
                 ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
-        CdcRuntimeStats.MissingLobHit hit = null;
-        for (int i = 0; i < missed; i++) {
-            hit = stats.recordMissingLob(tableKey,
-                    properties.getLob().getMetricsLogIntervalMs());
-            stats.addSkippedUnsupported(1);
-        }
-        if (hit != null && hit.warnDue()) {
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
+                properties.getLob().getMetricsLogIntervalMs());
+        stats.addSkippedUnsupported(missed);
+        if (hit.warnDue()) {
             log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
                     + " run a full sync of the table to catch up.", missed, tableKey);
         }

@@ -462,7 +462,7 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## MySQL CDC prerequisites
 
-- MySQL 5.7+; log_bin=ON, binlog_format=ROW, binlog_row_image=FULL. If the source is switched to MINIMAL/NOBLOB while running, Jync parks at the row event and asks for FULL instead of skipping; zstd binlog_transaction_compression (MySQL 8.0.20+) is supported.
+- MySQL 5.7+; log_bin=ON, binlog_format=ROW, binlog_row_image=FULL (recommended). If the source is switched to MINIMAL/NOBLOB while running, a single direct JDBC target applies UPDATEs from the bitmap as update-only statements touching just the changed columns, and DELETE only needs the primary key; a partial UPDATE that moves the PK, a partial INSERT, and partial UPDATEs for fan-out, Redis projection, Kafka or RocketMQ targets (which require complete row events) are skipped and counted as missing-LOB skips (run a full sync to catch them up). Switching back to FULL is still recommended; zstd binlog_transaction_compression (MySQL 8.0.20+) is supported.
 - Partial table selection: binlog is instance-wide, so events for unselected tables are still sent, but Jync discards them during deserialization without decoding row values or allocating row objects; enabling binlog_transaction_compression=ON (MySQL 8.0.20+) reduces traffic further.
 - The account needs REPLICATION SLAVE and REPLICATION CLIENT (named BINLOG MONITOR from MariaDB
   10.5 on).
@@ -526,8 +526,8 @@ multi-instance startups are deduplicated by the execution lease).
   value. With the default `sync.cdc.pg.partial-lob-update=true`, a direct JDBC target gets a partial
   update: only the columns the stream carries are written, and the unchanged large column keeps its
   current value. When the target row is missing (the UPDATE matches 0 rows), the row cannot be
-  filled, so it is tallied per table under "changes skipped for missing redo columns" and "tables skipped for missing redo
-  columns (count)" on the CDC panel (also included in "unsupported events skipped" — do not
+  filled, so it is tallied per table under "changes skipped for missing columns" and "tables with missing-column
+  skips (count)" on the CDC panel (also included in "unsupported events skipped" — do not
   add the two counters). INSERTs reusing an existing TOAST value, key-moving UPDATEs, and
   fan-out/Redis targets still skip the whole change and count it; switching the flag off restores
   that behaviour everywhere. The tally accumulates from this CDC consumer start; catch up with a
@@ -578,9 +578,19 @@ multi-instance startups are deduplicated by the execution lease).
   position; more than 3 consecutive repairs stop the consumer.
 - A source DDL that leaves the target missing a column is trimmed in-stream and recorded as a todo;
   the task keeps running.
-- Columns added after a capture instance was created are not in its `@captured_column_list`. Jync
-  parks with a schema-drift error naming the missing columns and asks for the capture instance to
-  be recreated; it no longer skips every change on that table.
+- Columns added after a capture instance was created are not in its `@captured_column_list`. When
+  the change table lacks non-key columns, a single direct JDBC target applies UPDATE
+  after-images as update-only statements touching just the captured columns, while DELETE and
+  update-before images use primary keys; partial INSERTs and partial UPDATEs for fan-out, Redis
+  projection, Kafka or RocketMQ targets (which require complete row events) are skipped and
+  counted as missing-LOB skips, and Jync asks for the capture instance to be recreated plus a
+  full sync to catch up; only a missing primary-key column parks
+  with a schema-drift error. Missing values are never written as NULL.
+- SQL Server change tables include a source table's computed columns but store NULL in every
+  change row (persisted or not), so Jync drops them from the CDC binding instead of writing
+  NULL over the target (the full load still reads them): a target computed column computes
+  itself, while a plain target column keeps its baseline/previous value on UPDATE and is not
+  populated by CDC INSERTs.
 - `Error retrieving record: Can not read response from server ... before connection was unexpectedly lost` comes from Connector/J streaming a query result, not from binlog decoding. The source connection was killed/restarted, a proxy/network timeout fired, or the target was slow enough to exceed MySQL `net_write_timeout`. Check the MySQL error log/`Aborted_clients`, raise `net_write_timeout`/proxy idle timeouts, or reduce batch size/parallelism. Replacing the jar only triggers it when the old process was still querying. Both chunked and single-stream full loads retry on a fresh connection after a disconnect: a keyed chunk keeps its committed part, a keyless single stream restarts the table. Add a primary key or use a sliceable plan for a huge keyless table.
 - Storage-only DDL (Oracle `SHRINK SPACE`/`MOVE`, `ALTER INDEX REBUILD/COALESCE`, MySQL `ENGINE=`/`ROW_FORMAT=`/`ANALYZE`/`OPTIMIZE`) does not change columns and is not filed as a todo or counted as skipped DDL; it is only debug-logged.
 - A skipped DDL is recorded as a todo (Change log → execute DDL on target); with "Auto-add nullable CDC columns" enabled, a single-target project automatically applies ALTER statements containing only ADD COLUMN where every new column is nullable and has no key/unique/identity/generated/reference clause. Even on success the task stays pending for "replay missing rows"; a gap replay requires the
@@ -1863,19 +1873,19 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - `UPDATE with where condition is not yet supported within INSERT ON CONFLICT`: Vastbase rejects the unchanged-row guard. 2.4.5 writes the native statement without it and emulates guarded incremental windows with UPDATE + INSERT.
 - `unsupported literal: TIME'...'`: a Dameng LogMiner ANSI TIME literal. 2.4.5 supports it; upgrade and restart CDC.
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <reason>`: CDC deliberately skipped the row, so the target may miss that change. Act on the reason; do not retry blindly.
-- `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing redo columns" on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
+- `OUT_CLOB` / `OUT_BLOB` (Dameng) or "missing columns" skips on the panel: Dameng redo has no out-of-row LOB content — set `LOGMNR_PARSE_LOB=1` and `LOB_MAX_INROW_LEN=8000` for values up to 8 KB. On PostgreSQL, test_decoding can only print `unchanged-toast-datum` for a TOASTed value the UPDATE did not change; the default applies a partial update (only the carried columns, the large column keeps its target value), while a missing target row, INSERTs, key-moving UPDATEs and fan-out/Redis targets still skip and count — catch up with a single-table reload or a full load.
 - "No-PK tables, baseline seeding only": the source really has no primary key, or metadata read the table under a different case and missed it. Check the key definition and the schema/table spelling; a genuinely keyless table is only seeded once.
 - `large objects cannot be used in auto-commit mode` / `Unable to access lob stream` on a PostgreSQL metadata store: releases up to 2.5 stored `@Lob String` values as `oid`, which cannot be read outside a transaction. 2.6 converts the legacy columns to `text` at startup. Stop all instances before upgrading; `spring.datasource.hikari.auto-commit: false` is a temporary workaround and should be removed afterwards. See the PostgreSQL metadata upgrade section.
 - Source `DATETIME(3)` becoming `DATETIME(6)`: MySQL-to-MySQL type mapping. The current version preserves the source precision and uses the full `information_schema.COLUMNS.COLUMN_TYPE` declaration (including `TIMESTAMP`, `TIME`, `ENUM`, `SET`, `BIT`, `GEOMETRY`); existing target columns are not altered automatically — rebuild the target table or wait for that column's next structural change.
 
 ## Dameng LogMiner skipped events and LOBs
 
-"Unsupported events skipped" is the total, and it includes "changes skipped for missing redo columns"; do not add the two counters. For example, 5875 and 2035 means 2035 are LOB rows and about 3840 have other reasons.
+"Unsupported events skipped" is the total, and it includes "changes skipped for missing columns"; do not add the two counters. For example, 5875 and 2035 means 2035 are LOB rows and about 3840 have other reasons.
 
 - Read `Skipping <OP> row on <schema>.<table>: <reason>`. `unsupported literal` is an unparsed literal; `column ... not in binding` is redo/catalog mismatch; `where missing PK column` means the WHERE clause carried no primary key.
 - The LOB table list shows per-table counts. With `LOGMNR_PARSE_LOB=0` (default), CLOB/BLOB appear as `OUT_CLOB`/`OUT_BLOB`. `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` plus `LOB_MAX_INROW_LEN=8000` (restart if needed) makes values up to 8 KB minable.
 - LOB content above 8 KB or stored out of row is not in the archived redo; standard LogMiner cannot recover it. Split those tables into polling/ETL tasks, or move large LOBs to separate tables and keep a reference.
-- `sync.cdc.logminer.missing-lob-policy=skip` keeps the old target value and counts the skip; `fail` stops at the first missing redo-column change.
+- `sync.cdc.logminer.missing-lob-policy=skip` keeps the old target value and counts the skip; `fail` stops at the first missing-column change.
 - A LogMiner `PURGED` (ORA-01291) detail includes the resume SCN and oldest still-available redo. If the oldest is EARLIER than resume but a file is still missing, it is an archive gap/deleted file/thread/resetlogs issue — raising retention will not help; check `V$ARCHIVED_LOG` continuity. If the oldest is LATER than resume, retention is too short. Rows with `DELETED=YES` are no longer selected or counted in the floor.
 
 ## MySQL auto-increment synced to Dameng

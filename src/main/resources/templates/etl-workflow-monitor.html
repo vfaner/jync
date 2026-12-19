@@ -19,11 +19,17 @@
         <div class="card-head-tools" th:if="${selectedRun != null}">
             <span class="badge"
                   th:classappend="${selectedRun.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
-                                : (${selectedRun.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
+                                : (${selectedRun.statusOrDefault.name() == 'RUNNING'} ? (${selectedRun.cancelRequestedAt != null} ? 'badge-warn' : 'badge-brand')
                                 : (${selectedRun.statusOrDefault.name() == 'CANCELED'} ? 'badge-warn' : 'badge-danger'))"
-                  th:text="#{${'wf.status.' + selectedRun.statusOrDefault.name()}}">—</span>
+                  th:text="${selectedRun.statusOrDefault.name() == 'RUNNING' and selectedRun.cancelRequestedAt != null}
+                           ? #{wf.status.CANCELING} : #{${'wf.status.' + selectedRun.statusOrDefault.name()}}">—</span>
             <span class="small muted" th:if="${selectedRun.startedAt != null}"
                   th:text="${#temporals.format(selectedRun.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</span>
+            <span class="small muted"
+                  th:if="${selectedRun.statusOrDefault.name() == 'RUNNING' and monitorRefreshedAt != null}">
+                <span th:text="#{wf.monitor.updatedPrefix}">Updated at</span>
+                <span th:text="${#temporals.format(monitorRefreshedAt, 'HH:mm:ss')}">12:00:00</span>
+            </span>
         </div>
     </div>
     <div class="card-body tight">
@@ -36,12 +42,24 @@
                 <span th:text="#{wf.nodeStatus.FAILED}">Failed</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-RUNNING"></i>
                 <span th:text="#{wf.nodeStatus.RUNNING}">Running</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-WAITING"></i>
+                <span th:text="#{wf.nodeStatus.WAITING}">Waiting</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-SKIPPED"></i>
+                <span th:text="#{wf.nodeStatus.SKIPPED}">Skipped</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-CANCELED"></i>
+                <span th:text="#{wf.nodeStatus.CANCELED}">Canceled</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-BLOCKED"></i>
                 <span th:text="#{wf.nodeStatus.BLOCKED}">Blocked</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-CONDITION_FALSE"></i>
                 <span th:text="#{wf.nodeStatus.CONDITION_FALSE}">Condition false</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-BYPASSED"></i>
+                <span th:text="#{wf.nodeStatus.BYPASSED}">Bypassed</span></span>
+            <span class="wf-legend-item"><i class="wf-legend-dot status-REUSED"></i>
+                <span th:text="#{wf.nodeStatus.REUSED}">Reused</span></span>
             <span class="wf-legend-item"><i class="wf-legend-dot status-NONE"></i>
                 <span th:text="#{wf.nodeStatus.NONE}">Not run</span></span>
+            <span class="wf-legend-note" th:if="${selectedRun != null}"
+                  th:text="#{wf.monitor.edgeLegend}">Highlighted edges are the branches this run took</span>
         </div>
         <!--/* 只读 DAG：节点边框颜色直接表示本次运行的状态。整卡每 5 秒由服务端重绘，
                不依赖前端脚本重新初始化。 */-->
@@ -50,6 +68,7 @@
             <div class="wf-monitor-world"
                  th:style="${'width:' + monitorWidth + 'px;height:' + monitorHeight + 'px'}">
                 <svg class="wf-monitor-edges"
+                     th:classappend="${selectedRun != null} ? ' has-run' : ''"
                      th:attr="width=${monitorWidth},height=${monitorHeight}">
                     <defs>
                         <marker th:each="kind : ${ {'success', 'failure', 'always'} }"
@@ -61,7 +80,8 @@
                                   d="M 0 0 L 10 5 L 0 10 Z"/>
                         </marker>
                     </defs>
-                    <g th:each="edge : ${monitorEdges}">
+                    <g th:each="edge : ${monitorEdges}"
+                       th:classappend="${edge.taken} ? ' is-taken' : (${selectedRun != null} ? ' is-idle' : '')">
                         <path class="wf-edge" th:classappend="${'cond-' + edge.condition}"
                               th:attr="d=${edge.d},marker-end=${'url(#wf-mon-arrow-'
                                   + #strings.toLowerCase(edge.condition) + ')'}"/>
@@ -73,10 +93,19 @@
                 </svg>
                 <div th:each="node : ${monitorNodes}" class="wf-view-node"
                      th:classappend="${'status-' + node.status}"
+                     th:attr="data-status=${node.status}"
                      th:style="${'left:' + node.x + 'px;top:' + node.y + 'px'}">
-                    <span class="wf-view-name" th:text="${node.name}"
-                          th:attr="title=${node.title}">task</span>
-                    <span class="wf-view-status" th:text="#{${node.statusKey}}">—</span>
+                    <span class="wf-view-icon" aria-hidden="true">
+                        <span th:if="${node.status == 'RUNNING'}" class="wf-view-spinner"></span>
+                        <svg th:if="${node.status != 'RUNNING'}" class="ico">
+                            <use th:attr="href=${'#' + node.icon}"></use>
+                        </svg>
+                    </span>
+                    <span class="wf-view-text">
+                        <span class="wf-view-name" th:text="${node.name}"
+                              th:attr="title=${node.title}">task</span>
+                        <span class="wf-view-status" th:text="#{${node.statusKey}}">—</span>
+                    </span>
                 </div>
             </div>
         </div>
@@ -101,13 +130,21 @@
                                  : '—')}">task</td>
                     <td>
                         <span class="badge"
-                              th:classappend="${nr.statusOrDefault.name() == 'SUCCESS'} ? 'badge-ok'
-                                            : (${nr.statusOrDefault.name() == 'RUNNING'} ? 'badge-brand'
-                                            : (${nr.statusOrDefault.name() == 'WAITING'} ? 'badge-mute'
-                                            : (${nr.statusOrDefault.name() == 'SKIPPED'
-                                                or nr.statusOrDefault.name() == 'BLOCKED'
-                                                or nr.statusOrDefault.name() == 'CONDITION_FALSE'} ? 'badge-warn' : 'badge-danger')))"
-                              th:text="#{${'wf.nodeStatus.' + nr.statusOrDefault.name()}}">—</span>
+                              th:with="st=${nodeRunStatuses != null and nodeRunStatuses[nr.id] != null
+                                    ? nodeRunStatuses[nr.id] : nr.statusOrDefault.name()}"
+                              th:classappend="${st == 'SUCCESS' or st == 'REUSED'} ? 'badge-ok'
+                                            : (${st == 'RUNNING'} ? 'badge-brand'
+                                            : (${st == 'WAITING' or st == 'NONE'} ? 'badge-mute'
+                                            : (${st == 'SKIPPED' or st == 'BLOCKED'
+                                                or st == 'CONDITION_FALSE'
+                                                or st == 'BYPASSED'
+                                                or st == 'CANCELED'} ? 'badge-warn' : 'badge-danger')))">
+                            <svg class="ico" th:classappend="${st == 'RUNNING'} ? 'wf-spin-ico' : ''"
+                                 th:if="${wfStatusIcons != null and wfStatusIcons[st] != null}">
+                                <use th:attr="href=${'#' + wfStatusIcons[st]}"></use>
+                            </svg>
+                            <span th:text="#{${'wf.nodeStatus.' + st}}">—</span>
+                        </span>
                     </td>
                     <td class="muted small"
                         th:text="${nr.startedAt == null ? '—' : #temporals.format(nr.startedAt, 'HH:mm:ss')}">—</td>

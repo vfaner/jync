@@ -1804,8 +1804,12 @@ public class ProjectController {
                 cdcStats = stats == null ? null : stats.snapshot();
             }
             model.addAttribute("cdcSlotName", cdcSlotName(project, strategy));
-            DatabaseConfig source = project.getSourceDbId() == null ? null
-                    : databaseConfigService.findById(project.getSourceDbId()).orElse(null);
+            // The fragment runs every 5 seconds: only PG projects need the source row
+            // (to tell native PostgreSQL from PG-family forks); skip the lookup otherwise.
+            DatabaseConfig source = strategy == CaptureStrategy.PG_LOGICAL_CDC
+                    && project.getSourceDbId() != null
+                    ? databaseConfigService.findById(project.getSourceDbId()).orElse(null)
+                    : null;
             model.addAttribute("cdcPgTransport", cdcPgTransport(strategy, pgConfig, source));
         }
         model.addAttribute("cdcActive", cdcActive);

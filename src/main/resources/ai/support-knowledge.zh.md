@@ -333,7 +333,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## MySQL CDC 前提
 
-- MySQL 5.7+；log_bin=ON、binlog_format=ROW、binlog_row_image=FULL。若运行中改成 MINIMAL/NOBLOB，Jync 会在行事件处停车并提示改回 FULL，而不是跳过；MySQL 8.0.20+ 的 binlog_transaction_compression（zstd）已支持。
+- MySQL 5.7+；log_bin=ON、binlog_format=ROW、binlog_row_image=FULL（推荐）。若运行中改成 MINIMAL/NOBLOB，仅直连 JDBC 单目标的 UPDATE 会按位图自动走仅更新差异列的部分更新、DELETE 只取主键；主键变更的部分 UPDATE、缺列 INSERT，以及一源多目标/Redis 投影/Kafka/RocketMQ 目标的缺列 UPDATE（需要完整行事件）都会跳过并计入 missing-LOB 跳过数（需要全量同步补齐），建议仍改回 FULL；MySQL 8.0.20+ 的 binlog_transaction_compression（zstd）已支持。
 - 只同步部分表：binlog 是实例级的，未勾选表的事件仍会发送，但 Jync 在反序列化阶段直接跳过（不解码行值、不建行对象）；开启 binlog_transaction_compression=ON 可进一步降低传输量。
 - 账号需 REPLICATION SLAVE 与 REPLICATION CLIENT（MariaDB 10.5 起该权限名为 BINLOG MONITOR）。
 - 任何 MySQL 线协议内核（MariaDB、TiDB、OceanBase、GBase，或声明为 MySQL 的自定义连接）都能
@@ -367,7 +367,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - `sync.cdc.pg.streaming` 默认开启：仅 pgoutput + 原生 PostgreSQL 走 `START_REPLICATION` 推送，金仓 syslogical_output、openGauss 与 test_decoding 回退自动保持拉取；代理/驱动不支持 replication 协议（如 PgBouncer 启动参数拒绝、pg_hba 拒绝、max_wal_senders 满）时本次运行自动降级为拉取并在状态面板提示。流式空闲上限由 `sync.cdc.pg.streaming-idle-ms`（默认 5 分钟）控制，兼容超大事务提交前源端解码期间无消息推送；自动补列/自动同步新表检查在流式循环内周期执行。
 - 各产品的数据库内置对象（系统 schema/数据库内的表、视图、存储过程/函数，以及扩展对象、Oracle 回收站/物化视图日志内部表、DM `##` 内部临时表和系统生成过程、MySQL 系内部库、ClickHouse/Doris/Impala/Kingbase/openGauss/DB2/HANA/SQL Server 系统对象等）在对象列表中自动过滤；PG 系扩展对象通过 `pg_depend` 归属识别；旧配置里若已勾选这些对象，也会在读取与同步阶段被跳过并标记为不可读，不会进入结构同步/基线，也不会触发 DROP。
 - 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为拉取读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。金仓 syslogical_output 存在内核缺陷：同一后端连接重复调用 peek 约 9 次会报 `out of relcacheCallbackList slots`；Jync 对金仓 syslogical 使用独立非池化源连接，每 6 次 peek 自动换新后端，避免周期性断开。
-- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「redo 缺列而跳过的变更」和「redo 缺列的表（跳过次数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
+- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「缺列跳过的变更」和「缺列跳过的表（次数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
 
 - `APPLY_STRIKE_OUT` 伴随 `duplicate key value violates unique constraint`：Jync 按主键 upsert，主键之外的唯一约束/唯一索引冲突不会被吸收；先核对源/目标唯一索引定义（PostgreSQL/金仓重点看部分唯一索引的 `WHERE` 谓词是否一致），再查目标是否有主键不同的重复行或源端发生过主键更新（key-move 可能先 upsert 新键再删旧键）。对齐索引或清理冲突行后重试/重建基线；这不是逻辑解码插件问题。
 
@@ -378,7 +378,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - SQL Server Agent 必须运行（捕获作业归它管）；Azure SQL Database 没有 Agent，不支持本模式。
 - 账号加入 cdc_Admin / cdc_reader；缺少 VIEW SERVER STATE 时连接自检只能给警告，不阻断。
 - 位点是 LSN；真空闲时默认每 1 秒轮询一次。
-- 捕获实例创建后新增的列不在 `@captured_column_list` 里；Jync 发现变更表缺绑定的列时会停车并提示重建捕获实例，不会静默跳过这张表的全部变更。
+- 捕获实例创建后新增的列不在 `@captured_column_list` 里。Jync 发现变更表缺少非主键列时，仅直连 JDBC 单目标的 UPDATE after-image 自动走仅更新差异列的部分更新，DELETE/更新前镜像只读主键；缺列 INSERT 及一源多目标/Redis 投影/Kafka/RocketMQ 目标的缺列 UPDATE 会跳过并计入 missing-LOB 跳过数，同时提示重建捕获实例并用全量同步补齐；只有缺少主键列时才按 schema drift 停车，绝不静默把缺失列写成 NULL。源表计算列（computed column）在 SQL Server 变更表里虽然有列，但 CDC 写入的值始终为 NULL（持久化计算列也一样）；Jync 会从 CDC 绑定中排除它，避免用 NULL 覆盖目标（目标为计算列时由目标计算；目标为普通列时 UPDATE 保留原值、INSERT 不回填计算值）。
 - 只读取勾选表的 capture instance，其他表的捕获实例不会扫描；其他表若被自行开启 CDC 仍会占用 SQL Server 捕获作业资源。
 
 ## 崖山 YStream 前提
@@ -588,7 +588,7 @@ ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加�
 - 每个目标可配：broker 地址、topic 模板（单 topic 或 `{table}` / `{schema}` / `{projectId}`）、记录 key（schema+表+主键，或仅主键；仅主键必须配 `{table}` 按表分 topic，否则不同表同主键会冲突）、DELETE 格式（JSON 或 tombstone）、初始快照开关、压缩 / linger / max request，以及 SASL/SSL（PLAIN、SCRAM-SHA-256/512，可自定义 truststore/keystore，密码加密保存）。
 - 事件是 UTF-8 JSON：key 为 `{"schema","table","pk"}` 或 `{"pk":...}`；value 的 `event=jync.change`，`op` 为 `SNAPSHOT` / `UPSERT` / `DELETE`，带 `pk`、`after`、`at`；消息头另有 `jync-op` / `jync-schema` / `jync-table` / `jync-project`。投递语义是 **at-least-once**，业务按 `(table, pk)` 幂等消费；不启用 Kafka 事务，不承诺 exactly-once。
 - 初始快照：目标关闭「跳过全量」时，首次启动先发存量行的 `SNAPSHOT`，再发之后的变更；开启则只发启动后的变更。重建基线会重新发快照。开启 tombstone 后 DELETE 的 value 为 `null`，compacted topic 才会真正删除 key；JSON 模式则发普通 DELETE 事件。开启 tombstone 时不能使用「仅主键」key 模式（key 必须带表名，否则 Jync 源无法解码 DELETE）。
-- 一源多目标：Kafka / RocketMQ 都可以作为 JDBC 主目标项目的**附加业务出口**勾选；主目标仍必须是 JDBC 数据库，MQ 目标不能当 fan-out 主目标。每个 MQ 目标有独立 worker、位点和积压；修改目标的 broker / topic / key 模式 / 快照开关要求先停止任务，下次启动会重建基线并清掉旧中转事件。
+- 一源多目标：Kafka / RocketMQ 都可以作为 JDBC 主目标项目的**附加业务出口**勾选；主目标仍必须是 JDBC 数据库，MQ 目标不能当 fan-out 主目标。每个 MQ 目标有独立 worker、位点和积压；修改目标的 broker / topic / key 模式 / 快照开关要求先停止任务，下次启动会重建基线并清掉旧中转事件。fan-out 事件契约是完整行，缺列的部分 UPDATE 不会发布，按 missing-LOB 跳过计数（Redis 投影和直接 Kafka/RocketMQ 目标同理），请用源端完整日志配置 + 全量补齐。
 - 限制：不自动创建业务 topic（Broker 关闭自动创建时需先由运维建 topic）；无主键表无法生成稳定 key，基线跳过；没有 Schema Registry / Avro / Protobuf 集成；Kafka 作为**源**见下一节（不是 Jync 内部事件中转）；一源多目标的内部事件中转（本地队列或 Redis Stream）与 Kafka 业务出口是两层，不要混用。
 - 项目详情页「消息队列目标」卡的「已发送 / 消费者」每 5 秒随 CDC 卡一起自动刷新（片段端点 `/projects/<id>/mq-card`）；健康徽标仍是页面加载时的一次探测（服务端缓存 60 秒）。
 - 排查：目标列表的状态点会做实时 Broker 健康检查，并对不含占位符的单 topic 检查 topic 是否存在；带占位符的模板只检查 Broker。若 Broker 开启自动建 topic，首条事件发送前可能报 `Topic not found`。任务详情里「源端 CDC 连接」只表示源库消费者已连接，不代表 Kafka 可用；Kafka 连接状态单独显示。校验失败先看 Broker 可达性、SASL/SSL 配置、topic 权限与 `message.max.bytes`。
@@ -1185,14 +1185,14 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE ... was aborted: UPDATE with where condition is not yet supported`：海量不接受“值未变化”守卫。2.4.5 起原生写入去掉该守卫，带安全余量的增量窗口改用 UPDATE + INSERT 模拟。
 - `unsupported literal: TIME'...'`：达梦 LogMiner 的 ANSI TIME 字面量；2.4.5 已支持 `TIME` / `TIMESTAMP WITH TIME ZONE` 等形态，升级并重启 CDC 即可。
 - `Skipping INSERT/UPDATE/DELETE row on schema.table: <原因>`：CDC 主动跳过该行，目标可能缺少这条变更；按冒号后的原因处理，不要把它当成网络抖动反复重试。
-- `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「redo 缺列而跳过的变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
+- `OUT_CLOB` / `OUT_BLOB`（达梦）或状态页「缺列跳过的变更」：达梦是行外 LOB 正文不在 redo，设置 `LOGMNR_PARSE_LOB=1` 和 `LOB_MAX_INROW_LEN=8000` 后 8KB 以内可挖掘；PostgreSQL 是 test_decoding 对大字段（TOAST）未变化时只能给 `unchanged-toast-datum` 占位、没有真实值。默认会做部分列更新（只写流里有值的列，大字段保留目标原值）；目标缺行、INSERT、主键变更或 fan-out/Redis 目标仍整行跳过并计数，用单表重载或全量补齐。
 - 「无主键表,仅基线播种」：要么源表确实没有主键，要么元数据表名大小写与实际不一致导致没读到主键。先核对源表主键定义，再看报错里的 schema 与表名大小写；真正无主键的表 CDC 只能做一次基线播种，后续变更不会跟踪。
 - `大型对象无法被用在自动确认事务模式` / `Unable to access lob stream`（PostgreSQL 元数据库）：旧版元数据库把 `@Lob String` 存成 `oid`，事务外读取失败；当前版本启动时会把旧 `oid` 列转换成 `text`。升级前必须停掉所有实例；临时加 `spring.datasource.hikari.auto-commit: false` 可绕过，升级后应删除。详见「PostgreSQL 元数据库升级」。
 - 源 `DATETIME(3)`、目标变成 `DATETIME(6)`：MySQL → MySQL 的同族类型映射。当前版本保留源精度并直接采用 `information_schema.COLUMNS.COLUMN_TYPE` 的完整声明（含 `TIMESTAMP`、`TIME`、`ENUM`、`SET`、`BIT`、`GEOMETRY`）；已存在的目标列不会自动改，重建目标表或等对应列结构变更时才会按新规则生成。
 
 ## 达梦 LogMiner 跳过事件与 LOB
 
-状态页的「跳过不支持事件」是 CDC 跳过的**总数**，其中包含「redo 缺列而跳过的变更」，两者不要相加；例如显示 5875 与 2035，表示其中 2035 条是 LOB，剩余约 3840 条是其他原因。
+状态页的「跳过不支持事件」是 CDC 跳过的**总数**，其中包含「缺列跳过的变更」，两者不要相加；例如显示 5875 与 2035，表示其中 2035 条是 LOB，剩余约 3840 条是其他原因。
 
 - 先看 WARN 日志 `Skipping <OP> row on <schema>.<table>: <原因>`。`unsupported literal` 是某种字面量没有解析；`column ... not in binding` 是 redo 列与当前元数据不一致；`where missing PK column` 是 redo 的 WHERE 没有主键。
 - LOB 表会显示每张表的跳过数。`LOGMNR_PARSE_LOB=0`（默认）时 CLOB/BLOB 以 `OUT_CLOB` / `OUT_BLOB` 出现；执行 `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` 与 `CALL SP_SET_PARA_VALUE(1,'LOB_MAX_INROW_LEN',8000)`（必要时重启）后，8KB 以内的 LOB 可以进入 CDC。

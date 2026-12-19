@@ -14,7 +14,7 @@ package com.qqmu.jync.service.cdc;
  */
 final class CdcGroupWindow {
 
-    private final CdcTransactionBuffer buffer = new CdcTransactionBuffer();
+    private CdcTransactionBuffer buffer = new CdcTransactionBuffer();
     private final int maxTransactions;
     private final long maxRows;
     private int transactions;
@@ -58,13 +58,13 @@ final class CdcGroupWindow {
     }
 
     /**
-     * Returns the window's folded buffer and resets the window. Row maps are reused (they
-     * are immutable once buffered); only the containers are copied, so a caller holding the
-     * result may apply it while the next window starts filling.
+     * Returns the window's folded buffer and resets the window. The buffer is swapped rather
+     * than copied; row maps are immutable once buffered, so the caller may apply the result
+     * while the next window starts filling.
      */
     CdcTransactionBuffer take() {
-        CdcTransactionBuffer taken = buffer.copy();
-        buffer.clear();
+        CdcTransactionBuffer taken = buffer;
+        buffer = new CdcTransactionBuffer();
         transactions = 0;
         rows = 0;
         return taken;

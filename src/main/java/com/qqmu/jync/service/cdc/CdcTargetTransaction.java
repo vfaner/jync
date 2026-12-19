@@ -26,7 +26,7 @@ public interface CdcTargetTransaction extends AutoCloseable {
     /**
      * Rows an UPDATE changed except for large columns the source stream could not reproduce
      * (PostgreSQL's unchanged TOAST values). Only a direct JDBC target can apply these —
-     * a row event forwarded to a fan-out/Redis target must be complete.
+     * a row event forwarded to a fan-out/Redis/Kafka/RocketMQ target must be complete.
      *
      * <p>The consumer normally never sends such rows to those handles (it checks the target
      * before buffering). If one arrives anyway — a fan-out runtime registered after the

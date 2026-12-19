@@ -76,12 +76,14 @@ final class CdcDdlStatements {
      * The binlog keeps the client's statement text, so the head may start on a new line or
      * with a leading comment; the auto-sync new-table hook must still recognise it.
      */
+    private static final java.util.regex.Pattern CREATE_TABLE =
+            java.util.regex.Pattern.compile("(?is)^CREATE\\s+TABLE\\b");
+
     static boolean isCreateTable(String sql) {
         String statement = stripLeadingNoise(sql).trim();
         return statement.length() >= 12
                 && statement.regionMatches(true, 0, "CREATE", 0, 6)
-                && java.util.regex.Pattern.compile("(?is)^CREATE\\s+TABLE\\b")
-                        .matcher(statement).find();
+                && CREATE_TABLE.matcher(statement).find();
     }
 
     /** One identifier, quoted or plain, as the parser of a statement head needs it. */

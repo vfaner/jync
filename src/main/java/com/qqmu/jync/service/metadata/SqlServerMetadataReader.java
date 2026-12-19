@@ -432,6 +432,26 @@ public class SqlServerMetadataReader extends GenericMetadataReader {
      * comment must never fail the metadata read. A blank property is treated like no
      * comment, matching the Oracle reader.
      */
+    /**
+     * mssql-jdbc reports computed columns through the standard JDBC
+     * {@code IS_GENERATEDCOLUMN} metadata column. A driver or proxy that does not expose it
+     * degrades to false; missing metadata must never fail the table read.
+     */
+    @Override
+    protected boolean readGeneratedColumn(ResultSet rs) {
+        try {
+            String flag = rs.getString("IS_GENERATEDCOLUMN");
+            if (flag == null) {
+                return false;
+            }
+            String trimmed = flag.trim();
+            return "YES".equalsIgnoreCase(trimmed) || "TRUE".equalsIgnoreCase(trimmed)
+                    || "1".equals(trimmed);
+        } catch (SQLException | RuntimeException e) {
+            return false;
+        }
+    }
+
     @Override
     protected TableMeta readTable(Connection conn, String schema, String tableName,
                                   boolean includeDetail, boolean includeForeignKeys)

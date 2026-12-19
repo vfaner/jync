@@ -409,17 +409,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         this.targetRepair = targetRepair;
         this.windowLogger = new CdcChangeWindowLogger(project.getId(), stats, stateWriter,
                 taskStore, properties.getCdc().getChangeWindowMs());
-        boolean directJdbcTarget = project.getTargetKindOrDefault()
-                == com.qqmu.jync.model.SyncTargetKind.JDBC;
-        List<Long> fanoutTargets = ctx.getConfig() == null
-                ? null : ctx.getConfig().getFanoutTargetDbIds();
-        List<Long> fanoutKafka = ctx.getConfig() == null
-                ? null : ctx.getConfig().getFanoutKafkaTargetIds();
-        boolean anyFanout = (fanoutTargets != null && !fanoutTargets.isEmpty())
-                || (fanoutKafka != null && !fanoutKafka.isEmpty());
         this.partialLobUpdates = properties.getCdc().getPg().isPartialLobUpdate()
-                && directJdbcTarget
-                && !anyFanout;
+                && CdcTargetCapabilities.supportsPartialUpdates(project,
+                        ctx == null ? null : ctx.getConfig());
         Boolean projectStreaming = ctx == null || ctx.getConfig() == null
                 ? null : ctx.getConfig().getPgStreaming();
         this.wantedStreaming = projectStreaming != null
@@ -3515,13 +3507,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
         String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
                 ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
-        CdcRuntimeStats.MissingLobHit hit = null;
-        for (int i = 0; i < missed; i++) {
-            hit = stats.recordMissingLob(tableKey,
-                    properties.getLob().getMetricsLogIntervalMs());
-            stats.addSkippedUnsupported(1);
-        }
-        if (hit != null && hit.warnDue()) {
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
+                properties.getLob().getMetricsLogIntervalMs());
+        stats.addSkippedUnsupported(missed);
+        if (hit.warnDue()) {
             log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
                     + " run a full sync of the table to catch up.", missed, tableKey);
         }

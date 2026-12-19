@@ -127,6 +127,11 @@ class EtlWorkflowViewTest {
                 .contains("class=\"wf-canvas-toolbar\"")
                 .contains("id=\"wf-zoom-reset\"")
                 .contains("id=\"wf-fullscreen\"")
+                .contains("id=\"wf-add-node\"")
+                .contains("id=\"wf-add-popover\"")
+                .contains("id=\"wf-add-search\"")
+                .contains("id=\"wf-add-kinds\"")
+                .contains("id=\"wf-add-tasks\"")
                 .doesNotContain("id=\"wf-zoom-in\"")
                 .doesNotContain("id=\"wf-zoom-out\"")
                 .contains("/js/etl-workflow.js")
@@ -160,7 +165,8 @@ class EtlWorkflowViewTest {
                 .contains("\\\"name\\\":\\\"\\u68C0\\u67E5\\u7ED3\\u679C\\\"")
                 .contains("nodesFailed == 0")
                 .contains("id=\"wf-auto-layout\"")
-                .contains("id=\"wf-duplicate-selected\"");
+                .contains("id=\"wf-add-node\"")
+                .doesNotContain("id=\"wf-duplicate-selected\"");
     }
 
     @Test
@@ -472,6 +478,108 @@ class EtlWorkflowViewTest {
                 .contains("7 row(s) affected \u00b7 12 ms")
                 .contains("Done \u00b7 30 ms")
                 .doesNotContain("#0");
+    }
+
+    @Test
+    void theMonitorDistinguishesBypassedReusedAndNotRunNodes() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(8L);
+        workflow.setName("statuses");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(14L);
+        run.setWorkflowId(8L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        run.setStartedAt(Instant.parse("2026-12-04T00:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-04T00:00:10Z"));
+        EtlWorkflowNode condition = node(80L, 8L, 0L, 40, 40);
+        condition.setKind(EtlWorkflowNodeKind.CONDITION);
+        EtlWorkflowNode script = node(81L, 8L, 0L, 280, 40);
+        script.setKind(EtlWorkflowNodeKind.SCRIPT);
+        EtlWorkflowNode wait = node(82L, 8L, 0L, 520, 40);
+        wait.setKind(EtlWorkflowNodeKind.WAIT);
+        EtlWorkflowNode canceledNode = node(83L, 8L, 0L, 760, 40);
+        canceledNode.setKind(EtlWorkflowNodeKind.WAIT);
+        EtlWorkflowNodeRun bypassed = nodeRun(201L, 14L, 80L, 0L,
+                EtlWorkflowNodeStatus.SUCCESS);
+        bypassed.setDetail("wf.node.bypassed");
+        EtlWorkflowNodeRun reused = nodeRun(202L, 14L, 81L, 0L,
+                EtlWorkflowNodeStatus.SUCCESS);
+        reused.setDetail("wf.node.reused:9");
+        EtlWorkflowNodeRun canceled = nodeRun(203L, 14L, 83L, 0L,
+                EtlWorkflowNodeStatus.SKIPPED);
+        canceled.setErrorMessage("error.etl.workflow.canceled");
+        when(workflowService.findById(8L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(run));
+        when(workflowService.nodeRunsOf(14L)).thenReturn(List.of(bypassed, reused, canceled));
+        when(workflowRunner.runOf(14L)).thenReturn(Optional.of(run));
+        when(workflowService.graph(8L)).thenReturn(new EtlWorkflowService.GraphSnapshot(
+                workflow, List.of(condition, script, wait, canceledNode),
+                List.of(edge(8L, 80L, 81L, EtlWorkflowEdgeCondition.SUCCESS),
+                        edge(8L, 82L, 81L, EtlWorkflowEdgeCondition.SUCCESS)),
+                java.util.Map.of()));
+
+        String html = page("/etl/workflows/8?run=14");
+
+        assertThat(html).contains("data-status=\"BYPASSED\"")
+                .contains("data-status=\"REUSED\"")
+                .contains("data-status=\"CANCELED\"")
+                .contains("data-status=\"NONE\"")
+                .doesNotContain("data-status=\"WAITING\"")
+                .contains("wf-view-icon")
+                .contains("href=\"#pause-fill\"")
+                .contains("href=\"#arrow-repeat\"")
+                .contains("href=\"#x-lg\"")
+                .contains("is-taken")
+                .contains("is-idle")
+                .contains("wf-legend-note");
+    }
+
+    @Test
+    void theRunStateEndpointAndIdleWatchDetectNewScheduledRuns() throws Exception {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("idle");
+        workflow.setOwnerUsername("admin");
+        EtlWorkflowRun run = new EtlWorkflowRun();
+        run.setId(9L);
+        run.setWorkflowId(3L);
+        run.setStatus(EtlWorkflowRunStatus.SUCCESS);
+        when(workflowService.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowService.runsOf(3L, 1)).thenReturn(List.of(run));
+        when(workflowService.runsOf(anyLong(),
+                org.mockito.ArgumentMatchers.<Instant>isNull(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(run));
+        when(workflowService.nodeRunsOf(9L)).thenReturn(List.of());
+        when(workflowRunner.runOf(9L)).thenReturn(Optional.of(run));
+        when(workflowRunner.isRunning(3L)).thenReturn(true);
+
+        String state = mvc.perform(get("/etl/workflows/3/run-state").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(state).contains("\"found\":true")
+                .contains("\"running\":true")
+                .contains("\"latestRunId\":9");
+
+        String html = page("/etl/workflows/3");
+        assertThat(html).contains("id=\"wf-run-watch\"")
+                .contains("data-url=\"/etl/workflows/3/run-state\"")
+                .contains("data-latest=\"9\"")
+                .contains("data-pinned=\"false\"");
+
+        // A bookmarked historical run must keep showing that run and not auto-jump.
+        String pinned = page("/etl/workflows/3?run=9");
+        assertThat(pinned).contains("data-pinned=\"true\"");
+
+        // A poll for a deleted run must still render an empty card, never throw.
+        String missing = mvc.perform(get("/etl/workflows/runs/999/card").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(missing).contains("id=\"wf-run-card\"");
     }
 
     @Test

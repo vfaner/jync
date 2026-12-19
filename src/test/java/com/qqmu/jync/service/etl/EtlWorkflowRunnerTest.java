@@ -862,6 +862,39 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void startingARunConsumesAnyStaleQueuedMarker() {
+        graph(List.of(node(1L, 10L)), List.of());
+        when(taskService.execute(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+        EtlWorkflow workflow = workflow();
+        workflow.setQueuedAt(Instant.now());
+        workflow.setQueuedTrigger("SCHEDULE");
+
+        EtlWorkflowRun run = runner.start(workflow, "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(workflow.getQueuedAt()).isNull();
+        assertThat(workflow.getQueuedTrigger()).isNull();
+        verify(workflows, org.mockito.Mockito.atLeastOnce()).save(workflow);
+    }
+
+    @Test
+    void aWaitNodeIsTimedByTheCoordinatorInsteadOfAnEtlWorker() {
+        EtlWorkflowNode wait = builtin(1L, EtlWorkflowNodeKind.WAIT, null);
+        wait.setDelaySeconds(1);
+        graph(List.of(wait), List.of());
+        java.util.concurrent.Executor forbidden = runnable -> {
+            throw new AssertionError("WAIT must not occupy an ETL or wait worker");
+        };
+        runner = new EtlWorkflowRunner(workflows, nodes, edges, runs, nodeRuns, etlRuns,
+                tasks, taskService, guard, forbidden, Runnable::run, forbidden, 0L);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.wait.result:1");
+    }
+
+    @Test
     void aQueryOutputFeedsTheNextHttpNodeContext() throws Exception {
         EtlWorkflowNode query = builtin(1L, EtlWorkflowNodeKind.QUERY, null);
         query.setNodeName("query-node");

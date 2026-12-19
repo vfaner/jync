@@ -9,7 +9,6 @@ import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
-import com.qqmu.jync.model.SyncTargetKind;
 
 /**
  * DM8 {@code RLOG_APPEND_LOGIC=2} gives full old images; at 1 an UPDATE's redo carries
@@ -68,18 +67,7 @@ public final class DmRlogAppendLogic {
      * partial-column updates: only a direct JDBC target (no fan-out/message-queue sinks).
      */
     public static boolean supportsPartialUpdate(Project project, SyncConfig config) {
-        if (project == null || project.getTargetKindOrDefault() != SyncTargetKind.JDBC) {
-            return false;
-        }
-        if (config == null) {
-            return true;
-        }
-        return isEmpty(config.getFanoutTargetDbIds())
-                && isEmpty(config.getFanoutKafkaTargetIds());
-    }
-
-    private static boolean isEmpty(java.util.List<Long> ids) {
-        return ids == null || ids.isEmpty();
+        return CdcTargetCapabilities.supportsPartialUpdates(project, config);
     }
 
     public static void requireTwo(Connection conn) throws SQLException {

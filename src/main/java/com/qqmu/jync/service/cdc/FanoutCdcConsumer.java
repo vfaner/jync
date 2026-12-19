@@ -236,8 +236,8 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
     }
 
     private void stream(long projectId, FanoutRuntime runtime) throws Exception {
-        CdcEventStreamHandler.TransactionSink capture =
-                new CdcFanoutSink(runtime.transport());
+        CdcEventStreamHandler.TransactionSink capture = new CdcFanoutSink(
+                runtime.transport(), stats, properties.getLob().getMetricsLogIntervalMs());
         CdcEventStreamHandler.TransactionSink sink = (changes, mark) -> {
             capture.apply(changes, mark);
             // A published transaction proves the handler is making progress again.
@@ -301,6 +301,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                                 + " re-baseline", db, table);
                         disconnect(current);
                     });
+            handler.setPartialUpdatesEnabled(false);
             handler.seedCurrentFile(resume == null ? null : resume.getBinlogFile());
             handler.useTableBaselineAnchors(positionStore.tableBaselineAnchors(projectId));
             handler.onEmptyTransaction(mark -> {

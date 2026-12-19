@@ -26,10 +26,21 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSink {
 
+    private static final long PARTIAL_ROW_WARN_INTERVAL_MS = 300_000L;
+
     private final EventTransport transport;
+    /** Optional: lets partial-row skips show up on the CDC panel like other missing-LOB skips. */
+    private final CdcRuntimeStats stats;
+    private final long warnIntervalMs;
 
     public CdcFanoutSink(EventTransport transport) {
+        this(transport, null, PARTIAL_ROW_WARN_INTERVAL_MS);
+    }
+
+    public CdcFanoutSink(EventTransport transport, CdcRuntimeStats stats, long warnIntervalMs) {
         this.transport = transport;
+        this.stats = stats;
+        this.warnIntervalMs = Math.max(0L, warnIntervalMs);
     }
 
     @Override
@@ -39,28 +50,47 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
         // A mark identifies the commit; it is unique enough as the transaction id and lets a
         // replayed transaction be recognised by its position.
         String transactionId = position;
+        long now = System.currentTimeMillis();
         try {
             for (CdcEventStreamHandler.TableChange change : changes) {
                 CdcTableBinding binding = change.binding;
-                for (Map<String, Object> row : change.upserts()) {
+                // Fan-out events carry complete rows: a partial image cannot be applied via
+                // the UPSERT event contract (workers bind every target column, so an omitted
+                // column would be overwritten with NULL). Skip and count like PG fan-out.
+                for (Map<String, Object> row : change.fullUpserts()) {
                     transport.publish(ChangeEvent.row(position, transactionId,
                             binding.getDatabase(), binding.getTable(),
-                            ChangeEvent.ChangeOperation.UPSERT, wireRow(row), null,
-                            System.currentTimeMillis()));
+                            ChangeEvent.ChangeOperation.UPSERT, wireRow(row), null, now));
+                }
+                List<Map<String, Object>> partial = change.partialUpserts();
+                if (!partial.isEmpty()) {
+                    recordPartialSkip(binding, partial.size());
                 }
                 for (Map<String, Object> row : change.deletes()) {
                     transport.publish(ChangeEvent.row(position, transactionId,
                             binding.getDatabase(), binding.getTable(),
-                            ChangeEvent.ChangeOperation.DELETE, null, wireRow(row),
-                            System.currentTimeMillis()));
+                            ChangeEvent.ChangeOperation.DELETE, null, wireRow(row), now));
                 }
             }
-            transport.publish(ChangeEvent.commit(position, transactionId,
-                    System.currentTimeMillis()));
+            transport.publish(ChangeEvent.commit(position, transactionId, now));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SQLException("fan-out publish interrupted for transaction "
                     + transactionId, e);
+        }
+    }
+
+    private void recordPartialSkip(CdcTableBinding binding, int count) {
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = null;
+        if (stats != null) {
+            hit = stats.recordMissingLob(tableKey, count, warnIntervalMs);
+            stats.addSkippedUnsupported(count);
+        }
+        if (hit == null || hit.warnDue()) {
+            log.warn("{} partial row change(s) on {} skipped: fan-out targets need complete"
+                    + " row images; run a full sync of the table to catch up.", count, tableKey);
         }
     }
 

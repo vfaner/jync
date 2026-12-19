@@ -19,7 +19,7 @@ import java.util.Map;
  */
 final class YStreamTransactionAssembler {
 
-    private final CdcTransactionBuffer buffer = new CdcTransactionBuffer();
+    private CdcTransactionBuffer buffer = new CdcTransactionBuffer();
     private final Deque<Savepoint> savepoints = new ArrayDeque<>();
 
     /** 一个 savepoint 快照及其 SSN；heldRows 用于回滚时退还预算。 */
@@ -135,10 +135,15 @@ final class YStreamTransactionAssembler {
         buffer.rebind(from, to);
     }
 
-    /** The transaction's rows, leaving the assembler ready for the next BEGIN. */
+    /**
+     * The transaction's rows, leaving the assembler ready for the next BEGIN. Swaps the
+     * buffer instead of copying it: the caller consumes the returned buffer immediately,
+     * and the next transaction starts with an empty container.
+     */
     CdcTransactionBuffer take() {
-        CdcTransactionBuffer taken = buffer.copy();
-        reset();
+        CdcTransactionBuffer taken = buffer;
+        buffer = new CdcTransactionBuffer();
+        savepoints.clear();
         return taken;
     }
 

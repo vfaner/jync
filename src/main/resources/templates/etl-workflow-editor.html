@@ -189,6 +189,11 @@
                     </button>
                 </div>
                 <div class="wf-tool-group">
+                    <button type="button" class="btn btn-ghost btn-sm" id="wf-add-node"
+                            aria-haspopup="dialog" aria-expanded="false" th:title="#{wf.addNodeHint}">
+                        <svg class="ico"><use href="#plus-lg"/></svg>
+                        <span th:text="#{wf.addNode}">Add node</span>
+                    </button>
                     <!--/* 按依赖分层重排所有节点坐标；保存后坐标照常持久化。 */-->
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-auto-layout"
                             th:title="#{wf.autoLayoutHint}">
@@ -199,11 +204,6 @@
                             th:title="#{wf.node.edit}">
                         <svg class="ico"><use href="#pencil"/></svg>
                         <span th:text="#{wf.node.edit}">Edit node</span>
-                    </button>
-                    <button type="button" class="btn btn-ghost btn-sm" id="wf-duplicate-selected"
-                            th:title="#{wf.duplicateHint}">
-                        <svg class="ico"><use href="#plus-lg"/></svg>
-                        <span th:text="#{wf.duplicate}">Duplicate</span>
                     </button>
                     <button type="button" class="btn btn-warn btn-sm" id="wf-delete-selected"
                             th:title="#{wf.deleteSelected}">
@@ -244,6 +244,34 @@
     </div>
 
 </div>
+
+<!--/* 工具栏「添加节点」弹出面板：放在画布卡之外并用 fixed 定位，
+       保证全屏画布（z-index 1200）之上、节点设置弹窗（1360）之下且不被卡片裁切。 */-->
+<div class="wf-add-popover" id="wf-add-popover" role="dialog" aria-modal="false"
+     th:aria-label="#{wf.addNode}" hidden>
+    <div class="wf-add-head">
+        <strong th:text="#{wf.addNode}">Add node</strong>
+        <button type="button" class="btn btn-ghost btn-sm" id="wf-add-close"
+                th:title="#{common.close}" th:aria-label="#{common.close}">
+            <svg class="ico"><use href="#x-lg"/></svg>
+        </button>
+    </div>
+    <input class="input wf-add-search" id="wf-add-search" type="search" autocomplete="off"
+           th:placeholder="#{wf.addNode.search}" th:aria-label="#{wf.addNode.search}">
+    <div class="wf-add-body">
+        <div class="wf-add-section" id="wf-add-kind-section">
+            <div class="wf-add-section-label" th:text="#{wf.palette.builtin}">Built-in nodes</div>
+            <div class="wf-add-grid" id="wf-add-kinds"></div>
+        </div>
+        <div class="wf-add-section" id="wf-add-task-section">
+            <div class="wf-add-section-label" th:text="#{wf.kind.TASK}">ETL task</div>
+            <div class="wf-add-list" id="wf-add-tasks"></div>
+            <p class="help" id="wf-add-task-empty" th:text="#{wf.palette.empty}" hidden>No standalone task yet.</p>
+        </div>
+        <p class="help" id="wf-add-empty" th:text="#{wf.addNode.empty}" hidden>No matching node or task</p>
+    </div>
+</div>
+
 <div class="modal wf-config-modal" id="wf-node-config" role="dialog" aria-modal="true"
      aria-hidden="true" aria-labelledby="wf-config-title">
     <div class="modal-mask" data-wf-config-close></div>
@@ -548,6 +576,9 @@
         httpHeadersSetPlaceholder: /*[[#{wf.http.headersSetPlaceholder}]]*/ 'Headers are configured',
         duplicateHttpHeadersNotCopied: /*[[#{wf.duplicate.httpHeadersNotCopied}]]*/ 'Copy does not include stored headers',
         duplicateTaskExists: /*[[#{wf.duplicate.taskExists}]]*/ 'This task is already on the canvas',
+        nodeCopied: /*[[#{wf.node.copied}]]*/ 'Node copied; press Ctrl/Cmd+V to paste',
+        copyTaskSkipped: /*[[#{wf.duplicate.copyTaskSkipped}]]*/ 'Task nodes cannot be copied; copied the other built-in nodes',
+        selectSingleNode: /*[[#{wf.node.selectSingle}]]*/ 'Select a single node to edit its settings',
         copySuffix: /*[[#{wf.node.copySuffix}]]*/ ' copy',
         fullscreen: /*[[#{wf.fullscreen}]]*/ 'Fullscreen',
         fullscreenExit: /*[[#{wf.fullscreenExit}]]*/ 'Exit fullscreen',

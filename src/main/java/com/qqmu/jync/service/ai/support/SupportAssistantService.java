@@ -437,9 +437,15 @@ public class SupportAssistantService {
                     其他默认保持源端），不改目标 schema；已存在对象不会自动改名，需重建并重新
                     基线，业务 SQL 要带同样的引号大小写；已有仅大小写不同的同名表或转换冲突会被
                     阻止；视图/过程正文和覆盖语句中的对象名不自动改写；ETL 与 Kafka/Redis 目标不适用。
-                  - 「MySQL 同步突然停了，日志提到 binlog_row_image / row image」：源库被改成
-                    MINIMAL/NOBLOB 时 Jync 会停车而不是跳过；改回 `binlog_row_image=FULL`，重启任务，
-                    并按提示用重建基线补齐停止期间的窗口。`binlog_transaction_compression`（zstd）已支持。
+                  - 「MySQL 同步突然停了，日志提到 binlog_row_image / row image」：仅直连 JDBC 单目标在
+                    MINIMAL/NOBLOB 下会自动做部分列 UPDATE；主键变更的部分 UPDATE、缺列 INSERT，以及
+                    一源多目标/Redis/Kafka/RocketMQ 的缺列 UPDATE 会跳过并计入 missing-LOB，需全量同步补齐。
+                    仍建议 `binlog_row_image=FULL`。`binlog_transaction_compression`（zstd）已支持。
+                  - 「SQL Server 捕获实例缺列 / @captured_column_list」：仅直连 JDBC 单目标对缺非主键列的
+                    UPDATE after-image 做部分更新；缺列 INSERT 及一源多目标/Redis/Kafka/RocketMQ 的缺列
+                    UPDATE 跳过并计入 missing-LOB；缺主键列才按 schema drift 停车。重建捕获实例
+                    （如 `@captured_column_list='*'`）后做全量同步补齐。计算列在变更表恒为 NULL，
+                    Jync 已从 CDC 绑定排除，不算缺列。
                   - 源 `DATETIME` 目标 `DATETIME(6)`：MySQL→MySQL 同族精度问题；2.4.5 起新建
                     目标保留源精度，已有目标列不会自动改。
                   - `Error retrieving record` + `Can not read response from server`：Connector/J

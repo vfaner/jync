@@ -424,6 +424,17 @@ public final class CdcRuntimeStats {
      * capturing logs.
      */
     public MissingLobHit recordMissingLob(String table, long warnIntervalMs) {
+        return recordMissingLob(table, 1L, warnIntervalMs);
+    }
+
+    /**
+     * Bulk variant for a batch of skipped rows: one concurrent-map update instead of one
+     * per row on a large partial transaction.
+     */
+    public MissingLobHit recordMissingLob(String table, long increment, long warnIntervalMs) {
+        if (increment <= 0) {
+            return new MissingLobHit(0L, false);
+        }
         String key = table == null || table.isEmpty() ? "(unknown table)" : table;
         long now = clockMillis.getAsLong();
         long interval = Math.max(0L, warnIntervalMs);
@@ -431,7 +442,7 @@ public final class CdcRuntimeStats {
         boolean[] due = {false};
         missingLobTables.compute(key, (k, existing) -> {
             MissingLobTable tally = existing != null ? existing : new MissingLobTable();
-            tally.count++;
+            tally.count += increment;
             if (now - tally.lastWarnMillis >= interval) {
                 tally.lastWarnMillis = now;
                 due[0] = true;
@@ -439,7 +450,7 @@ public final class CdcRuntimeStats {
             count[0] = tally.count;
             return tally;
         });
-        skippedMissingLob.incrementAndGet();
+        skippedMissingLob.addAndGet(increment);
         return new MissingLobHit(count[0], due[0]);
     }
 

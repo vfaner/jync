@@ -525,6 +525,10 @@ public class EtlWorkflowController {
         model.addAttribute("selectedRun", selected);
         model.addAttribute("range", range);
         model.addAttribute("wfId", id);
+        // Idle pages watch for a scheduled run appearing; a pinned ?run= historical view
+        // must not jump away when a new run starts.
+        model.addAttribute("wfPinnedRun", run != null);
+        model.addAttribute("wfLatestRunId", runs.isEmpty() ? null : runs.get(0).getId());
         // The trend card only polls while the workflow runs; the fragment drops the URL
         // when the run finishes, which is what stops the loop.
         model.addAttribute("trendRefresh", running);
@@ -535,11 +539,89 @@ public class EtlWorkflowController {
         return "etl-workflow-detail";
     }
 
+    /** Bypassed/reused/canceled rows keep their storage enum; the monitor shows what happened. */
+    private static String monitorDisplayStatus(EtlWorkflowNodeRun row) {
+        EtlWorkflowNodeStatus status = row.getStatusOrDefault();
+        if (status == EtlWorkflowNodeStatus.SUCCESS) {
+            String detail = row.getDetail();
+            if ("wf.node.bypassed".equals(detail)) {
+                return "BYPASSED";
+            }
+            if (detail != null && detail.startsWith("wf.node.reused:")) {
+                return "REUSED";
+            }
+        }
+        if (status == EtlWorkflowNodeStatus.FAILED
+                || status == EtlWorkflowNodeStatus.SKIPPED) {
+            String error = row.getErrorMessage();
+            if ("error.etl.cancelled".equals(error)
+                    || "error.etl.workflow.canceled".equals(error)) {
+                return "CANCELED";
+            }
+        }
+        return status.name();
+    }
+
+    /** Icon ids from fragments/icons.html for each node status (RUNNING uses a CSS spinner). */
+    private static String statusIcon(String status) {
+        return switch (status) {
+            case "SUCCESS" -> "check-circle-fill";
+            case "FAILED" -> "x-circle-fill";
+            case "RUNNING" -> "arrow-repeat";
+            case "CONDITION_FALSE" -> "exclamation-triangle-fill";
+            case "BLOCKED" -> "info-circle";
+            case "SKIPPED", "BYPASSED" -> "pause-fill";
+            case "CANCELED" -> "x-lg";
+            case "REUSED" -> "arrow-repeat";
+            case "WAITING" -> "hourglass";
+            default -> "clock";
+        };
+    }
+
+    private static Map<String, String> statusIcons() {
+        Map<String, String> icons = new LinkedHashMap<>();
+        for (EtlWorkflowNodeStatus status : EtlWorkflowNodeStatus.values()) {
+            icons.put(status.name(), statusIcon(status.name()));
+        }
+        icons.put("BYPASSED", statusIcon("BYPASSED"));
+        icons.put("REUSED", statusIcon("REUSED"));
+        icons.put("CANCELED", statusIcon("CANCELED"));
+        return icons;
+    }
+
+    /** Lightweight poll for the detail page while no selected run is live. */
+    @GetMapping("/{id}/run-state")
+    @ResponseBody
+    public Map<String, Object> runState(@PathVariable Long id) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (service.findById(id).isEmpty()) {
+            out.put("found", false);
+            return out;
+        }
+        List<EtlWorkflowRun> latest = service.runsOf(id, 1);
+        EtlWorkflowRun newest = latest.isEmpty() ? null : latest.get(0);
+        out.put("found", true);
+        out.put("running", runner.isRunning(id));
+        out.put("latestRunId", newest == null ? null : newest.getId());
+        out.put("status", newest == null || newest.getStatus() == null
+                ? null : newest.getStatus().name());
+        return out;
+    }
+
     /** The monitor card's 5-second fragment, same swap pattern as the CDC card. */
     @GetMapping("/runs/{runId}/card")
     public String runCard(@PathVariable Long runId, Model model) {
         EtlWorkflowRun run = runner.runOf(runId).orElse(null);
         if (run == null) {
+            model.addAttribute("selectedRun", null);
+            model.addAttribute("nodeRuns", List.of());
+            model.addAttribute("taskNames", Map.of());
+            model.addAttribute("nodeErrors", Map.of());
+            model.addAttribute("nodeDetails", Map.of());
+            model.addAttribute("nodeRunStatuses", Map.of());
+            model.addAttribute("wfStatusIcons", statusIcons());
+            model.addAttribute("monitorRefreshedAt", Instant.now());
+            emptyMonitorGraph(model);
             return "etl-workflow-monitor :: card";
         }
         model.addAttribute("selectedRun", run);
@@ -632,11 +714,14 @@ public class EtlWorkflowController {
     }
 
     private void addMonitor(Model model, Long workflowId, EtlWorkflowRun run) {
+        model.addAttribute("wfStatusIcons", statusIcons());
+        model.addAttribute("monitorRefreshedAt", Instant.now());
         if (run == null) {
             model.addAttribute("nodeRuns", List.of());
             model.addAttribute("taskNames", Map.of());
             model.addAttribute("nodeErrors", Map.of());
             model.addAttribute("nodeDetails", Map.of());
+            model.addAttribute("nodeRunStatuses", Map.of());
             addMonitorGraph(model, workflowId, null, List.of(), Map.of());
             return;
         }
@@ -705,7 +790,9 @@ public class EtlWorkflowController {
         model.addAttribute("wfNodeRerunAllowed", canRerun);
         Map<Long, String> nodeErrors = new HashMap<>();
         Map<Long, String> nodeDetails = new HashMap<>();
+        Map<Long, String> nodeRunStatuses = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
+            nodeRunStatuses.put(nodeRun.getId(), monitorDisplayStatus(nodeRun));
             if (nodeRun.getErrorMessage() != null) {
                 nodeErrors.put(nodeRun.getId(), localized(nodeRun.getErrorMessage()));
             } else if (nodeRun.getDetail() != null || nodeRun.getOutputVars() != null) {
@@ -724,6 +811,7 @@ public class EtlWorkflowController {
         }
         model.addAttribute("nodeErrors", nodeErrors);
         model.addAttribute("nodeDetails", nodeDetails);
+        model.addAttribute("nodeRunStatuses", nodeRunStatuses);
         addMonitorGraph(model, run == null ? null : run.getWorkflowId(), run, nodeRuns, taskNames);
     }
 
@@ -838,30 +926,27 @@ public class EtlWorkflowController {
             index++;
         }
 
-        // Keyed by TASK, not by node row: saving replaces the node rows (new ids), so an
-        // older run's node rows carry node ids that no longer exist and would colour every
-        // card "waiting". Tasks are unique inside one run, so the task id is the stable key.
-        Map<Long, EtlWorkflowNodeStatus> statusByTask = new HashMap<>();
-        Map<Long, EtlWorkflowNodeStatus> statusByNode = new HashMap<>();
+        // Keyed by TASK, not by node row: tasks are unique inside one run, so the task id
+        // is the stable key even for legacy runs whose node ids were replaced by a re-save.
+        // Built-in nodes match by node id (the save path now keeps ids for surviving keys).
+        Map<Long, EtlWorkflowNodeRun> runByTask = new HashMap<>();
+        Map<Long, EtlWorkflowNodeRun> runByNode = new HashMap<>();
         for (EtlWorkflowNodeRun nodeRun : nodeRuns) {
-            EtlWorkflowNodeStatus status = nodeRun.getStatus() == null
-                    ? EtlWorkflowNodeStatus.WAITING : nodeRun.getStatus();
-            // Built-in nodes all share the NO_TASK sentinel, so their run row can only be
-            // matched by node id. After a re-save the old ids no longer exist and the card
-            // falls back to WAITING, which is also what an old TASK row does.
             if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
-                statusByTask.put(nodeRun.getTaskId(), status);
+                runByTask.put(nodeRun.getTaskId(), nodeRun);
             } else {
-                statusByNode.put(nodeRun.getNodeId(), status);
+                runByNode.put(nodeRun.getNodeId(), nodeRun);
             }
         }
         boolean ran = run != null;
+        boolean running = ran && run.getStatusOrDefault() == EtlWorkflowRunStatus.RUNNING;
 
         // Names come from the cached definition snapshot; the run-based map is a fallback
         // for tasks deleted after the snapshot was taken.
         Map<Long, String> names = snapshot.taskNames();
 
         List<Map<String, Object>> monitorNodes = new ArrayList<>();
+        Map<Long, String> displayStatusByNodeId = new HashMap<>();
         int width = 640;
         // Compact baseline: the canvas is as tall as the graph needs, not a fixed 360px box
         // that leaves a strip of empty background under a one-row workflow. The CSS caps the
@@ -869,12 +954,19 @@ public class EtlWorkflowController {
         int height = 160;
         for (EtlWorkflowNode node : nodeList) {
             int[] position = positions.get(node.getId());
-            EtlWorkflowNodeStatus status = node.isTask()
-                    ? statusByTask.get(node.getTaskId())
-                    : statusByNode.get(node.getId());
-            if (status == null) {
-                status = ran ? EtlWorkflowNodeStatus.WAITING : EtlWorkflowNodeStatus.NONE;
+            EtlWorkflowNodeRun row = node.isTask()
+                    ? runByTask.get(node.getTaskId())
+                    : runByNode.get(node.getId());
+            String status;
+            if (row != null) {
+                status = monitorDisplayStatus(row);
+            } else {
+                // A node added after this finished run has no row: show "not run", not the
+                // "waiting" that would suggest the finished run is still about to execute it.
+                status = running ? EtlWorkflowNodeStatus.WAITING.name()
+                        : EtlWorkflowNodeStatus.NONE.name();
             }
+            displayStatusByNodeId.put(node.getId(), status);
             String fallbackName = node.isTask()
                     ? names.getOrDefault(node.getTaskId(),
                             taskNames.getOrDefault(node.getTaskId(),
@@ -890,8 +982,9 @@ public class EtlWorkflowController {
                     ? customName + " · " + fallbackName : fallbackName);
             view.put("x", position[0]);
             view.put("y", position[1]);
-            view.put("status", status.name());
-            view.put("statusKey", "wf.nodeStatus." + status.name());
+            view.put("status", status);
+            view.put("statusKey", "wf.nodeStatus." + status);
+            view.put("icon", statusIcon(status));
             monitorNodes.add(view);
             width = Math.max(width, position[0] + MONITOR_NODE_W + 40);
             height = Math.max(height, position[1] + MONITOR_NODE_H + 40);
@@ -914,6 +1007,8 @@ public class EtlWorkflowController {
             view.put("d", "M " + x1 + " " + y1 + " C " + (x1 + dx) + " " + y1 + ", "
                     + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2);
             view.put("condition", condition.name());
+            view.put("taken", ran && edgeTaken(displayStatusByNodeId.get(edge.getFromNodeId()),
+                    condition));
             // Present even for SUCCESS: SpringEL resolves a missing map key as an error,
             // not null, and the template asks for it on every edge.
             view.put("labelKey", null);
@@ -932,6 +1027,22 @@ public class EtlWorkflowController {
         model.addAttribute("monitorEdges", monitorEdges);
         model.addAttribute("monitorWidth", width);
         model.addAttribute("monitorHeight", height);
+    }
+
+    /** Whether the run followed an edge out of its source, using the same branch rules. */
+    private static boolean edgeTaken(String sourceStatus, EtlWorkflowEdgeCondition condition) {
+        if (sourceStatus == null) {
+            return false;
+        }
+        String status = "BYPASSED".equals(sourceStatus) || "REUSED".equals(sourceStatus)
+                ? "SUCCESS" : sourceStatus;
+        return switch (condition) {
+            case SUCCESS -> "SUCCESS".equals(status);
+            case FAILURE -> "FAILED".equals(status) || "CONDITION_FALSE".equals(status);
+            case ALWAYS -> !"WAITING".equals(status) && !"RUNNING".equals(status)
+                    && !"NONE".equals(status) && !"BLOCKED".equals(status)
+                    && !"SKIPPED".equals(status) && !"CANCELED".equals(status);
+        };
     }
 
     /** The editor palette: every standalone task the caller may reference. */
@@ -1045,9 +1156,9 @@ public class EtlWorkflowController {
     }
 
     /**
-     * A node detail is an i18n key with a comma-joined argument tail. Only the script
-     * result exists today; an unparseable tail falls back to the generic key:suffix shape
-     * so the monitor can never render an exception instead of a row.
+     * A node detail is an i18n key with a comma-joined argument tail (script/HTTP/wait/
+     * query/poll/reuse outcomes); an unparseable tail falls back to the generic
+     * key:suffix shape so the monitor can never render an exception instead of a row.
      */
     private String localizedDetail(String detail) {
         String prefix = "wf.node.script.result:";

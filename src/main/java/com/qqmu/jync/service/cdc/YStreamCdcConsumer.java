@@ -1050,6 +1050,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private int applyCommitted(CdcTransactionBuffer committed, YStreamPosition position)
             throws SQLException {
         int rows = committed.size();
+        String packedPosition = position == null ? null : YStreamPositionCodec.encode(position);
         if (!committed.isEmpty()) {
             // Opening the connection stays outside the try so a failure to borrow one keeps
             // its old classification (transient) instead of feeding the apply-failure cap.
@@ -1064,9 +1065,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     target.applyDeletes(e.getKey(), e.getValue());
                 }
                 // Fan-out only: the packed YStream position every target worker records.
-                if (position != null) {
+                if (packedPosition != null) {
                     target.notePosition(com.qqmu.jync.service.fanout.FanoutRuntime
-                            .TOKEN_YSTREAM + YStreamPositionCodec.encode(position));
+                            .TOKEN_YSTREAM + packedPosition);
                 }
                 target.commit();
             } catch (RuntimeException | SQLException e) {
@@ -1077,10 +1078,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             }
         }
         ctx.requireLease();
-        if (position != null) {
-            String packed = YStreamPositionCodec.encode(position);
-            positionStore.advanceLsn(project.getId(), packed);
-            stats.recordPositionLsn(packed);
+        if (packedPosition != null) {
+            positionStore.advanceLsn(project.getId(), packedPosition);
+            stats.recordPositionLsn(packedPosition);
             attachFrom = position;
         } else {
             log.warn("Project {}: a YStream COMMIT carried no position; the next open replays"

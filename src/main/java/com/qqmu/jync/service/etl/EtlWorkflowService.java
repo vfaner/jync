@@ -48,7 +48,7 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>A workflow only orchestrates: the nodes reference existing tasks, so extraction SQL,
  * targets and checkpoints stay where the precheck and run history already live. Saving
- * replaces the node and edge sets wholesale — the canvas always submits the whole graph, and
+ * replaces the edge set and updates the nodes in place for the canvas keys still present —
  * a node id that disappeared from the payload is a deletion, not an oversight.
  */
 @Service
@@ -366,7 +366,15 @@ public class EtlWorkflowService {
         // held, keyed by the editor's "n<id>" node key, before deleting them.
         Map<String, String> keptWebhooks = new HashMap<>();
         Map<String, String> keptHttpHeaders = new HashMap<>();
+        // Keep the row id of every node the editor still references: run history
+        // (etl_workflow_node_run.node_id) and resume/rerun matching depend on built-in
+        // nodes keeping their identity across a re-save. Only base ids are reused; keys
+        // like "n<timestamp>_<seq>" are fresh nodes.
+        Map<Long, EtlWorkflowNode> reusable = new LinkedHashMap<>();
         for (EtlWorkflowNode old : nodes.findByWorkflowIdOrderByIdAsc(saved.getId())) {
+            if (old.getId() != null) {
+                reusable.put(old.getId(), old);
+            }
             if (old.getNotifyWebhookUrlEnc() != null) {
                 keptWebhooks.put("n" + old.getId(), old.getNotifyWebhookUrlEnc());
             }
@@ -374,12 +382,15 @@ public class EtlWorkflowService {
                 keptHttpHeaders.put("n" + old.getId(), old.getHttpHeadersEnc());
             }
         }
-        nodes.deleteByWorkflowId(saved.getId());
         edges.deleteByWorkflowId(saved.getId());
         Map<String, Long> nodeIds = new HashMap<>();
         for (EtlWorkflowForm.Node node : form.getNodes()) {
             EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
-            EtlWorkflowNode entity = new EtlWorkflowNode();
+            Long reuseId = existingNodeIdFromKey(node.getKey());
+            EtlWorkflowNode entity = reuseId == null ? null : reusable.remove(reuseId);
+            if (entity == null) {
+                entity = new EtlWorkflowNode();
+            }
             entity.setWorkflowId(saved.getId());
             entity.setKind(kind);
             entity.setNodeName(normalizeNodeName(node.getName()));
@@ -429,6 +440,9 @@ public class EtlWorkflowService {
             entity.setHttpAssertPath(http ? blankToNull(node.getHttpAssertPath()) : null);
             entity.setHttpAssertValue(http ? blankToNull(node.getHttpAssertValue()) : null);
             nodeIds.put(node.getKey(), nodes.save(entity).getId());
+        }
+        if (!reusable.isEmpty()) {
+            nodes.deleteAll(reusable.values());
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
             EtlWorkflowEdge entity = new EtlWorkflowEdge();
@@ -1324,6 +1338,19 @@ public class EtlWorkflowService {
             return 0;
         }
         return Math.max(0, Math.min(10, retry));
+    }
+
+    /** Editor keys for existing nodes are {@code n<id>}; anything else is a fresh node. */
+    private static Long existingNodeIdFromKey(String key) {
+        if (key == null || key.length() < 2 || key.charAt(0) != 'n') {
+            return null;
+        }
+        try {
+            long id = Long.parseLong(key.substring(1));
+            return id > 0 ? id : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String blankToNull(String value) {

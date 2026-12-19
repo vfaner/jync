@@ -46,14 +46,27 @@ public final class YStreamPositionCodec {
      *
      * @throws IllegalArgumentException when the instance id does not fit an unsigned byte
      */
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+
     public static String encode(YStreamPosition position) {
         if (position.instanceId() < 0 || position.instanceId() > 0xFF) {
             throw new IllegalArgumentException(
                     "YStream instance id is a byte, got " + position.instanceId());
         }
-        return String.format("%016X%02X%016X%08X%08X",
-                position.commitScn(), position.instanceId(), position.groupLsn(),
-                position.groupOffset(), position.batchRowId());
+        char[] out = new char[PACKED_LENGTH];
+        putHex(out, 0, 16, position.commitScn());
+        putHex(out, 16, 2, position.instanceId());
+        putHex(out, 18, 16, position.groupLsn());
+        putHex(out, 34, 8, position.groupOffset());
+        putHex(out, 42, 8, position.batchRowId());
+        return new String(out);
+    }
+
+    private static void putHex(char[] out, int start, int width, long value) {
+        for (int i = start + width - 1; i >= start; i--) {
+            out[i] = HEX[(int) (value & 0xF)];
+            value >>>= 4;
+        }
     }
 
     /**

@@ -433,6 +433,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .wf-canvas-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 9px 16px; border-bottom: 1px solid var(--line); }
 .wf-tool-group { display: inline-flex; align-items: center; gap: 6px; }
+/* 普通模式顶部内置节点与左侧任务面板都在，工具栏不再重复放「添加节点」；仅全屏时显示。 */
+#wf-add-node { display: none; }
+body.wf-canvas-fullscreen #wf-add-node { display: inline-flex; }
 .wf-tool-group + .wf-tool-group { padding-left: 8px; border-left: 1px solid var(--line); }
 @media (max-width: 640px) {
   .card-head.wf-canvas-head { flex-wrap: wrap; }
@@ -442,6 +445,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 }
 .wf-node.is-bypassed { opacity: .72; border-style: dashed; }
 .wf-node.is-search-hit { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-warm) 42%, transparent); }
+.wf-marquee { position: absolute; z-index: 4; pointer-events: none;
+  border: 1px solid var(--brand); border-radius: 4px;
+  background: color-mix(in srgb, var(--brand) 10%, transparent); }
 .wf-minimap {
   position: absolute; right: 10px; bottom: 10px; width: 160px; height: 100px;
   border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
@@ -492,6 +498,40 @@ body.wf-config-open { overflow: hidden; }
   padding: 4px 12px 5px; font-size: 11.5px; font-weight: 700; color: var(--ink-mute);
 }
 .wf-context-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+/* 工具栏「添加节点」弹出面板：全屏画布(1200)之上、弹窗(1360)之下。 */
+.wf-add-popover {
+  position: fixed; z-index: 1250; width: min(460px, calc(100vw - 16px));
+  max-height: min(72vh, 540px); display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.wf-add-popover[hidden] { display: none; }
+.wf-add-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 10px 12px 8px 14px; flex: 0 0 auto; }
+.wf-add-head strong { font-size: 13px; font-weight: 700; }
+.wf-add-popover .wf-add-search { width: auto; height: 34px; padding: 0 10px; font-size: 13px;
+  margin: 0 12px 8px; flex: 0 0 auto; }
+.wf-add-body { padding: 0 12px 12px; overflow-y: auto; min-height: 0; }
+.wf-add-section + .wf-add-section { margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--line); }
+.wf-add-section-label { font-size: 11.5px; font-weight: 700; color: var(--ink-mute);
+  margin-bottom: 6px; }
+.wf-add-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.wf-add-list { display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto; }
+.wf-add-option {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+  padding: 7px 9px; text-align: left; font: inherit; font-size: 12.5px; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.wf-add-option:hover:not(:disabled), .wf-add-option:focus-visible { border-color: var(--brand); }
+.wf-add-option:disabled { opacity: .55; cursor: not-allowed; }
+.wf-add-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-add-option .wf-palette-desc { flex: 1 1 auto; }
+.wf-add-option .badge { flex: 0 0 auto; }
+.wf-add-popover .help { margin-top: 8px; }
+@media (max-width: 420px) {
+  .wf-add-grid { grid-template-columns: 1fr; }
+}
 .wf-config-modal .wf-edge-dialog { max-width: 460px; }
 .wf-edge-modal-seg {
   display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
@@ -599,17 +639,25 @@ body.wf-canvas-fullscreen .support-widget { display: none; }
 .wf-canvas-empty { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; color: var(--wf-canvas-empty); margin: 0; pointer-events: none; }
 
-/* 运行监控的只读 DAG：节点边框颜色即状态，和下方明细表共用一份 5 秒刷新片段。 */
-.wf-monitor-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 9px 16px 0; }
+/* 运行监控的只读 DAG：背景色 + 图标 + 文字三重表达节点状态，和下方明细表共用一份 5 秒刷新片段。 */
+.wf-monitor-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 16px 0; }
+.wf-legend-note { margin-left: auto; font-size: 11.5px; color: var(--ink-mute); }
 .wf-legend-item { display: inline-flex; align-items: center; gap: 6px;
   font-size: 11.5px; color: var(--ink-mute); }
 .wf-legend-dot { width: 10px; height: 10px; border-radius: 3px; box-sizing: border-box;
   border: 2px solid var(--line); background: var(--bg); }
-.wf-legend-dot.status-SUCCESS { border-color: var(--ok); }
-.wf-legend-dot.status-FAILED { border-color: var(--danger); }
-.wf-legend-dot.status-RUNNING { border-color: var(--brand); }
-.wf-legend-dot.status-BLOCKED { border-style: dashed; background: var(--bg-tint); }
-.wf-legend-dot.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed; }
+.wf-legend-dot.status-SUCCESS { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 35%, var(--bg)); }
+.wf-legend-dot.status-FAILED { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 35%, var(--bg)); }
+.wf-legend-dot.status-RUNNING { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 35%, var(--bg)); }
+.wf-legend-dot.status-WAITING { border-color: var(--line); background: var(--bg-tint); }
+.wf-legend-dot.status-SKIPPED, .wf-legend-dot.status-BLOCKED,
+.wf-legend-dot.status-BYPASSED { border-style: dashed; background: var(--bg-tint); }
+.wf-legend-dot.status-CANCELED { border-color: var(--warn); border-style: dashed;
+  background: color-mix(in srgb, var(--warn) 20%, var(--bg)); }
+.wf-legend-dot.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed;
+  background: color-mix(in srgb, var(--warn) 25%, var(--bg)); }
+.wf-legend-dot.status-REUSED { border-color: var(--ok); border-style: dashed;
+  background: color-mix(in srgb, var(--ok) 20%, var(--bg)); }
 .wf-legend-dot.status-NONE { background: var(--bg-tint); opacity: .72; }
 .wf-monitor-canvas { margin: 12px 16px 4px; border: 1px solid var(--line);
   border-radius: 10px; background: var(--wf-canvas-bg); overflow: auto; max-height: 420px; }
@@ -620,29 +668,68 @@ body.wf-canvas-fullscreen .support-widget { display: none; }
 .wf-monitor-world { position: relative; }
 .wf-monitor-edges { position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible; pointer-events: none; }
+.wf-monitor-edges .wf-edge-g.is-taken .wf-edge { stroke-width: 2.3; }
+.wf-monitor-edges .wf-edge-g.is-idle .wf-edge { opacity: .28; }
+.wf-monitor-edges .wf-edge-g.is-idle .wf-edge-label { opacity: .35; }
 .wf-view-node { position: absolute; width: 190px; height: 58px; box-sizing: border-box;
-  padding: 7px 12px; border: 2px solid var(--wf-node-line); border-radius: 10px;
+  padding: 6px 10px; border: 2px solid var(--wf-node-line); border-radius: 10px;
   background: var(--wf-node-bg); box-shadow: var(--shadow-sm); display: flex;
-  flex-direction: column; justify-content: center; gap: 3px; }
+  align-items: center; gap: 9px; }
+.wf-view-icon { flex: 0 0 22px; width: 22px; height: 22px; display: inline-flex;
+  align-items: center; justify-content: center; color: var(--ink-mute); }
+.wf-view-icon .ico { width: 19px; height: 19px; }
+.wf-view-text { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
 .wf-view-name { font-size: 12.5px; font-weight: 600; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .wf-view-status { font-size: 11px; color: var(--ink-mute); }
+.wf-view-spinner { width: 16px; height: 16px; box-sizing: border-box; border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--brand) 22%, transparent);
+  border-top-color: var(--brand); animation: wf-spin .8s linear infinite; }
+@keyframes wf-spin { to { transform: rotate(360deg); } }
+.wf-spin-ico { animation: wf-spin .9s linear infinite; transform-origin: center; }
 .wf-view-node.status-SUCCESS { border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, var(--wf-node-bg));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent); }
+.wf-view-node.status-SUCCESS .wf-view-icon,
 .wf-view-node.status-SUCCESS .wf-view-status { color: var(--ok); }
 .wf-view-node.status-FAILED { border-color: var(--danger);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 12%, transparent); }
+  background: color-mix(in srgb, var(--danger) 12%, var(--wf-node-bg));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 14%, transparent); }
+.wf-view-node.status-FAILED .wf-view-icon,
 .wf-view-node.status-FAILED .wf-view-status { color: var(--danger); }
 .wf-view-node.status-RUNNING { border-color: var(--wf-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 14%, transparent); }
+  background: color-mix(in srgb, var(--wf-accent) 12%, var(--wf-node-bg));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 16%, transparent);
+  animation: wf-running-pulse 1.8s ease-in-out infinite; }
+.wf-view-node.status-RUNNING .wf-view-icon,
 .wf-view-node.status-RUNNING .wf-view-status { color: var(--wf-accent); }
-.wf-view-node.status-WAITING, .wf-view-node.status-SKIPPED,
-.wf-view-node.status-BLOCKED, .wf-view-node.status-NONE { border-color: var(--wf-node-line); background: var(--wf-node-bg); }
-.wf-view-node.status-NONE { opacity: .72; }
-.wf-view-node.status-BLOCKED { border-style: dashed; }
+@keyframes wf-running-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 16%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--wf-accent) 7%, transparent); }
+}
+.wf-view-node.status-WAITING { background: color-mix(in srgb, var(--ink-mute) 5%, var(--wf-node-bg)); }
+.wf-view-node.status-SKIPPED, .wf-view-node.status-BLOCKED,
+.wf-view-node.status-BYPASSED { border-color: var(--wf-node-line); background: var(--bg-tint);
+  border-style: dashed; }
+.wf-view-node.status-NONE { border-color: var(--wf-node-line); background: var(--wf-node-bg); opacity: .72; }
 /* A false condition is a taken else-branch, not a fault: amber, like skipped/blocked. */
-.wf-view-node.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed; }
+.wf-view-node.status-CONDITION_FALSE { border-color: var(--warn); border-style: dashed;
+  background: color-mix(in srgb, var(--warn) 10%, var(--wf-node-bg)); }
+.wf-view-node.status-CONDITION_FALSE .wf-view-icon,
 .wf-view-node.status-CONDITION_FALSE .wf-view-status { color: var(--warn); }
+/* Canceled by the operator is not a failure: amber dashed, matching skipped/interrupted. */
+.wf-view-node.status-CANCELED { border-color: var(--warn); border-style: dashed;
+  background: color-mix(in srgb, var(--warn) 8%, var(--wf-node-bg)); }
+.wf-view-node.status-CANCELED .wf-view-icon,
+.wf-view-node.status-CANCELED .wf-view-status { color: var(--warn); }
+/* Reused result: succeeded previously, not executed in this run — green but dashed. */
+.wf-view-node.status-REUSED { border-color: var(--ok); border-style: dashed;
+  background: color-mix(in srgb, var(--ok) 7%, var(--wf-node-bg)); }
+.wf-view-node.status-REUSED .wf-view-icon,
+.wf-view-node.status-REUSED .wf-view-status { color: var(--ok); }
+@media (prefers-reduced-motion: reduce) {
+  .wf-view-spinner, .wf-spin-ico, .wf-view-node.status-RUNNING { animation: none; }
+}
 
 /* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */
 .role-tabs {

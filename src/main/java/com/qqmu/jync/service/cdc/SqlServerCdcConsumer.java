@@ -115,6 +115,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     private final DataSourceManager dataSourceManager;
     private final CdcRuntimeStats stats;
     private final SyncProperties properties;
+    /** Partial UPDATEs are usable only with a direct JDBC target (not fan-out/MQ/Redis). */
+    private final boolean partialUpdatesEnabled;
 
     private final CdcTargetTransactionFactory targetTransactions;
     /**
@@ -162,10 +164,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      */
     private record CachedReaders(CdcTableBinding binding, Set<String> availableCols,
                                  List<String> columnOrder,
-                                 RowReader reader, RowReader keysOnly) {
+                                 RowReader reader, RowReader keysOnly,
+                                 List<String> missingColumns) {
     }
 
     private final Map<String, CachedReaders> rowReadersByInstance =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Capture instance -> missing-column signature already warned about. */
+    private final Map<String, String> partialCaptureWarned =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -240,6 +246,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         this.project = project;
         this.lock = lock;
         this.ctx = ctx;
+        this.partialUpdatesEnabled = CdcTargetCapabilities.supportsPartialUpdates(
+                project, ctx == null ? null : ctx.getConfig());
         this.positionStore = positionStore;
         this.baselineService = baselineService;
         this.taskStore = taskStore;
@@ -1049,6 +1057,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 CdcTableBinding binding = null;
                 RowReader reader = null;
                 RowReader keysOnlyReader = null;
+                List<String> partialMissing = List.of();
                 boolean unsupportedRecorded = false;
                 while (running && !Thread.currentThread().isInterrupted() && rs.next()) {
                     if (availableCols == null) {
@@ -1057,8 +1066,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // is consulted again on the next scan, so a DDL invalidated between
                         // cycles still lands on a fresh binding).
                         binding = supplier.binding(ci);
-                        availableCols = availableColumns(rs);
+                        // One ResultSetMetaData pass yields both the ordered names (which
+                        // the cached RowReader indexes depend on) and the lookup set.
                         columnOrder = availableColumnOrder(rs);
+                        availableCols = new HashSet<>(columnOrder);
                         CachedReaders cached = rowReadersByInstance.get(ci.captureInstance);
                         // The order must match, not just the name set: RowReader freezes
                         // ResultSet indexes at build time. Re-enabling CDC under the same
@@ -1069,12 +1080,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                 && cached.columnOrder().equals(columnOrder)) {
                             reader = cached.reader();
                             keysOnlyReader = cached.keysOnly();
+                            partialMissing = cached.missingColumns();
                         } else {
                             CachedReaders prepared = prepareReaders(ci, binding,
                                     availableCols, columnOrder, rs);
                             binding = prepared.binding();
                             reader = prepared.reader();
                             keysOnlyReader = prepared.keysOnly();
+                            partialMissing = prepared.missingColumns();
                         }
                     }
                     // Column 1 is projected as CONVERT(varchar(32), __$start_lsn, 1) by
@@ -1113,6 +1126,27 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         budget.consume();
                         continue;
                     }
+                    boolean partialImage = !partialMissing.isEmpty();
+                    if (partialImage && op == 2) {
+                        // The capture instance lacks columns: an INSERT cannot be complete,
+                        // and binding missing keys as NULL would corrupt the target. Skip and
+                        // count it like PG's missing-TOAST INSERT; UPDATEs apply partially.
+                        recordPartialSkip(ci, partialMissing, "INSERT");
+                        out.rows++;
+                        budget.consume();
+                        continue;
+                    }
+                    if (partialImage && !partialUpdatesEnabled && (op == 3 || op == 4)) {
+                        // Fan-out / Redis / MQ targets need complete row events. Skip the
+                        // paired update images before reading/spilling them; only count the
+                        // after-image once so one UPDATE does not inflate the skip total.
+                        if (op == 4) {
+                            recordPartialSkip(ci, partialMissing, "UPDATE");
+                        }
+                        out.rows++;
+                        budget.consume();
+                        continue;
+                    }
                     Map<String, Object> row = readerFor(op, reader, keysOnlyReader).read(rs);
                     if (op == 2 || op == 4) {
                         // Insert / update-after images reach the target whole. Delete (1) and
@@ -1121,7 +1155,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // bulk delete of large rows would fill the spill directory doing it.
                         row = spiller().spill(binding, row);
                     }
-                    fold.accept(startLsn, binding, op, row);
+                    boolean accepted = fold.accept(startLsn, binding, op, row,
+                            partialImage && op == 4);
+                    if (!accepted) {
+                        recordPartialSkip(ci, partialMissing,
+                                op == 4 ? "UPDATE (primary key moved)" : "row");
+                    }
                     out.rows++;
                     budget.consume();
                 }
@@ -1311,10 +1350,25 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // Upserts before deletes: with the fold's same-PK collapsing this order is
                 // what makes PK chains (1→2→3 in one tx) land on the source's final state.
                 for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {
-                    target.applyUpserts(e.getKey(), e.getValue().upserts());
+                    List<Map<String, Object>> full = e.getValue().fullUpserts();
+                    if (!full.isEmpty()) {
+                        target.applyUpserts(e.getKey(), full);
+                    }
                 }
                 for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {
-                    target.applyDeletes(e.getKey(), e.getValue().deletes());
+                    List<Map<String, Object>> partial = e.getValue().partialUpserts();
+                    if (!partial.isEmpty()) {
+                        int missed = target.applyPartialUpdates(e.getKey(), partial);
+                        if (missed > 0) {
+                            recordMissedPartialUpdates(e.getKey(), missed);
+                        }
+                    }
+                }
+                for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {
+                    List<Map<String, Object>> deletes = e.getValue().deletes();
+                    if (!deletes.isEmpty()) {
+                        target.applyDeletes(e.getKey(), deletes);
+                    }
                 }
                 // Fan-out only: the LSN every target worker must record on its own commit.
                 target.notePosition(com.qqmu.jync.service.fanout.FanoutRuntime.TOKEN_LSN
@@ -1343,6 +1397,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             // A committed transaction proves the target is healthy again, so a later
             // deletion gets the full repair budget instead of the exhausted one.
             targetRepair.resetAttempts(projectId);
+        }
+    }
+
+    private void recordMissedPartialUpdates(CdcTableBinding binding, int missed) {
+        String tableKey = binding.getDatabase() == null || binding.getDatabase().isBlank()
+                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey, missed,
+                properties.getLob().getMetricsLogIntervalMs());
+        stats.addSkippedUnsupported(missed);
+        if (hit.warnDue()) {
+            log.warn("{} partial UPDATE(s) on {} matched no target row and were skipped;"
+                    + " run a full sync of the table to catch up.", missed, tableKey);
         }
     }
 
@@ -1592,11 +1658,6 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         return ctx.getConfig().includesTable(table);
     }
 
-    /** Column names actually present in the CT ResultSet (lowercased for lookup). */
-    private static Set<String> availableColumns(ResultSet rs) throws SQLException {
-        return new HashSet<>(availableColumnOrder(rs));
-    }
-
     /** The CT's column names in ResultSet order; the cached reader's indexes depend on it. */
     private static List<String> availableColumnOrder(ResultSet rs) throws SQLException {
         int n = rs.getMetaData().getColumnCount();
@@ -1690,18 +1751,32 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             missingCols = missingBindingColumns(binding, availableCols);
         }
         if (!missingCols.isEmpty()) {
-            // @captured_column_list captured only a subset of the table (or the column was
-            // added after the instance was created). Binding a missing map key as NULL
-            // would overwrite the target; the capture instance must be rebuilt.
-            throw new IllegalStateException(CdcSchemaDrift.MARKER
-                    + ": SQL Server capture instance " + ci.captureInstance
-                    + " of " + ci.schema + "." + ci.table
-                    + " does not capture column(s) "
-                    + String.join(", ", missingCols)
-                    + "; disable and re-enable CDC for the table with a"
-                    + " capture instance that includes every column (for"
-                    + " example @captured_column_list='*'), then restart the"
-                    + " project and rebuild the baseline to refill the gap");
+            // A partial capture instance can still fold UPDATE-after images via the
+            // update-only path, but every row operation needs its primary key to locate the
+            // target row. A missing PK column makes partial application impossible: park.
+            List<String> missingKeys = new ArrayList<>();
+            for (String pk : binding.pkNames()) {
+                for (String missing : missingCols) {
+                    if (missing.equalsIgnoreCase(pk)) {
+                        missingKeys.add(missing);
+                        break;
+                    }
+                }
+            }
+            if (!missingKeys.isEmpty()) {
+                throw new IllegalStateException(CdcSchemaDrift.MARKER
+                        + ": SQL Server capture instance " + ci.captureInstance
+                        + " of " + ci.schema + "." + ci.table
+                        + " does not capture primary key column(s) "
+                        + String.join(", ", missingKeys)
+                        + "; disable and re-enable CDC for the table with a"
+                        + " capture instance that includes every primary key column (for"
+                        + " example @captured_column_list='*'), then restart the"
+                        + " project and rebuild the baseline to refill the gap");
+            }
+            warnPartialCapture(ci, missingCols);
+        } else {
+            partialCaptureWarned.remove(ci.captureInstance);
         }
         RowReader reader = RowReader.of(rs, binding, availableCols);
         // Reads only the primary key. Used for the delete and update-before images, whose
@@ -1710,9 +1785,36 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         RowReader keysOnlyReader = binding == null || binding.pkNames().isEmpty() ? reader
                 : RowReader.of(rs, binding, availableCols, new HashSet<>(binding.pkNames()));
         CachedReaders prepared = new CachedReaders(binding, availableCols, columnOrder, reader,
-                keysOnlyReader);
+                keysOnlyReader, List.copyOf(missingCols));
         rowReadersByInstance.put(ci.captureInstance, prepared);
         return prepared;
+    }
+
+    private void warnPartialCapture(CaptureInstance ci, List<String> missingCols) {
+        String signature = String.join(",", missingCols);
+        if (signature.equals(partialCaptureWarned.put(ci.captureInstance, signature))) {
+            return;
+        }
+        log.warn("SQLServer CDC capture instance {} of {}.{} does not capture column(s) {};"
+                + " UPDATE after-images will be applied as partial updates and INSERTs will"
+                + " be skipped and counted. Rebuild the capture instance with every column"
+                + " (for example @captured_column_list='*') and run a full sync of the table"
+                + " to catch up skipped rows.", ci.captureInstance, ci.schema, ci.table,
+                String.join(", ", missingCols));
+    }
+
+    private void recordPartialSkip(CaptureInstance ci, List<String> missingCols,
+                                   String operation) {
+        String tableKey = ci.schema + "." + ci.table;
+        CdcRuntimeStats.MissingLobHit hit = stats.recordMissingLob(tableKey,
+                properties.getLob().getMetricsLogIntervalMs());
+        stats.addSkippedUnsupported(1);
+        if (hit.warnDue()) {
+            log.warn("{} change(s) on {} skipped so far: capture instance {} does not carry"
+                    + " column(s) {} — run a full sync of the table after rebuilding the"
+                    + " capture instance to catch up.", hit.count(), tableKey,
+                    ci.captureInstance, String.join(", ", missingCols));
+        }
     }
 
     static final class RowReader {
@@ -1788,9 +1890,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
 
         Map<String, Object> read(ResultSet rs) throws SQLException {
-            Map<String, Object> row = schema.newRow();
+            CompactRow row = schema.newRow();
             for (int i = 0; i < names.size(); i++) {
-                String col = names.get(i);
                 int index = indexes[i];
                 ColumnMeta column = metas[i];
                 String vendorName = vendorNames[i];
@@ -1801,7 +1902,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 if (normalized != JdbcValueNormalizer.UNHANDLED) {
                     // UNIQUEIDENTIFIER/MONEY/DATETIMEOFFSET/XML/geometry: the identity the
                     // target driver can actually bind (String/BigDecimal/OffsetDateTime/WKB).
-                    row.put(col, normalized);
+                    row.putDirect(i, normalized);
                     continue;
                 }
                 // TIME: getObject maps time(7) to java.sql.Time, which carries only
@@ -1815,9 +1916,9 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // to getString() so the row still flows through — with a string, the
                 // target driver has a coercion path.
                 if (value != null && looksLikeDriverProprietary(value.getClass().getName())) {
-                    row.put(col, rs.getString(index));
+                    row.putDirect(i, rs.getString(index));
                 } else {
-                    row.put(col, value);
+                    row.putDirect(i, value);
                 }
             }
             return row;
@@ -1966,7 +2067,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     negativeCachedAt.put(key, System.currentTimeMillis());
                     return null;
                 }
-                CdcTableBinding b = CdcTableBinding.of(ci.schema, ci.table, meta,
+                // SQL Server CDC change tables expose computed columns but always store
+                // NULL in them (persisted or not). Leaving them in the binding overwrote
+                // target ordinary values with NULL on every full upsert. Drop them from the
+                // CDC binding only; the full-load path keeps them and target computed
+                // columns recompute themselves.
+                TableMeta streamMeta = withoutComputedColumns(meta);
+                CdcTableBinding b = CdcTableBinding.of(ci.schema, ci.table, streamMeta,
                         ctx.getConfig().targetTableName(meta.getName()),
                         Collections.emptyMap());
                 // SQL Server CDC has no DDL statement in the row stream; cdc.ddl_history
@@ -1981,6 +2088,52 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException(
                         "SQLServer metadata read failed for " + key, e);
             }
+        }
+
+        /**
+         * Copy of {@code meta} without computed columns (unless one is part of the primary
+         * key, which cannot be dropped without losing row identity). Returns the original
+         * object when there is nothing to remove.
+         */
+        private static TableMeta withoutComputedColumns(TableMeta meta) {
+            boolean hasComputed = false;
+            for (ColumnMeta column : meta.getColumns()) {
+                if (column != null && column.isGenerated()) {
+                    hasComputed = true;
+                    break;
+                }
+            }
+            if (!hasComputed) {
+                return meta;
+            }
+            Set<String> keys = new HashSet<>();
+            for (String pk : meta.getPrimaryKeys()) {
+                if (pk != null) {
+                    keys.add(pk.toUpperCase(Locale.ROOT));
+                }
+            }
+            TableMeta copy = new TableMeta();
+            copy.setName(meta.getName());
+            copy.setSchema(meta.getSchema());
+            copy.setRemarks(meta.getRemarks());
+            copy.setCharset(meta.getCharset());
+            copy.setCollation(meta.getCollation());
+            copy.setPrimaryKeys(new ArrayList<>(meta.getPrimaryKeys()));
+            copy.setIndexes(meta.getIndexes());
+            copy.setForeignKeys(meta.getForeignKeys());
+            copy.setApproximateRowCount(meta.getApproximateRowCount());
+            copy.setRowLevelScn(meta.getRowLevelScn());
+            for (ColumnMeta column : meta.getColumns()) {
+                if (column == null) {
+                    continue;
+                }
+                if (column.isGenerated() && column.getName() != null
+                        && !keys.contains(column.getName().toUpperCase(Locale.ROOT))) {
+                    continue;
+                }
+                copy.getColumns().add(column);
+            }
+            return copy;
         }
 
         /** Re-read one table's metadata on the next call. */

@@ -16,6 +16,7 @@ import java.sql.Types;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -71,6 +72,17 @@ class CdcConsumerGroupCommitTest {
         Field upserts = CdcEventStreamHandler.TableChange.class.getDeclaredField("upserts");
         upserts.setAccessible(true);
         ((Map<List<Object>, Map<String, Object>>) upserts.get(change)).put(List.of(id), row);
+        return change;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CdcEventStreamHandler.TableChange partialChange(long id, Object name)
+            throws Exception {
+        CdcEventStreamHandler.TableChange change = change(id, name);
+        Field partialKeys = CdcEventStreamHandler.TableChange.class
+                .getDeclaredField("partialKeys");
+        partialKeys.setAccessible(true);
+        ((Set<List<Object>>) partialKeys.get(change)).add(List.of(id));
         return change;
     }
 
@@ -166,6 +178,43 @@ class CdcConsumerGroupCommitTest {
         verify(positions, times(1)).advance(anyLong(), anyString(), anyLong(), any(),
                 any(), anyBoolean());
         verify(positions, times(1)).flush(1L);
+    }
+
+    @Test
+    void aPartialUpdateIsAppliedThroughTheUpdateOnlyPath() throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        SyncProperties properties = new SyncProperties();
+        CdcConsumer consumer = consumer(false, properties, factory,
+                mock(CdcPositionStore.class));
+
+        consumer.sinkForTest().apply(List.of(partialChange(1L, "n1")),
+                new CdcPositionMark("mysql-bin.000007", 100L, null));
+
+        verify(target, never()).applyUpserts(any(), any());
+        verify(target, times(1)).applyPartialUpdates(any(), any());
+        verify(target, times(1)).commit();
+    }
+
+    @Test
+    void groupCommitFoldsPartialAndFullUpdatesSeparately() throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        SyncProperties properties = new SyncProperties();
+        CdcConsumer consumer = consumer(true, properties, factory,
+                mock(CdcPositionStore.class));
+
+        consumer.sinkForTest().apply(List.of(partialChange(1L, "p")),
+                new CdcPositionMark("mysql-bin.000007", 100L, null));
+        verify(target, never()).applyPartialUpdates(any(), any());
+        consumer.sinkForTest().apply(List.of(change(2L, "f")),
+                new CdcPositionMark("mysql-bin.000007", 200L, null));
+
+        verify(target, times(1)).applyUpserts(any(), any());
+        verify(target, times(1)).applyPartialUpdates(any(), any());
+        verify(target, times(1)).commit();
     }
 
     @Test

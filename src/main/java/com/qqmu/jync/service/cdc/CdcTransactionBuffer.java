@@ -35,7 +35,11 @@ final class CdcTransactionBuffer {
             new LinkedHashMap<>();
 
     void upsert(CdcTableBinding binding, Map<String, Object> row) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+        upsertByKey(binding, CdcPrimaryKey.of(row, binding), row);
+    }
+
+    private void upsertByKey(CdcTableBinding binding, List<Object> key,
+                             Map<String, Object> row) {
         drop(deletes, binding, key);
         dropPartial(binding, key);
         // remove-then-put: the last image wins and moves to the end (source order), and the
@@ -58,7 +62,11 @@ final class CdcTransactionBuffer {
      * A delete settles the key first (last operation wins), as with full upserts.
      */
     void partialUpsert(CdcTableBinding binding, Map<String, Object> row) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+        partialUpsertByKey(binding, CdcPrimaryKey.of(row, binding), row);
+    }
+
+    private void partialUpsertByKey(CdcTableBinding binding, List<Object> key,
+                                    Map<String, Object> row) {
         drop(deletes, binding, key);
         Map<List<Object>, Map<String, Object>> buffered =
                 upserts.computeIfAbsent(binding, k -> new LinkedHashMap<>());
@@ -78,7 +86,11 @@ final class CdcTransactionBuffer {
     }
 
     void delete(CdcTableBinding binding, Map<String, Object> row) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+        deleteByKey(binding, CdcPrimaryKey.of(row, binding), row);
+    }
+
+    private void deleteByKey(CdcTableBinding binding, List<Object> key,
+                             Map<String, Object> row) {
         drop(upserts, binding, key);
         dropPartial(binding, key);
         Map<List<Object>, Map<String, Object>> buffered =
@@ -305,18 +317,19 @@ final class CdcTransactionBuffer {
         for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
                 : other.upserts.entrySet()) {
             CdcTableBinding binding = entry.getKey();
+            Set<List<Object>> partial = other.partialUpsertKeys.get(binding);
             for (Map.Entry<List<Object>, Map<String, Object>> row : entry.getValue().entrySet()) {
-                if (other.isPartial(binding, row.getKey())) {
-                    partialUpsert(binding, row.getValue());
+                if (partial != null && partial.contains(row.getKey())) {
+                    partialUpsertByKey(binding, row.getKey(), row.getValue());
                 } else {
-                    upsert(binding, row.getValue());
+                    upsertByKey(binding, row.getKey(), row.getValue());
                 }
             }
         }
         for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
                 : other.deletes.entrySet()) {
-            for (Map<String, Object> row : entry.getValue().values()) {
-                delete(entry.getKey(), row);
+            for (Map.Entry<List<Object>, Map<String, Object>> row : entry.getValue().entrySet()) {
+                deleteByKey(entry.getKey(), row.getKey(), row.getValue());
             }
         }
     }

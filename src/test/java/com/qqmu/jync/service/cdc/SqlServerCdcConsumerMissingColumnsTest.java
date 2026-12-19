@@ -3,6 +3,7 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -18,7 +19,10 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,12 +66,30 @@ class SqlServerCdcConsumerMissingColumnsTest {
     private List<String> capturedColumns;
     /** Whether the mocked source table still has the amount column. */
     private boolean sourceHasAmount = true;
+    /** Capture-table rows returned by the next scan, in order. */
+    private List<ScriptedRow> scriptedRows;
+    /** SQL strings the target connection was asked to prepare. */
+    private List<String> targetSql;
+    private SyncConfig config;
+    private SyncContext ctx;
+    private Project project;
+    private DataSourceManager dsm;
+
+    private record ScriptedRow(int op, Map<String, Object> values) {
+    }
 
     @BeforeEach
     void setUp() throws SQLException {
         sourceConn = mock(Connection.class);
         targetConn = mock(Connection.class);
         capturedColumns = new ArrayList<>(List.of("id", "name")); // amount is NOT captured
+        scriptedRows = new ArrayList<>();
+        Map<String, Object> defaultValues = new LinkedHashMap<>();
+        defaultValues.put("id", 1);
+        defaultValues.put("name", "x");
+        defaultValues.put("amount", 10);
+        scriptedRows.add(new ScriptedRow(2, defaultValues));
+        targetSql = new ArrayList<>();
 
         PreparedStatement maxPs = mock(PreparedStatement.class);
         ResultSet maxRs = mock(ResultSet.class);
@@ -98,18 +120,37 @@ class SqlServerCdcConsumerMissingColumnsTest {
         when(changesPs.executeQuery()).thenAnswer(inv -> {
             ResultSet rs = mock(ResultSet.class);
             ResultSetMetaData md = mock(ResultSetMetaData.class);
-            when(md.getColumnCount()).thenReturn(capturedColumns.size() + 2);
-            when(md.getColumnName(1)).thenReturn("__$start_lsn");
-            when(md.getColumnName(2)).thenReturn("__$operation");
-            for (int i = 0; i < capturedColumns.size(); i++) {
-                when(md.getColumnName(i + 3)).thenReturn(capturedColumns.get(i));
+            List<String> columns = new ArrayList<>(List.of("__$start_lsn", "__$operation"));
+            columns.addAll(capturedColumns);
+            when(md.getColumnCount()).thenReturn(columns.size());
+            for (int i = 0; i < columns.size(); i++) {
+                when(md.getColumnName(i + 1)).thenReturn(columns.get(i));
             }
             when(rs.getMetaData()).thenReturn(md);
-            when(rs.next()).thenReturn(true, false);
-            when(rs.getString(1)).thenReturn(TX_LSN);
-            when(rs.getInt(2)).thenReturn(2); // 2 = INSERT
-            when(rs.getObject("id")).thenReturn(1);
-            when(rs.getObject("name")).thenReturn("x");
+            int[] cursor = {0};
+            when(rs.next()).thenAnswer(n -> {
+                if (cursor[0] >= scriptedRows.size()) {
+                    return false;
+                }
+                cursor[0]++;
+                return true;
+            });
+            when(rs.getString(1)).thenAnswer(n -> TX_LSN);
+            when(rs.getInt(2)).thenAnswer(n -> scriptedRows.get(cursor[0] - 1).op());
+            when(rs.findColumn(anyString())).thenAnswer(n -> {
+                String wanted = n.getArgument(0);
+                for (int i = 0; i < columns.size(); i++) {
+                    if (columns.get(i).equalsIgnoreCase(wanted)) {
+                        return i + 1;
+                    }
+                }
+                throw new SQLException("column not found: " + wanted);
+            });
+            when(rs.getObject(anyInt())).thenAnswer(n -> {
+                int index = n.getArgument(0);
+                String column = columns.get(index - 1);
+                return scriptedRows.get(cursor[0] - 1).values().get(column);
+            });
             return rs;
         });
         when(sourceConn.prepareStatement(contains("fn_cdc_get_all_changes_")))
@@ -121,11 +162,11 @@ class SqlServerCdcConsumerMissingColumnsTest {
         TableMeta withoutAmount = metaWithoutAmount();
         when(reader.readTable(any(), anyString(), anyString()))
                 .thenAnswer(inv -> sourceHasAmount ? meta : withoutAmount);
-        DataSourceManager dsm = mock(DataSourceManager.class);
+        dsm = mock(DataSourceManager.class);
         when(dsm.getConnection(any())).thenReturn(mock(Connection.class));
 
-        SyncContext ctx = mock(SyncContext.class);
-        SyncConfig config = mock(SyncConfig.class);
+        ctx = mock(SyncContext.class);
+        config = mock(SyncConfig.class);
         when(config.includesTable("t1")).thenReturn(true);
         when(config.targetTableName("t1")).thenReturn("t1");
         when(ctx.getConfig()).thenReturn(config);
@@ -140,19 +181,30 @@ class SqlServerCdcConsumerMissingColumnsTest {
                 .thenReturn("MERGE INTO t1 ...");
         when(dialect.upsertBindOrder(anyList(), anyList()))
                 .thenAnswer(inv -> inv.getArgument(0));
+        when(dialect.getUpdateByPkSql(any(), any(), anyList(), anyList(), anyBoolean()))
+                .thenReturn("UPDATE t1 SET name = ? WHERE id = ?");
         when(ctx.getTargetDialect()).thenReturn(dialect);
         when(ctx.getBatchSize()).thenReturn(100);
         ConnectionProvider provider = mock(ConnectionProvider.class);
         when(provider.open(any())).thenReturn(targetConn);
         when(ctx.getConnectionProvider()).thenReturn(provider);
         when(targetConn.getAutoCommit()).thenReturn(true);
-        when(targetConn.prepareStatement(anyString())).thenReturn(mock(PreparedStatement.class));
+        when(targetConn.prepareStatement(anyString())).thenAnswer(inv -> {
+            targetSql.add(inv.getArgument(0));
+            PreparedStatement ps = mock(PreparedStatement.class);
+            when(ps.executeUpdate()).thenReturn(1);
+            return ps;
+        });
 
         stats = new CdcRuntimeStats();
-        Project project = new Project();
+        project = new Project();
         project.setId(1L);
         project.setName("mssql-1");
-        consumer = new SqlServerCdcConsumer(project,
+        consumer = newConsumer();
+    }
+
+    private SqlServerCdcConsumer newConsumer() {
+        return new SqlServerCdcConsumer(project,
                 mock(SyncLockService.LockHandle.class), ctx,
                 mock(CdcPositionStore.class), mock(CdcBaselineService.class),
                 mock(SyncTaskStore.class), mock(SyncStateWriter.class),
@@ -191,16 +243,100 @@ class SqlServerCdcConsumerMissingColumnsTest {
     }
 
     @Test
-    void captureInstanceMissingABindingColumnParksInsteadOfSkippingTheWindow() throws Exception {
+    void captureInstanceMissingANonKeyColumnSkipsInsertsAndCountsThem() throws Exception {
+        consumer.drain(sourceConn, FROM_LSN);
+
+        // INSERT cannot be applied partially and must never bind amount as NULL; skip and count.
+        verify(targetConn, never()).prepareStatement(anyString());
+        verify(targetConn, never()).commit();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void captureInstanceMissingAPrimaryKeyColumnStillParks() throws Exception {
+        capturedColumns = new ArrayList<>(List.of("name"));
         org.assertj.core.api.Assertions.assertThatThrownBy(
                         () -> consumer.drain(sourceConn, FROM_LSN))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CDC schema drift")
-                .hasMessageContaining("does not capture column(s) amount");
+                .hasMessageContaining("does not capture primary key column(s) id");
 
-        // 不应用任何行:绑定 amount 只会把目标端该列覆盖成 NULL。
         verify(targetConn, never()).prepareStatement(anyString());
         verify(targetConn, never()).commit();
+    }
+
+    @Test
+    void aPartialCaptureUpdateAfterImageIsAppliedAsAnUpdateOnlyStatement() throws Exception {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("id", 1);
+        values.put("name", "updated");
+        scriptedRows.clear();
+        scriptedRows.add(new ScriptedRow(4, values)); // update-after
+
+        consumer.drain(sourceConn, FROM_LSN);
+
+        verify(targetConn, times(1)).commit();
+        assertThat(targetSql).anySatisfy(sql -> assertThat(sql)
+                .contains("UPDATE t1 SET name")
+                .doesNotContain("amount"));
+        assertThat(stats.getSkippedMissingLob()).isZero();
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(0L);
+    }
+
+    @Test
+    void fanoutTargetsSkipPartialUpdatesInsteadOfPublishingIncompleteEvents() throws Exception {
+        when(config.getFanoutTargetDbIds()).thenReturn(List.of(9L));
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("id", 1);
+        values.put("name", "updated");
+        scriptedRows.clear();
+        scriptedRows.add(new ScriptedRow(3, Map.of("id", 1))); // update-before
+        scriptedRows.add(new ScriptedRow(4, values));           // update-after
+        consumer = newConsumer();   // capability is resolved at construction
+
+        consumer.drain(sourceConn, FROM_LSN);
+
+        verify(targetConn, never()).prepareStatement(anyString());
+        verify(targetConn, never()).commit();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void aPartialCaptureUpdateThatMovedThePrimaryKeyIsSkippedAndCounted() throws Exception {
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put("id", 1);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("id", 2);
+        after.put("name", "moved");
+        scriptedRows.clear();
+        scriptedRows.add(new ScriptedRow(3, before)); // update-before
+        scriptedRows.add(new ScriptedRow(4, after));  // update-after
+
+        consumer.drain(sourceConn, FROM_LSN);
+
+        verify(targetConn, never()).prepareStatement(anyString());
+        verify(targetConn, never()).commit();
+        assertThat(stats.getSkippedMissingLob()).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void aComputedSourceColumnIsNotTreatedAsAMissingCapturedColumn() throws Exception {
+        // SQL Server CDC carries computed columns as always-NULL change columns. Dropping
+        // them from the CDC binding keeps updates/inserts flowing and prevents writing NULL
+        // over the target value.
+        TableMeta withComputed = metaWithAmount();
+        withComputed.column("amount").orElseThrow().setGenerated(true);
+        when(reader.readTable(any(), anyString(), anyString())).thenReturn(withComputed);
+
+        consumer.drain(sourceConn, FROM_LSN);
+
+        verify(targetConn, times(1)).commit();
+        assertThat(stats.getSkippedMissingLob()).isZero();
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(0L);
+        assertThat(targetSql).anySatisfy(sql -> assertThat(sql).contains("MERGE INTO t1"));
     }
 
     @Test

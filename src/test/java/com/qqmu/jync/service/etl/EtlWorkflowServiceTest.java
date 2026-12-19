@@ -428,6 +428,57 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void savingKeepsIdsOfSurvivingNodesAndDeletesRemovedOnes() {
+        EtlWorkflow existing = new EtlWorkflow();
+        existing.setId(1L);
+        existing.setName("wf");
+        when(workflows.findById(1L)).thenReturn(Optional.of(existing));
+        EtlWorkflowNode kept = new EtlWorkflowNode();
+        kept.setId(50L);
+        kept.setWorkflowId(1L);
+        kept.setKind(EtlWorkflowNodeKind.CONDITION);
+        kept.setTaskId(EtlWorkflowNode.NO_TASK);
+        kept.setPosX(10);
+        kept.setPosY(10);
+        EtlWorkflowNode removed = new EtlWorkflowNode();
+        removed.setId(51L);
+        removed.setWorkflowId(1L);
+        removed.setKind(EtlWorkflowNodeKind.WAIT);
+        removed.setTaskId(EtlWorkflowNode.NO_TASK);
+        when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(List.of(kept, removed));
+
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setId(1L);
+        form.setName("wf");
+        EtlWorkflowForm.Node condition = new EtlWorkflowForm.Node();
+        condition.setKey("n50");
+        condition.setKind("CONDITION");
+        condition.setConditionExpr("rowsWritten > 0");
+        condition.setX(88);
+        condition.setY(99);
+        EtlWorkflowForm.Node fresh = new EtlWorkflowForm.Node();
+        fresh.setKey("n" + Long.MAX_VALUE + "_1");
+        fresh.setKind("WAIT");
+        fresh.setDelaySeconds(5);
+        form.getNodes().addAll(List.of(condition, fresh));
+
+        service.save(form, AccessGuard.system());
+
+        // The node the editor still references is updated in place: run rows keep matching
+        // its id after a re-save.
+        assertThat(kept.getId()).isEqualTo(50L);
+        assertThat(kept.getPosX()).isEqualTo(88);
+        assertThat(kept.getPosY()).isEqualTo(99);
+        assertThat(kept.getConditionExpr()).isEqualTo("rowsWritten > 0");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Iterable<EtlWorkflowNode>> deleted =
+                ArgumentCaptor.forClass(Iterable.class);
+        verify(nodes).deleteAll(deleted.capture());
+        assertThat(deleted.getValue()).containsExactly(removed);
+        verify(nodes, times(2)).save(any());
+    }
+
+    @Test
     void notifyWebhookUrlsAreKeptClearedAndReEncryptedOnSave() {
         com.qqmu.jync.util.CryptoUtil crypto =
                 mock(com.qqmu.jync.util.CryptoUtil.class);

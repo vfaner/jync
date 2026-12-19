@@ -4,8 +4,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import lombok.extern.slf4j.Slf4j;
@@ -45,10 +47,48 @@ final class SqlServerTxFold {
     static final class Buffer {
         private final Map<List<Object>, Map<String, Object>> upserts = new LinkedHashMap<>();
         private final Map<List<Object>, Map<String, Object>> deletes = new LinkedHashMap<>();
+        /**
+         * Keys of {@link #upserts} whose captured image omitted columns not in the capture
+         * instance (or the source's unchanged LOBs): applied update-only by the applier.
+         */
+        private final Set<List<Object>> partialKeys = new LinkedHashSet<>();
 
-        /** Net upserts in the order of each key's last occurrence; a fresh list per call. */
+        /** Net upserts (full and partial) in the order of each key's last occurrence. */
         List<Map<String, Object>> upserts() {
             return new ArrayList<>(upserts.values());
+        }
+
+        /** Net upserts carrying every binding column; normal upsert path. */
+        List<Map<String, Object>> fullUpserts() {
+            if (partialKeys.isEmpty()) {
+                return upserts();
+            }
+            List<Map<String, Object>> rows = new ArrayList<>(upserts.size());
+            for (Map.Entry<List<Object>, Map<String, Object>> entry : upserts.entrySet()) {
+                if (!partialKeys.contains(entry.getKey())) {
+                    rows.add(entry.getValue());
+                }
+            }
+            return rows;
+        }
+
+        /** Net upserts whose image omitted columns; applied as update-only statements. */
+        List<Map<String, Object>> partialUpserts() {
+            if (partialKeys.isEmpty()) {
+                return List.of();
+            }
+            List<Map<String, Object>> rows = new ArrayList<>(partialKeys.size());
+            for (List<Object> key : partialKeys) {
+                Map<String, Object> row = upserts.get(key);
+                if (row != null) {
+                    rows.add(row);
+                }
+            }
+            return rows;
+        }
+
+        boolean isPartial(List<Object> key) {
+            return partialKeys.contains(key);
         }
 
         /** Net deletes in the order of each key's last occurrence; a fresh list per call. */
@@ -67,12 +107,34 @@ final class SqlServerTxFold {
         void mergeFrom(Buffer other) {
             for (Map.Entry<List<Object>, Map<String, Object>> e : other.deletes.entrySet()) {
                 upserts.remove(e.getKey());
+                partialKeys.remove(e.getKey());
                 deletes.put(e.getKey(), e.getValue());
             }
             for (Map.Entry<List<Object>, Map<String, Object>> e : other.upserts.entrySet()) {
                 deletes.remove(e.getKey());
-                upserts.put(e.getKey(), e.getValue());
+                if (other.isPartial(e.getKey())) {
+                    partialUpsert(e.getKey(), e.getValue());
+                } else {
+                    upsert(e.getKey(), e.getValue());
+                }
             }
+        }
+
+        private void upsert(List<Object> key, Map<String, Object> row) {
+            upserts.remove(key);
+            partialKeys.remove(key);
+            upserts.put(key, row);
+        }
+
+        private void partialUpsert(List<Object> key, Map<String, Object> row) {
+            Map<String, Object> existing = upserts.remove(key);
+            if (existing == null) {
+                upserts.put(key, row);
+                partialKeys.add(key);
+                return;
+            }
+            upserts.put(key, mergeRow(existing, row));
+            // Existing full stays full; existing partial stays partial.
         }
     }
 
@@ -99,6 +161,18 @@ final class SqlServerTxFold {
     }
 
     void accept(String txLsn, CdcTableBinding binding, int op, Map<String, Object> row) {
+        accept(txLsn, binding, op, row, false);
+    }
+
+    /**
+     * @param partial true when the row came from a capture instance that does not carry
+     *                every binding column (op=4 update-after only; partial inserts are
+     *                rejected by the scan loop)
+     * @return false when the row was deliberately skipped (partial insert or key move),
+     *         so the caller can count it as a missing-column skip
+     */
+    boolean accept(String txLsn, CdcTableBinding binding, int op, Map<String, Object> row,
+                   boolean partial) {
         switch (op) {
             case 3:
                 // Update-before: never applied on its own; the paired op=4 decides whether
@@ -106,30 +180,45 @@ final class SqlServerTxFold {
                 // op=3 — correct whether the capture interleaves per row or emits all op=3
                 // then all op=4 (a single slot overwrote all but the last).
                 pendingBefore.computeIfAbsent(binding, k -> new ArrayDeque<>()).addLast(row);
-                return;
+                return true;
             case 4: {
-                Buffer buf = buffer(txLsn, binding);
-                appendUpsert(txLsn, buf, binding, row);
                 Deque<Map<String, Object>> befores = pendingBefore.get(binding);
                 Map<String, Object> before = befores == null || befores.isEmpty()
                         ? null : befores.pollFirst();
                 if (befores != null && befores.isEmpty()) {
                     pendingBefore.remove(binding);
                 }
-                if (before != null && CdcPrimaryKey.changed(before, row, binding)) {
+                boolean keyChanged = before != null
+                        && CdcPrimaryKey.changed(before, row, binding);
+                if (partial) {
+                    if (keyChanged) {
+                        // The new key has no target row yet; update-only cannot create it
+                        // without the omitted columns. Skip the pair (old row stays on target).
+                        return false;
+                    }
+                    appendPartialUpsert(txLsn, buffer(txLsn, binding), binding, row);
+                    return true;
+                }
+                Buffer buf = buffer(txLsn, binding);
+                appendUpsert(txLsn, buf, binding, row);
+                if (keyChanged) {
                     appendDelete(txLsn, buf, binding, before);
                 }
-                return;
+                return true;
             }
             case 1:
                 appendDelete(txLsn, buffer(txLsn, binding), binding, row);
-                return;
+                return true;
             case 2:
+                if (partial) {
+                    return false;   // no full row to insert; never overwrite with NULLs
+                }
                 appendUpsert(txLsn, buffer(txLsn, binding), binding, row);
-                return;
+                return true;
             default:
                 log.warn("Ignoring SQL Server CDC row with unknown __$operation {}"
                         + " on {}.{}", op, binding.getDatabase(), binding.getTable());
+                return true;
         }
     }
 
@@ -150,14 +239,44 @@ final class SqlServerTxFold {
         // the fold stays linear regardless of how many keys a transaction touches.
         buf.deletes.remove(key);
         buf.upserts.remove(key);
+        buf.partialKeys.remove(key);
         buf.upserts.put(key, row);
         budget(txLsn).add(row);
+    }
+
+    private void appendPartialUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
+                                     Map<String, Object> row) {
+        List<Object> key = CdcPrimaryKey.of(row, binding);
+        buf.deletes.remove(key);
+        Map<String, Object> existing = buf.upserts.remove(key);
+        if (existing == null) {
+            buf.upserts.put(key, row);
+            buf.partialKeys.add(key);
+        } else {
+            // Same merge semantics as CdcTransactionBuffer: a later partial image fills
+            // columns into the existing entry; an existing full entry stays full.
+            buf.upserts.put(key, mergeRow(existing, row));
+        }
+        budget(txLsn).add(row);
+    }
+
+    private static Map<String, Object> mergeRow(Map<String, Object> existing,
+                                                Map<String, Object> row) {
+        Map<String, Object> merged;
+        if (existing instanceof CompactRow compact) {
+            merged = compact.schema.newRow(existing);
+        } else {
+            merged = new LinkedHashMap<>(existing);
+        }
+        merged.putAll(row);
+        return merged;
     }
 
     private void appendDelete(String txLsn, Buffer buf, CdcTableBinding binding,
                               Map<String, Object> row) {
         List<Object> key = CdcPrimaryKey.of(row, binding);
         buf.upserts.remove(key);
+        buf.partialKeys.remove(key);
         buf.deletes.remove(key);
         buf.deletes.put(key, row);
         budget(txLsn).add(row);
