@@ -811,6 +811,109 @@ class PgLogicalCdcConsumerDrainTest {
     }
 
     @Test
+    void multiplePeekBatchesInOneCycleReuseThePreparedStatementAndBindings() throws Exception {
+        properties.getCdc().getPg().setBatchSize(2L);
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", insert(2L, "b")},
+                new String[]{"0/1003", COMMIT});
+        scriptCall(); // second peek returns nothing and ends the cycle
+
+        consumer.drain(source, "jync_1");
+
+        verify(source, times(1)).prepareStatement(contains("peek_changes"));
+        verify(peekPs, times(1)).setString(1, "jync_1");
+        verify(peekPs, times(1)).setLong(2, 2L);
+        verify(peekPs, times(2)).executeQuery();
+        assertThat(targetIds()).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void repeatedDrainCyclesReuseTheCachedPeekStatementOnTheSameConnection() throws Exception {
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "a")},
+                new String[]{"0/1002", COMMIT});
+        scriptCall(
+                new String[]{"0/2000", BEGIN},
+                new String[]{"0/2001", insert(2L, "b")},
+                new String[]{"0/2002", COMMIT});
+
+        consumer.drain(source, "jync_1");
+        consumer.drain(source, "jync_1");
+
+        verify(source, times(1)).prepareStatement(contains("peek_changes"));
+        verify(peekPs, times(1)).setString(1, "jync_1");
+        verify(peekPs, times(2)).executeQuery();
+        assertThat(targetIds()).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void leafPartitionRowsAreAppliedThroughTheSelectedParent() throws Exception {
+        config.getTables().add("orders");
+        Connection catalog = mock(Connection.class);
+        PreparedStatement catalogPs = mock(PreparedStatement.class);
+        ResultSet catalogRs = mock(ResultSet.class);
+        when(catalogRs.next()).thenReturn(true, false);
+        when(catalogRs.getString(1)).thenReturn("public");
+        when(catalogRs.getString(2)).thenReturn("orders_p2026");
+        when(catalogRs.getString(3)).thenReturn("public");
+        when(catalogRs.getString(4)).thenReturn("orders");
+        when(catalogPs.executeQuery()).thenReturn(catalogRs);
+        when(catalog.prepareStatement(contains("pg_inherits"))).thenReturn(catalogPs);
+        consumer.refreshPartitionMap(catalog);
+
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", "table public.orders_p2026: INSERT:"
+                        + " id[bigint]:1 name[text]:'partitioned'"},
+                new String[]{"0/1002", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        verify(reader).readTable(any(), eq("public"), eq("orders"));
+        assertThat(targetIds()).containsExactly(1L);
+    }
+
+    @Test
+    void explicitlySelectedLeafPartitionStaysItsOwnTable() throws Exception {
+        config.getTables().add("orders_p2026");
+        try (Connection c = h2conn(); Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE orders_p2026 (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+        }
+        TableMeta leafMeta = ordersMeta();
+        leafMeta.setName("orders_p2026");
+        when(reader.readTable(any(), eq("public"), eq("orders_p2026"))).thenReturn(leafMeta);
+        Connection catalog = mock(Connection.class);
+        PreparedStatement catalogPs = mock(PreparedStatement.class);
+        ResultSet catalogRs = mock(ResultSet.class);
+        when(catalogRs.next()).thenReturn(true, false);
+        when(catalogRs.getString(1)).thenReturn("public");
+        when(catalogRs.getString(2)).thenReturn("orders_p2026");
+        when(catalogRs.getString(3)).thenReturn("public");
+        when(catalogRs.getString(4)).thenReturn("orders");
+        when(catalogPs.executeQuery()).thenReturn(catalogRs);
+        when(catalog.prepareStatement(contains("pg_inherits"))).thenReturn(catalogPs);
+        consumer.refreshPartitionMap(catalog);
+
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", "table public.orders_p2026: INSERT:"
+                        + " id[bigint]:1 name[text]:'leaf'"},
+                new String[]{"0/1002", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        verify(reader).readTable(any(), eq("public"), eq("orders_p2026"));
+        try (Connection c = h2conn(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM orders_p2026")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    @Test
     void aTableWithoutAPrimaryKeyIsInspectedOnceNotOncePerRow() throws Exception {
         // 无主键表的事件无法应用(BindingSupplier 返回 null),但空结果不进缓存:
         // 每一条事件都要重新开一个源连接、重读一遍元数据、再打一行同样的 WARN。

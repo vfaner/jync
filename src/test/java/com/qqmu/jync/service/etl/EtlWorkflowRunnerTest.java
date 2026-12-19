@@ -1237,4 +1237,117 @@ class EtlWorkflowRunnerTest {
         verify(etlRuns, org.mockito.Mockito.times(1)).findAllById(any());
     }
 
+
+    @Test
+    void resumeDoesNotReuseABuiltInNodeWhoseDefinitionChanged() throws Exception {
+        EtlWorkflowNode oldScript = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        oldScript.setScriptConnectionId(5L);
+        oldScript.setScriptSql("UPDATE t SET a = 1");
+        EtlWorkflowNode newScript = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        newScript.setScriptConnectionId(5L);
+        newScript.setScriptSql("UPDATE t SET a = 2");
+        graph(List.of(newScript), List.of());
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(77L);
+        previous.setWorkflowId(1L);
+        previous.setStatus(EtlWorkflowRunStatus.FAILED);
+        runStore.add(previous);
+        EtlWorkflowNodeRun oldRow = new EtlWorkflowNodeRun();
+        oldRow.setId(501L);
+        oldRow.setRunId(77L);
+        oldRow.setNodeId(1L);
+        oldRow.setTaskId(EtlWorkflowNode.NO_TASK);
+        oldRow.setStatus(EtlWorkflowNodeStatus.SUCCESS);
+        oldRow.setDefinitionHash(EtlWorkflowRunner.definitionHash(oldScript));
+        nodeRunStore.add(oldRow);
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runScript(org.mockito.ArgumentMatchers.eq(newScript),
+                anyLong(), any()))
+                .thenReturn(new EtlWorkflowNodeActions.ScriptResult(1, 5));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun resumed = runner.resume(workflow(), 77L);
+
+        verify(actions).runScript(org.mockito.ArgumentMatchers.eq(newScript),
+                anyLong(), any());
+        assertThat(resumed.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowNodeRun newRow = nodeRunStore.stream()
+                .filter(row -> resumed.getId().equals(row.getRunId())
+                        && row.getNodeId().equals(1L))
+                .findFirst().orElseThrow();
+        assertThat(newRow.getDetail()).isEqualTo("wf.node.script.result:1,5");
+        assertThat(newRow.getDefinitionHash())
+                .isEqualTo(EtlWorkflowRunner.definitionHash(newScript));
+    }
+
+    @Test
+    void resumeReusesAnUnchangedBuiltInNode() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET a = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(77L);
+        previous.setWorkflowId(1L);
+        previous.setStatus(EtlWorkflowRunStatus.FAILED);
+        runStore.add(previous);
+        EtlWorkflowNodeRun oldRow = new EtlWorkflowNodeRun();
+        oldRow.setId(501L);
+        oldRow.setRunId(77L);
+        oldRow.setNodeId(1L);
+        oldRow.setTaskId(EtlWorkflowNode.NO_TASK);
+        oldRow.setStatus(EtlWorkflowNodeStatus.SUCCESS);
+        oldRow.setDefinitionHash(EtlWorkflowRunner.definitionHash(script));
+        nodeRunStore.add(oldRow);
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun resumed = runner.resume(workflow(), 77L);
+
+        verify(actions, org.mockito.Mockito.never())
+                .runScript(any(), anyLong(), any());
+        EtlWorkflowNodeRun newRow = nodeRunStore.stream()
+                .filter(row -> resumed.getId().equals(row.getRunId())
+                        && row.getNodeId().equals(1L))
+                .findFirst().orElseThrow();
+        assertThat(newRow.getDetail()).isEqualTo("wf.node.reused:77");
+        assertThat(newRow.getStatus()).isEqualTo(EtlWorkflowNodeStatus.SUCCESS);
+    }
+
+    @Test
+    void resumeRerunsAPreviouslyBypassedTaskThatIsNoLongerBypassed() {
+        EtlWorkflowNode oldTask = node(1L, 10L);
+        oldTask.setBypassed(true);
+        EtlWorkflowNode task = node(1L, 10L);
+        graph(List.of(task), List.of());
+        EtlWorkflowRun previous = new EtlWorkflowRun();
+        previous.setId(77L);
+        previous.setWorkflowId(1L);
+        previous.setStatus(EtlWorkflowRunStatus.FAILED);
+        runStore.add(previous);
+        EtlWorkflowNodeRun oldRow = new EtlWorkflowNodeRun();
+        oldRow.setId(501L);
+        oldRow.setRunId(77L);
+        oldRow.setNodeId(1L);
+        oldRow.setTaskId(10L);
+        oldRow.setStatus(EtlWorkflowNodeStatus.SUCCESS);
+        oldRow.setDetail("wf.node.bypassed");
+        oldRow.setDefinitionHash(EtlWorkflowRunner.definitionHash(oldTask));
+        nodeRunStore.add(oldRow);
+        when(taskService.execute(anyLong(), any())).thenReturn(EtlRunResult.success(1, 1));
+
+        EtlWorkflowRun resumed = runner.resume(workflow(), 77L);
+
+        verify(taskService).execute(org.mockito.ArgumentMatchers.eq(10L), any());
+        assertThat(resumed.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowNodeRun newRow = nodeRunStore.stream()
+                .filter(row -> resumed.getId().equals(row.getRunId())
+                        && row.getNodeId().equals(1L))
+                .findFirst().orElseThrow();
+        assertThat(newRow.getDetail()).isNotEqualTo("wf.node.bypassed");
+        assertThat(newRow.getDefinitionHash())
+                .isEqualTo(EtlWorkflowRunner.definitionHash(task));
+    }
 }

@@ -3,14 +3,11 @@ package com.qqmu.jync.service.cdc;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -30,62 +27,68 @@ import java.util.Set;
  * default). A binary-format tuple is reported as an unsupported event rather than guessed.
  *
  * <p>Type OIDs are mapped to PostgreSQL type names for the shared
- * {@link PgTestDecodingParser#coerceByType(String, String)}; user-defined types use the
- * name from the {@code Type} message, and unknown OIDs fall back to text (the value is
- * still a textual output, which is the safe landing form for uuid/json/enum).
+ * {@link PgTestDecodingParser#coerceByType(String, String)}. Unknown/user-defined OIDs
+ * stay raw text (never coerced by a name that may collide with a built-in type); the value
+ * is still a textual output, which is the safe landing form for uuid/json/enum/domain.
  */
 public final class PgOutputParser {
 
-    /** PostgreSQL's epoch for the protocol's timestamps. */
-    private static final Instant PG_EPOCH = Instant.parse("2000-01-01T00:00:00Z");
+    /** PostgreSQL's epoch (2000-01-01T00:00:00Z) in epoch milliseconds. */
+    private static final long PG_EPOCH_MILLIS = 946_684_800_000L;
 
-    private static final Map<Integer, String> BUILTIN_TYPES = Map.ofEntries(
-            Map.entry(16, "bool"),
-            Map.entry(17, "bytea"),
-            Map.entry(18, "text"),      // "char"
-            Map.entry(19, "text"),      // name
-            Map.entry(20, "int8"),
-            Map.entry(21, "int2"),
-            Map.entry(23, "int4"),
-            Map.entry(25, "text"),
-            Map.entry(26, "int4"),      // oid
-            Map.entry(114, "text"),     // json
-            Map.entry(700, "float4"),
-            Map.entry(701, "float8"),
-            Map.entry(790, "money"),
-            Map.entry(1042, "text"),    // bpchar
-            Map.entry(1043, "text"),    // varchar
-            Map.entry(1082, "date"),
-            Map.entry(1083, "time"),
-            Map.entry(1114, "timestamp"),
-            Map.entry(1184, "timestamptz"),
-            Map.entry(1186, "text"),    // interval
-            Map.entry(1266, "timetz"),
-            Map.entry(1560, "bit"),
-            Map.entry(1562, "varbit"),
-            Map.entry(1700, "numeric"),
-            Map.entry(2950, "text"),    // uuid
-            Map.entry(3802, "text"));   // jsonb
+    /**
+     * Built-in OID → type name used by {@link PgTestDecodingParser#coerceByType}. A switch
+     * avoids boxing every column's int OID for a {@code Map<Integer, String>} lookup on the
+     * per-cell hot path; unknown OIDs are user-defined types and stay raw text.
+     */
+    private static String builtinTypeName(int oid) {
+        return switch (oid) {
+            case 16 -> "bool";
+            case 17 -> "bytea";
+            case 18, 19, 25, 114, 1042, 1043, 1186, 2950, 3802 -> "text"; // char/name/json/bpchar/varchar/interval/uuid/jsonb
+            case 20 -> "int8";
+            case 21 -> "int2";
+            case 23, 26 -> "int4";       // int4 / oid
+            case 700 -> "float4";
+            case 701 -> "float8";
+            case 790 -> "money";
+            case 1082 -> "date";
+            case 1083 -> "time";
+            case 1114 -> "timestamp";
+            case 1184 -> "timestamptz";
+            case 1266 -> "timetz";
+            case 1560 -> "bit";
+            case 1562 -> "varbit";
+            case 1700 -> "numeric";
+            default -> null;
+        };
+    }
 
     private record Column(String name, int typeOid, boolean key) {
     }
 
     private record Relation(String schema, String name, List<Column> columns,
-                            CompactRow.RowSchema rowSchema, CompactRow.RowSchema keySchema) {
+                            CompactRow.RowSchema rowSchema, CompactRow.RowSchema keySchema,
+                            String qualifiedName) {
         Relation(String schema, String name, List<Column> columns) {
             this(schema, name, columns,
                     new CompactRow.RowSchema(columns.stream().map(Column::name).toList()),
                     new CompactRow.RowSchema(columns.stream().filter(Column::key)
-                            .map(Column::name).toList()));
+                            .map(Column::name).toList()),
+                    PgTestDecodingParser.formatQualified(schema, name));
         }
 
         String qualified() {
-            return schema == null || schema.isBlank() ? name : schema + "." + name;
+            // Cached once per Relation message: concatenating schema + table for every row
+            // was a per-row String allocation on the hot decode path.
+            return qualifiedName;
         }
     }
 
     private final Map<Integer, Relation> relations = new HashMap<>();
-    private final Map<Integer, String> customTypes = new HashMap<>();
+    /** One-entry cache for the overwhelmingly common same-table consecutive rows. */
+    private int lastRelationId = -1;
+    private Relation lastRelation;
     private Long lastXid;
     /**
      * Encoding of the data fields in the binary protocol. pgoutput transmits the server's
@@ -126,7 +129,7 @@ public final class PgOutputParser {
                     buf.getLong();                       // commit LSN
                     buf.getLong();                       // end LSN
                     long micros = buf.getLong();
-                    long millis = PG_EPOCH.plus(micros, ChronoUnit.MICROS).toEpochMilli();
+                    long millis = PG_EPOCH_MILLIS + Math.floorDiv(micros, 1_000L);
                     return PgTestDecodingParser.SlotLine.commit(lastXid, millis);
                 }
                 case 'R': {
@@ -143,14 +146,16 @@ public final class PgOutputParser {
                         buf.getInt();                    // type modifier
                         columns.add(new Column(column, typeOid, (flags & 1) != 0));
                     }
-                    relations.put(id, new Relation(namespace, name, columns));
+                    Relation rel = new Relation(namespace, name, columns);
+                    relations.put(id, rel);
+                    lastRelationId = id;
+                    lastRelation = rel;
                     return null;
                 }
                 case 'Y': {
-                    int id = buf.getInt();
+                    buf.getInt();                        // type id
                     cstring(buf);                        // namespace
-                    customTypes.put(id,
-                            cstring(buf).toLowerCase(Locale.ROOT));
+                    cstring(buf);                        // name
                     return null;
                 }
                 case 'O': {
@@ -168,7 +173,7 @@ public final class PgOutputParser {
                 }
                 case 'I': {
                     int relationId = buf.getInt();
-                    Relation relation = relations.get(relationId);
+                    Relation relation = relation(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
                                 "pgoutput 收到 INSERT，但未知表关系 id=" + relationId));
@@ -194,7 +199,7 @@ public final class PgOutputParser {
                 }
                 case 'U': {
                     int relationId = buf.getInt();
-                    Relation relation = relations.get(relationId);
+                    Relation relation = relation(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
                                 "pgoutput 收到 UPDATE，但未知表关系 id=" + relationId));
@@ -228,7 +233,7 @@ public final class PgOutputParser {
                 }
                 case 'D': {
                     int relationId = buf.getInt();
-                    Relation relation = relations.get(relationId);
+                    Relation relation = relation(relationId);
                     if (relation == null) {
                         return row(PgTestDecodingParser.ParsedChange.decodeFailure(
                                 "pgoutput 收到 DELETE，但未知表关系 id=" + relationId));
@@ -251,7 +256,7 @@ public final class PgOutputParser {
                     buf.get();                           // options
                     Set<String> names = new LinkedHashSet<>();
                     for (int i = 0; i < count; i++) {
-                        Relation relation = relations.get(buf.getInt());
+                        Relation relation = relation(buf.getInt());
                         if (relation != null) {
                             names.add(relation.qualified());
                         }
@@ -267,6 +272,18 @@ public final class PgOutputParser {
             return row(PgTestDecodingParser.ParsedChange.decodeFailure(
                     "pgoutput 二进制消息 '" + type + "' 解析失败：" + e.getMessage()));
         }
+    }
+
+    private Relation relation(int relationId) {
+        if (relationId == lastRelationId && lastRelation != null) {
+            return lastRelation;
+        }
+        Relation relation = relations.get(relationId);
+        if (relation != null) {
+            lastRelationId = relationId;
+            lastRelation = relation;
+        }
+        return relation;
     }
 
     private record Tuple(Map<String, Object> values, Set<String> unchanged,
@@ -319,8 +336,13 @@ public final class PgOutputParser {
                     // through stringtype=unspecified on a PG target and lands as text on
                     // every other target, exactly like the baseline read. Dropping the
                     // row would lose every INSERT/UPDATE of a table with an array column.
-                    values.putDirect(i, PgTestDecodingParser.coerceByType(raw,
-                            typeName(column.typeOid)));
+                    // Coerce only by the built-in OID table: a user-defined enum/domain
+                    // whose name happens to collide with a built-in type name must stay raw
+                    // text instead of being converted as that built-in. Text-like built-ins
+                    // (the common case) are already raw — skip the coercion lookup entirely.
+                    String builtin = builtinTypeName(column.typeOid);
+                    values.putDirect(i, builtin == null || "text".equals(builtin) ? raw
+                            : PgTestDecodingParser.coerceByType(raw, builtin));
                     break;
                 }
                 case 'b': {
@@ -341,15 +363,6 @@ public final class PgOutputParser {
             }
         }
         return new Tuple(values, unchanged == null ? Set.of() : unchanged, null);
-    }
-
-    private String typeName(int oid) {
-        String builtin = BUILTIN_TYPES.get(oid);
-        if (builtin != null) {
-            return builtin;
-        }
-        String custom = customTypes.get(oid);
-        return custom == null ? "text" : custom;
     }
 
     private static PgTestDecodingParser.SlotLine row(

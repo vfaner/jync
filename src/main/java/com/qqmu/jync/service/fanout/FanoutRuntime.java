@@ -138,6 +138,26 @@ public final class FanoutRuntime implements AutoCloseable {
         return wantsBeforeImage;
     }
 
+    /**
+     * Effective before-image byte cap shared by the MQ fan-out targets that want before:
+     * the maximum cap among them, or 0 when any such target disables the cap or none asks.
+     */
+    public int beforeImageMaxBytes() {
+        int max = 0;
+        for (FanoutBaselineService.Target target : targets) {
+            if (!target.isKafka() || target.kafkaTarget() == null
+                    || !target.kafkaTarget().isIncludeBefore()) {
+                continue;
+            }
+            int cap = target.kafkaTarget().effectiveBeforeMaxBytes();
+            if (cap <= 0) {
+                return 0;
+            }
+            max = Math.max(max, cap);
+        }
+        return max;
+    }
+
     /** One target's write path, with the missing-table repair shared by every target. */
     private EventApplier applierFor(FanoutBaselineService.Target target) {
         if (target.isKafka()) {

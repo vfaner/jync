@@ -139,6 +139,7 @@ class PgStreamingConsumerIT {
                         POSTGRES.getUsername(), POSTGRES.getPassword()));
 
         positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(anyLong())).thenReturn(true);
         Project project = new Project();
         project.setId(1L);
         project.setName("pg-stream");

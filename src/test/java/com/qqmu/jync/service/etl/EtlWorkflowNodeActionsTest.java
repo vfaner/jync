@@ -457,4 +457,27 @@ class EtlWorkflowNodeActionsTest {
                 org.mockito.ArgumentMatchers.eq("first line\nsecond line"));
     }
 
+
+    @Test
+    void customNotifyWebhookIsRevalidatedAgainstCurrentPrivateAddressPolicy() {
+        com.qqmu.jync.service.alert.AlertConfigService alertConfig =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        com.qqmu.jync.service.alert.AlertNotifier notifier =
+                mock(com.qqmu.jync.service.alert.AlertNotifier.class);
+        com.qqmu.jync.util.CryptoUtil crypto = mock(com.qqmu.jync.util.CryptoUtil.class);
+        when(crypto.decrypt("enc")).thenReturn("http://127.0.0.1/hook");
+        doThrow(new IllegalArgumentException("error.alert.url.invalid"))
+                .when(alertConfig).validateWebhookUrl("http://127.0.0.1/hook");
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                null, null, alertConfig, notifier, crypto, null, new SyncProperties());
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setNotifyMessage("done");
+        node.setNotifyWebhookUrlEnc("enc");
+
+        assertThatThrownBy(() -> actions.runNotify(node, "wf", 1L, "FAILED"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.alert.url.invalid");
+        verify(notifier, org.mockito.Mockito.never())
+                .deliverQuiet(any(), any(), any(), any());
+    }
 }

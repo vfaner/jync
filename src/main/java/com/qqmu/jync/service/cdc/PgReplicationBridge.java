@@ -83,7 +83,8 @@ public final class PgReplicationBridge {
             Object builder = h.logical.invoke(chained);
             builder = h.withSlotName.invoke(builder, slotName);
             builder = h.withSlotOptionInt.invoke(builder, "proto_version", 1);
-            builder = h.withSlotOptionString.invoke(builder, "publication_names", publication);
+            builder = h.withSlotOptionString.invoke(builder, "publication_names",
+                    PgLogicalCdcConsumer.publicationOptionName(publication));
             int interval = Math.max(1, statusIntervalSeconds);
             builder = h.withStatusInterval.invoke(builder, interval, TimeUnit.SECONDS);
             Object stream = h.start.invoke(builder);

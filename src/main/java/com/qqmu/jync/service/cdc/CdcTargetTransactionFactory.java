@@ -213,12 +213,36 @@ public class CdcTargetTransactionFactory {
         if (fanout != null) {
             return fanout.wantsBeforeImage();
         }
+        KafkaTarget target = kafkaTarget(project);
+        return target != null && target.isIncludeBefore();
+    }
+
+    /**
+     * Effective before-image byte cap of the target(s) that opted into before, or 0 when
+     * there is no cap / no opt-in. Lets the capture side drop a single huge old value before
+     * buffering it instead of retaining a payload the target will omit anyway.
+     */
+    public int beforeImageMaxBytes(Project project) {
+        if (project == null) {
+            return 0;
+        }
+        com.qqmu.jync.service.fanout.FanoutRuntime fanout =
+                fanoutRuntimes == null ? null : fanoutRuntimes.get(project.getId());
+        if (fanout != null) {
+            return fanout.beforeImageMaxBytes();
+        }
+        KafkaTarget target = kafkaTarget(project);
+        return target != null && target.isIncludeBefore()
+                ? target.effectiveBeforeMaxBytes() : 0;
+    }
+
+    private KafkaTarget kafkaTarget(Project project) {
         if (project.getTargetKindOrDefault() != SyncTargetKind.KAFKA) {
-            return false;
+            return null;
         }
         Long targetId = project.getTargetKafkaId();
         if (targetId == null) {
-            return false;
+            return null;
         }
         KafkaTarget target = cachedKafkaTarget;
         if (target == null || !targetId.equals(cachedKafkaTargetId)) {
@@ -229,7 +253,7 @@ public class CdcTargetTransactionFactory {
                 cachedKafkaTargetId = targetId;
             }
         }
-        return target != null && target.isIncludeBefore();
+        return target;
     }
 
     public CdcTargetTransaction open(Project project, SyncContext ctx) throws SQLException {

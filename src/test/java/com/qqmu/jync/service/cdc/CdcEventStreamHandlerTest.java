@@ -840,6 +840,33 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void administrativeStatementAdvancesPastOnlyUnmappableRows() {
+        handler.onEmptyTransaction(mark -> sink.marks.add(mark));
+        tableMap(11L, "app", "orders");
+        // A malformed image leaves an empty TableChange shell in the buffer.
+        write(11L, new Serializable[0]);
+        query("ANALYZE TABLE orders");
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(sink.marks).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(300L);
+    }
+
+    @Test
+    void commentedReleaseSavepointReleasesTheSnapshotBudget() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s1"); // 1 buffered row + 1 snapshot copy = 2
+        query("/* client */ RELEASE SAVEPOINT s1"); // must drop the snapshot: back to 1
+        query("SAVEPOINT s2"); // 1 row + 1 copy = 2, must fit
+        xid(505L);
+
+        assertThat(sink.changes).hasSize(1);
+    }
+
+    @Test
     void savepointSnapshotsCountTowardTheTransactionBudget() {
         handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
                 () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));

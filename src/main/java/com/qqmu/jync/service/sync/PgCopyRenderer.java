@@ -31,7 +31,7 @@ public final class PgCopyRenderer {
             if (i > 0) {
                 line.append(',');
             }
-            line.append(renderField(values[i], types.get(i)));
+            appendField(line, values[i], types.get(i));
         }
         line.append('\n');
         return line.toString().getBytes(StandardCharsets.UTF_8);
@@ -59,21 +59,35 @@ public final class PgCopyRenderer {
      * into a reusable char[] and lets its UTF-8 encoder append to the segment buffer, so the
      * hot path allocates neither a per-row StringBuilder nor a per-row String/byte[].
      */
-    public static void renderRow(Map<String, Object> row, List<String> bindOrder,
+    /**
+     * Renders one row into the reusable builder and returns the UTF-8 byte count of the
+     * emitted line. Returning the count from the render scan removes the second full-line
+     * {@code utf8Length} pass the COPY segment budget used to pay per row.
+     */
+    public static long renderRow(Map<String, Object> row, List<String> bindOrder,
                                  Integer[] types, StringBuilder line) {
         line.setLength(0);
+        long bytes = 0L;
         for (int i = 0; i < bindOrder.size(); i++) {
             if (i > 0) {
                 line.append(',');
+                bytes++;
             }
-            line.append(renderField(row.get(bindOrder.get(i)), types[i]));
+            bytes += appendField(line, row.get(bindOrder.get(i)), types[i]);
         }
         line.append('\n');
+        return bytes + 1L;
     }
 
-    private static String renderField(Object value, Integer jdbcType) {
+    /**
+     * Appends one field directly and returns its UTF-8 byte length. Returning a String per
+     * cell forced an allocation for every numeric/boolean cell and another scan in the
+     * quoting check; appending in place keeps full-load rendering allocation-light while
+     * emitting exactly the same CSV.
+     */
+    private static long appendField(StringBuilder line, Object value, Integer jdbcType) {
         if (value == null) {
-            return "";                      // unquoted empty = NULL in CSV
+            return 0L;                      // unquoted empty = NULL in CSV
         }
         // A streamed value has no textual form; its toString is the object identity.
         // The COPY gate already excludes such tables (RowReadPlan.mayStreamLobValue),
@@ -90,50 +104,119 @@ public final class PgCopyRenderer {
             // the hex form made every COPY segment of that table fail on the target.
             Object decoded = JdbcRowMapper.decodeBitBytes(bytes, jdbcType);
             if (decoded instanceof java.math.BigInteger integer) {
-                return integer.toString();
+                String text = integer.toString();
+                line.append(text);
+                return text.length();
             }
             if (decoded instanceof Boolean flag) {
-                return flag ? "true" : "false";
+                return appendBoolean(line, flag);
             }
-            return "\\x" + hex(bytes);
+            line.append("\\x").append(HEX.formatHex(bytes));
+            return 2L + 2L * bytes.length;
         }
         if (value instanceof Boolean flag) {
-            return flag ? "true" : "false";
+            return appendBoolean(line, flag);
+        }
+        if (value instanceof Integer integer) {
+            int start = line.length();
+            line.append(integer.intValue());
+            return line.length() - start;
+        }
+        if (value instanceof Long number) {
+            int start = line.length();
+            line.append(number.longValue());
+            return line.length() - start;
         }
         if (value instanceof Number || value instanceof java.time.temporal.Temporal
                 || value instanceof java.sql.Date || value instanceof java.sql.Time
                 || value instanceof java.sql.Timestamp) {
-            return value.toString();
+            // JDBC scalar toString forms (numbers, ISO temporals) are ASCII.
+            String text = value.toString();
+            line.append(text);
+            return text.length();
         }
         if (jdbcType != null && (jdbcType == Types.BINARY || jdbcType == Types.VARBINARY)) {
-            return "\\x" + hex(value.toString().getBytes(StandardCharsets.UTF_8));
+            String hex = HEX.formatHex(value.toString().getBytes(StandardCharsets.UTF_8));
+            line.append("\\x").append(hex);
+            return 2L + hex.length();
         }
-        return maybeQuote(value.toString());
+        return appendMaybeQuoted(line, value.toString());
+    }
+
+    private static long appendBoolean(StringBuilder line, boolean flag) {
+        if (flag) {
+            line.append("true");
+            return 4L;
+        }
+        line.append("false");
+        return 5L;
     }
 
     /**
      * Quotes only when the CSV grammar requires it: a comma, quote, CR or LF changes the
      * field layout, edge whitespace could be trimmed by the parser or a downstream reader,
      * the empty string must stay distinguishable from NULL, and a lone {@code \.} would be
-     * read as COPY's end-of-data marker. Everything else goes out bare.
+     * read as COPY's end-of-data marker. Everything else goes out bare. Returns the UTF-8
+     * byte length, counting it in the same scan as the quoting decision.
      */
-    private static String maybeQuote(String value) {
-        if (value.isEmpty()) {
-            return "\"\"";
+    private static long appendMaybeQuoted(StringBuilder line, String value) {
+        int length = value.length();
+        if (length == 0) {
+            line.append("\"\"");
+            return 2L;
         }
         boolean needsQuote = value.startsWith("\\.");
-        for (int i = 0; i < value.length() && !needsQuote; i++) {
-            char c = value.charAt(i);
-            needsQuote = c == ',' || c == '"' || c == '\n' || c == '\r';
+        long utf8 = 0L;
+        if (!needsQuote) {
+            for (int i = 0; i < length; i++) {
+                char c = value.charAt(i);
+                if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+                    needsQuote = true;
+                    break;
+                }
+                if (c < 0x80) {
+                    utf8 += 1L;
+                } else if (c < 0x800) {
+                    utf8 += 2L;
+                } else if (Character.isHighSurrogate(c) && i + 1 < length
+                        && Character.isLowSurrogate(value.charAt(i + 1))) {
+                    utf8 += 4L;
+                    i++;
+                } else {
+                    utf8 += 3L;
+                }
+            }
+            if (!needsQuote) {
+                needsQuote = Character.isWhitespace(value.charAt(0))
+                        || Character.isWhitespace(value.charAt(length - 1));
+            }
         }
         if (!needsQuote) {
-            needsQuote = Character.isWhitespace(value.charAt(0))
-                    || Character.isWhitespace(value.charAt(value.length() - 1));
+            line.append(value);
+            return utf8;
         }
-        return needsQuote ? '"' + value.replace("\"", "\"\"") + '"' : value;
-    }
-
-    private static String hex(byte[] bytes) {
-        return HEX.formatHex(bytes);
+        line.append('"');
+        long bytes = 2L; // opening + closing quote
+        for (int i = 0; i < length; i++) {
+            char c = value.charAt(i);
+            if (c == '"') {
+                line.append('"');
+                bytes++;
+            }
+            line.append(c);
+            if (c < 0x80) {
+                bytes += 1L;
+            } else if (c < 0x800) {
+                bytes += 2L;
+            } else if (Character.isHighSurrogate(c) && i + 1 < length
+                    && Character.isLowSurrogate(value.charAt(i + 1))) {
+                line.append(value.charAt(++i));
+                bytes += 4L;
+            } else {
+                bytes += 3L;
+            }
+        }
+        line.append('"');
+        return bytes;
     }
 }

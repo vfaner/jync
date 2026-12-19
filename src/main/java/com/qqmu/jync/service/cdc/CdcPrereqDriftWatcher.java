@@ -177,7 +177,8 @@ public class CdcPrereqDriftWatcher {
             case BINLOG_CDC -> binlogProbe.probe(conn, subject.source(), 0L, false).failures();
             case LOGMINER_CDC -> logMinerProbe.probe(conn, ownerTables, subject.source())
                     .failures();
-            case PG_LOGICAL_CDC -> pgProbe.probe(conn, ownerTables).failures();
+            case PG_LOGICAL_CDC -> pgProbe.probeForDrift(conn, ownerTables,
+                    subject.source(), dataSourceManager).failures();
             case SQLSERVER_CDC -> sqlServerProbe.probe(conn, ownerTables).failures();
             case YSTREAM_CDC -> yStreamProbe.probe(conn, ownerTables,
                     subject.projectId()).failures();

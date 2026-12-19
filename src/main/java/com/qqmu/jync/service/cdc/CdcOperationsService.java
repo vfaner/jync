@@ -179,7 +179,8 @@ public class CdcOperationsService {
                 // delivered UPDATE/DELETE events without any old key, and the consumer
                 // could neither find the original row nor delete it.
                 return pgProbe.probe(conn, ownerTables(
-                        contextFactory.parseConfig(project), source, conn));
+                        contextFactory.parseConfig(project), source, conn),
+                        source, dataSourceManager);
             }
             if (source.getType() == DatabaseType.YASHANDB) {
                 // 崖山 declares the ORACLE family but has no DBMS_LOGMNR (measured); its own
@@ -749,6 +750,12 @@ public class CdcOperationsService {
         String slot;
         try {
             slot = PgLogicalCdcConsumer.slotName(projectId, properties);
+            String recorded = positionStore == null ? null
+                    : positionStore.find(projectId).map(CdcPosition::getPgSlotName).orElse(null);
+            if (recorded != null && !recorded.isBlank()
+                    && PgLogicalCdcConsumer.isSafeSlotName(recorded)) {
+                slot = recorded;
+            }
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
         }
@@ -1048,6 +1055,11 @@ public class CdcOperationsService {
             if (lockService.isDraining() || cdcManager.isDraining()) {
                 throw new CdcNotHolderException("error.cdc.rebaseline.draining");
             }
+            // Capture the slot actually used by this baseline before deleting the row: a
+            // slot-prefix change after the baseline made the consumer keep the recorded
+            // name, so the release below must drop that name, not today's configured one.
+            String recordedPgSlot = positionStore.find(projectId)
+                    .map(CdcPosition::getPgSlotName).orElse(null);
             positionStore.delete(projectId);
             // A rebuild starts from a fresh anchor. Old chunk checkpoints describe ranges
             // copied under the previous anchor; leaving them would let a resume skip rows
@@ -1087,7 +1099,7 @@ public class CdcOperationsService {
             // transaction after every rebuild) and WAL stayed pinned. The consumer's
             // ensureSlot recreates a missing slot at the new anchor. After the local reset,
             // before any restart.
-            releasePgSlotForRebaseline(fresh);
+            releasePgSlotForRebaseline(fresh, recordedPgSlot);
             restarted = Boolean.TRUE.equals(fresh.getEnabled());
             if (restarted) {
                 taskStore.markCdcRunning(projectId);             // ERROR 帽子必须先摘
@@ -1186,7 +1198,9 @@ public class CdcOperationsService {
             throw new CdcNotHolderException("cdc.rebaseline.not.holder");
         }
         cdcManager.ensureStopped(projectId);
-        releasePgSlotForRebaseline(project);
+        String recordedPgSlot = positionStore.find(projectId)
+                .map(CdcPosition::getPgSlotName).orElse(null);
+        releasePgSlotForRebaseline(project, recordedPgSlot);
         positionStore.delete(projectId);
         stateWriter.resetProject(projectId);
         taskStore.markStoppedClearingResult(projectId);
@@ -1214,7 +1228,7 @@ public class CdcOperationsService {
      * local reset. When the drop fails the old slot survives and the next stream resumes
      * from it — the pre-fix behaviour, not a corruption.
      */
-    private void releasePgSlotForRebaseline(Project project) {
+    private void releasePgSlotForRebaseline(Project project, String recordedPgSlot) {
         if (properties == null
                 || CaptureStrategyParser.parse(project.getSyncConfig())
                         != CaptureStrategy.PG_LOGICAL_CDC) {
@@ -1230,7 +1244,8 @@ public class CdcOperationsService {
             return;
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
-            PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(), properties);
+            PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(), recordedPgSlot,
+                    properties);
         } catch (SQLException | RuntimeException e) {
             log.warn("Rebaseline of PG-logical project {} could not reach its source to"
                     + " release the replication slot: {}; keeping the old slot", project.getId(),

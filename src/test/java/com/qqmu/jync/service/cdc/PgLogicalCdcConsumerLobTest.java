@@ -3,6 +3,7 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
@@ -288,8 +289,10 @@ class PgLogicalCdcConsumerLobTest {
         Project project = new Project();
         project.setId(1L);
         project.setName("pg-lob");
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(anyLong())).thenReturn(true);
         return new PgLogicalCdcConsumer(project, mock(SyncLockService.LockHandle.class), ctx,
-                mock(CdcPositionStore.class), mock(CdcBaselineService.class),
+                positionStore, mock(CdcBaselineService.class),
                 mock(SyncTaskStore.class), mock(SyncStateWriter.class), dataSourceManager,
                 stats, properties);
     }

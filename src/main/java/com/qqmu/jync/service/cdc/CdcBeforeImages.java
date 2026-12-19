@@ -50,8 +50,55 @@ public final class CdcBeforeImages {
     }
 
     public static boolean utf8Exceeds(String json, int maxBytes) {
-        return maxBytes > 0 && json != null
-                && json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes;
+        if (maxBytes <= 0 || json == null) {
+            return false;
+        }
+        int bytes = 0;
+        int length = json.length();
+        for (int i = 0; i < length; i++) {
+            char c = json.charAt(i);
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < length
+                    && Character.isLowSurrogate(json.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+            if (bytes > maxBytes) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when one value in a before-image row already exceeds {@code maxBytes} once
+     * encoded into the event (JSON text / bytea representation). A definite single-value
+     * overrun lets the capture side omit before before buffering it; smaller values leave
+     * the exact combined-record guard to the target.
+     */
+    public static boolean anyValueExceeds(Map<String, Object> row, int maxBytes) {
+        if (row == null || row.isEmpty() || maxBytes <= 0) {
+            return false;
+        }
+        for (Object value : row.values()) {
+            if (value instanceof CharSequence text) {
+                int length = text.length();
+                if (length > maxBytes) {
+                    return true;
+                }
+                if (length * 3L > maxBytes && utf8Exceeds(text.toString(), maxBytes)) {
+                    return true;
+                }
+            } else if (value instanceof byte[] bytes && bytes.length > maxBytes) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

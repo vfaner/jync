@@ -148,6 +148,55 @@ class PgOutputParserTest {
     }
 
     @Test
+    void aCustomTypeNamedLikeABuiltinIsNotCoercedAsThatBuiltin() throws Exception {
+        // A user-defined enum/domain may be named "Integer" or "int4". Only OIDs in the
+        // built-in table may coerce text; a custom type must keep its raw string value.
+        ByteArrayOutputStream rel = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(rel);
+        out.writeByte('R');
+        out.writeInt(REL);
+        cstring(out, "public");
+        cstring(out, "items");
+        out.writeByte('d');
+        out.writeShort(2);
+        column(out, "id", 23, true);
+        column(out, "kind", 99999, false);
+        out.writeByte('Y');
+        out.writeInt(99999);
+        cstring(out, "public");
+        cstring(out, "Integer");
+        PgOutputParser parser = new PgOutputParser();
+        parser.parse(rel.toByteArray());
+
+        PgTestDecodingParser.SlotLine line = parser.parse(insert(
+                field('t', 7), field('t', "123")));
+
+        assertThat(line.change.row.get("kind")).isEqualTo("123");
+    }
+
+    @Test
+    void schemaAndTableNamesWithDotsArePreservedInTheQualifiedName() throws Exception {
+        ByteArrayOutputStream rel = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(rel);
+        out.writeByte('R');
+        out.writeInt(REL);
+        cstring(out, "My.Schema");
+        cstring(out, "My.Table");
+        out.writeByte('d');
+        out.writeShort(2);
+        column(out, "id", 23, true);
+        column(out, "name", 25, false);
+        PgOutputParser parser = new PgOutputParser();
+        parser.parse(rel.toByteArray());
+
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                insert(field('t', 7), field('t', "x")));
+
+        assertThat(PgTestDecodingParser.splitQualifiedTable(line.change.qualifiedTable))
+                .containsExactly("My.Schema", "My.Table");
+    }
+
+    @Test
     void nonUtf8DatabaseEncodingIsHonoured() throws Exception {
         PgOutputParser parser = new PgOutputParser();
         parser.setCharset(java.nio.charset.StandardCharsets.ISO_8859_1);

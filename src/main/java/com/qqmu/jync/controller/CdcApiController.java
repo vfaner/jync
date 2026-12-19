@@ -230,6 +230,9 @@ public class CdcApiController {
         body.put("failed", failures.size());
         if (!failures.isEmpty()) {
             body.put("failures", failures);
+            // Partial failure is still a completed request (the page must reload), but the
+            // toast should not look like a full success.
+            body.put("toastKind", "warn");
         }
         String key;
         Object[] args;

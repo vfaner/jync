@@ -238,6 +238,27 @@ public class EtlWorkflowController {
 
     /** "total,task,condition,script,query,http,wait,notify" for the save audit detail. */
     static String[] kindCounts(List<EtlWorkflowForm.Node> nodes) {
+        List<com.qqmu.jync.model.EtlWorkflowNodeKind> kinds = new ArrayList<>();
+        if (nodes != null) {
+            for (EtlWorkflowForm.Node node : nodes) {
+                kinds.add(com.qqmu.jync.model.EtlWorkflowNodeKind.parse(node.getKind()));
+            }
+        }
+        return countKinds(kinds);
+    }
+
+    /** Same shape as {@link #kindCounts} for the import path, which saves entities. */
+    static String[] kindCountsOf(List<EtlWorkflowNode> nodes) {
+        List<com.qqmu.jync.model.EtlWorkflowNodeKind> kinds = new ArrayList<>();
+        if (nodes != null) {
+            for (EtlWorkflowNode node : nodes) {
+                kinds.add(node.kindOrDefault());
+            }
+        }
+        return countKinds(kinds);
+    }
+
+    private static String[] countKinds(List<com.qqmu.jync.model.EtlWorkflowNodeKind> kinds) {
         int task = 0;
         int condition = 0;
         int script = 0;
@@ -245,8 +266,8 @@ public class EtlWorkflowController {
         int http = 0;
         int wait = 0;
         int notify = 0;
-        for (EtlWorkflowForm.Node node : nodes == null ? List.<EtlWorkflowForm.Node>of() : nodes) {
-            switch (com.qqmu.jync.model.EtlWorkflowNodeKind.parse(node.getKind())) {
+        for (com.qqmu.jync.model.EtlWorkflowNodeKind kind : kinds) {
+            switch (kind) {
                 case TASK -> task++;
                 case CONDITION -> condition++;
                 case SCRIPT -> script++;
@@ -254,29 +275,6 @@ public class EtlWorkflowController {
                 case HTTP -> http++;
                 // WAIT_UNTIL shares the wait slot in the audit summary so its nodes are
                 // included in the total instead of silently disappearing from the count.
-                case WAIT, WAIT_UNTIL -> wait++;
-                case NOTIFY -> notify++;
-            }
-        }
-        return counts(task, condition, script, query, http, wait, notify);
-    }
-
-    /** Same shape as {@link #kindCounts} for the import path, which saves entities. */
-    static String[] kindCountsOf(List<EtlWorkflowNode> nodes) {
-        int task = 0;
-        int condition = 0;
-        int script = 0;
-        int query = 0;
-        int http = 0;
-        int wait = 0;
-        int notify = 0;
-        for (EtlWorkflowNode node : nodes == null ? List.<EtlWorkflowNode>of() : nodes) {
-            switch (node.kindOrDefault()) {
-                case TASK -> task++;
-                case CONDITION -> condition++;
-                case SCRIPT -> script++;
-                case QUERY -> query++;
-                case HTTP -> http++;
                 case WAIT, WAIT_UNTIL -> wait++;
                 case NOTIFY -> notify++;
             }

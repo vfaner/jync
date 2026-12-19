@@ -415,6 +415,10 @@ class PgLogicalCdcSlotGuardTest {
                 "sys=?;db=app", "sys=42;db=app")).isFalse();
         org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
                 "db=app", "sys=42;db=app")).isFalse();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=42;db=?", "sys=42;db=app")).isFalse();
+        org.assertj.core.api.Assertions.assertThat(PgLogicalCdcConsumer.sourceIdentityDiffers(
+                "sys=?;db=?", "sys=42;db=app")).isFalse();
     }
 
     @Test

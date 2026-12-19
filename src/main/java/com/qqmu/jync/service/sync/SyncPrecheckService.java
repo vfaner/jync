@@ -23,17 +23,20 @@ import com.qqmu.jync.dto.meta.DatabaseMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.CaptureStrategy;
 import com.qqmu.jync.model.CdcPosition;
+import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.model.SyncSourceKind;
 import com.qqmu.jync.model.SyncTargetKind;
+import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcSchemaDrift;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.cdc.PgLogicalReplicationCdcProbe;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.metadata.CursorIndexProbe;
 import com.qqmu.jync.service.monitor.ChangeDetector;
@@ -84,6 +87,11 @@ public class SyncPrecheckService {
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaSourcePrecheckService mqSourcePrecheck;
+    /** Optional so hand-built tests keep the constructor; Spring injects them. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PgLogicalReplicationCdcProbe pgProbe;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DatabaseConfigRepository databaseConfigRepository;
 
     public SyncPrecheckService(ProjectRepository projectRepository,
                                SyncContextFactory contextFactory,
@@ -291,8 +299,9 @@ public class SyncPrecheckService {
             return;
         }
         CaptureStrategy strategy;
+        SyncConfig config;
         try {
-            SyncConfig config = contextFactory.parseConfig(project);
+            config = contextFactory.parseConfig(project);
             strategy = contextFactory.effectiveCaptureStrategy(project, config);
             if (strategy == null) {
                 strategy = config.getCaptureStrategyOrDefault();
@@ -338,9 +347,21 @@ public class SyncPrecheckService {
             }
         }
         if (probe.hasCheck(CdcProbeResult.PG_REPLICA_IDENTITY)) {
-            checks.add(new PrecheckReport.Check("precheck.before.source",
-                    PrecheckReport.Severity.WARN, PROJECT, project.getName(),
-                    "precheck.before.pgIdentityHint", null));
+            List<String> notFull = strategy == CaptureStrategy.PG_LOGICAL_CDC
+                    ? tablesWithoutFullReplicaIdentity(project, config) : null;
+            if (notFull == null) {
+                checks.add(new PrecheckReport.Check("precheck.before.source",
+                        PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                        "precheck.before.pgIdentityHint", null));
+            } else if (notFull.isEmpty()) {
+                checks.add(new PrecheckReport.Check("precheck.before.source",
+                        PrecheckReport.Severity.OK, PROJECT, project.getName(),
+                        "precheck.before.sourceOk", null));
+            } else {
+                checks.add(new PrecheckReport.Check("precheck.before.source",
+                        PrecheckReport.Severity.WARN, PROJECT, project.getName(),
+                        "precheck.before.pgIdentityHint", String.join(", ", notFull)));
+            }
         } else if (probe.hasCheck(CdcProbeResult.MSSQL_CAPTURE_INSTANCE)) {
             checks.add(new PrecheckReport.Check("precheck.before.source",
                     PrecheckReport.Severity.WARN, PROJECT, project.getName(),
@@ -356,6 +377,35 @@ public class SyncPrecheckService {
             checks.add(new PrecheckReport.Check("precheck.before.source",
                     PrecheckReport.Severity.WARN, PROJECT, project.getName(),
                     "precheck.before.unavailable", null));
+        }
+    }
+
+    /**
+     * PG/Kingbase before-image check: names of selected tables not using REPLICA IDENTITY
+     * FULL. Returns null when the source/table list/probe cannot be resolved (caller keeps
+     * the generic hint); an empty list means every selected table is FULL.
+     */
+    private List<String> tablesWithoutFullReplicaIdentity(Project project, SyncConfig config) {
+        if (pgProbe == null || databaseConfigRepository == null
+                || project.getSourceDbId() == null) {
+            return null;
+        }
+        DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
+                .orElse(null);
+        if (source == null
+                || source.resolvedFamily() != DatabaseType.DialectFamily.POSTGRES) {
+            return null;
+        }
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            List<String[]> tables = CdcOperationsService.ownerTables(config, source, conn);
+            if (tables.isEmpty()) {
+                return null;
+            }
+            return pgProbe.tablesWithoutFullReplicaIdentity(conn, tables);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Before-image replica identity check skipped for project {}: {}",
+                    project.getId(), e.getMessage());
+            return null;
         }
     }
 

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -403,6 +404,10 @@ class ProjectServiceTest {
         java.sql.Connection conn = mock(java.sql.Connection.class);
         java.sql.Statement st = mock(java.sql.Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        java.sql.ResultSet owned = mock(java.sql.ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(owned);
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         SyncLockService.LockHandle lock = mock(SyncLockService.LockHandle.class);
         when(lockService.tryAcquire(42L)).thenReturn(lock);
@@ -1015,6 +1020,10 @@ class ProjectServiceTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        java.sql.ResultSet owned = mock(java.sql.ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(owned);
         when(dataSourceManager.getConnection(oldSource)).thenReturn(conn);
 
         Project incoming = formProject(1L);

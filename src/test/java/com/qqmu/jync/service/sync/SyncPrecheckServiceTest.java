@@ -3,6 +3,7 @@ package com.qqmu.jync.service.sync;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -40,10 +41,12 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.RedisTarget;
 import com.qqmu.jync.model.SyncTargetKind;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
 import com.qqmu.jync.service.cdc.CdcPositionStore;
 import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
+import com.qqmu.jync.service.cdc.PgLogicalReplicationCdcProbe;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.metadata.MetadataSnapshotService;
 import com.qqmu.jync.service.monitor.ChangeDetector;
@@ -248,6 +251,66 @@ class SyncPrecheckServiceTest {
         assertThat(warning.severity()).isEqualTo(PrecheckReport.Severity.WARN);
         assertThat(warning.messageKey()).isEqualTo("precheck.before.sourceUnavailable");
         assertThat(warning.detail()).contains("MINIMAL");
+    }
+
+    @Test
+    void pgBeforePrecheckNamesNonFullTablesAndReportsOkWhenAllFull() throws Exception {
+        Project mqProject = new Project();
+        mqProject.setId(79L);
+        mqProject.setName("pg-before");
+        mqProject.setTargetKind(SyncTargetKind.KAFKA);
+        mqProject.setTargetKafkaId(9L);
+        mqProject.setSourceDbId(5L);
+        when(projectRepository.findById(79L)).thenReturn(Optional.of(mqProject));
+        com.qqmu.jync.model.KafkaTarget target = new com.qqmu.jync.model.KafkaTarget();
+        target.setId(9L);
+        target.setName("events");
+        target.setBootstrapServers("kafka:9092");
+        target.setTopicTemplate("jync-changes");
+        target.setIncludeBefore(true);
+        com.qqmu.jync.repository.KafkaTargetRepository kafkaRepo =
+                mock(com.qqmu.jync.repository.KafkaTargetRepository.class);
+        when(kafkaRepo.findById(9L)).thenReturn(Optional.of(target));
+        com.qqmu.jync.service.kafka.KafkaTargetService kafkaService =
+                mock(com.qqmu.jync.service.kafka.KafkaTargetService.class);
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.PG_LOGICAL_CDC);
+        config.getTables().add("orders");
+        config.setObjectSelectionExplicit(true);
+        when(contextFactory.parseConfig(mqProject)).thenReturn(config);
+        when(contextFactory.effectiveCaptureStrategy(mqProject, config))
+                .thenReturn(CaptureStrategy.PG_LOGICAL_CDC);
+        when(cdcOperations.probeProject(79L)).thenReturn(CdcProbeResult.of(List.of(
+                CdcProbeResult.Check.of(CdcProbeResult.PG_REPLICA_IDENTITY, true, "ok"))));
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setType(DatabaseType.POSTGRESQL);
+        source.setSchemaName("public");
+        DatabaseConfigRepository configRepo = mock(DatabaseConfigRepository.class);
+        when(configRepo.findById(5L)).thenReturn(Optional.of(source));
+        when(dataSourceManager.getConnection(source)).thenReturn(sourceConn);
+        PgLogicalReplicationCdcProbe pgProbe = mock(PgLogicalReplicationCdcProbe.class);
+        when(pgProbe.tablesWithoutFullReplicaIdentity(any(), anyList()))
+                .thenReturn(List.of("public.orders"));
+        SyncPrecheckService svc = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargets", kafkaRepo);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "kafkaTargetService",
+                kafkaService);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "pgProbe", pgProbe);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc,
+                "databaseConfigRepository", configRepo);
+
+        PrecheckReport warned = svc.precheck(79L);
+        PrecheckReport.Check warn = check(warned, "precheck.before.source");
+        assertThat(warn.severity()).isEqualTo(PrecheckReport.Severity.WARN);
+        assertThat(warn.messageKey()).isEqualTo("precheck.before.pgIdentityHint");
+        assertThat(warn.detail()).isEqualTo("public.orders");
+
+        when(pgProbe.tablesWithoutFullReplicaIdentity(any(), anyList())).thenReturn(List.of());
+        PrecheckReport ok = svc.precheck(79L);
+        PrecheckReport.Check passed = check(ok, "precheck.before.source");
+        assertThat(passed.severity()).isEqualTo(PrecheckReport.Severity.OK);
+        assertThat(passed.messageKey()).isEqualTo("precheck.before.sourceOk");
     }
 
     @Test

@@ -56,6 +56,11 @@ final class CompactRow extends AbstractMap<String, Object> {
             row.putAll(source);
             return row;
         }
+
+        /** True when both schemas carry the same ordered column names. */
+        boolean sameColumns(RowSchema other) {
+            return other != null && Arrays.equals(names, other.names);
+        }
     }
 
     final RowSchema schema;

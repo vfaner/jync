@@ -195,7 +195,8 @@ class CdcOperationsServiceTest {
         CdcProbeResult expected = CdcProbeResult.of(List.of(
                 CdcProbeResult.Check.of(CdcProbeResult.PG_SOURCE, true, "openGauss 5.0.0")));
         when(pgProbe.probe(any(Connection.class),
-                org.mockito.ArgumentMatchers.anyList())).thenReturn(expected);
+                org.mockito.ArgumentMatchers.anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class))).thenReturn(expected);
 
         assertThat(service.probeProject(1L)).isSameAs(expected);
     }
@@ -217,14 +218,16 @@ class CdcOperationsServiceTest {
         src.setSchemaName("app");
         Connection conn = org.mockito.Mockito.mock(Connection.class);
         when(dataSourceManager.getConnection(any(DatabaseConfig.class))).thenReturn(conn);
-        when(pgProbe.probe(any(Connection.class), anyList()))
+        when(pgProbe.probe(any(Connection.class), anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class)))
                 .thenReturn(CdcProbeResult.of(List.of()));
 
         service.probeProject(1L);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String[]>> tables = ArgumentCaptor.forClass(List.class);
-        verify(pgProbe).probe(same(conn), tables.capture());
+        verify(pgProbe).probe(same(conn), tables.capture(), any(DatabaseConfig.class),
+                any(DataSourceManager.class));
         assertThat(tables.getValue().stream().map(t -> t[0] + "." + t[1]).toList())
                 .containsExactly("app.t1", "sales.t2");
     }
@@ -291,14 +294,16 @@ class CdcOperationsServiceTest {
         source(DatabaseType.POSTGRESQL);
         Connection conn = org.mockito.Mockito.mock(Connection.class);
         when(dataSourceManager.getConnection(any(DatabaseConfig.class))).thenReturn(conn);
-        when(pgProbe.probe(any(Connection.class), anyList()))
+        when(pgProbe.probe(any(Connection.class), anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class)))
                 .thenReturn(CdcProbeResult.of(List.of()));
 
         service.probeProject(1L);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String[]>> tables = ArgumentCaptor.forClass(List.class);
-        verify(pgProbe).probe(same(conn), tables.capture());
+        verify(pgProbe).probe(same(conn), tables.capture(), any(DatabaseConfig.class),
+                any(DataSourceManager.class));
         assertThat(tables.getValue()).isEmpty();
     }
 
@@ -318,12 +323,14 @@ class CdcOperationsServiceTest {
         src.setDialectFamily(DatabaseType.DialectFamily.POSTGRES);
         Connection conn = org.mockito.Mockito.mock(Connection.class);
         when(dataSourceManager.getConnection(any(DatabaseConfig.class))).thenReturn(conn);
-        when(pgProbe.probe(any(Connection.class), anyList()))
+        when(pgProbe.probe(any(Connection.class), anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class)))
                 .thenReturn(CdcProbeResult.of(List.of()));
 
         service.probeProject(1L);
 
-        verify(pgProbe).probe(same(conn), anyList());
+        verify(pgProbe).probe(same(conn), anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class));
         verify(logMinerProbe, never()).probe(any(), anyList(), any());
     }
 
@@ -339,7 +346,8 @@ class CdcOperationsServiceTest {
         service.probeProject(1L);
 
         verify(probe).probe(same(conn), same(src), anyLong());
-        verify(pgProbe, never()).probe(any(), anyList());
+        verify(pgProbe, never()).probe(any(), anyList(), any(DatabaseConfig.class),
+                any(DataSourceManager.class));
         verify(logMinerProbe, never()).probe(any(), anyList(), any());
     }
 

@@ -26,7 +26,8 @@ public class EtlWorkflowForm {
     private String concurrencyPolicy;
     /**
      * Editor option: move the schedule ownership to the workflow by clearing the member
-     * tasks' own cron expressions (their enabled flag stays, manual runs unaffected).
+     * tasks' own cron expressions. A task enabled without a cron is invalid, so those tasks
+     * are also marked disabled; manual runs remain unaffected.
      */
     private boolean clearNodeSchedules;
     private List<Node> nodes = new ArrayList<>();

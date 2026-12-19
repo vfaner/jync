@@ -113,7 +113,8 @@ class CdcPrereqDriftWatcherTest {
         subjects.put(PROJECT, new CdcConsumerManager.DriftSubject(
                 PROJECT, "pg-src", CaptureStrategy.PG_LOGICAL_CDC, source,
                 java.util.Set.of("orders")));
-        when(pgProbe.probe(any(), any())).thenReturn(CdcProbeResult.of(List.of()));
+        when(pgProbe.probeForDrift(any(), any(), any(DatabaseConfig.class),
+                any(DataSourceManager.class))).thenReturn(CdcProbeResult.of(List.of()));
         CdcPrereqDriftWatcher watcher = watcher(fastProperties());
         // After the helper: it stubs its own binlog subject map on the same mock.
         when(manager.driftSubjects()).thenReturn(subjects);
@@ -122,7 +123,8 @@ class CdcPrereqDriftWatcherTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String[]>> tables = ArgumentCaptor.forClass(List.class);
-        verify(pgProbe).probe(any(), tables.capture());
+        verify(pgProbe).probeForDrift(any(), tables.capture(), any(DatabaseConfig.class),
+                any(DataSourceManager.class));
         assertThat(tables.getValue()).hasSize(1);
         assertThat(tables.getValue().get(0)[1]).isEqualTo("orders");
     }

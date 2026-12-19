@@ -76,6 +76,16 @@ class PgCopyRendererTest {
     }
 
     @Test
+    void reusableBuilderReturnsTheExactUtf8ByteCount() {
+        StringBuilder line = new StringBuilder();
+        Integer[] types = {Types.INTEGER, Types.VARCHAR};
+        Map<String, Object> row = Map.of("a", 1, "b", "中,\"x\"");
+        long bytes = PgCopyRenderer.renderRow(row, List.of("a", "b"), types, line);
+        assertThat(bytes).isEqualTo(line.toString().getBytes(StandardCharsets.UTF_8).length);
+        assertThat(line.toString()).isEqualTo("1,\"中,\"\"x\"\"\"\n");
+    }
+
+    @Test
     void aStreamedLobValueFailsInsteadOfWritingItsObjectIdentity() {
         // The COPY gate excludes tables whose values can stream; if a plan/value mismatch
         // ever slips through, fail the segment rather than write "OneShotLobValue@1a2b"

@@ -1,5 +1,8 @@
 package com.qqmu.jync.service.etl;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -321,9 +324,9 @@ public class EtlWorkflowRunner {
      * SUCCESS immediately, so only the unfinished part of the DAG actually runs.
      *
      * <p>Matching is by task id for TASK nodes (saving the graph replaces node rows with new
-     * ids; the task is the stable identity, same key the monitor uses) and by node id for
-     * built-in nodes — a graph edited after the failed run therefore re-executes its built-in
-     * nodes instead of reusing a row that no longer describes them.
+     * ids; the task is the stable identity, same key the monitor uses). Built-in nodes match
+     * by node id AND definition fingerprint: a node edited after the failed run re-executes
+     * instead of reusing a row that no longer describes it.
      *
      * <p>Non-idempotent writes carry the same caveat as node retries: a reused APPEND task is
      * skipped, but a re-run one appends again.
@@ -372,20 +375,19 @@ public class EtlWorkflowRunner {
                 EtlWorkflowRun persisted = runs.save(run);
                 saved = persisted;
                 for (EtlWorkflowNode node : nodeList) {
-                    EtlWorkflowNodeRun previousNode = node.isTask()
-                            ? previousByTask.get(node.getTaskId())
-                            : previousByNode.get(node.getId());
+                    EtlWorkflowNodeRun previousNode = previousNodeFor(node, previousByTask,
+                            previousByNode);
                     EtlWorkflowNodeRun nodeRun = new EtlWorkflowNodeRun();
                     nodeRun.setRunId(persisted.getId());
                     nodeRun.setNodeId(node.getId());
                     nodeRun.setTaskId(node.getTaskId());
-                    if (previousNode != null
-                            && previousNode.getStatus() == EtlWorkflowNodeStatus.SUCCESS) {
+                    if (canReuseSuccess(node, previousNode)) {
                         nodeRun.setStatus(EtlWorkflowNodeStatus.SUCCESS);
                         nodeRun.setStartedAt(previousNode.getStartedAt());
                         nodeRun.setFinishedAt(previousNode.getFinishedAt());
                         nodeRun.setEtlRunId(previousNode.getEtlRunId());
                         nodeRun.setOutputVars(previousNode.getOutputVars());
+                        nodeRun.setDefinitionHash(previousNode.getDefinitionHash());
                         nodeRun.setDetail("wf.node.reused:" + fromRunId);
                     } else {
                         nodeRun.setStatus(EtlWorkflowNodeStatus.WAITING);
@@ -491,20 +493,20 @@ public class EtlWorkflowRunner {
                 EtlWorkflowRun persisted = runs.save(run);
                 saved = persisted;
                 for (EtlWorkflowNode node : nodeList) {
-                    EtlWorkflowNodeRun previousNode = node.isTask()
-                            ? previousByTask.get(node.getTaskId())
-                            : previousByNode.get(node.getId());
+                    EtlWorkflowNodeRun previousNode = previousNodeFor(node, previousByTask,
+                            previousByNode);
                     EtlWorkflowNodeRun nodeRun = new EtlWorkflowNodeRun();
                     nodeRun.setRunId(persisted.getId());
                     nodeRun.setNodeId(node.getId());
                     nodeRun.setTaskId(node.getTaskId());
-                    if (!rerunNodes.contains(node.getId()) && previousNode != null
-                            && previousNode.getStatus() == EtlWorkflowNodeStatus.SUCCESS) {
+                    if (!rerunNodes.contains(node.getId())
+                            && canReuseSuccess(node, previousNode)) {
                         nodeRun.setStatus(EtlWorkflowNodeStatus.SUCCESS);
                         nodeRun.setStartedAt(previousNode.getStartedAt());
                         nodeRun.setFinishedAt(previousNode.getFinishedAt());
                         nodeRun.setEtlRunId(previousNode.getEtlRunId());
                         nodeRun.setOutputVars(previousNode.getOutputVars());
+                        nodeRun.setDefinitionHash(previousNode.getDefinitionHash());
                         nodeRun.setDetail("wf.node.reused:" + fromRunId);
                     } else {
                         nodeRun.setStatus(EtlWorkflowNodeStatus.WAITING);
@@ -1226,6 +1228,8 @@ public class EtlWorkflowRunner {
             skip(nodeRun, CANCEL_REASON);
             return;
         }
+        EtlWorkflowNodeKind kind = definition.kindOrDefault();
+        nodeRun.setDefinitionHash(definitionHash(definition));
         nodeRun.setStatus(EtlWorkflowNodeStatus.RUNNING);
         nodeRun.setStartedAt(Instant.now());
         nodeRuns.save(nodeRun);
@@ -1243,7 +1247,6 @@ public class EtlWorkflowRunner {
             saveTerminal(nodeRun, true, null);
             return;
         }
-        EtlWorkflowNodeKind kind = definition.kindOrDefault();
         if (kind == EtlWorkflowNodeKind.CONDITION) {
             // A predicate is deterministic and cheap: retrying cannot change the outcome.
             executeCondition(nodeRun, definition, byNode, predecessorIds);
@@ -1447,6 +1450,83 @@ public class EtlWorkflowRunner {
                 .canEdit(task.getOwnerUsername())) {
             throw new IllegalStateException("error.etl.workflow.taskForbidden");
         }
+    }
+
+    private static EtlWorkflowNodeRun previousNodeFor(EtlWorkflowNode node,
+                                                      Map<Long, EtlWorkflowNodeRun> byTask,
+                                                      Map<Long, EtlWorkflowNodeRun> byNode) {
+        return node.isTask() ? byTask.get(node.getTaskId()) : byNode.get(node.getId());
+    }
+
+    /**
+     * Whether a previous run's node row can stand in for this node on resume/rerun.
+     * TASK nodes keep their task-id identity (documented behaviour), but still compare the
+     * node-level fingerprint when one was recorded so un-bypassing a skipped task re-runs
+     * it. Built-in nodes require the same fingerprint, so a node edited between runs is
+     * re-executed instead of showing a stale SUCCESS from the old SQL/URL/condition. Legacy
+     * rows without a fingerprint are still reused for TASK nodes and never for built-ins.
+     */
+    private static boolean canReuseSuccess(EtlWorkflowNode node, EtlWorkflowNodeRun previous) {
+        if (previous == null || previous.getStatus() != EtlWorkflowNodeStatus.SUCCESS) {
+            return false;
+        }
+        String hash = definitionHash(node);
+        if (node.isTask()) {
+            return previous.getDefinitionHash() == null
+                    || previous.getDefinitionHash().equals(hash);
+        }
+        return previous.getDefinitionHash() != null
+                && previous.getDefinitionHash().equals(hash);
+    }
+
+    /** Stable SHA-256 of every node-level field that changes what the node executes. */
+    static String definitionHash(EtlWorkflowNode node) {
+        StringBuilder canonical = new StringBuilder();
+        EtlWorkflowNodeKind kind = node.kindOrDefault();
+        hashField(canonical, kind.name());
+        hashField(canonical, node.getTaskId());
+        hashField(canonical, node.bypassedOrDefault());
+        hashField(canonical, node.getConditionExpr());
+        hashField(canonical, node.getScriptConnectionId());
+        hashField(canonical, node.getScriptSql());
+        hashField(canonical, node.getQueryOutputName());
+        hashField(canonical, node.getDelaySeconds());
+        hashField(canonical, node.getTimeoutSeconds());
+        hashField(canonical, kind == EtlWorkflowNodeKind.HTTP
+                ? EtlWorkflowService.normalizeHttpMethod(node.getHttpMethod()) : null);
+        hashField(canonical, node.getHttpUrl());
+        hashField(canonical, node.getHttpHeadersEnc());
+        hashField(canonical, node.getHttpBody());
+        hashField(canonical, node.getHttpExpectStatus());
+        hashField(canonical, node.getHttpExtractName());
+        hashField(canonical, node.getHttpExtractPath());
+        hashField(canonical, node.getHttpAssertPath());
+        hashField(canonical, node.getHttpAssertValue());
+        hashField(canonical, node.getNotifyMessage());
+        hashField(canonical, node.getNotifyFormat());
+        hashField(canonical, node.getNotifyChannel());
+        hashField(canonical, node.getNotifyWebhookUrlEnc());
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void hashField(StringBuilder out, Object value) {
+        if (value == null) {
+            out.append("-|");
+            return;
+        }
+        String text = String.valueOf(value);
+        out.append(text.length()).append(':').append(text).append('|');
     }
 
     /**

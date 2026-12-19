@@ -158,7 +158,8 @@ public class ConnectionTestService {
         } else if (config.resolvedFamily() == DatabaseType.DialectFamily.POSTGRES) {
             try {
                 // 连接页无项目/表上下文 → ownerTables 空集(跳过 REPLICA IDENTITY 检查)
-                cdcChecks = pgProbe.probe(conn, List.of()).getChecks();
+                cdcChecks = pgProbe.probe(conn, List.of(), config, dataSourceManager)
+                        .getChecks();
             } catch (RuntimeException e) {
                 log.warn("PG logical probe failed during connection test; reporting none", e);
             }

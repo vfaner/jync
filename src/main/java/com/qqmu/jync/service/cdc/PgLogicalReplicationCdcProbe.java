@@ -12,6 +12,10 @@ import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
+import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.connection.DataSourceManager;
+
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -46,19 +50,69 @@ public class PgLogicalReplicationCdcProbe {
      *                    skipped.
      */
     public CdcProbeResult probe(Connection conn, List<String[]> ownerTables) {
+        return probe(conn, ownerTables, null, null, false);
+    }
+
+    /**
+     * Project/connection-test probe with the source config available so a KingbaseES
+     * syslogical_output probe can use a fresh unpooled connection and not leak relcache
+     * callbacks into the caller's pooled backend.
+     */
+    public CdcProbeResult probe(Connection conn, List<String[]> ownerTables,
+                                DatabaseConfig source, DataSourceManager dataSourceManager) {
+        return probe(conn, ownerTables, source, dataSourceManager, false);
+    }
+
+    /**
+     * Read-only probe for the periodic prerequisite drift watcher: it must not create
+     * throwaway replication slots/publications on a live source every interval, nor fail
+     * the slot-headroom check because the running projects themselves occupy the quota.
+     */
+    public CdcProbeResult probeForDrift(Connection conn, List<String[]> ownerTables,
+                                        DatabaseConfig source,
+                                        DataSourceManager dataSourceManager) {
+        return probe(conn, ownerTables, source, dataSourceManager, true);
+    }
+
+    private CdcProbeResult probe(Connection conn, List<String[]> ownerTables,
+                                 DatabaseConfig source, DataSourceManager dataSourceManager,
+                                 boolean driftOnly) {
         List<CdcProbeResult.Check> checks = new ArrayList<>();
-        // Resolved once: identify() may cost a SELECT version() round trip, and ① and ③
-        // read the same answer.
-        PgLogicalDialect dialect = PgLogicalDialect.detectLive(conn);
-        checks.add(checkPgSource(conn, dialect));
-        checks.add(checkWalLevel(conn));
-        checks.add(checkReplicationRole(conn, dialect));
-        checks.add(checkSlotHeadroom(conn));
-        checks.add(checkPluginAvailable(conn, dialect));
-        if (ownerTables != null && !ownerTables.isEmpty()) {
-            checks.add(checkReplicaIdentity(conn, ownerTables));
+        boolean restoreAutoCommit = false;
+        try {
+            try {
+                if (!conn.getAutoCommit()) {
+                    // Publication/slot DDL must not run inside an open transaction block.
+                    conn.setAutoCommit(true);
+                    restoreAutoCommit = true;
+                }
+            } catch (SQLException | RuntimeException ignored) {
+                // Let the individual checks report a broken connection as they did before.
+            }
+            // Resolved once: identify() may cost a SELECT version() round trip, and ① and ③
+            // read the same answer.
+            PgLogicalDialect dialect = PgLogicalDialect.detectLive(conn);
+            checks.add(checkPgSource(conn, dialect));
+            checks.add(checkWalLevel(conn));
+            checks.add(checkReplicationRole(conn, dialect));
+            if (!driftOnly) {
+                checks.add(checkSlotHeadroom(conn));
+                checks.add(checkPluginAvailable(conn, dialect, source, dataSourceManager,
+                        ownerTables));
+            }
+            if (ownerTables != null && !ownerTables.isEmpty()) {
+                checks.add(checkReplicaIdentity(conn, ownerTables));
+            }
+            return CdcProbeResult.of(checks);
+        } finally {
+            if (restoreAutoCommit) {
+                try {
+                    conn.setAutoCommit(false);
+                } catch (SQLException | RuntimeException ignored) {
+                    // The caller owns the connection; failing to restore is not a probe verdict.
+                }
+            }
         }
-        return CdcProbeResult.of(checks);
     }
 
     // —— ① PG family (v1.9.0: name no longer decides, capability does) ——
@@ -184,9 +238,21 @@ public class PgLogicalReplicationCdcProbe {
     // —— ⑤ output plugin available (pgoutput first on native PG, syslogical_output on KingbaseES, else test_decoding) ——
 
     private CdcProbeResult.Check checkPluginAvailable(Connection conn,
-                                                      PgLogicalDialect dialect) {
+                                                      PgLogicalDialect dialect,
+                                                      DatabaseConfig source,
+                                                      DataSourceManager dataSourceManager,
+                                                      List<String[]> ownerTables) {
         if (PgLogicalDialect.isKingbase(conn)) {
-            CdcProbeResult.Check sys = probeKingbaseSyslogical(conn, dialect);
+            // The consumer selects syslogical_output only for a source declared as
+            // KingbaseES; a Kingbase server registered under another preset falls back to
+            // test_decoding, so the probe must not claim syslogical_output for it.
+            boolean kingbaseDeclared = source == null || source.getType() == null
+                    || source.getType() == DatabaseType.KINGBASE;
+            if (!kingbaseDeclared) {
+                return probeTextDecoding(conn, dialect);
+            }
+            CdcProbeResult.Check sys = probeKingbaseSyslogical(conn, dialect, source,
+                    dataSourceManager, ownerTables);
             if (sys.isPassed()) {
                 return sys;
             }
@@ -206,7 +272,7 @@ public class PgLogicalReplicationCdcProbe {
             // PG-family kernel lacks it or the account cannot create publications. A
             // minimal install without postgresql-contrib has no test_decoding at all;
             // probing only test_decoding used to fail such a ready pgoutput source.
-            CdcProbeResult.Check pg = probePgOutput(conn, dialect);
+            CdcProbeResult.Check pg = probePgOutput(conn, dialect, ownerTables);
             if (pg.isPassed()) {
                 return pg;
             }
@@ -223,8 +289,25 @@ public class PgLogicalReplicationCdcProbe {
         return probeTextDecoding(conn, dialect);
     }
 
-    /** Native PostgreSQL's pgoutput: empty probe publication + slot + binary peek + advance. */
-    private CdcProbeResult.Check probePgOutput(Connection conn, PgLogicalDialect dialect) {
+    /** Native PostgreSQL's pgoutput: probe publication + slot + binary peek + advance. */
+    private CdcProbeResult.Check probePgOutput(Connection conn, PgLogicalDialect dialect,
+                                               List<String[]> ownerTables) {
+        return probeBinaryPlugin(conn, dialect, "pgoutput", ownerTables,
+                "the pgoutput binary peek statement Jync reads changes with",
+                " — pgoutput is built into PostgreSQL 10+; if this PostgreSQL-"
+                        + "family kernel lacks it or the account cannot create publications,"
+                        + " Jync falls back to test_decoding");
+    }
+
+    /**
+     * Shared verify path for the binary plugins (pgoutput and Kingbase syslogical_output):
+     * create publication + throwaway slot, run the actual binary peek, current-LSN query and
+     * slot advance the consumer uses, then drop both objects. Extracted so the two plugins
+     * cannot drift in cleanup or statement coverage.
+     */
+    private CdcProbeResult.Check probeBinaryPlugin(Connection conn, PgLogicalDialect dialect,
+                                                   String plugin, List<String[]> ownerTables,
+                                                   String peekDescription, String failureNote) {
         String suffix = Long.toHexString(System.nanoTime());
         String slotName = "jync_probe_slot_" + suffix;
         String pubName = "jync_probe_pub_" + suffix;
@@ -234,10 +317,10 @@ public class PgLogicalReplicationCdcProbe {
         boolean slotCreated = false;
         boolean pubCreated = false;
         try (Statement st = conn.createStatement()) {
-            st.execute("CREATE PUBLICATION " + pubName);
+            st.execute("CREATE PUBLICATION " + pubName + probePublicationTarget(ownerTables));
             pubCreated = true;
             st.execute("SELECT pg_create_logical_replication_slot('" + slotName
-                    + "', 'pgoutput')");
+                    + "', '" + plugin + "')");
             slotCreated = true;
             try (PreparedStatement peek = conn.prepareStatement(
                     PgLogicalCdcConsumer.BINARY_PEEK_SQL)) {
@@ -250,8 +333,7 @@ public class PgLogicalReplicationCdcProbe {
                     }
                 }
             } catch (SQLException | RuntimeException e) {
-                throw surfaceFailure("the pgoutput binary peek statement Jync reads"
-                        + " changes with", e);
+                throw surfaceFailure(peekDescription, e);
             }
             String position;
             try (ResultSet rs = st.executeQuery(dialect.currentLsnSql())) {
@@ -278,16 +360,14 @@ public class PgLogicalReplicationCdcProbe {
             st.execute("DROP PUBLICATION IF EXISTS " + pubName);
             pubCreated = false;
             return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
-                    "pgoutput reachable (probe publication and slot created, binary peek"
+                    plugin + " reachable (probe publication and slot created, binary peek"
                             + " read, advanced to " + position + " and dropped)");
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             cleanupProbeObjectsQuietly(conn, slotCreated ? slotName : null,
                     pubCreated ? pubName : null);
             String detail = msg(e);
             if (!detail.startsWith(SURFACE_FAILURE)) {
-                detail += " — pgoutput is built into PostgreSQL 10+; if this PostgreSQL-"
-                        + "family kernel lacks it or the account cannot create publications,"
-                        + " Jync falls back to test_decoding";
+                detail += failureNote;
             }
             return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false, detail);
         }
@@ -295,71 +375,65 @@ public class PgLogicalReplicationCdcProbe {
 
     /** KingbaseES's own binary plugin + publication, verified exactly as the consumer runs it. */
     private CdcProbeResult.Check probeKingbaseSyslogical(Connection conn,
-                                                         PgLogicalDialect dialect) {
-        String suffix = Long.toHexString(System.nanoTime());
-        String slotName = "jync_probe_slot_" + suffix;
-        String pubName = "jync_probe_pub_" + suffix;
-        if (!PgLogicalCdcConsumer.isSafeSlotName(slotName)) {
-            throw new IllegalStateException("probe slot name outside PG whitelist: " + slotName);
+                                                         PgLogicalDialect dialect,
+                                                         DatabaseConfig source,
+                                                         DataSourceManager dataSourceManager,
+                                                         List<String[]> ownerTables) {
+        Connection fresh = null;
+        if (dataSourceManager != null && source != null) {
+            try {
+                fresh = dataSourceManager.openFreshConnection(source);
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not open a fresh Kingbase probe connection: {}",
+                        e.getMessage());
+            }
         }
-        boolean slotCreated = false;
-        boolean pubCreated = false;
-        try (Statement st = conn.createStatement()) {
-            st.execute("CREATE PUBLICATION " + pubName);
-            pubCreated = true;
-            st.execute("SELECT pg_create_logical_replication_slot('" + slotName
-                    + "', 'syslogical_output')");
-            slotCreated = true;
-            try (PreparedStatement peek = conn.prepareStatement(
-                    PgLogicalCdcConsumer.BINARY_PEEK_SQL)) {
-                peek.setString(1, slotName);
-                peek.setInt(2, 1);
-                peek.setString(3, pubName);
-                try (ResultSet rs = peek.executeQuery()) {
-                    while (rs.next()) {
-                        rs.getBytes(2);
-                    }
+        try {
+            return probeKingbaseSyslogicalOn(fresh != null ? fresh : conn, dialect,
+                    ownerTables);
+        } finally {
+            if (fresh != null) {
+                try {
+                    fresh.close();
+                } catch (SQLException | RuntimeException ignored) {
+                    // Fresh unpooled connection: closing is best effort.
                 }
-            } catch (SQLException | RuntimeException e) {
-                throw surfaceFailure("the binary peek statement Jync reads Kingbase changes with", e);
             }
-            String position;
-            try (ResultSet rs = st.executeQuery(dialect.currentLsnSql())) {
-                position = rs.next() ? rs.getString(1) : null;
-            } catch (SQLException | RuntimeException e) {
-                throw surfaceFailure("the WAL-position query", e);
-            }
-            if (position == null || position.isBlank()) {
-                throw surfaceFailure("the WAL-position query", null);
-            }
-            try (PreparedStatement advance = conn.prepareStatement(dialect.advanceSlotSql())) {
-                advance.setString(1, slotName);
-                advance.setString(2, position);
-                try (ResultSet rs = advance.executeQuery()) {
-                    if (!rs.next()) {
-                        throw surfaceFailure("the advance statement", null);
-                    }
-                }
-            } catch (SQLException | RuntimeException e) {
-                throw surfaceFailure("the advance statement", e);
-            }
-            st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
-            slotCreated = false;
-            st.execute("DROP PUBLICATION IF EXISTS " + pubName);
-            pubCreated = false;
-            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, true,
-                    "syslogical_output reachable (probe slot created, binary peek read,"
-                            + " advanced to " + position + " and dropped)");
-        } catch (SQLException e) {
-            cleanupProbeObjectsQuietly(conn, slotCreated ? slotName : null,
-                    pubCreated ? pubName : null);
-            String detail = msg(e);
-            if (!detail.startsWith(SURFACE_FAILURE)) {
-                detail += " — KingbaseES syslogical_output was not usable on this server;"
-                        + " Jync will fall back to test_decoding";
-            }
-            return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false, detail);
         }
+    }
+
+    private CdcProbeResult.Check probeKingbaseSyslogicalOn(Connection conn,
+                                                           PgLogicalDialect dialect,
+                                                           List<String[]> ownerTables) {
+        return probeBinaryPlugin(conn, dialect, "syslogical_output", ownerTables,
+                "the binary peek statement Jync reads Kingbase changes with",
+                " — KingbaseES syslogical_output was not usable on this server;"
+                        + " Jync will fall back to test_decoding");
+    }
+
+    /**
+     * Publication target for the plugin probe: include the project's selected tables when
+     * known so table ownership/CREATE privileges are exercised like the real consumer's
+     * {@code CREATE PUBLICATION ... FOR TABLE}; empty selection keeps an empty publication.
+     */
+    private static String probePublicationTarget(List<String[]> ownerTables) {
+        if (ownerTables == null || ownerTables.isEmpty()) {
+            return "";
+        }
+        List<String> qualified = new ArrayList<>();
+        for (String[] table : ownerTables) {
+            if (table == null || table.length < 2 || table[1] == null || table[1].isBlank()) {
+                continue;
+            }
+            String quotedTable = "\"" + table[1].replace("\"", "\"\"") + "\"";
+            String schema = table[0];
+            if (schema == null || schema.isBlank()) {
+                qualified.add(quotedTable);
+            } else {
+                qualified.add("\"" + schema.replace("\"", "\"\"") + "\"." + quotedTable);
+            }
+        }
+        return qualified.isEmpty() ? "" : " FOR TABLE " + String.join(", ", qualified);
     }
 
     private static void cleanupProbeObjectsQuietly(Connection conn, String slotName,
@@ -368,7 +442,7 @@ public class PgLogicalReplicationCdcProbe {
             if (slotName != null) {
                 try {
                     st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
-                } catch (SQLException dropFailure) {
+                } catch (SQLException | RuntimeException dropFailure) {
                     log.warn("probe slot {} LEAKED (drop failed: {}) — it pins WAL and one"
                             + " max_replication_slots quota until removed manually with:"
                             + " SELECT pg_drop_replication_slot('{}')",
@@ -378,11 +452,11 @@ public class PgLogicalReplicationCdcProbe {
             if (pubName != null) {
                 try {
                     st.execute("DROP PUBLICATION IF EXISTS " + pubName);
-                } catch (SQLException ignored) {
+                } catch (SQLException | RuntimeException ignored) {
                     // Best effort; an empty probe publication has no table dependencies.
                 }
             }
-        } catch (SQLException ignored) {
+        } catch (SQLException | RuntimeException ignored) {
             // Best effort cleanup on a server that already refused the probe.
         }
     }
@@ -392,7 +466,7 @@ public class PgLogicalReplicationCdcProbe {
         // Probe by creating a throwaway slot with the test_decoding plugin and dropping it
         // immediately. A missing plugin surfaces as an SQL error; we convert it into a
         // failed check with remediation text instead of throwing.
-        String slotName = "jync_probe_slot_" + System.currentTimeMillis();
+        String slotName = "jync_probe_slot_" + Long.toHexString(System.nanoTime());
         // P2-10: invariant guard — the generated name must satisfy the same PG
         // whitelist the consumer path enforces. It holds by construction today
         // (constant prefix + digits); if that ever changes, fail here, not at PG.
@@ -410,7 +484,7 @@ public class PgLogicalReplicationCdcProbe {
                     "test_decoding reachable (probe slot created, read, advanced to "
                             + position + " and dropped)"
                             + (dialect == PgLogicalDialect.OPENGAUSS ? slotLogHint(st) : ""));
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             // P1-9(I5): only a slot that WAS created can leak. If the cleanup drop also
             // fails, the slot occupies one max_replication_slots quota and pins WAL until
             // a DBA removes it — name it in a WARN so it is actually cleanable. A create
@@ -418,7 +492,7 @@ public class PgLogicalReplicationCdcProbe {
             if (created) {
                 try (Statement st = conn.createStatement()) {
                     st.execute("SELECT pg_drop_replication_slot('" + slotName + "')");
-                } catch (SQLException dropFailure) {
+                } catch (SQLException | RuntimeException dropFailure) {
                     log.warn("probe slot {} LEAKED (drop failed: {}) — it pins WAL and one"
                             + " max_replication_slots quota until removed manually with:"
                             + " SELECT pg_drop_replication_slot('{}')",
@@ -527,6 +601,48 @@ public class PgLogicalReplicationCdcProbe {
      * separately from one whose identity is {@code NOTHING} — the two have different fixes
      * (re-check the selection vs. {@code ALTER TABLE … REPLICA IDENTITY}).
      */
+    /**
+     * Tables among {@code ownerTables} whose REPLICA IDENTITY is not FULL. Used by the
+     * before-image precheck so it can distinguish "all tables FULL" (OK) from a warning
+     * naming the tables that will omit before on UPDATE. Missing tables are treated as not
+     * FULL (they cannot provide an old row either).
+     *
+     * @throws SQLException when the catalog query itself fails
+     */
+    public List<String> tablesWithoutFullReplicaIdentity(Connection conn,
+                                                         List<String[]> ownerTables)
+            throws SQLException {
+        java.util.LinkedHashMap<String, List<String>> bySchema = new java.util.LinkedHashMap<>();
+        if (ownerTables != null) {
+            for (String[] ot : ownerTables) {
+                if (ot == null || ot.length < 2 || ot[1] == null || ot[1].isBlank()) {
+                    continue;
+                }
+                String schema = ot[0] == null || ot[0].isBlank() ? "public" : ot[0];
+                bySchema.computeIfAbsent(schema, k -> new ArrayList<>()).add(ot[1]);
+            }
+        }
+        List<String> notFull = new ArrayList<>();
+        for (Map.Entry<String, List<String>> e : bySchema.entrySet()) {
+            String schema = e.getKey();
+            Map<String, TableIdentity> identities = new java.util.HashMap<>();
+            for (String variant : schemaVariants(schema)) {
+                identitiesByTable(conn, variant, e.getValue())
+                        .forEach(identities::putIfAbsent);
+            }
+            for (String table : e.getValue()) {
+                TableIdentity ident = identities.get(table);
+                if (ident == null) {
+                    ident = identities.get(table.toLowerCase(Locale.ROOT));
+                }
+                if (ident == null || !"f".equals(ident.replicaIdentity())) {
+                    notFull.add(schema + "." + table);
+                }
+            }
+        }
+        return notFull;
+    }
+
     private CdcProbeResult.Check checkReplicaIdentity(Connection conn, List<String[]> ownerTables) {
         // schema -> table names, preserving selection order for a stable message.
         java.util.LinkedHashMap<String, List<String>> bySchema = new java.util.LinkedHashMap<>();
@@ -751,7 +867,7 @@ public class PgLogicalReplicationCdcProbe {
         }
     }
 
-    private static String msg(SQLException e) {
+    private static String msg(Throwable e) {
         String m = e.getMessage();
         return m == null ? e.getClass().getSimpleName() : m;
     }

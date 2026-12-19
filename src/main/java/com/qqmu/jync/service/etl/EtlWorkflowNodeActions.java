@@ -1195,8 +1195,8 @@ public class EtlWorkflowNodeActions {
      * Posts the node's message to its own webhook when one is stored, otherwise to the
      * alerting settings' channel. A missing channel or a rejected delivery fails the node,
      * so an operator who added a notification to a critical branch can hang a FAILURE edge
-     * off it. A custom URL always uses the generic envelope: the chat-platform formats
-     * belong to the shared alert channel the administrator picked.
+     * off it. A custom URL defaults to the generic envelope under AUTO; an explicit format
+     * still selects a chat-platform payload.
      */
     public void runNotify(EtlWorkflowNode node, String workflowName, Long runId,
                           String runStatus) {
@@ -1223,6 +1223,12 @@ public class EtlWorkflowNodeActions {
             } catch (RuntimeException e) {
                 // The crypto key changed after the node was saved; the URL is unreadable.
                 throw new IllegalStateException("error.etl.workflow.notify.urlUndecryptable");
+            }
+            // Re-apply the current allow-private policy on every run, like HTTP nodes do:
+            // a stored override must not keep posting to an internal address after an
+            // administrator disabled private webhooks.
+            if (alertConfig != null) {
+                alertConfig.validateWebhookUrl(url);
             }
         } else {
             if (alertConfig == null) {

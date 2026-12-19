@@ -423,19 +423,64 @@ public final class PgTestDecodingParser {
      * lower-case by PostgreSQL, so they pass through unchanged.
      */
     static String unquoteQualified(String qualified) {
+        // Unquoted identifiers arrive already folded and unambiguous (a dot inside an
+        // identifier is only possible when quoted), so the common row pays no split/format.
+        if (qualified.indexOf('"') < 0) {
+            return qualified;
+        }
+        String[] parts = splitQualifiedTable(qualified);
+        return formatQualified(parts[0], parts[1]);
+    }
+
+    /**
+     * Splits a qualified table name into {@code {schema, table}} (schema null when
+     * unqualified), respecting double-quoted identifiers. Normally the storage form is
+     * unquoted ({@code public.Orders}); a component that itself contains a dot or quote is
+     * re-quoted by {@link #formatQualified(String, String)} so splitting the display string
+     * again cannot mistake an identifier-internal dot for the schema separator.
+     */
+    static String[] splitQualifiedTable(String qualified) {
         boolean inQuote = false;
         for (int i = 0; i < qualified.length(); i++) {
             char c = qualified.charAt(i);
-            if (c == '"') {
-                inQuote = !inQuote; // "" toggles twice, staying inside the name
-            } else if (c == '.' && !inQuote) {
-                // The first dot separates schema from table; anything after it belongs to
-                // the table name (which may itself contain a quoted dot).
-                return unquoteIdentifier(qualified.substring(0, i)) + "."
-                        + unquoteIdentifier(qualified.substring(i + 1));
+            if (inQuote) {
+                if (c == '"') {
+                    if (i + 1 < qualified.length() && qualified.charAt(i + 1) == '"') {
+                        i++; // "" escape — still inside the quoted identifier
+                    } else {
+                        inQuote = false;
+                    }
+                }
+            } else if (i == 0 && c == '"') {
+                inQuote = true;
+            } else if (c == '.') {
+                return new String[]{
+                        unquoteIdentifier(qualified.substring(0, i)),
+                        unquoteIdentifier(qualified.substring(i + 1))};
             }
         }
-        return unquoteIdentifier(qualified);
+        return new String[]{null, unquoteIdentifier(qualified)};
+    }
+
+    /** Builds the canonical qualified display name from unquoted schema/table names. */
+    static String formatQualified(String schema, String table) {
+        if (schema == null || schema.isEmpty()) {
+            return displayIdentifier(table);
+        }
+        return displayIdentifier(schema) + "." + displayIdentifier(table);
+    }
+
+    private static String displayIdentifier(String name) {
+        if (name == null) {
+            return "";
+        }
+        // Quote only when a dot would make the display ambiguous (or a leading quote would
+        // look like an opening delimiter). Other mixed-case/quoted content keeps the
+        // historical unquoted display form.
+        if (name.indexOf('.') < 0 && !name.startsWith("\"")) {
+            return name;
+        }
+        return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
     /**
@@ -844,15 +889,21 @@ public final class PgTestDecodingParser {
      */
     static int findNewImageStart(String body) {
         boolean inQuote = false;
+        boolean escapeString = false;
         boolean inIdentifier = false;
         for (int i = 0; i < body.length(); i++) {
             char c = body.charAt(i);
             if (inQuote) {
+                if (escapeString && c == '\\') {
+                    i++; // E'...' backslash escape: the next character is literal data
+                    continue;
+                }
                 if (c == '\'') {
                     if (i + 1 < body.length() && body.charAt(i + 1) == '\'') {
                         i++; // '' escape — still inside the string
                     } else {
                         inQuote = false;
+                        escapeString = false;
                     }
                 }
                 continue;
@@ -874,6 +925,7 @@ public final class PgTestDecodingParser {
             }
             if (c == '\'') {
                 inQuote = true;
+                escapeString = isEscapeStringPrefix(body, i);
             } else if (c == '"') {
                 inIdentifier = true;
             } else if (isMarkerAt(body, i, NEW_TUPLE_MARKER)) {
@@ -881,6 +933,24 @@ public final class PgTestDecodingParser {
             }
         }
         return -1;
+    }
+
+    /** True when the quote at {@code quoteIndex} opens a PostgreSQL {@code E'...'} literal. */
+    private static boolean isEscapeStringPrefix(String body, int quoteIndex) {
+        if (quoteIndex == 0) {
+            return false;
+        }
+        char prefix = body.charAt(quoteIndex - 1);
+        if (prefix != 'E' && prefix != 'e') {
+            return false;
+        }
+        if (quoteIndex >= 2) {
+            char before = body.charAt(quoteIndex - 2);
+            if (Character.isLetterOrDigit(before) || before == '_') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** {@code marker} starts at {@code i}, preceded by whitespace (or the payload start)

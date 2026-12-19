@@ -182,6 +182,33 @@ class PgLogicalReplicationCdcProbeTest {
     }
 
     @Test
+    void tablesWithoutFullReplicaIdentityNamesOnlyNonFullTables() throws SQLException {
+        replicaIdentity("d");
+        assertThat(probe.tablesWithoutFullReplicaIdentity(conn,
+                List.<String[]>of(new String[]{"public", "t1"})))
+                .containsExactly("public.t1");
+        replicaIdentity("f");
+        assertThat(probe.tablesWithoutFullReplicaIdentity(conn,
+                List.<String[]>of(new String[]{"public", "t1"})))
+                .isEmpty();
+        replicaIdentity("i");
+        assertThat(probe.tablesWithoutFullReplicaIdentity(conn,
+                List.<String[]>of(new String[]{"public", "t1"})))
+                .containsExactly("public.t1");
+    }
+
+    @Test
+    void driftProbeSkipsSlotCreationAndHeadroomChecks() throws SQLException {
+        CdcProbeResult result = probe.probeForDrift(conn, List.of(), null, null);
+        assertThat(result.getChecks()).extracting(CdcProbeResult.Check::getName)
+                .contains(CdcProbeResult.PG_SOURCE, CdcProbeResult.PG_WAL_LEVEL,
+                        CdcProbeResult.PG_REPLICATION_ROLE)
+                .doesNotContain(CdcProbeResult.PG_SLOT_HEADROOM,
+                        CdcProbeResult.PG_PLUGIN_AVAILABLE);
+        verify(stmt, never()).execute(contains("pg_create_logical_replication_slot"));
+    }
+
+    @Test
     void nativePostgresProbePrefersPgOutputWhenAvailable() throws Exception {
         PreparedStatement binaryPeek = mock(PreparedStatement.class);
         ResultSet empty = mock(ResultSet.class);

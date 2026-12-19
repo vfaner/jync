@@ -122,6 +122,18 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void updateSplitsOldAndNewImagePastAnEscapedQuoteInAnEString() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: UPDATE: old-key: id[bigint]:1"
+                        + " note[text]:E'a\\' new-tuple: x'"
+                        + " new-tuple: id[bigint]:1 note[text]:'b'");
+        assertThat(line.change.isSkipped()).isFalse();
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.UPDATE);
+        assertThat(line.change.oldImage).containsEntry("note", "a' new-tuple: x");
+        assertThat(line.change.row).containsEntry("note", "b");
+    }
+
+    @Test
     void updateExposesTheOldImageSoACrossKeyMoveCanDeleteTheOldRow() {
         // PostgreSQL 在主键变更时(REPLICA IDENTITY 默认也一样)输出 old-key:
         // 新镜像定位不到旧行。只留新镜像 → 目标端旧主键的行永远留成幽灵行。
@@ -623,6 +635,22 @@ class PgTestDecodingParserTest {
         assertThat(line.change.row.get("g"))
                 .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
                         0x10, 0x00, 0x00});
+    }
+
+    @Test
+    void schemaAndTableNamesContainingDotsStayDistinctThroughFormattingAndSplit() {
+        String line = "table \"My.Schema\".\"My.Table\": INSERT: id[integer]:1"
+                + " note[text]:'x'";
+        String quick = PgTestDecodingParser.quickQualifiedTable(line);
+        assertThat(PgTestDecodingParser.splitQualifiedTable(quick))
+                .containsExactly("My.Schema", "My.Table");
+        PgTestDecodingParser.SlotLine parsed = parser.parse(line);
+        assertThat(parsed.change.qualifiedTable).isEqualTo(quick);
+        assertThat(PgTestDecodingParser.splitQualifiedTable(parsed.change.qualifiedTable))
+                .containsExactly("My.Schema", "My.Table");
+        // A plain name with no identifier-internal dot keeps the historical unquoted form.
+        assertThat(PgTestDecodingParser.quickQualifiedTable(
+                "table public.orders: INSERT: id[integer]:1")).isEqualTo("public.orders");
     }
 
     @Test

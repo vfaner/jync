@@ -545,7 +545,10 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         consumer.run();
 
         verify(dataSourceManager, times(1)).getConnection(any());
-        verify(slotStmt, times(1)).executeQuery(contains("pg_replication_slots"));
+        // Validation query is throttled to once per run; the one-shot slot-alignment read
+        // after startup is a different query and may run once as well.
+        verify(slotStmt, times(1)).executeQuery(contains("SELECT restart_lsn, plugin"));
+        verify(slotStmt, times(1)).executeQuery(contains("confirmed_flush_lsn::text"));
         verify(ps, times(4)).executeQuery();
     }
 

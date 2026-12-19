@@ -237,6 +237,7 @@ class CdcApiControllerTest {
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.restarted").value(1))
                 .andExpect(jsonPath("$.failed").value(1))
+                .andExpect(jsonPath("$.toastKind").value("warn"))
                 .andExpect(jsonPath("$.failures[0].id").value(1));
         verify(operations).rebaseline(2L);
     }

@@ -400,7 +400,7 @@ sync:
     mysql-group-commit-transactions: 16
     mysql-group-commit-max-rows: 20000
     mysql-group-commit-flush-ms: 200
-    # 直连 JDBC 目标的 CDC 消费者运行期复用一个目标连接（每源事务仍单独提交）；默认关闭。
+    # 直连 JDBC 目标的 CDC 消费者运行期复用一个目标连接（每源事务仍单独提交）；默认开启。
     jdbc-scoped-connection: true
     # JDBC 目标：单个事务/合并批次内按表并行回放，仍只用一个复制槽和一个源位点。
     # 同一张表固定同一 worker 保序；小事务/单表事务走单连接，并行失败自动顺序回退；

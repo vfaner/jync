@@ -3,6 +3,7 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -289,6 +290,43 @@ class PgLogicalCdcConsumerPluginTest {
                 consumer(DatabaseType.POSTGRESQL, null, properties);
         assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
         assertThat(consumer.binaryOutput()).isTrue();
+    }
+
+    @Test
+    void blankPublicationPrefixFallsBackToTheDefaultName() {
+        SyncProperties blank = new SyncProperties();
+        blank.getCdc().getPg().setPublicationPrefix(" ");
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, "pgoutput", blank);
+        assertThat(org.springframework.test.util.ReflectionTestUtils
+                .getField(consumer, "publicationName")).isEqualTo("jync_pub_1");
+    }
+
+    @Test
+    void pgOutputPublicationEnablesPartitionRootOnPg13Plus() throws Exception {
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.POSTGRESQL, "pgoutput", new SyncProperties());
+        Connection conn = mock(Connection.class);
+        java.sql.DatabaseMetaData md = mock(java.sql.DatabaseMetaData.class);
+        when(md.getDatabaseProductName()).thenReturn("PostgreSQL");
+        when(md.getDatabaseMajorVersion()).thenReturn(16);
+        when(conn.getMetaData()).thenReturn(md);
+        PreparedStatement pubPs = mock(PreparedStatement.class);
+        ResultSet pubRs = mock(ResultSet.class);
+        when(pubRs.next()).thenReturn(false);
+        when(pubPs.executeQuery()).thenReturn(pubRs);
+        when(conn.prepareStatement(contains("puballtables"))).thenReturn(pubPs);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        SyncContext ctx = (SyncContext) org.springframework.test.util.ReflectionTestUtils
+                .getField(consumer, "ctx");
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(consumer,
+                "ensurePublication", conn, "jync_pub_1", ctx);
+
+        verify(st).execute(contains("CREATE PUBLICATION \"jync_pub_1\" FOR"));
+        verify(st).execute(
+                "ALTER PUBLICATION \"jync_pub_1\" SET (publish_via_partition_root = true)");
     }
 
     @Test

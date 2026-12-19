@@ -1089,8 +1089,12 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         if (upper.startsWith("RELEASE SAVEPOINT ")) {
+            // Slice from the comment-stripped control text: slicing `normalized` by the
+            // keyword length shifts into the original text when a leading comment was
+            // stripped, leaving a different savepoint name (the snapshot then never
+            // releases and keeps charging the transaction budget).
             releaseSqlSavepoint(savepointName(
-                    normalized.substring("RELEASE SAVEPOINT ".length())));
+                    control.substring("RELEASE SAVEPOINT ".length())));
             return;
         }
         String rollbackToName = null;
@@ -1239,7 +1243,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * a query appears inside a still-open transaction.
      */
     private void advancePastAutonomousDdl(EventHeaderV4 header) {
-        if (xaPrepared || xaBranchOpen || !buffered.isEmpty()) {
+        // Empty TableChange shells can linger in the map after an unmappable row or a
+        // skipped partial key move; they hold nothing to apply, so they must not pin the
+        // position behind an idle stream forever.
+        if (xaPrepared || xaBranchOpen || hasBufferedChanges()) {
             return;
         }
         long position = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
@@ -1248,6 +1255,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         emptyTransactionSink.accept(new CdcPositionMark(currentFile, position,
                 gtidSetSupplier.get()));
+    }
+
+    /** Whether any table actually has a net change buffered (non-empty shells ignored). */
+    private boolean hasBufferedChanges() {
+        for (TableChange change : buffered.values()) {
+            if (!change.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A standalone rollback query: drop the transaction buffer, keep XA safety. */

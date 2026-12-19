@@ -546,6 +546,33 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void pgPermanentConfigurationWallsParkInsteadOfRetryingForever() {
+        // Existing slot fixed to another plugin, foreign-database slot name collision,
+        // unsupported plugin/product combination, and missing selected table/list are all
+        // configuration errors: reconnect/backoff cannot change them.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "PG cdc: replication slot 'jync_1' was created with plugin 'test_decoding',"
+                        + " but this project now configures 'pgoutput'. Rebuild the baseline"
+                        + " to switch the slot plugin.")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "PG cdc: replication slot 'jync_1' already exists on this server but does"
+                        + " not belong to the current database (slot names are cluster-wide)")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "pgoutput CDC is only supported on a native PostgreSQL source; this"
+                        + " connection is openGauss")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "binary logical decoding needs a publication; configuring"
+                        + " \"jync_pub_1\" failed (relation does not exist)")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ERROR: could not access file \"test_decoding\": No such file or directory")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+    }
+
+    @Test
     void sqlStateClass08CountsAsTargetConnectivity() {
         java.sql.SQLException pg = new java.sql.SQLException(
                 "An I/O error occurred while sending to the backend.", "08006");

@@ -54,6 +54,14 @@ class PgLogicalCdcConsumerTest {
     }
 
     @Test
+    void missingPublicationFailureIsRecognizedForRecreation() {
+        assertThat(PgLogicalCdcConsumer.isMissingPublicationError(new SQLException(
+                "ERROR: publication \"jync_pub_1\" does not exist", "42704"))).isTrue();
+        assertThat(PgLogicalCdcConsumer.isMissingPublicationError(new SQLException(
+                "publication contains no tables"))).isFalse();
+    }
+
+    @Test
     void slotNameIsPrefixPlusProjectId() {
         // 基线防回归:dropSlotQuietly 与 ensureSlot 必须用同一个名字,否则删的是
         // 不存在的 slot、真 slot 继续膨胀。
@@ -61,6 +69,19 @@ class PgLogicalCdcConsumerTest {
         SyncProperties custom = new SyncProperties();
         custom.getCdc().getPg().setSlotPrefix("cdc_");
         assertThat(PgLogicalCdcConsumer.slotName(42L, custom)).isEqualTo("cdc_42");
+        SyncProperties blank = new SyncProperties();
+        blank.getCdc().getPg().setSlotPrefix("  ");
+        assertThat(PgLogicalCdcConsumer.slotName(42L, blank)).isEqualTo("jync_42");
+    }
+
+    @Test
+    void publicationOptionNameQuotesOnlyNonPlainIdentifiers() {
+        assertThat(PgLogicalCdcConsumer.publicationOptionName("jync_pub_1"))
+                .isEqualTo("jync_pub_1");
+        assertThat(PgLogicalCdcConsumer.publicationOptionName("JYNC_PUB_1"))
+                .isEqualTo("\"JYNC_PUB_1\"");
+        assertThat(PgLogicalCdcConsumer.publicationOptionName("my pub\"x"))
+                .isEqualTo("\"my pub\"\"x\"");
     }
 
     @Test
@@ -76,6 +97,24 @@ class PgLogicalCdcConsumerTest {
         PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties);
 
         verify(st).execute("SELECT pg_drop_replication_slot('jync_42')");
+    }
+
+    @Test
+    void dropSlotQuietlyUsesTheRecordedSlotNameAfterAPrefixChange() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
+        SyncProperties changed = new SyncProperties();
+        changed.getCdc().getPg().setSlotPrefix("cdc_");
+
+        assertThat(PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, "jync_42", changed)).isTrue();
+
+        verify(st).execute("SELECT pg_drop_replication_slot('jync_42')");
+        verify(st, never()).execute(contains("cdc_42"));
     }
 
     @Test
@@ -114,15 +153,60 @@ class PgLogicalCdcConsumerTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
-        ResultSet rs = mock(ResultSet.class);
-        when(rs.next()).thenReturn(false); // SELECT 说 slot 不存在
-        when(st.executeQuery(anyString())).thenReturn(rs);
+        ResultSet absent = mock(ResultSet.class);
+        when(absent.next()).thenReturn(false); // SELECT 说 slot 不存在
+        ResultSet winner = mock(ResultSet.class);
+        when(winner.next()).thenReturn(true);
+        when(winner.getBoolean(1)).thenReturn(true);
+        when(winner.getString(2)).thenReturn("test_decoding");
+        when(st.executeQuery(anyString())).thenReturn(absent, winner);
         when(st.execute(contains("pg_create_logical_replication_slot")))
                 .thenThrow(new SQLException(
                         "replication slot \"jync_1\" already exists", "42710"));
 
         assertThatCode(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null))
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void ensureSlotDoesNotSwallowADuplicateSlotFromAnotherDatabase() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet absent = mock(ResultSet.class);
+        when(absent.next()).thenReturn(false);
+        ResultSet foreignInfo = mock(ResultSet.class);
+        when(foreignInfo.next()).thenReturn(true);
+        when(foreignInfo.getBoolean(1)).thenReturn(false);
+        when(st.executeQuery(anyString())).thenReturn(absent, foreignInfo);
+        when(st.execute(contains("pg_create_logical_replication_slot")))
+                .thenThrow(new SQLException(
+                        "replication slot \"jync_1\" already exists", "42710"));
+
+        assertThatThrownBy(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("does not belong to the current database");
+    }
+
+    @Test
+    void ensureSlotRejectsADuplicateSlotWithADifferentPlugin() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet absent = mock(ResultSet.class);
+        when(absent.next()).thenReturn(false);
+        ResultSet wrongPlugin = mock(ResultSet.class);
+        when(wrongPlugin.next()).thenReturn(true);
+        when(wrongPlugin.getBoolean(1)).thenReturn(true);
+        when(wrongPlugin.getString(2)).thenReturn("pgoutput");
+        when(st.executeQuery(anyString())).thenReturn(absent, wrongPlugin);
+        when(st.execute(contains("pg_create_logical_replication_slot")))
+                .thenThrow(new SQLException(
+                        "replication slot \"jync_1\" already exists", "42710"));
+
+        assertThatThrownBy(() -> PgLogicalCdcConsumer.ensureSlot(conn, "jync_1", null))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("was created with plugin");
     }
 
     @Test

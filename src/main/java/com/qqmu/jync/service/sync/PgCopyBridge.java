@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.sync;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -42,6 +43,12 @@ public final class PgCopyBridge {
 
     /** Sentinel for "this driver package exists but does not expose a usable COPY API". */
     private static final Object UNUSABLE = new Object();
+
+    /**
+     * CopyData write granularity. Larger than the old 64 KiB slice: each writeToCopy crosses
+     * reflection and protocol framing, while the server's COPY parser is boundary-agnostic.
+     */
+    private static final int COPY_CHUNK_BYTES = 256 * 1024;
 
     private static final Map<String, Object> HANDLES = new ConcurrentHashMap<>();
 
@@ -204,7 +211,7 @@ public final class PgCopyBridge {
     }
 
     /**
-     * Streams one already-rendered CSV segment. Writing 64 KiB slices avoids one reflective
+     * Streams one already-rendered CSV segment. Writing 256 KiB slices avoids one reflective
      * call per row while keeping the server's stream parser happy (it is boundary-agnostic).
      */
     public static long copyInCsv(Connection conn, String sql, byte[] data) throws Exception {
@@ -223,24 +230,58 @@ public final class PgCopyBridge {
             throw new SQLException("COPY is not supported by this target driver");
         }
         Object pgConn = conn.unwrap(h.baseConnection);
-        Object manager = h.newManager.newInstance(pgConn);
-        Object copyIn = h.copyIn.invoke(manager, sql);
+        Object manager = construct(h.newManager, pgConn);
+        Object copyIn = invoke(h.copyIn, manager, sql);
         try {
-            int chunk = 64 * 1024;
+            int chunk = COPY_CHUNK_BYTES;
             for (int offset = 0; offset < length; offset += chunk) {
-                h.writeToCopy.invoke(copyIn, data, offset,
+                invoke(h.writeToCopy, copyIn, data, offset,
                         Math.min(chunk, length - offset));
             }
-            return (Long) h.endCopy.invoke(copyIn);
+            return (Long) invoke(h.endCopy, copyIn);
         } catch (Exception e) {
             try {
-                if (Boolean.TRUE.equals(h.isActive.invoke(copyIn))) {
-                    h.cancelCopy.invoke(copyIn);
+                if (Boolean.TRUE.equals(invoke(h.isActive, copyIn))) {
+                    invoke(h.cancelCopy, copyIn);
                 }
             } catch (Exception suppressed) {
                 e.addSuppressed(suppressed);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Reflection invocation that surfaces the target's own exception (SQLException etc.)
+     * instead of {@code InvocationTargetException}; callers classify/log the SQL error.
+     */
+    private static Object invoke(Method method, Object target, Object... args) throws Exception {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getTargetException();
+            if (cause instanceof Exception exception) {
+                throw exception;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new SQLException(String.valueOf(cause), cause);
+        }
+    }
+
+    private static Object construct(Constructor<?> constructor, Object... args) throws Exception {
+        try {
+            return constructor.newInstance(args);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getTargetException();
+            if (cause instanceof Exception exception) {
+                throw exception;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new SQLException(String.valueOf(cause), cause);
         }
     }
 
@@ -253,7 +294,7 @@ public final class PgCopyBridge {
     public static final class CopyStream implements AutoCloseable {
         private final Handles handles;
         private final Object copyIn;
-        private final byte[] chunk = new byte[64 * 1024];
+        private final byte[] chunk = new byte[COPY_CHUNK_BYTES];
         private int used;
         private boolean ended;
 
@@ -265,7 +306,7 @@ public final class PgCopyBridge {
         public void write(byte[] data, int offset, int length) throws Exception {
             if (length >= chunk.length) {
                 flushChunk();
-                handles.writeToCopy.invoke(copyIn, data, offset, length);
+                invoke(handles.writeToCopy, copyIn, data, offset, length);
                 return;
             }
             if (used + length > chunk.length) {
@@ -277,7 +318,7 @@ public final class PgCopyBridge {
 
         private void flushChunk() throws Exception {
             if (used > 0) {
-                handles.writeToCopy.invoke(copyIn, chunk, 0, used);
+                invoke(handles.writeToCopy, copyIn, chunk, 0, used);
                 used = 0;
             }
         }
@@ -285,7 +326,7 @@ public final class PgCopyBridge {
         /** Finishes the COPY and returns the server-reported row count. */
         public long end() throws Exception {
             flushChunk();
-            long rows = (Long) handles.endCopy.invoke(copyIn);
+            long rows = (Long) invoke(handles.endCopy, copyIn);
             ended = true;
             return rows;
         }
@@ -296,8 +337,8 @@ public final class PgCopyBridge {
                 return;
             }
             try {
-                if (Boolean.TRUE.equals(handles.isActive.invoke(copyIn))) {
-                    handles.cancelCopy.invoke(copyIn);
+                if (Boolean.TRUE.equals(invoke(handles.isActive, copyIn))) {
+                    invoke(handles.cancelCopy, copyIn);
                 }
             } catch (Exception ignored) {
                 // The connection is already failed or copying is not active.
@@ -312,8 +353,8 @@ public final class PgCopyBridge {
             throw new SQLException("COPY is not supported by this target driver");
         }
         Object pgConn = conn.unwrap(h.baseConnection);
-        Object manager = h.newManager.newInstance(pgConn);
-        Object copyIn = h.copyIn.invoke(manager, sql);
+        Object manager = construct(h.newManager, pgConn);
+        Object copyIn = invoke(h.copyIn, manager, sql);
         return new CopyStream(h, copyIn);
     }
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
@@ -323,41 +364,41 @@ public final class PgCopyBridge {
             throw new SQLException("COPY is not supported by this target driver");
         }
         Object pgConn = conn.unwrap(h.baseConnection);
-        Object manager = h.newManager.newInstance(pgConn);
-        Object copyIn = h.copyIn.invoke(manager, sql);
+        Object manager = construct(h.newManager, pgConn);
+        Object copyIn = invoke(h.copyIn, manager, sql);
         try {
-            // Batch lines into ~64 KiB chunks: the server parses the COPY stream as a
+            // Batch lines into ~256 KiB chunks: the server parses the COPY stream as a
             // whole, so one reflective writeToCopy per chunk instead of one per row
             // removes the per-row reflection + array copy on the hot path.
-            byte[] chunk = new byte[64 * 1024];
+            byte[] chunk = new byte[COPY_CHUNK_BYTES];
             int used = 0;
             for (byte[] line : lines) {
                 if (line.length >= chunk.length) {
                     if (used > 0) {
-                        h.writeToCopy.invoke(copyIn, chunk, 0, used);
+                        invoke(h.writeToCopy, copyIn, chunk, 0, used);
                         used = 0;
                     }
-                    h.writeToCopy.invoke(copyIn, line, 0, line.length);
+                    invoke(h.writeToCopy, copyIn, line, 0, line.length);
                     continue;
                 }
                 if (used + line.length > chunk.length) {
-                    h.writeToCopy.invoke(copyIn, chunk, 0, used);
+                    invoke(h.writeToCopy, copyIn, chunk, 0, used);
                     used = 0;
                 }
                 System.arraycopy(line, 0, chunk, used, line.length);
                 used += line.length;
             }
             if (used > 0) {
-                h.writeToCopy.invoke(copyIn, chunk, 0, used);
+                invoke(h.writeToCopy, copyIn, chunk, 0, used);
             }
-            return (Long) h.endCopy.invoke(copyIn);
+            return (Long) invoke(h.endCopy, copyIn);
         } catch (Exception e) {
             // cancelCopy on an ACTIVE copy aborts it and leaves the connection usable
             // (probe-verified); on an already-failed copy it throws "not active", which is
             // exactly the state where endCopy already consumed the server error.
             try {
-                if (Boolean.TRUE.equals(h.isActive.invoke(copyIn))) {
-                    h.cancelCopy.invoke(copyIn);
+                if (Boolean.TRUE.equals(invoke(h.isActive, copyIn))) {
+                    invoke(h.cancelCopy, copyIn);
                 }
             } catch (Exception suppressed) {
                 e.addSuppressed(suppressed);

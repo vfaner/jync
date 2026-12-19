@@ -133,6 +133,23 @@ public final class CdcFailureClassifier {
             }
             if (message.contains("without a recorded scn anchor")
                     || message.contains("slot-prefix") || message.contains("slot prefix")
+                    // PG configuration walls a reconnect cannot repair: an existing slot
+                    // fixed to another output plugin, a slot name that exists in another
+                    // database (slot names are cluster-wide), or a plugin that the actual
+                    // server/product cannot host. Retrying repeats the same failure forever.
+                    || message.contains("was created with plugin '")
+                    || message.contains("switch the slot plugin")
+                    || message.contains("does not belong to the current database")
+                    || message.contains("pgoutput cdc is only supported")
+                    || message.contains("pgoutput is only available on native postgresql")
+                    || message.contains("syslogical_output is only available")
+                    || message.contains("syslogical_output requires the pg_lsn")
+                    || message.contains("binary logical decoding needs at least one selected table")
+                    || message.contains("binary logical decoding needs a publication")
+                    // Output plugin library missing on the source (for example test_decoding
+                    // is a contrib module): a reconnect cannot install it.
+                    || message.contains("could not access file")
+                    || message.contains("unknown output plugin")
                     // MySQL compressed binlog payloads Jync cannot decode: the event sits
                     // at the same position forever, so reconnecting replays the same wall.
                     // The source must disable binlog_transaction_compression or Jync must

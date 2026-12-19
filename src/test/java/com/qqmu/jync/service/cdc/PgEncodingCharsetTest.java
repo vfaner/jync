@@ -23,5 +23,15 @@ class PgEncodingCharsetTest {
                 .isEqualTo(Charset.forName("ISO-8859-9"));
         assertThat(PgLogicalCdcConsumer.pgCharset("GB18030"))
                 .isEqualTo(Charset.forName("GB18030"));
+        assertThat(PgLogicalCdcConsumer.pgCharset("WIN1251"))
+                .isEqualTo(Charset.forName("windows-1251"));
+        assertThat(PgLogicalCdcConsumer.pgCharset("WIN1250"))
+                .isEqualTo(Charset.forName("windows-1250"));
+        assertThat(PgLogicalCdcConsumer.pgCharset("KOI8U"))
+                .isEqualTo(Charset.forName("KOI8-U"));
+        assertThat(PgLogicalCdcConsumer.pgCharset("UHC"))
+                .isEqualTo(Charset.forName("x-windows-949"));
+        assertThat(PgLogicalCdcConsumer.pgCharset("WIN866"))
+                .isEqualTo(Charset.forName("IBM866"));
     }
 }

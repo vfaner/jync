@@ -5020,29 +5020,6 @@ public class DataSyncService {
     }
 
     /**
-     * UTF-8 length of the first {@code length} chars without allocating the byte[]:
-     * {@code String.length()} would let a CJK segment grow to three times the byte cap.
-     */
-    static long utf8Length(CharSequence text, int length) {
-        long bytes = 0L;
-        for (int i = 0; i < length; i++) {
-            char c = text.charAt(i);
-            if (c < 0x80) {
-                bytes += 1L;
-            } else if (c < 0x800) {
-                bytes += 2L;
-            } else if (Character.isHighSurrogate(c) && i + 1 < length
-                    && Character.isLowSurrogate(text.charAt(i + 1))) {
-                bytes += 4L;
-                i++;
-            } else {
-                bytes += 3L;
-            }
-        }
-        return bytes;
-    }
-
-    /**
      * Exposes the internal buffer so a COPY segment can be streamed to the driver without
      * the full-size copy {@code toByteArray()} allocates (reset() keeps the capacity, so
      * the next segment reuses it).
@@ -5843,7 +5820,7 @@ public class DataSyncService {
             }
             if (!latch.broken()) {
                 if (materialized) {
-                    PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
+                    long rowBytes = PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
                     int length = line.length();
                     if (lineChars.length < length) {
                         lineChars = new char[Math.max(length, lineChars.length * 2)];
@@ -5854,12 +5831,11 @@ public class DataSyncService {
                     } catch (java.io.IOException e) {
                         throw new SQLException("Failed to render a PG COPY row", e);
                     }
-                    // The budget is bytes on the wire, but `length` counts UTF-16 units:
-                    // 64 Mi chars of CJK is ~192 MiB in the buffer. Count the UTF-8 form
-                    // the writer actually emits (no allocation); a disabled segment
-                    // budget never reads renderedBytes, so skip the second full scan.
+                    // The budget is bytes on the wire; the renderer counts UTF-8 bytes in
+                    // the same pass that builds/quote-checks the line (a second full-line
+                    // scan per row was pure CPU on large baselines).
                     if (segmentBytes > 0) {
-                        renderedBytes += utf8Length(line, length);
+                        renderedBytes += rowBytes;
                     }
                 } else {
                     // A value the CSV line cannot carry (over the configured cap or not

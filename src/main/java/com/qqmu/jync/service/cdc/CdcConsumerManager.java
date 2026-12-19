@@ -812,7 +812,12 @@ public class CdcConsumerManager {
                 if (!registry.containsKey(project.getId())) {
                     try {
                         ensureStarted(project);
-                        startedAny = true;
+                        // ensureStarted also returns when another node holds the lease or
+                        // the project is parked; re-read so the later fresh project query is
+                        // skipped unless this tick actually registered something.
+                        if (registry.containsKey(project.getId())) {
+                            startedAny = true;
+                        }
                     } catch (RuntimeException e) {
                         log.error("CDC supervise could not start project {}: {}",
                                 project.getId(), e.getMessage());

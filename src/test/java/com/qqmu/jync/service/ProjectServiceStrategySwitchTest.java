@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Optional;
 
@@ -224,6 +226,10 @@ class ProjectServiceStrategySwitchTest {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);
         when(conn.createStatement()).thenReturn(st);
+        ResultSet owned = mock(ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(owned);
         when(dataSourceManager.getConnection(any())).thenReturn(conn);
 
         service.saveConfig(1L, new SyncConfig(), "POLLING", AccessGuard.system());

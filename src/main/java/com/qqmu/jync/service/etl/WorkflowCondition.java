@@ -201,14 +201,7 @@ public final class WorkflowCondition {
         public boolean eval(Map<String, Long> metrics, Map<String, String> vars) {
             if (!variable) {
                 long left = metrics.getOrDefault(metric, 0L);
-                if (string) {
-                    try {
-                        rightLong(literal);
-                    } catch (NumberFormatException e) {
-                        throw new IllegalArgumentException(
-                                "error.etl.workflow.condition.invalid");
-                    }
-                }
+                // parseLong rejects a non-numeric string literal with the same i18n key.
                 long right = parseLong(literal);
                 return switch (op) {
                     case ">" -> left > right;
@@ -254,10 +247,6 @@ public final class WorkflowCondition {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("error.etl.workflow.condition.invalid");
         }
-    }
-
-    private static long rightLong(String text) {
-        return Long.parseLong(text);
     }
 
     private static final class Parser {

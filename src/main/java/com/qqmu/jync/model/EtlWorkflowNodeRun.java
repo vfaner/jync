@@ -80,4 +80,13 @@ public class EtlWorkflowNodeRun {
     /** Built-in node output variables as a small JSON object, e.g. {"value":"42"}. */
     @Column(name = "output_vars", length = 4000)
     private String outputVars;
+
+    /**
+     * Fingerprint of the built-in node's execution-definition at the time it ran. Resume and
+     * rerun reuse a previous SUCCESS only when the definition is unchanged, so editing a
+     * SCRIPT/HTTP/CONDITION node (which keeps its node id across saves) re-executes it.
+     * Null for TASK nodes and for rows written before this column existed.
+     */
+    @Column(name = "definition_hash", length = 64)
+    private String definitionHash;
 }

@@ -233,12 +233,42 @@ public class EtlScheduler {
         }
     }
 
+    /**
+     * Every cluster node registers its own cron trigger, so the same scheduled firing races
+     * on all of them. The loser of {@code workflowRunner.start} sees the winner's brand-new
+     * RUNNING run and must not treat that as an already-running workflow to queue behind —
+     * that would execute one cron firing twice. A genuine previous run (older, or started by
+     * a manual click) still queues as configured.
+     */
+    private static final long SAME_FIRING_WINDOW_MS = 5_000L;
+
+    private boolean sameFiringAlreadyStarted(Long workflowId, String triggerType) {
+        if (!"SCHEDULE".equals(triggerType) && !"MISFIRE".equals(triggerType)) {
+            return false;
+        }
+        com.qqmu.jync.model.EtlWorkflowRun active = workflowRuns
+                .findFirstByWorkflowIdAndStatusOrderByIdDesc(workflowId,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING)
+                .orElse(null);
+        if (active == null || active.getStartedAt() == null
+                || !triggerType.equals(active.getTriggerType())) {
+            return false;
+        }
+        return Math.abs(System.currentTimeMillis() - active.getStartedAt().toEpochMilli())
+                <= SAME_FIRING_WINDOW_MS;
+    }
+
     /** SKIP (default) logs and forgets; QUEUE remembers at most one pending scheduled firing. */
     private void handleBusyWorkflow(com.qqmu.jync.model.EtlWorkflow workflow,
                                     String triggerType) {
         if (workflow.concurrencyPolicyOrDefault()
                 == com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE
                 && ("SCHEDULE".equals(triggerType) || "MISFIRE".equals(triggerType))) {
+            if (sameFiringAlreadyStarted(workflow.getId(), triggerType)) {
+                log.info("ETL workflow {} firing ({}) already started on another node;"
+                        + " not queueing a duplicate", workflow.getId(), triggerType);
+                return;
+            }
             if (workflow.getQueuedAt() == null) {
                 workflow.setQueuedAt(java.time.Instant.now());
                 workflow.setQueuedTrigger(triggerType);

@@ -400,7 +400,12 @@ public class EtlWorkflowService {
                     ? node.getTaskId() : EtlWorkflowNode.NO_TASK);
             entity.setPosX(node.getX());
             entity.setPosY(node.getY());
-            entity.setRetryCount(normalizeRetry(node.getRetry()));
+            // CONDITION/WAIT/WAIT_UNTIL are not retried by the runner; store 0 so the UI and
+            // exported JSON do not advertise a retry budget that has no effect.
+            boolean fixedRetry = kind == EtlWorkflowNodeKind.CONDITION
+                    || kind == EtlWorkflowNodeKind.WAIT
+                    || kind == EtlWorkflowNodeKind.WAIT_UNTIL;
+            entity.setRetryCount(fixedRetry ? 0 : normalizeRetry(node.getRetry()));
             entity.setConditionExpr(kind == EtlWorkflowNodeKind.CONDITION
                     || kind == EtlWorkflowNodeKind.WAIT_UNTIL
                     ? blankToNull(node.getConditionExpr()) : null);

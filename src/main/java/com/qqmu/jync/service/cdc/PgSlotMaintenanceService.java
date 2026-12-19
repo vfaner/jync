@@ -187,7 +187,7 @@ public class PgSlotMaintenanceService {
      */
     private void cleanupOrphanSlots() {
         String prefix = properties.getCdc().getPg().getSlotPrefix();
-        if (prefix == null || prefix.isEmpty()) {
+        if (prefix == null || prefix.isBlank()) {
             prefix = "jync_";
         }
         int graceHours = Math.max(0, properties.getCdc().getPg().getOrphanSlotGraceHours());
@@ -201,7 +201,9 @@ public class PgSlotMaintenanceService {
             try (Connection conn = dataSourceManager.getConnection(source);
                  PreparedStatement ps = conn.prepareStatement(
                          "SELECT slot_name, active FROM pg_replication_slots"
-                                 + " WHERE slot_name LIKE ?"
+                                 // left(...) = prefix avoids treating '_' in the configured
+                                 // prefix as a LIKE wildcard (which scans unrelated slots).
+                                 + " WHERE left(slot_name, ?) = ?"
                                  // Slots are cluster-wide; only slots belonging to the
                                  // current database can belong to this source config.
                                  // Without this filter every other database's slot on
@@ -209,8 +211,12 @@ public class PgSlotMaintenanceService {
                                  // dropped during a sweep (multiple source configs on
                                  // one server lost all their slots after an upgrade).
                                  + " AND database = current_database()")) {
-                ps.setString(1, prefix + "%");
-                Map<Long, Boolean> slots = new HashMap<>();
+                ps.setInt(1, prefix.length());
+                ps.setString(2, prefix);
+                // Keyed by the actual slot name so a leading-zero suffix (jync_0007) is
+                // dropped as that exact name, never as the canonical jync_7.
+                Map<String, Long> slots = new HashMap<>();
+                Map<String, Boolean> activeSlots = new HashMap<>();
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String name = rs.getString(1);
@@ -222,14 +228,16 @@ public class PgSlotMaintenanceService {
                             continue;
                         }
                         try {
-                            slots.put(Long.parseLong(suffix), rs.getBoolean(2));
+                            slots.put(name, Long.parseLong(suffix));
+                            activeSlots.put(name, rs.getBoolean(2));
                         } catch (NumberFormatException ignored) {
                             // Very long digit suffix: not a project id.
                         }
                     }
                 }
-                for (Map.Entry<Long, Boolean> entry : slots.entrySet()) {
-                    long projectId = entry.getKey();
+                for (Map.Entry<String, Long> entry : slots.entrySet()) {
+                    String slotName = entry.getKey();
+                    long projectId = entry.getValue();
                     Project project = projectRepository.findById(projectId).orElse(null);
                     if (ownsSlot(project, source.getId())) {
                         continue;
@@ -245,35 +253,40 @@ public class PgSlotMaintenanceService {
                             // auto-drop a slot that can still belong to a live PG CDC project.
                             log.debug("Not auto-dropping PG slot '{}' on source '{}': project {}"
                                     + " is PG_LOGICAL_CDC or has unreadable config with"
-                                    + " sourceDbId {}", prefix + projectId, source.getName(),
+                                    + " sourceDbId {}", slotName, source.getName(),
                                     projectId, project.getSourceDbId());
                             continue;
                         }
                     }
-                    String orphanName = prefix + projectId;
-                    String key = source.getId() + ":" + orphanName;
+                    String key = source.getId() + ":" + slotName;
                     stillOrphaned.add(key);
                     long firstSeen = orphanSince.computeIfAbsent(key, k -> now);
-                    if (Boolean.TRUE.equals(entry.getValue())) {
+                    if (Boolean.TRUE.equals(activeSlots.get(slotName))) {
                         log.warn("PG replication slot '{}' is orphaned (project deleted,"
                                 + " switched strategy or source) but is still active"
                                 + " (source '{}'); it will be dropped once the consumer exits",
-                                orphanName, source.getName());
+                                slotName, source.getName());
                         continue;
                     }
                     if (graceMs > 0 && now - firstSeen < graceMs) {
                         log.info("Orphan PG replication slot '{}' on source '{}' deferred for"
                                 + " {}h grace period (first seen {} min ago); no drop yet",
-                                orphanName, source.getName(), graceHours,
+                                slotName, source.getName(), graceHours,
                                 Math.max(1, (now - firstSeen) / 60_000L));
                         continue;
                     }
-                    PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
-                    orphanSince.remove(key);
-                    log.warn("Dropped orphan PG replication slot '{}' on source '{}' after"
-                            + " grace period (project deleted or switched strategy/source);"
-                            + " check active projects before they restart if this was unexpected",
-                            orphanName, source.getName());
+                    if (PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, slotName,
+                            properties)) {
+                        orphanSince.remove(key);
+                        log.warn("Dropped orphan PG replication slot '{}' on source '{}' after"
+                                + " grace period (project deleted or switched"
+                                + " strategy/source); check active projects before they"
+                                + " restart if this was unexpected", slotName, source.getName());
+                    } else {
+                        log.warn("Could not drop orphan PG replication slot '{}' on source '{}'"
+                                + " yet; it will be retried on the next sweep", slotName,
+                                source.getName());
+                    }
                 }
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not scan PG slots on source '{}' ({}): {}",

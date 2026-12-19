@@ -262,4 +262,84 @@ class EtlSchedulerTest {
         batch.setCronExpression(CRON);
         return batch;
     }
+
+    @Test
+    void aQueuedWorkflowStillQueuesWhenAnOlderRunIsActive() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(true);
+        workflow.setCronExpression(HOURLY);
+        workflow.setConcurrencyPolicy(
+                com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowRunner.isRunning(3L)).thenReturn(true);
+        EtlWorkflowRun active = new EtlWorkflowRun();
+        active.setId(40L);
+        active.setWorkflowId(3L);
+        active.setStatus(com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING);
+        active.setTriggerType("SCHEDULE");
+        active.setStartedAt(Instant.now().minus(Duration.ofMinutes(5)));
+        when(workflowRuns.findFirstByWorkflowIdAndStatusOrderByIdDesc(3L,
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(Optional.of(active));
+
+        scheduler.triggerWorkflow(3L);
+
+        org.assertj.core.api.Assertions.assertThat(workflow.getQueuedAt()).isNotNull();
+        verify(workflowRepository).save(workflow);
+    }
+
+    @Test
+    void aDuplicateClusterFiringDoesNotQueueBehindTheRunItJustStarted() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(true);
+        workflow.setCronExpression(HOURLY);
+        workflow.setConcurrencyPolicy(
+                com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowRunner.isRunning(3L)).thenReturn(true);
+        EtlWorkflowRun active = new EtlWorkflowRun();
+        active.setId(41L);
+        active.setWorkflowId(3L);
+        active.setStatus(com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING);
+        active.setTriggerType("SCHEDULE");
+        active.setStartedAt(Instant.now());
+        when(workflowRuns.findFirstByWorkflowIdAndStatusOrderByIdDesc(3L,
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(Optional.of(active));
+
+        scheduler.triggerWorkflow(3L);
+
+        org.assertj.core.api.Assertions.assertThat(workflow.getQueuedAt()).isNull();
+        verify(workflowRepository, never()).save(any());
+    }
+
+    @Test
+    void aManualRunJustStartedBeforeTheFiringStillQueues() {
+        EtlWorkflow workflow = new EtlWorkflow();
+        workflow.setId(3L);
+        workflow.setName("nightly");
+        workflow.setEnabled(true);
+        workflow.setCronExpression(HOURLY);
+        workflow.setConcurrencyPolicy(
+                com.qqmu.jync.model.EtlWorkflowConcurrencyPolicy.QUEUE);
+        when(workflowRepository.findById(3L)).thenReturn(Optional.of(workflow));
+        when(workflowRunner.isRunning(3L)).thenReturn(true);
+        EtlWorkflowRun active = new EtlWorkflowRun();
+        active.setId(42L);
+        active.setWorkflowId(3L);
+        active.setStatus(com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING);
+        active.setTriggerType("MANUAL");
+        active.setStartedAt(Instant.now());
+        when(workflowRuns.findFirstByWorkflowIdAndStatusOrderByIdDesc(3L,
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(Optional.of(active));
+
+        scheduler.triggerWorkflow(3L);
+
+        org.assertj.core.api.Assertions.assertThat(workflow.getQueuedAt()).isNotNull();
+    }
 }
