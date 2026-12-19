@@ -237,20 +237,17 @@ public final class KafkaEventCodec {
         } catch (IllegalArgumentException ignored) {
             // Fall through to the date / time / ISO forms.
         }
-        for (java.util.function.Function<String, ?> parser : List.of(
-                (java.util.function.Function<String, Object>) java.sql.Date::valueOf,
-                (java.util.function.Function<String, Object>) java.sql.Time::valueOf)) {
-            try {
-                Object parsed = parser.apply(text);
-                if (parsed instanceof java.sql.Date date) {
-                    return date.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE);
-                }
-                if (parsed instanceof java.sql.Time time) {
-                    return time.toLocalTime().format(DateTimeFormatter.ISO_LOCAL_TIME);
-                }
-            } catch (IllegalArgumentException ignored) {
-                // Try the next representation.
-            }
+        try {
+            return java.sql.Date.valueOf(text).toLocalDate()
+                    .format(DateTimeFormatter.ISO_LOCAL_DATE);
+        } catch (IllegalArgumentException ignored) {
+            // Not a date.
+        }
+        try {
+            return java.sql.Time.valueOf(text).toLocalTime()
+                    .format(DateTimeFormatter.ISO_LOCAL_TIME);
+        } catch (IllegalArgumentException ignored) {
+            // Not a time.
         }
         try {
             return LocalDateTime.parse(text, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
@@ -364,6 +361,8 @@ public final class KafkaEventCodec {
         return null;
     }
 
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
     private static void appendQuoted(StringBuilder out, String value) {
         out.append('"');
         for (int i = 0; i < value.length(); i++) {
@@ -378,7 +377,11 @@ public final class KafkaEventCodec {
                 case '\t' -> out.append("\\t");
                 default -> {
                     if (c < 0x20) {
-                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                        out.append("\\u")
+                                .append(HEX[(c >> 12) & 0xF])
+                                .append(HEX[(c >> 8) & 0xF])
+                                .append(HEX[(c >> 4) & 0xF])
+                                .append(HEX[c & 0xF]);
                     } else {
                         out.append(c);
                     }

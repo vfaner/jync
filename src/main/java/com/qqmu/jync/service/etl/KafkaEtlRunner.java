@@ -158,16 +158,12 @@ public class KafkaEtlRunner {
                     record.headers().add("jync-table", tableHeader);
                     record.headers().add("jync-schema", schemaHeader);
                     record.headers().add("jync-etl-task", taskHeader);
-                    try {
-                        producer.send(record, (metadata, exception) -> {
-                            if (exception != null) {
-                                sendFailures.incrementAndGet();
-                                failure.compareAndSet(null, exception);
-                            }
-                        });
-                    } catch (RuntimeException e) {
-                        throw e;
-                    }
+                    producer.send(record, (metadata, exception) -> {
+                        if (exception != null) {
+                            sendFailures.incrementAndGet();
+                            failure.compareAndSet(null, exception);
+                        }
+                    });
                     rowsWritten++;
                     if (progress != null && rowsRead % properties.getBatchSize() == 0) {
                         progress.onProgress(rowsRead, rowsWritten);

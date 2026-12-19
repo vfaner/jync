@@ -81,6 +81,41 @@ class KafkaEventCodecTest {
     }
 
     @Test
+    void dateAndTimeTextsAreCanonicalizedAndControlCharactersEscaped() {
+        java.util.List<com.qqmu.jync.dto.meta.ColumnMeta> columns = new java.util.ArrayList<>();
+        for (String[] spec : new String[][]{{"ID", "BIGINT"}, {"D", "DATE"}, {"T", "TIME"},
+                {"TEXT", "VARCHAR"}}) {
+            com.qqmu.jync.dto.meta.ColumnMeta column =
+                    new com.qqmu.jync.dto.meta.ColumnMeta();
+            column.setName(spec[0]);
+            column.setTypeName(spec[1]);
+            column.setJdbcType(switch (spec[1]) {
+                case "BIGINT" -> Types.BIGINT;
+                case "DATE" -> Types.DATE;
+                case "TIME" -> Types.TIME;
+                default -> Types.VARCHAR;
+            });
+            columns.add(column);
+        }
+        TableMeta meta = new TableMeta();
+        meta.setName("orders");
+        meta.setPrimaryKeys(List.of("ID"));
+        meta.setColumns(columns);
+        CdcTableBinding binding = CdcTableBinding.of("shop", "orders", meta, "orders", null);
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("ID", 1L);
+        row.put("D", "2026-01-02");
+        row.put("T", "12:34:56");
+        row.put("TEXT", "a\u0001b\n");
+
+        String event = codec.upsert(binding, row, 1L, null);
+
+        assertThat(event).contains("\"D\":\"2026-01-02\"")
+                .contains("\"T\":\"12:34:56\"")
+                .contains("a\\u0001b\\n");
+    }
+
+    @Test
     void pkOnlyModeDropsTheSchemaAndTableFromTheKey() {
         CdcTableBinding binding = binding("orders", "ID");
         Map<String, Object> row = row(1L, "widget", new BigDecimal("12.50"));

@@ -8,6 +8,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.dto.SyncConfig;
+import com.qqmu.jync.service.cdc.CdcTableBinding;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -81,6 +82,30 @@ class KafkaSourceDecoderTest {
         assertThat(decoder.decode(record(null,
                 "{\"op\":\"UPSERT\",\"table\":\"customers\",\"pk\":{\"id\":1},"
                         + "\"after\":{\"id\":1}}"), config)).isEmpty();
+    }
+
+    @Test
+    void anExplicitEmptySelectionMatchesNoTable() {
+        SyncConfig config = new SyncConfig();
+        config.setObjectSelectionExplicit(true);
+
+        assertThat(decoder.decode(record(null,
+                "{\"op\":\"UPSERT\",\"table\":\"orders\",\"pk\":{\"id\":1},"
+                        + "\"after\":{\"id\":1}}"), config)).isEmpty();
+    }
+
+    @Test
+    void bindingCoverageUsesCaseInsensitiveCachedColumnLookup() {
+        com.qqmu.jync.dto.meta.TableMeta meta = new com.qqmu.jync.dto.meta.TableMeta();
+        meta.setName("orders");
+        meta.setPrimaryKeys(java.util.List.of("ID"));
+        com.qqmu.jync.dto.meta.ColumnMeta id = new com.qqmu.jync.dto.meta.ColumnMeta();
+        id.setName("ID");
+        meta.setColumns(java.util.List.of(id));
+        CdcTableBinding binding = CdcTableBinding.of("shop", "orders", meta, "orders", null);
+
+        assertThat(binding.coversColumns(java.util.Map.of("id", 1))).isTrue();
+        assertThat(binding.coversColumns(java.util.Map.of("id", 1, "extra", 2))).isFalse();
     }
 
     @Test

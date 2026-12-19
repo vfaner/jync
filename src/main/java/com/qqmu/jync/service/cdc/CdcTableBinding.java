@@ -240,6 +240,23 @@ public final class CdcTableBinding {
      * every cell of every row it writes; a linear scan over a wide table's columns per cell
      * made that O(columns²) per row.
      */
+    /**
+     * True when every column name in {@code row} maps to a column of this binding
+     * (case-insensitive). Uses the cached upper-case column lookup instead of building a
+     * fresh HashSet per event row on the MQ source hot path.
+     */
+    public boolean coversColumns(Map<String, Object> row) {
+        if (row == null || row.isEmpty()) {
+            return true;
+        }
+        for (String key : row.keySet()) {
+            if (key == null || columnByName(key) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public ColumnMeta columnByName(String name) {
         if (name == null || meta == null || meta.getColumns() == null) {
             return null;

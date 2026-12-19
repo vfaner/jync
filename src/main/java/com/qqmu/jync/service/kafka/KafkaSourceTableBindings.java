@@ -88,19 +88,7 @@ final class KafkaSourceTableBindings {
     }
 
     static boolean covers(CdcTableBinding binding, Map<String, Object> sample) {
-        if (sample == null || sample.isEmpty()) {
-            return true;
-        }
-        java.util.Set<String> columns = new java.util.HashSet<>();
-        for (String column : binding.columnNames()) {
-            columns.add(column.toUpperCase(Locale.ROOT));
-        }
-        for (String key : sample.keySet()) {
-            if (!columns.contains(key.toUpperCase(Locale.ROOT))) {
-                return false;
-            }
-        }
-        return true;
+        return binding != null && binding.coversColumns(sample);
     }
 
     void invalidate(String sourceTable) {

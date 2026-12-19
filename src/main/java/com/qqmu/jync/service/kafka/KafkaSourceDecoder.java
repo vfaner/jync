@@ -138,15 +138,9 @@ public class KafkaSourceDecoder {
     }
 
     private static boolean selected(String table, SyncConfig config) {
-        if (config == null || config.getTables() == null || config.getTables().isEmpty()) {
-            return true;
-        }
-        for (String candidate : config.getTables()) {
-            if (candidate != null && candidate.equalsIgnoreCase(table)) {
-                return true;
-            }
-        }
-        return false;
+        // SyncConfig keeps a cached case-insensitive membership index and distinguishes
+        // "legacy all tables" from an explicit empty selection (which selects none).
+        return config == null || config.includesTable(table);
     }
 
     private static String text(JsonNode node, String field) {

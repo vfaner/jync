@@ -151,6 +151,7 @@ public class RocketMqSourceManager {
                         return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                     }
                     processor.lastError = null;
+                    processor.clearPoisonState();
                     return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
                 } catch (Exception e) {
                     processor.lastError = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -165,6 +166,9 @@ public class RocketMqSourceManager {
             });
             consumer.setConsumeThreadMin(1);
             consumer.setConsumeThreadMax(1);
+            // shutdown() otherwise awaits 0 ms and returns while the listener may still be
+            // committing the target; the lease would be released under the next owner.
+            consumer.setAwaitTerminationMillisWhenShutdown(10_000L);
             // One target transaction per message (the default batch of 1) turns every event
             // into a commit round trip. A pull batch comes from a single queue, so a bigger
             // batch keeps per-key order while amortizing the commit.
@@ -461,6 +465,12 @@ public class RocketMqSourceManager {
                     .mapToLong(g -> g.rows().size()).sum());
             result.setTablesProcessed(groups.size());
             taskStore.recordBatchOutcome(project.getId(), result);
+            poisonAttempts.clear();
+            poisonSkipped.clear();
+        }
+
+        /** Clears per-record retry state after a successful delivery, including empty batches. */
+        private void clearPoisonState() {
             poisonAttempts.clear();
             poisonSkipped.clear();
         }

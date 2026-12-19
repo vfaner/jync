@@ -361,8 +361,13 @@ public class KafkaBaselineService {
 
     // Package-private so the key-affine selector use stays test-pinned.
     static final class RocketMqPublisher implements Publisher {
+        private static final long FLUSH_TIMEOUT_MS =
+                java.util.concurrent.TimeUnit.MINUTES.toMillis(30);
         private final KafkaTarget target;
         private final org.apache.rocketmq.client.producer.DefaultMQProducer producer;
+        private final Object completion = new Object();
+        private final AtomicReference<Exception> failure = new AtomicReference<>();
+        private int inFlight;
 
         RocketMqPublisher(KafkaTarget target,
                                   org.apache.rocketmq.client.producer.DefaultMQProducer producer) {
@@ -373,6 +378,11 @@ public class KafkaBaselineService {
         @Override
         public void send(String topic, String key, String value, String op, String table,
                          String schema, String projectId) {
+            Exception prior = failure.get();
+            if (prior != null) {
+                throw new IllegalStateException("RocketMQ baseline delivery failed: "
+                        + prior.getMessage(), prior);
+            }
             org.apache.rocketmq.common.message.Message message =
                     new org.apache.rocketmq.common.message.Message(topic,
                             target.getTags() == null || target.getTags().isBlank()
@@ -382,20 +392,72 @@ public class KafkaBaselineService {
             message.putUserProperty("jync-table", nullSafe(table));
             message.putUserProperty("jync-schema", nullSafe(schema));
             message.putUserProperty("jync-project", nullSafe(projectId));
+            synchronized (completion) {
+                inFlight++;
+            }
             try {
                 // Key-affine like the CDC and fan-out paths: without the selector an
                 // UPDATE and the DELETE that follows it could land in different queues
                 // and reach the next hop out of causal order.
-                producer.send(message, RocketMqKeyQueueSelector.BY_KEY, message.getKeys());
+                producer.send(message, RocketMqKeyQueueSelector.BY_KEY, message.getKeys(),
+                        new org.apache.rocketmq.client.producer.SendCallback() {
+                            @Override
+                            public void onSuccess(
+                                    org.apache.rocketmq.client.producer.SendResult result) {
+                                done();
+                            }
+
+                            @Override
+                            public void onException(Throwable e) {
+                                failure.compareAndSet(null, e instanceof Exception ex
+                                        ? ex : new RuntimeException(e));
+                                done();
+                            }
+                        });
             } catch (Exception e) {
+                failure.compareAndSet(null, e);
+                done();
                 throw new IllegalStateException("RocketMQ baseline delivery failed: "
                         + e.getMessage(), e);
             }
         }
 
+        private void done() {
+            synchronized (completion) {
+                if (inFlight > 0) {
+                    inFlight--;
+                }
+                completion.notifyAll();
+            }
+        }
+
         @Override
         public void flush() {
-            // Sends are synchronous: a returned send is already acknowledged by the broker.
+            long deadline = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(FLUSH_TIMEOUT_MS);
+            synchronized (completion) {
+                while (inFlight > 0) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) {
+                        throw new IllegalStateException("RocketMQ baseline delivery did not"
+                                + " settle within " + FLUSH_TIMEOUT_MS + " ms; the baseline"
+                                + " stays not-done and will be retried");
+                    }
+                    try {
+                        completion.wait(Math.max(1L,
+                                remaining / 1_000_000L));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(
+                                "Interrupted while waiting for RocketMQ baseline sends", e);
+                    }
+                }
+            }
+            Exception error = failure.get();
+            if (error != null) {
+                throw new IllegalStateException("RocketMQ baseline delivery failed: "
+                        + error.getMessage(), error);
+            }
         }
     }
 
