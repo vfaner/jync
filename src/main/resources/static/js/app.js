@@ -509,7 +509,10 @@
 
 
   function prefersReducedMotion() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    // Low-end devices also skip decorative motion (counter roll, feed rotation), not
+    // just the CSS backdrop blur toggled in theme-bootstrap.
+    return !!(document.documentElement.classList.contains('low-end')
+        || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches));
   }
 
 

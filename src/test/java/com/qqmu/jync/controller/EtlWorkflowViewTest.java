@@ -135,6 +135,14 @@ class EtlWorkflowViewTest {
                 .doesNotContain("id=\"wf-zoom-in\"")
                 .doesNotContain("id=\"wf-zoom-out\"")
                 .contains("/js/etl-workflow.js")
+                // Workflow pages load only the live/card-refresh domain helper they need;
+                // project/ETL/table-preview and dashboard bundles must stay off this page.
+                .contains("/js/app.js")
+                .contains("/js/app-chrome.js")
+                .contains("/js/app-live.js")
+                .doesNotContain("/js/app-project.js")
+                .doesNotContain("/js/app-etl.js")
+                .doesNotContain("/js/app-dashboard.js")
                 .doesNotContain("??wf.");
         int topRow = html.indexOf("class=\"wf-top-row\"");
         int kindPalette = html.indexOf("id=\"wf-kind-palette\"");

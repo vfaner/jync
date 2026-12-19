@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Test;
  * {@code window.Jync} namespace. Two invariants keep the split from rotting silently:
  *
  * <ol>
- *   <li>layout.html loads every {@code app*.js} file, core first and {@code app-init.js}
- *       last — a file missing from the layout is dead code, and init before a domain file
- *       would wire DOMContentLoaded with undefined binders.</li>
+ *   <li>layout.html declares every {@code app*.js} file, core first and {@code app-init.js}
+ *       last — heavy domain files are page-scoped with {@code th:if}, and init before a
+ *       domain file would wire DOMContentLoaded with undefined binders.</li>
  *   <li>Every {@code var x = Jync.x;} alias resolves to a {@code Jync.x = x;} registration
  *       in a file loaded <em>earlier</em>. An alias of a later (or never) registered name is
  *       silently {@code undefined} at parse time — the split's one real failure mode, and
@@ -70,6 +70,30 @@ class AppJsSplitIntegrityTest {
         assertThat(order).containsExactlyInAnyOrderElementsOf(filesOnDisk());
         assertThat(order.get(0)).isEqualTo("app.js");
         assertThat(order.get(order.size() - 1)).isEqualTo("app-init.js");
+    }
+
+    @Test
+    @DisplayName("heavy domain scripts are page-scoped; core and init stay global")
+    void heavyDomainScriptsArePageScoped() throws IOException {
+        String layout = Files.readString(LAYOUT, StandardCharsets.UTF_8);
+        Pattern tag = Pattern.compile("(?s)<script\\b([^>]*)>");
+        Pattern src = Pattern.compile("th:src=\"@\\{/js/(app[\\w-]*\\.js)\\(v=");
+        Map<String, Boolean> scoped = new HashMap<>();
+        Matcher tagMatcher = tag.matcher(layout);
+        while (tagMatcher.find()) {
+            String attrs = tagMatcher.group(1);
+            Matcher srcMatcher = src.matcher(attrs);
+            if (srcMatcher.find()) {
+                scoped.put(srcMatcher.group(1), attrs.contains("th:if="));
+            }
+        }
+        assertThat(scoped).containsEntry("app.js", false)
+                .containsEntry("app-chrome.js", false)
+                .containsEntry("app-init.js", false)
+                .containsEntry("app-project.js", true)
+                .containsEntry("app-etl.js", true)
+                .containsEntry("app-live.js", true)
+                .containsEntry("app-dashboard.js", true);
     }
 
     @Test

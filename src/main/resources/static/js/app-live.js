@@ -46,6 +46,24 @@
     var card = document.getElementById(cardId);
     if (!card) return;
 
+    /** Stamp the client-side refresh clock without making the HTML differ every poll. */
+    function stampRefreshTime(root) {
+      var target = root && root.querySelector
+          ? root.querySelector('[data-refresh-stamp] .wf-refresh-time') : null;
+      if (!target) return;
+      var now = new Date();
+      function pad(n) { return n < 10 ? '0' + n : '' + n; }
+      target.textContent = pad(now.getHours()) + ':' + pad(now.getMinutes())
+          + ':' + pad(now.getSeconds());
+    }
+    stampRefreshTime(card);
+    // The server renders its initial time; polling compares DOM without the clock.
+    function alignRefreshStamp(freshCard) {
+      var fresh = freshCard.querySelector('[data-refresh-stamp] .wf-refresh-time');
+      var current = card.querySelector('[data-refresh-stamp] .wf-refresh-time');
+      if (fresh && current) fresh.textContent = current.textContent;
+    }
+
     var timer = null;
     var inFlight = false;
     var stopped = false;
@@ -79,24 +97,31 @@
           // instead of hammering the endpoint every interval forever.
           var nextUrl = freshCard.getAttribute('data-refresh-url');
           if (!swapRowIds) {
-            // A whole-card swap drops the scroll offset of every scrollable descendant:
-            // the workflow execution-flow DAG replaces this card every 5 seconds, so a
-            // user reading a large graph was thrown back to the top-left every tick.
-            // Containers marked data-keep-scroll carry their offset across the swap.
-            var keptScroll = [];
-            card.querySelectorAll('[data-keep-scroll]').forEach(function (el) {
-              keptScroll.push({ key: el.getAttribute('data-keep-scroll'),
-                                top: el.scrollTop, left: el.scrollLeft });
-            });
-            card.innerHTML = freshCard.innerHTML;
-            keptScroll.forEach(function (saved) {
-              var next = card.querySelector(
-                '[data-keep-scroll="' + saved.key + '"]');
-              if (next) {
-                next.scrollTop = saved.top;
-                next.scrollLeft = saved.left;
-              }
-            });
+            // Compare without the refresh clock first: an unchanged 5-second poll should
+            // not tear down and rebuild the card DOM (jank on low-end CPUs). Only swap
+            // and restore scroll when the server actually rendered different content.
+            alignRefreshStamp(freshCard);
+            if (card.innerHTML !== freshCard.innerHTML) {
+              // A whole-card swap drops the scroll offset of every scrollable descendant:
+              // the workflow execution-flow DAG replaces this card every 5 seconds, so a
+              // user reading a large graph was thrown back to the top-left every tick.
+              // Containers marked data-keep-scroll carry their offset across the swap.
+              var keptScroll = [];
+              card.querySelectorAll('[data-keep-scroll]').forEach(function (el) {
+                keptScroll.push({ key: el.getAttribute('data-keep-scroll'),
+                                  top: el.scrollTop, left: el.scrollLeft });
+              });
+              card.innerHTML = freshCard.innerHTML;
+              keptScroll.forEach(function (saved) {
+                var next = card.querySelector(
+                  '[data-keep-scroll="' + saved.key + '"]');
+                if (next) {
+                  next.scrollTop = saved.top;
+                  next.scrollLeft = saved.left;
+                }
+              });
+            }
+            stampRefreshTime(card);
             if (!nextUrl) {
               stoppedByServer();
             }

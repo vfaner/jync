@@ -25,10 +25,10 @@
                            ? #{wf.status.CANCELING} : #{${'wf.status.' + selectedRun.statusOrDefault.name()}}">—</span>
             <span class="small muted" th:if="${selectedRun.startedAt != null}"
                   th:text="${#temporals.format(selectedRun.startedAt, 'yyyy-MM-dd HH:mm:ss')}">—</span>
-            <span class="small muted"
+            <span class="small muted" data-refresh-stamp
                   th:if="${selectedRun.statusOrDefault.name() == 'RUNNING' and monitorRefreshedAt != null}">
                 <span th:text="#{wf.monitor.updatedPrefix}">Updated at</span>
-                <span th:text="${#temporals.format(monitorRefreshedAt, 'HH:mm:ss')}">12:00:00</span>
+                <span class="wf-refresh-time" th:text="${#temporals.format(monitorRefreshedAt, 'HH:mm:ss')}">12:00:00</span>
             </span>
         </div>
     </div>

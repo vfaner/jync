@@ -710,11 +710,19 @@ docker compose up -d</pre>
        DOMContentLoaded）。中间各域文件之间通过 window.Jync 命名空间取用彼此，
        顺序不可调换；AppJsSplitIntegrityTest 守着这两条约定。 */-->
 <script th:src="@{/js/app.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/app-project.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/app-etl.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/app-live.js(v=${assetVersion})}"></script>
+<!--/* 领域脚本按页面按需加载：普通页面不再解析项目/ETL/实时/看板四个大文件；
+       缺省未加载的 binder 由 app-init.js 的 eachBind/callBind 安全跳过。 */-->
+<script th:src="@{/js/app-project.js(v=${assetVersion})}"
+        th:if="${activeNav == 'projects' or activeNav == 'databases' or activeNav == 'ai'
+                 or activeNav == 'migrations' or activeNav == 'systemConfig'}"></script>
+<script th:src="@{/js/app-etl.js(v=${assetVersion})}"
+        th:if="${activeNav == 'etl' or activeNav == 'projects'}"></script>
+<script th:src="@{/js/app-live.js(v=${assetVersion})}"
+        th:if="${activeNav == 'dashboard' or activeNav == 'projects'
+                 or activeNav == 'etl-workflows'}"></script>
 <script th:src="@{/js/app-chrome.js(v=${assetVersion})}"></script>
-<script th:src="@{/js/app-dashboard.js(v=${assetVersion})}"></script>
+<script th:src="@{/js/app-dashboard.js(v=${assetVersion})}"
+        th:if="${activeNav == 'dashboard'}"></script>
 <script th:src="@{/js/app-init.js(v=${assetVersion})}"></script>
 <script th:src="@{/js/sql-highlight.js(v=${assetVersion})}"></script>
 <!--/* AI 运维助手：只读视图者与 AI 关闭时整块不渲染；面板样式与脚本随之缺席。 */-->

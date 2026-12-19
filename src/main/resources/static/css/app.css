@@ -201,15 +201,29 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .field label .ico { width: 13px; height: 13px; color: var(--ink-mute); }
 .badge .ico { width: 12px; height: 12px; }
 
-/* 弱机自适应（theme-bootstrap 在首帧前按核心数/内存加 .low-end）：玻璃拟态的
-   backdrop-filter 在滚动时每帧模糊整页，是这类机器最大的绘制开销；换成等效
-   不透明背景，视觉结构不变，滚动恢复顺滑。 */
-.low-end .nav, .low-end .login-card, .low-end .jd-overlay,
-.low-end .support-widget.is-max::before {
-  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+/* 弱机自适应（theme-bootstrap 在首帧前按核心数/内存加 .low-end）：
+   1) 关闭玻璃拟态 backdrop-filter（滚动时每帧模糊整页的最大绘制开销）；
+   2) 关闭装饰性动画/过渡与平滑滚动，减轻低配 GPU/CPU 的持续重绘；
+   3) 降低大阴影开销；仅保留加载/执行中 spinner 这类必要状态动画。 */
+.low-end *, .low-end *::before, .low-end *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition-duration: .001ms !important;
+  animation-duration: .001ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+.low-end .wf-view-spinner, .low-end .wf-spin-ico, .low-end .ico.spinning {
+  animation-duration: .8s !important;
+  animation-iteration-count: infinite !important;
 }
 .low-end .nav { background: var(--bg); }
 .low-end .login-card { background: var(--bg); }
+.low-end .card, .low-end .modal-dialog, .low-end .jd-dialog,
+.low-end .date-pop, .low-end .support-panel {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .08) !important;
+}
+.low-end .btn, .low-end .btn:hover:not(:disabled) { transform: none !important; }
 
 /* ─── 导航栏 ────────────────────────────────────────────── */
 .nav {
@@ -729,6 +743,9 @@ body.wf-canvas-fullscreen .support-widget { display: none; }
 .wf-view-node.status-REUSED .wf-view-status { color: var(--ok); }
 @media (prefers-reduced-motion: reduce) {
   .wf-view-spinner, .wf-spin-ico, .wf-view-node.status-RUNNING { animation: none; }
+  .low-end .wf-view-spinner, .low-end .wf-spin-ico, .low-end .ico.spinning {
+    animation: none !important;
+  }
 }
 
 /* 源/目标二级标签：分段胶囊样式。顶部主标签是下划线式，两级同款会显得页面没分层。 */

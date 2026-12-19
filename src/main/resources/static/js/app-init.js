@@ -85,48 +85,59 @@
   /* ─── 初始化 ────────────────────────────────────────────── */
 
   document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('[data-role="api-btn"]').forEach(bindActionButton);
-    document.querySelectorAll('[data-role="redis-rebuild"]').forEach(bindRedisRebuild);
-    document.querySelectorAll('[data-role="test-conn"]').forEach(bindConnectionTest);
-    document.querySelectorAll('[data-role="picker"]').forEach(bindPicker);
-    document.querySelectorAll('[data-role="find-drivers"]').forEach(bindDriverDiscovery);
+    // Domain scripts (app-project / app-etl / app-live / app-dashboard) are loaded only on
+    // pages that declare them in layout.html, so their binders can be undefined here.
+    function eachBind(selector, binder) {
+      if (typeof binder !== 'function') { return; }
+      document.querySelectorAll(selector).forEach(binder);
+    }
+    function callBind(binder, arg) {
+      if (typeof binder === 'function') { return binder(arg); }
+      return undefined;
+    }
+
+    eachBind('[data-role="api-btn"]', bindActionButton);
+    eachBind('[data-role="redis-rebuild"]', bindRedisRebuild);
+    eachBind('[data-role="test-conn"]', bindConnectionTest);
+    eachBind('[data-role="picker"]', bindPicker);
+    eachBind('[data-role="find-drivers"]', bindDriverDiscovery);
     var driverCardEl = document.getElementById('jar-card');
-    if (driverCardEl) bindVendorDriverToggle(driverCardEl);
-    document.querySelectorAll('[data-role="type-select"]').forEach(bindTypeSelect);
-    document.querySelectorAll('[data-role="protocol-select"]').forEach(bindProtocolSelect);
-    document.querySelectorAll('[data-role="ai-draft"]').forEach(bindAiDraft);
-    document.querySelectorAll('[data-role="validate-sql"]').forEach(bindValidateSql);
-    document.querySelectorAll('[data-role="nav-toggle"]').forEach(bindNavToggle);
-    document.querySelectorAll('[data-role="toggle-password"]').forEach(bindPasswordToggle);
-    document.querySelectorAll('[data-role="cursor-open"]').forEach(bindCursorPicker);
-    bindCursorPickerSave();
-    bindTaskResultTranslation();
-    document.querySelectorAll('[data-role="column-rule-form"]').forEach(bindColumnRuleForm);
-    document.querySelectorAll('[data-role="column-rule-table"]').forEach(bindColumnRuleFilter);
-    document.querySelectorAll('[data-role="cursor-priority-open"]').forEach(bindCursorPriority);
-    document.querySelectorAll('[data-role="target-picker"]').forEach(bindTargetPicker);
-    document.querySelectorAll('.fanout-card').forEach(bindFanoutTable);
-    document.querySelectorAll('[data-role="row-count-open"]').forEach(bindRowCount);
-    document.querySelectorAll('[data-role="precheck-open"]').forEach(bindPrecheck);
-    document.querySelectorAll('[data-role="preview"]').forEach(bindTablePreview);
-    document.querySelectorAll('[data-role="preview-side"]').forEach(bindPreviewSide);
-    document.querySelectorAll('[data-role="preview-check-tab"]').forEach(bindPreviewCheckTab);
-    document.querySelectorAll('[data-role="table-reload"]').forEach(bindTableReload);
-    document.querySelectorAll('[data-role="dismiss-default-pw"]').forEach(bindDefaultPwDismiss);
-    document.querySelectorAll('[data-role="log-refresh"]').forEach(bindLogRefresh);
-    document.querySelectorAll('[data-role="pager"]').forEach(bindPager);
-    bindCdcRefresh();
-    bindExternalScopeBackfill();
-    bindExternalBaselineReverify();
-    bindBatchCheck();
-    bindPreviewCellCopy();
-    bindFullLoadRefresh(bindProgressFilter());
-    bindFanoutStatusRefresh();
-    bindResourceRefresh();
-    bindGaugeTopProcesses();
-    bindLiveStats();
-    bindActivityChart();
-    bindActivityFeed();
+    if (driverCardEl) callBind(bindVendorDriverToggle, driverCardEl);
+    eachBind('[data-role="type-select"]', bindTypeSelect);
+    eachBind('[data-role="protocol-select"]', bindProtocolSelect);
+    eachBind('[data-role="ai-draft"]', bindAiDraft);
+    eachBind('[data-role="validate-sql"]', bindValidateSql);
+    eachBind('[data-role="nav-toggle"]', bindNavToggle);
+    eachBind('[data-role="toggle-password"]', bindPasswordToggle);
+    eachBind('[data-role="cursor-open"]', bindCursorPicker);
+    callBind(bindCursorPickerSave);
+    callBind(bindTaskResultTranslation);
+    eachBind('[data-role="column-rule-form"]', bindColumnRuleForm);
+    eachBind('[data-role="column-rule-table"]', bindColumnRuleFilter);
+    eachBind('[data-role="cursor-priority-open"]', bindCursorPriority);
+    eachBind('[data-role="target-picker"]', bindTargetPicker);
+    eachBind('.fanout-card', bindFanoutTable);
+    eachBind('[data-role="row-count-open"]', bindRowCount);
+    eachBind('[data-role="precheck-open"]', bindPrecheck);
+    eachBind('[data-role="preview"]', bindTablePreview);
+    eachBind('[data-role="preview-side"]', bindPreviewSide);
+    eachBind('[data-role="preview-check-tab"]', bindPreviewCheckTab);
+    eachBind('[data-role="table-reload"]', bindTableReload);
+    eachBind('[data-role="dismiss-default-pw"]', bindDefaultPwDismiss);
+    eachBind('[data-role="log-refresh"]', bindLogRefresh);
+    eachBind('[data-role="pager"]', bindPager);
+    callBind(bindCdcRefresh);
+    callBind(bindExternalScopeBackfill);
+    callBind(bindExternalBaselineReverify);
+    callBind(bindBatchCheck);
+    callBind(bindPreviewCellCopy);
+    callBind(bindFullLoadRefresh, callBind(bindProgressFilter));
+    callBind(bindFanoutStatusRefresh);
+    callBind(bindResourceRefresh);
+    callBind(bindGaugeTopProcesses);
+    callBind(bindLiveStats);
+    callBind(bindActivityChart);
+    callBind(bindActivityFeed);
     bindDatabaseHealth();
     bindDonate();
     bindGenericModals();
@@ -137,17 +148,17 @@
     bindArtifactDismiss();
     bindUpgrade();
     bindUserMenu();
-    bindSourceSqlFile();
-    bindEtlSourceKind();
-    bindEtlWriteMode();
-    bindBatchWriteMode();
-    document.querySelectorAll('[data-role="target-table"]').forEach(bindTargetTablePicker);
-    document.querySelectorAll('[data-batch-tables]').forEach(bindBatchTablePicker);
+    callBind(bindSourceSqlFile);
+    callBind(bindEtlSourceKind);
+    callBind(bindEtlWriteMode);
+    callBind(bindBatchWriteMode);
+    eachBind('[data-role="target-table"]', bindTargetTablePicker);
+    eachBind('[data-batch-tables]', bindBatchTablePicker);
     bindInstantTips();
     bindErrorDetailTips();
-    initConfigDirtyTracking();
-    bindConfigSave();
-    document.querySelectorAll('[data-tls-upload]').forEach(bindTlsUpload);
+    callBind(initConfigDirtyTracking);
+    callBind(bindConfigSave);
+    eachBind('[data-tls-upload]', bindTlsUpload);
 
     // B9：顶部 Flash 横幅统一转成居中弹窗 —— 成功用自动消失的轻卡片，
     // 错误/无权限用必须点击的阻塞弹窗。读完文案即移除原 .alert 节点，
@@ -392,7 +403,7 @@
         // 变化」），configForm 的脏标记监听收不到 —— 这里显式补记，否则鼠标
         // 切换策略后点启动/立即同步不会触发三选一拦截。键盘方向键走原生
         // change，不经过本处理器，无需补。
-        markConfigDirty();
+        if (typeof markConfigDirty === 'function') { markConfigDirty(); }
       }
       syncStrategyPicks();
     });
@@ -406,7 +417,8 @@
     // 初始状态由服务端按 data-cdc-active 渲染的 is-hidden 类决定，这里同步点击后即时联动。
     var syncPollingOnlyVisibility = function () {
       var picked = document.querySelector('input[name=captureStrategy]:checked');
-      var isCdc = picked && isLogCdcStrategy(picked.value);
+      var isCdc = picked && typeof isLogCdcStrategy === 'function'
+        && isLogCdcStrategy(picked.value);
       document.querySelectorAll('[data-role="polling-only"]').forEach(function (el) {
         el.classList.toggle('is-hidden', !!isCdc);
       });
@@ -418,7 +430,8 @@
     // 整组恢复常显。展开状态记在按钮的 aria-expanded 上,切换策略时不会被重算覆盖。
     var syncBaselineOptionsVisibility = function () {
       var picked = document.querySelector('input[name=captureStrategy]:checked');
-      var isCdc = picked && isLogCdcStrategy(picked.value);
+      var isCdc = picked && typeof isLogCdcStrategy === 'function'
+        && isLogCdcStrategy(picked.value);
       document.querySelectorAll('[data-role="baseline-options-toggle"]').forEach(function (el) {
         el.classList.toggle('is-hidden', !isCdc);
       });
@@ -438,7 +451,8 @@
     // 联动标记走独立属性 data-cdc-visibility，不复用 data-role。
     var syncRunControlVisibility = function () {
       var picked = document.querySelector('input[name=captureStrategy]:checked');
-      var isCdc = picked && isLogCdcStrategy(picked.value);
+      var isCdc = picked && typeof isLogCdcStrategy === 'function'
+        && isLogCdcStrategy(picked.value);
       document.querySelectorAll('[data-cdc-visibility="non-cdc"]').forEach(function (el) {
         el.classList.toggle('is-hidden', !!isCdc);
       });
