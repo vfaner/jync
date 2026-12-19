@@ -173,7 +173,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private volatile String publishedSignature;
     /** Cached signature inputs: the per-cycle check must not sort/join hundreds of tables. */
     private java.util.Set<String> signatureTables;
-    private int signatureTableCount = -1;
     private boolean signatureExplicit;
     private String cachedPublicationSignature;
 
@@ -3965,13 +3964,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return publicationSignature(ctx);
         }
         boolean explicit = config.isObjectSelectionExplicit();
-        if (tables == signatureTables && tables.size() == signatureTableCount
+        // Compare the copied content, not the Set reference: auto-sync mutates the same
+        // Set instance in place, and a same-size replacement would otherwise keep a stale
+        // publication signature (and skip refreshing the publication).
+        if (signatureTables != null && signatureTables.equals(tables)
                 && explicit == signatureExplicit && cachedPublicationSignature != null) {
             return cachedPublicationSignature;
         }
         String computed = publicationSignature(ctx);
-        signatureTables = tables;
-        signatureTableCount = tables.size();
+        signatureTables = new java.util.HashSet<>(tables);
         signatureExplicit = explicit;
         cachedPublicationSignature = computed;
         return computed;

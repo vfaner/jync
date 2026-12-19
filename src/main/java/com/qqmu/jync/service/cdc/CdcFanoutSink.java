@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,7 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
         // replayed transaction be recognised by its position.
         String transactionId = position;
         long now = System.currentTimeMillis();
+        List<ChangeEvent> batch = new ArrayList<>(512);
         try {
             for (CdcEventStreamHandler.TableChange change : changes) {
                 CdcTableBinding binding = change.binding;
@@ -60,22 +62,32 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
                 boolean trackBefore = change.tracksBefore();
                 for (Map<String, Object> row : change.fullUpserts()) {
                     Map<String, Object> before = trackBefore ? change.beforeFor(row) : null;
-                    transport.publish(ChangeEvent.row(position, transactionId,
+                    batch.add(ChangeEvent.row(position, transactionId,
                             binding.getDatabase(), binding.getTable(),
                             ChangeEvent.ChangeOperation.UPSERT, wireRow(row),
                             before == null ? null : wireRow(before), now));
+                    if (batch.size() >= 500) {
+                        EventTransport.publishAll(transport, batch);
+                        batch.clear();
+                    }
                 }
                 List<Map<String, Object>> partial = change.partialUpserts();
                 if (!partial.isEmpty()) {
                     recordPartialSkip(binding, partial.size());
                 }
                 for (Map<String, Object> row : change.deletes()) {
-                    transport.publish(ChangeEvent.row(position, transactionId,
+                    batch.add(ChangeEvent.row(position, transactionId,
                             binding.getDatabase(), binding.getTable(),
                             ChangeEvent.ChangeOperation.DELETE, null, wireRow(row), now));
+                    if (batch.size() >= 500) {
+                        EventTransport.publishAll(transport, batch);
+                        batch.clear();
+                    }
                 }
             }
-            transport.publish(ChangeEvent.commit(position, transactionId, now));
+            batch.add(ChangeEvent.commit(position, transactionId, now));
+            EventTransport.publishAll(transport, batch);
+            batch.clear();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SQLException("fan-out publish interrupted for transaction "

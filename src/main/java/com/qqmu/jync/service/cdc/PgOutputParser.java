@@ -64,7 +64,7 @@ public final class PgOutputParser {
         };
     }
 
-    private record Column(String name, int typeOid, boolean key) {
+    private record Column(String name, int typeOid, boolean key, String builtinType) {
     }
 
     private record Relation(String schema, String name, List<Column> columns,
@@ -144,7 +144,8 @@ public final class PgOutputParser {
                         String column = cstring(buf);
                         int typeOid = buf.getInt();
                         buf.getInt();                    // type modifier
-                        columns.add(new Column(column, typeOid, (flags & 1) != 0));
+                        columns.add(new Column(column, typeOid, (flags & 1) != 0,
+                                builtinTypeName(typeOid)));
                     }
                     Relation rel = new Relation(namespace, name, columns);
                     relations.put(id, rel);
@@ -340,7 +341,7 @@ public final class PgOutputParser {
                     // whose name happens to collide with a built-in type name must stay raw
                     // text instead of being converted as that built-in. Text-like built-ins
                     // (the common case) are already raw — skip the coercion lookup entirely.
-                    String builtin = builtinTypeName(column.typeOid);
+                    String builtin = column.builtinType();
                     values.putDirect(i, builtin == null || "text".equals(builtin) ? raw
                             : PgTestDecodingParser.coerceByType(raw, builtin));
                     break;

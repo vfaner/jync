@@ -867,6 +867,20 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void oversizedBeforeImageIsOmittedBeforeBuffering() {
+        handler.setIncludeBefore(true);
+        handler.setBeforeImageMaxBytes(4);
+        tableMap(11L, "app", "orders");
+        update(11L, row(1L, "too-long-old-value"), row(1L, "x"), 250L);
+        xid(260L);
+
+        assertThat(sink.changes).hasSize(1);
+        List<Map<String, Object>> upserts = sink.changes.get(0).upserts();
+        assertThat(upserts).hasSize(1);
+        assertThat(sink.changes.get(0).beforeFor(upserts.get(0))).isNull();
+    }
+
+    @Test
     void savepointSnapshotsCountTowardTheTransactionBudget() {
         handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
                 () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(2L, 0L));

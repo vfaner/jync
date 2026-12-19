@@ -284,12 +284,14 @@ public final class FanoutBaselineService {
                               List<Map<String, Object>> batch, long index, String baselineRun)
             throws Exception {
         String token = "baseline:" + baselineRun + ":" + table.getName() + ":" + index;
+        long now = System.currentTimeMillis();
+        List<ChangeEvent> events = new ArrayList<>(batch.size() + 1);
         for (Map<String, Object> row : batch) {
-            transport.publish(ChangeEvent.row(token, token, ctx.getSourceSchema(),
-                    table.getName(), ChangeEvent.ChangeOperation.UPSERT, row, null,
-                    System.currentTimeMillis()));
+            events.add(ChangeEvent.row(token, token, ctx.getSourceSchema(),
+                    table.getName(), ChangeEvent.ChangeOperation.UPSERT, row, null, now));
         }
-        transport.publish(ChangeEvent.commit(token, token, System.currentTimeMillis()));
+        events.add(ChangeEvent.commit(token, token, now));
+        EventTransport.publishAll(transport, events);
     }
 
 

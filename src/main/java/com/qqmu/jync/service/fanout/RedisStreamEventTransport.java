@@ -3,6 +3,7 @@ package com.qqmu.jync.service.fanout;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import io.lettuce.core.Consumer;
 import io.lettuce.core.RedisBusyException;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
+import io.lettuce.core.RedisFuture;
 import io.lettuce.core.StreamMessage;
 import io.lettuce.core.TimeoutOptions;
 import io.lettuce.core.XGroupCreateArgs;
@@ -43,7 +45,7 @@ import lombok.extern.slf4j.Slf4j;
  * for disk, and {@code XINFO STREAM} is their monitoring hook.
  */
 @Slf4j
-public final class RedisStreamEventTransport implements EventTransport {
+public final class RedisStreamEventTransport implements BatchEventTransport {
 
     private static final RedisCodec<String, byte[]> CODEC =
             RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE);
@@ -105,23 +107,76 @@ public final class RedisStreamEventTransport implements EventTransport {
     }
 
     @Override
-    public void publish(ChangeEvent event) {
+    public void publish(ChangeEvent event) throws InterruptedException {
+        if (event == null) {
+            return;
+        }
+        publishBatch(List.of(event));
+    }
+
+    /**
+     * Pipelines every XADD of the batch on one connection flush (Lettuce async commands with
+     * auto-flush disabled), so a 500-row baseline/transaction pays one network round trip
+     * instead of hundreds. The trim check stays outside the per-event loop.
+     */
+    @Override
+    public void publishBatch(List<ChangeEvent> events) throws InterruptedException {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
         if (closed) {
             throw new IllegalStateException("transport is closed");
         }
-        byte[] bytes = EventCodec.serialize(event);
+        List<byte[]> payloads = new ArrayList<>(events.size());
+        boolean baselineBatch = false;
+        for (ChangeEvent event : events) {
+            if (event == null) {
+                continue;
+            }
+            payloads.add(EventCodec.serialize(event));
+            if (event.transactionId() != null
+                    && event.transactionId().startsWith("baseline")) {
+                baselineBatch = true;
+            }
+        }
+        if (payloads.isEmpty()) {
+            return;
+        }
         synchronized (publishLock) {
             // Trim only when every active target has acknowledged every event published so
             // far; otherwise MAXLEN could remove an event a slow target has not read yet.
             boolean safeToTrim = allGroupsCaughtUp();
-            lastPublishedId = publisher.sync().xadd(streamKey, Map.of("e", bytes));
-            boolean baselineEvent = event.transactionId() != null
-                    && event.transactionId().startsWith("baseline");
+            List<RedisFuture<String>> futures = new ArrayList<>(payloads.size());
+            publisher.setAutoFlushCommands(false);
+            try {
+                for (byte[] bytes : payloads) {
+                    futures.add(publisher.async().xadd(streamKey, Map.of("e", bytes)));
+                }
+                publisher.flushCommands();
+                String lastId = null;
+                for (RedisFuture<String> future : futures) {
+                    try {
+                        lastId = future.get();
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        throw new IllegalStateException("fan-out Redis publish failed on "
+                                + streamKey + ": " + e.getCause(), e.getCause());
+                    } catch (java.util.concurrent.CancellationException e) {
+                        throw new IllegalStateException("fan-out Redis publish was cancelled on "
+                                + streamKey, e);
+                    }
+                }
+                if (lastId != null) {
+                    lastPublishedId = lastId;
+                }
+            } finally {
+                publisher.setAutoFlushCommands(true);
+            }
             // In steady state every group is caught up, so an unthrottled check would put
             // a second synchronous round trip (XTRIM) on the capture thread per event.
             // MAXLEN is approximate anyway, so trimming every 256 publishes is exact enough.
-            if (safeToTrim && maxLen > 0L && !trimDisabled && !baselineEvent
-                    && ++publishesSinceTrim >= 256) {
+            publishesSinceTrim += payloads.size();
+            if (safeToTrim && maxLen > 0L && !trimDisabled && !baselineBatch
+                    && publishesSinceTrim >= 256) {
                 publishesSinceTrim = 0;
                 try {
                     // Approximate trimming is deliberate: exact MAXLEN is O(stream) and

@@ -220,6 +220,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private boolean partialUpdatesEnabled = true;
     /** True only when an MQ target asked for the optional UPDATE pre-image. */
     private boolean includeBefore;
+    /** Per-value byte cap for retained before-images; 0 disables the early guard. */
+    private int beforeImageMaxBytes;
     private final CdcTableMetaSupplier supplier;
     private final CdcRowMapper mapper;
     private final CdcRuntimeStats stats;
@@ -290,6 +292,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     /** Enables complete UPDATE before-images for targets that explicitly opt in. */
     public void setIncludeBefore(boolean value) {
         this.includeBefore = value;
+    }
+
+    /** Drops a single oversized old value before it is retained in the transaction buffer. */
+    public void setBeforeImageMaxBytes(int maxBytes) {
+        this.beforeImageMaxBytes = Math.max(0, maxBytes);
     }
 
     /**
@@ -923,9 +930,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                         }
                     }
                     if (includeBefore) {
-                        CdcBeforeImages.record(stats, true, fullBefore,
-                                "MySQL UPDATE on " + binding.getDatabase() + "."
-                                        + binding.getTable());
+                        String context = "MySQL UPDATE on " + binding.getDatabase() + "."
+                                + binding.getTable();
+                        if (fullBefore != null && beforeImageMaxBytes > 0
+                                && CdcBeforeImages.anyValueExceeds(fullBefore,
+                                        beforeImageMaxBytes)) {
+                            fullBefore = null;
+                            CdcBeforeImages.recordOversize(stats, context);
+                        } else {
+                            CdcBeforeImages.record(stats, true, fullBefore, context);
+                        }
                     }
                     appendUpsert(change, after, fullBefore);
                     if (CdcPrimaryKey.changed(before, after, binding)) {

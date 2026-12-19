@@ -303,6 +303,8 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                     });
             handler.setPartialUpdatesEnabled(false);
             handler.setIncludeBefore(runtime.wantsBeforeImage());
+            handler.setBeforeImageMaxBytes(runtime.wantsBeforeImage()
+                    ? runtime.beforeImageMaxBytes() : 0);
             handler.seedCurrentFile(resume == null ? null : resume.getBinlogFile());
             handler.useTableBaselineAnchors(positionStore.tableBaselineAnchors(projectId));
             handler.onEmptyTransaction(mark -> {

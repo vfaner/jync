@@ -306,7 +306,15 @@ public final class PgCopyBridge {
         public void write(byte[] data, int offset, int length) throws Exception {
             if (length >= chunk.length) {
                 flushChunk();
-                invoke(handles.writeToCopy, copyIn, data, offset, length);
+                // Honour the same 256 KiB slice bound on the direct path: one huge
+                // writeToCopy would hold the driver's full frame and bypass the stated
+                // chunking contract callers rely on for backpressure.
+                int end = offset + length;
+                for (int position = offset; position < end; ) {
+                    int part = Math.min(chunk.length, end - position);
+                    invoke(handles.writeToCopy, copyIn, data, position, part);
+                    position += part;
+                }
                 return;
             }
             if (used + length > chunk.length) {

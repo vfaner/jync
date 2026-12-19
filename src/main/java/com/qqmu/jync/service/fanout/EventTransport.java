@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.fanout;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Fan-out transport: one capture publishes every event to every target subscription.
@@ -23,6 +24,24 @@ public interface EventTransport extends AutoCloseable {
     }
 
     void publish(ChangeEvent event) throws InterruptedException;
+
+    /**
+     * Publishes several events in order. Transports that implement {@link BatchEventTransport}
+     * can coalesce the write; every other transport (and mocks) keeps the per-event contract.
+     */
+    static void publishAll(EventTransport transport, List<ChangeEvent> events)
+            throws InterruptedException {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        if (transport instanceof BatchEventTransport batch) {
+            batch.publishBatch(events);
+            return;
+        }
+        for (ChangeEvent event : events) {
+            transport.publish(event);
+        }
+    }
 
     /**
      * True when this transport had to drop events for a target (for example the spool hit

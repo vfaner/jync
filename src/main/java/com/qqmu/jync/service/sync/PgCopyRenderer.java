@@ -55,14 +55,11 @@ public final class PgCopyRenderer {
     }
 
     /**
-     * Renders one CSV line into a reusable builder. The COPY writer then copies the chars
-     * into a reusable char[] and lets its UTF-8 encoder append to the segment buffer, so the
-     * hot path allocates neither a per-row StringBuilder nor a per-row String/byte[].
-     */
-    /**
      * Renders one row into the reusable builder and returns the UTF-8 byte count of the
-     * emitted line. Returning the count from the render scan removes the second full-line
-     * {@code utf8Length} pass the COPY segment budget used to pay per row.
+     * emitted line. The COPY writer then copies the chars into a reusable char[] and lets
+     * its UTF-8 encoder append to the segment buffer, so the hot path allocates neither a
+     * per-row StringBuilder nor a per-row String/byte[]; returning the count from the render
+     * scan removes the second full-line {@code utf8Length} pass the segment budget paid.
      */
     public static long renderRow(Map<String, Object> row, List<String> bindOrder,
                                  Integer[] types, StringBuilder line) {

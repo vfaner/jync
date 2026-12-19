@@ -149,6 +149,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private boolean applyFailedThisCycle;
     /** True only when an MQ target asked for complete UPDATE before-images. */
     private boolean includeBefore;
+    /** Early per-value before-image byte cap (0 when before is not requested). */
+    private int beforeImageMaxBytes;
     private final AtomicLong connectedAtNs = new AtomicLong();
 
     private CdcReconnectBackoff backoff;
@@ -229,6 +231,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             taskStore.markCdcRunning(projectId);
             this.includeBefore = targetTransactions != null
                     && targetTransactions.wantsBefore(project);
+            this.beforeImageMaxBytes = includeBefore
+                    ? targetTransactions.beforeImageMaxBytes(project) : 0;
             // A fresh consumer run starts a fresh repair budget: the cause a previous run
             // could not clear deserves another look now that a human restarted the project.
             if (targetRepair != null) {
@@ -926,9 +930,16 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     Map<String, Object> buffered = spiller().spill(binding, parsed.row);
                     Map<String, Object> beforeImage = includeBefore ? parsed.beforeImage : null;
                     if (includeBefore && op == SqlRedoParser.Op.UPDATE) {
-                        CdcBeforeImages.record(stats, true, beforeImage,
-                                "LogMiner UPDATE on " + binding.getDatabase() + "."
-                                        + binding.getTable());
+                        String context = "LogMiner UPDATE on " + binding.getDatabase() + "."
+                                + binding.getTable();
+                        if (beforeImage != null && beforeImageMaxBytes > 0
+                                && CdcBeforeImages.anyValueExceeds(beforeImage,
+                                        beforeImageMaxBytes)) {
+                            beforeImage = null;
+                            CdcBeforeImages.recordOversize(stats, context);
+                        } else {
+                            CdcBeforeImages.record(stats, true, beforeImage, context);
+                        }
                     }
                     tx.upsert(binding, buffered, beforeImage);
                     budget.add(buffered);

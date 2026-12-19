@@ -81,6 +81,7 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
             long now = System.currentTimeMillis();
             // Publish rows first, commit marker last: the marker is what makes a worker apply
             // the buffered transaction, so it must never be visible before its rows.
+            List<ChangeEvent> batch = new ArrayList<>(256);
             for (Pending pending : buffer) {
                 ChangeEvent event = pending.delete()
                         ? ChangeEvent.row(position, transactionId,
@@ -90,10 +91,18 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
                                 pending.binding().getDatabase(), pending.binding().getTable(),
                                 ChangeEvent.ChangeOperation.UPSERT, pending.row(),
                                 pending.before(), now);
-                transport.publish(event);
+                batch.add(event);
+                if (batch.size() >= 256) {
+                    EventTransport.publishAll(transport, batch);
+                    batch.clear();
+                }
             }
-            transport.publish(ChangeEvent.commit(position, transactionId, now));
+            batch.add(ChangeEvent.commit(position, transactionId, now));
+            EventTransport.publishAll(transport, batch);
             buffer.clear();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLException("fan-out publish interrupted: " + e.getMessage(), e);
         } catch (Exception e) {
             // The transport's failures are IO failures; report them through the engines'
             // existing target-write channel (SQLException) so they retry/park the same way a

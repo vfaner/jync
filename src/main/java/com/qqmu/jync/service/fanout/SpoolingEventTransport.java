@@ -5,6 +5,7 @@ import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -23,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
  * monitoring make a runaway file visible first.
  */
 @Slf4j
-public final class SpoolingEventTransport implements EventTransport {
+public final class SpoolingEventTransport implements BatchEventTransport {
 
     private final Path directory;
     private final long maxBytesPerTarget;
@@ -61,12 +62,49 @@ public final class SpoolingEventTransport implements EventTransport {
             throw new IllegalStateException("transport is closed");
         }
         byte[] bytes = EventCodec.serialize(event);
+        publishFrames(List.of(bytes));
+    }
+
+    /** Serializes the batch once, then appends it per target under one lock and one write. */
+    @Override
+    public void publishBatch(List<ChangeEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        if (closed) {
+            throw new IllegalStateException("transport is closed");
+        }
+        List<byte[]> frames = new ArrayList<>(events.size());
+        for (ChangeEvent event : events) {
+            frames.add(EventCodec.serialize(event));
+        }
+        // Bound one in-memory frame array: huge transactions are split into write chunks,
+        // while callers still get lock/syscall amortization over hundreds of rows.
+        final long maxChunkBytes = 8L * 1024 * 1024;
+        int start = 0;
+        while (start < frames.size()) {
+            int end = start;
+            long bytes = 0L;
+            while (end < frames.size() && end - start < 512) {
+                long add = 4L + frames.get(end).length;
+                if (end > start && bytes + add > maxChunkBytes) {
+                    break;
+                }
+                bytes += add;
+                end++;
+            }
+            publishFrames(frames.subList(start, end));
+            start = end;
+        }
+    }
+
+    private void publishFrames(List<byte[]> frames) {
         for (SpoolSubscription sub : subscriptions) {
             if (sub.closed || sub.failure != null) {
                 continue;
             }
             try {
-                sub.append(bytes);
+                sub.appendBatch(frames);
             } catch (RuntimeException e) {
                 // One target at its cap must not abort the capture for every other target —
                 // that is the isolation this transport exists for. The failed subscription
@@ -236,6 +274,55 @@ public final class SpoolingEventTransport implements EventTransport {
                 spool.writeInt(bytes.length);
                 spool.write(bytes);
                 size = current + 4L + bytes.length;
+                // Wake a poller parked on the end of the file; without this every target
+                // worker would busy-spin at EOF instead of sleeping between records.
+                notifyAll();
+            } catch (IOException e) {
+                throw new IllegalStateException("could not append to the fan-out spool for '"
+                        + group, e);
+            }
+        }
+
+        /** Appends one batch of serialized records with a single seek and write. */
+        synchronized void appendBatch(List<byte[]> frames) {
+            if (closed) {
+                throw new IllegalStateException("subscription '" + group + "' is closed");
+            }
+            long add = 0L;
+            for (byte[] bytes : frames) {
+                add += 4L + bytes.length;
+            }
+            try {
+                long current = size;
+                if (current + add > maxBytesPerTarget) {
+                    throw new IllegalStateException("fan-out spool for target '" + group
+                            + "' reached its " + maxBytesPerTarget + "-byte cap; the target is"
+                            + " too far behind (or dead) — fix it, then restart the group");
+                }
+                if (!capWarned && current > maxBytesPerTarget * 4 / 5) {
+                    capWarned = true;
+                    log.warn("Fan-out spool for target '{}' passed 80% of its {}-byte cap"
+                            + " ({} byte(s)); the target is falling behind", group,
+                            maxBytesPerTarget, current);
+                }
+                if (add > Integer.MAX_VALUE - 8L) {
+                    throw new IllegalStateException("fan-out spool batch is too large for '"
+                            + group + "'");
+                }
+                byte[] frame = new byte[(int) add];
+                int pos = 0;
+                for (byte[] bytes : frames) {
+                    int length = bytes.length;
+                    frame[pos++] = (byte) (length >>> 24);
+                    frame[pos++] = (byte) (length >>> 16);
+                    frame[pos++] = (byte) (length >>> 8);
+                    frame[pos++] = (byte) length;
+                    System.arraycopy(bytes, 0, frame, pos, length);
+                    pos += length;
+                }
+                spool.seek(current);
+                spool.write(frame);
+                size = current + pos;
                 // Wake a poller parked on the end of the file; without this every target
                 // worker would busy-spin at EOF instead of sleeping between records.
                 notifyAll();

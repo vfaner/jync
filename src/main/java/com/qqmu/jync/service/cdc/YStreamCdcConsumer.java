@@ -114,6 +114,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private final CdcGroupWindow groupWindow;
     /** True only when an MQ target explicitly requested UPDATE before-images. */
     private boolean includeBefore;
+    /** Early per-value before-image byte cap (0 when before is not requested). */
+    private int beforeImageMaxBytes;
     /** Position of the last transaction folded into {@link #groupWindow}. */
     private YStreamPosition groupPosition;
     /** When the current group received its first transaction; 0 while empty. */
@@ -246,6 +248,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             taskStore.markCdcRunning(projectId);
             this.includeBefore = targetTransactions != null
                     && targetTransactions.wantsBefore(project);
+            this.beforeImageMaxBytes = includeBefore
+                    ? targetTransactions.beforeImageMaxBytes(project) : 0;
             tx.setTrackBefore(includeBefore);
             tx.setBudget(budget);
             if (targetRepair != null) {
@@ -849,9 +853,16 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     beforeImage = binding.rowSchema().newRow(before);
                 }
                 if (includeBefore) {
-                    CdcBeforeImages.record(stats, true, beforeImage,
-                            "YStream UPDATE on " + binding.getDatabase() + "."
-                                    + binding.getTable());
+                    String context = "YStream UPDATE on " + binding.getDatabase() + "."
+                            + binding.getTable();
+                    if (beforeImage != null && beforeImageMaxBytes > 0
+                            && CdcBeforeImages.anyValueExceeds(beforeImage,
+                                    beforeImageMaxBytes)) {
+                        beforeImage = null;
+                        CdcBeforeImages.recordOversize(stats, context);
+                    } else {
+                        CdcBeforeImages.record(stats, true, beforeImage, context);
+                    }
                 }
                 buffer(binding, image, operation, beforeImage);
                 return;

@@ -839,6 +839,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 });
         handler.setPartialUpdatesEnabled(partialUpdatesEnabled);
         handler.setIncludeBefore(includeBefore);
+        handler.setBeforeImageMaxBytes(includeBefore && targetTransactions != null
+                ? targetTransactions.beforeImageMaxBytes(project) : 0);
         handler.keepJsonInline(ctx.resolveTargetFamily()
                 == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
         handler.seedCurrentFile(lastFile);   // mid-file resume: no ROTATE for this file

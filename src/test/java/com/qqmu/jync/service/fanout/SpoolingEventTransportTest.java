@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -154,6 +155,23 @@ class SpoolingEventTransportTest {
         assertThatThrownBy(() -> slow.poll(Duration.ofSeconds(1)))
                 .isInstanceOf(FanoutFatalTargetException.class)
                 .hasMessageContaining("no longer writable");
+        transport.close();
+    }
+
+    @Test
+    void aPublishedBatchIsReadBackInOrder(@TempDir Path dir) throws Exception {
+        SpoolingEventTransport transport = new SpoolingEventTransport(dir, 1_000_000, mapper);
+        EventTransport.Subscription sub = transport.subscribe("batch");
+        ChangeEvent first = row("tx-1", 1L);
+        ChangeEvent second = row("tx-1", 2L);
+        ChangeEvent commit = ChangeEvent.commit("0/2", "tx-1", 1L);
+
+        transport.publishBatch(List.of(first, second, commit));
+
+        assertThat(sub.poll(Duration.ofSeconds(1)).row()).containsEntry("id", 1L);
+        assertThat(sub.poll(Duration.ofSeconds(1)).row()).containsEntry("id", 2L);
+        assertThat(sub.poll(Duration.ofSeconds(1)).kind()).isEqualTo(ChangeEvent.EventKind.COMMIT);
+        assertThat(transport.needsRebaseline()).isFalse();
         transport.close();
     }
 
