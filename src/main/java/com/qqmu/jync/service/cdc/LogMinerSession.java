@@ -69,8 +69,29 @@ public class LogMinerSession implements AutoCloseable {
      * and needs ">=".
      */
     private static final String Q_CONTENTS_FROM = " FROM V$LOGMNR_CONTENTS WHERE CSCN";
-    private static final String Q_CONTENTS_FILTER =
-            " AND OPERATION IN ('INSERT','UPDATE','DELETE','DDL') ORDER BY CSCN, RS_ID";
+    /**
+     * Engine-generated tables that can live inside a user schema (recycle bin, materialized
+     * view logs, IOT overflow tables). They receive redo like ordinary tables; without this
+     * predicate LogMiner would return their SQL_REDO only for the consumer to drop every row
+     * and report the table as unsupported. Keep the prefix list in sync with
+     * OracleMetadataReader.isSystemObject.
+     */
+    private static final String Q_CONTENTS_INTERNAL_TABLES_FILTER =
+            " AND (TABLE_NAME IS NULL OR ("
+                    + "UPPER(SUBSTR(TABLE_NAME, 1, 4)) <> 'BIN$'"
+                    + " AND UPPER(SUBSTR(TABLE_NAME, 1, 5)) NOT IN ('MLOG$', 'RUPD$')"
+                    + " AND UPPER(SUBSTR(TABLE_NAME, 1, 7)) <> 'MVIEW$_'"
+                    + " AND UPPER(SUBSTR(TABLE_NAME, 1, 8)) <> 'SYS_IOT_'"
+                    + "))";
+    /** DM installs internal temporary tables named {@code ##...} in its default schema. */
+    private static final String Q_CONTENTS_DM_INTERNAL_TABLES_FILTER =
+            " AND (TABLE_NAME IS NULL"
+                    + " OR UPPER(SUBSTR(TABLE_NAME, 1, 2)) <> '##')";
+    private static final String Q_CONTENTS_WHERE =
+            " AND OPERATION IN ('INSERT','UPDATE','DELETE','DDL')"
+                    + Q_CONTENTS_INTERNAL_TABLES_FILTER;
+    private static final String Q_CONTENTS_ORDER = " ORDER BY CSCN, RS_ID";
+    private static final String Q_CONTENTS_FILTER = Q_CONTENTS_WHERE + Q_CONTENTS_ORDER;
 
     /**
      * 12c+ form: SRC_CON_ID exists and carries the row's origin container on a CDB. Oracle
@@ -543,6 +564,18 @@ public class LogMinerSession implements AutoCloseable {
      */
     static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
                                 ContentsFilter filter, boolean allowNullOwner) {
+        return contentsQuery(databaseMajorVersion, inclusiveStartScn, filter,
+                allowNullOwner, false);
+    }
+
+    /**
+     * As the 4-argument form, with an optional DM-only predicate dropping {@code ##...}
+     * internal temporary tables. Kept DM-only because a quoted Oracle business table may
+     * legitimately start with {@code ##} and metadata lists it there.
+     */
+    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
+                                ContentsFilter filter, boolean allowNullOwner,
+                                boolean excludeDmInternalTables) {
         String container = databaseMajorVersion >= 12 ? "SRC_CON_ID" : "0 AS SRC_CON_ID";
         StringBuilder sql = new StringBuilder();
         sql.append(Q_CONTENTS_HEAD).append(container).append(Q_CONTENTS_FROM)
@@ -586,7 +619,11 @@ public class LogMinerSession implements AutoCloseable {
                 sql.append(" AND (SRC_CON_ID = ? OR SRC_CON_ID = 0 OR SRC_CON_ID IS NULL)");
             }
         }
-        sql.append(Q_CONTENTS_FILTER);
+        sql.append(Q_CONTENTS_WHERE);
+        if (excludeDmInternalTables) {
+            sql.append(Q_CONTENTS_DM_INTERNAL_TABLES_FILTER);
+        }
+        sql.append(Q_CONTENTS_ORDER);
         return sql.toString();
     }
 

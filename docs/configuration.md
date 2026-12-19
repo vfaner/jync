@@ -476,7 +476,7 @@ app:
 - **崖山（YashanDB）走 YStream，不走 LogMiner**：23.4.7.100 实测没有 `DBMS_LOGMNR`，它自带的逻辑日志引擎是 YStream（`DBMS_YSTREAM_ADM`），由「YStream 实时日志」策略接入，不建触发器、不改表结构。缺补充日志的表 DML 会**静默不进流**，所以探测与启动都会逐表检查并给出可复制的 ALTER 语句。
 - **统一流程**：先记位点 → 分块全量基线 → 长驻线程连续回放。达梦与 Oracle 共用同一套 LogMiner 流水线，只有取位点、可挖文件与调用方式走各自的方言适配层。
 - **低空闲延迟**：有数据时本轮捞完立即开下一轮；只有真空闲才休眠（LogMiner / SQL Server 默认 1s、PostgreSQL 500ms，最低 50ms）。MySQL binlog 是服务端推送，不做轮询。
-- **只同步部分表时的过滤**：MySQL binlog 为实例级，服务端仍会发送未勾选表的事件，Jync 在反序列化阶段直接跳过（不解码行值）；PostgreSQL / 金仓使用 `pgoutput` / `syslogical_output` 时通过 publication 只发布勾选表，回退 `test_decoding` 时在解析列值前按表名跳过；Oracle / 达梦 LogMiner 将 `SEG_OWNER` + `TABLE_NAME` 条件下推（超过 900 张表时会话层提前过滤未选表）；SQL Server 只读取勾选表的 capture instance；YStream 服务只捕获勾选表，取消勾选后的残留表由客户端过滤且不影响任务统计。
+- **只同步部分表时的过滤**：MySQL binlog 为实例级，服务端仍会发送未勾选表的事件，Jync 在反序列化阶段直接跳过（不解码行值）；PostgreSQL / 金仓使用 `pgoutput` / `syslogical_output` 时通过 publication 只发布勾选表，回退 `test_decoding` 时在解析列值前按表名跳过；Oracle / 达梦 LogMiner 将 `SEG_OWNER` + `TABLE_NAME` 条件下推（最多 7200 张，每 900 张一块；超过 7200 张时会话层提前过滤未选表），并在 SQL 层排除引擎内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##` 临时表）；SQL Server 只读取勾选表的 capture instance；YStream 服务只捕获勾选表，取消勾选后的残留表由客户端过滤且不影响任务统计。
 
 ## 登录、权限与统一认证
 

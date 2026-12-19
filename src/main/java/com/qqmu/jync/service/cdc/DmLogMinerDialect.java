@@ -239,7 +239,7 @@ public final class DmLogMinerDialect implements MiningDialect {
         // Inclusive start: DM's resume SCN is a file boundary (MAX(NEXT_CHANGE#)), so the
         // next file's first commit can sit exactly on it. Oracle's "CSCN > ?" would drop
         // that row. Version 0 requests the pre-12c shape — no DM build has SRC_CON_ID.
-        return LogMinerSession.contentsQuery(0, true);
+        return LogMinerSession.contentsQuery(0, true, null, false, true);
     }
 
     @Override
@@ -247,7 +247,7 @@ public final class DmLogMinerDialect implements MiningDialect {
         // DM DDL rows carry SEG_OWNER=NULL (TABLE_NAME is populated), so keep them past the
         // pushed-down owner predicate; the consumer resolves their owner and files the
         // skipped DDL / invalidates the table binding.
-        return LogMinerSession.contentsQuery(0, true, filter, true);
+        return LogMinerSession.contentsQuery(0, true, filter, true, true);
     }
 
     @Override

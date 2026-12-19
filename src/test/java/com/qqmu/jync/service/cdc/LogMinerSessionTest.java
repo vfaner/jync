@@ -766,6 +766,21 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void contentsQueryDropsEngineInternalTablesInsideUserSchemas() {
+        String sql = LogMinerSession.contentsQuery(23, false);
+
+        assertThat(sql)
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 4)) <> 'BIN$'")
+                .contains("NOT IN ('MLOG$', 'RUPD$')")
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 7)) <> 'MVIEW$_'")
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 8)) <> 'SYS_IOT_'")
+                .contains("TABLE_NAME IS NULL")
+                .doesNotContain("'##'");
+        assertThat(sql.indexOf("SYS_IOT_"))
+                .isLessThan(sql.indexOf("ORDER BY CSCN"));
+    }
+
+    @Test
     void aSelectionLargerThanOracleInListLimitIsSplitIntoOrChunks() {
         java.util.List<String> tables = new java.util.ArrayList<>();
         for (int i = 0; i < 1_801; i++) {

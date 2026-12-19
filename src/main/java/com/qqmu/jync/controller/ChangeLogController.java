@@ -694,7 +694,9 @@ public class ChangeLogController {
             return Map.of("success", false, "message", text(e.getMessage()));
         } catch (org.springframework.security.access.AccessDeniedException e) {
             // The AJAX caller cannot read an HTML redirect: return a JSON refusal instead.
-            return Map.of("success", false, "message", text("error.forbidden"));
+            // Keep the service's key: viewer => error.forbidden, operator ownership =>
+            // error.accessDenied; hardcoding forbidden mislabels a writer as read-only.
+            return Map.of("success", false, "message", deniedText(e));
         } catch (RuntimeException e) {
             log.warn("DDL task action failed unexpectedly: {}", e.toString());
             return Map.of("success", false, "message", text("error.unexpected"));
@@ -719,7 +721,9 @@ public class ChangeLogController {
             return Map.of("success", false, "message", text(e.getMessage()));
         } catch (org.springframework.security.access.AccessDeniedException e) {
             // The AJAX caller cannot read an HTML redirect: return a JSON refusal instead.
-            return Map.of("success", false, "message", text("error.forbidden"));
+            // Keep the service's key: viewer => error.forbidden, operator ownership =>
+            // error.accessDenied; hardcoding forbidden mislabels a writer as read-only.
+            return Map.of("success", false, "message", deniedText(e));
         } catch (RuntimeException e) {
             log.warn("DDL task action failed unexpectedly: {}", e.toString());
             return Map.of("success", false, "message", text("error.unexpected"));
@@ -744,11 +748,19 @@ public class ChangeLogController {
             return Map.of("success", false, "message", text(e.getMessage()));
         } catch (org.springframework.security.access.AccessDeniedException e) {
             // The AJAX caller cannot read an HTML redirect: return a JSON refusal instead.
-            return Map.of("success", false, "message", text("error.forbidden"));
+            // Keep the service's key: viewer => error.forbidden, operator ownership =>
+            // error.accessDenied; hardcoding forbidden mislabels a writer as read-only.
+            return Map.of("success", false, "message", deniedText(e));
         } catch (RuntimeException e) {
             log.warn("DDL task action failed unexpectedly: {}", e.toString());
             return Map.of("success", false, "message", text("error.unexpected"));
         }
+    }
+
+    /** Localised refusal text, keeping the service's access-denied/forbidden key. */
+    private String deniedText(org.springframework.security.access.AccessDeniedException e) {
+        String key = e.getMessage();
+        return text(key == null || key.isBlank() ? "error.accessDenied" : key);
     }
 
     /** Localised sentence with {0}-style arguments, for counts in the AJAX toast. */

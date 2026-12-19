@@ -189,6 +189,11 @@
                     </button>
                 </div>
                 <div class="wf-tool-group">
+                    <button type="button" class="btn btn-primary btn-sm" id="wf-fullscreen-save"
+                            th:title="#{wf.save}">
+                        <svg class="ico"><use href="#check-lg"/></svg>
+                        <span th:text="#{wf.save}">Save</span>
+                    </button>
                     <button type="button" class="btn btn-ghost btn-sm" id="wf-add-node"
                             aria-haspopup="dialog" aria-expanded="false" th:title="#{wf.addNodeHint}">
                         <svg class="ico"><use href="#plus-lg"/></svg>
@@ -366,6 +371,7 @@
                                 <label for="wf-node-poll-expr" th:text="#{wf.poll.expr}">Condition expression</label>
                                 <input class="input mono" id="wf-node-poll-expr" maxlength="500"
                                        placeholder='var.value == "READY"'>
+                                <div class="help" id="wf-poll-expr-status" hidden></div>
                                 <div class="help" th:text="#{wf.poll.exprHint}">Evaluated each poll against result columns and value; stops when true.</div>
                                 <label for="wf-node-wait-interval" style="margin-top:10px"
                                        th:text="#{wf.poll.interval}">Poll interval (seconds)</label>

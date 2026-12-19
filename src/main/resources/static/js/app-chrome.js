@@ -1598,10 +1598,17 @@
       if (force) query += '&refresh=true';
       fetch(query, { headers: { 'Accept': 'application/json' } })
         .then(function (response) {
+          if (response.status === 401 || response.redirected) {
+            // Session expired: reload so the security layer sends the page to sign-in (or a
+            // fresh token) instead of leaving every cell stuck at "not checked".
+            window.location.reload();
+            return null;
+          }
           if (!response.ok) throw new Error('health ' + response.status);
           return response.json();
         })
         .then(function (list) {
+          if (!list) return;
           var byId = {};
           (list || []).forEach(function (item) { byId[String(item.id)] = item; });
           cells.forEach(function (cell) {

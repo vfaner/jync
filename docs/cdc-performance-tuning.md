@@ -92,13 +92,13 @@ SHOW BINARY LOGS;
 
 - **MySQL binlog**：binlog 是实例级的，未勾选表事件仍会发送；Jync 在行事件反序列化阶段直接丢弃，不解码行值、不分配行对象。无法减少源端网络发送量，可开启 MySQL 8.0.20+ 的 `binlog_transaction_compression=ON`（`SET PERSIST binlog_transaction_compression=ON`）或使用独立实例。MySQL 源默认开启组提交（`sync.cdc.mysql.group-commit=true`，每 16 个源事务 / 2 万行 / 200ms 合并提交，跨事务按主键折叠）。RDS / Aurora 等强制 TLS 的实例在连接的 `extraParams` 或自定义 URL 中设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），binlog 连接会跟随；跨故障切换建议开启 GTID。
 - **PostgreSQL / 金仓**：`pgoutput` / `syslogical_output` 通过 publication 只发布勾选表，由服务端过滤；补齐复制账号的 publication / 表所有权权限收益最大。回退 `test_decoding` 时服务端仍解码整库，Jync 在解析列值前跳过未勾选表。
-- **Oracle / 达梦 LogMiner**：显式选表 ≤ 900 张时条件下推至 `V$LOGMNR_CONTENTS`；超过 900 张时 SQL 仅保留 schema 过滤，会话在读取 `SQL_REDO` 和合并续片前跳过未选表。
+- **Oracle / 达梦 LogMiner**：显式选表 ≤ 7200 张时按每 900 张一块（`OR` 连接的多个 `IN`）下推至 `V$LOGMNR_CONTENTS`；超过 7200 张时 SQL 仅保留 schema 过滤，会话在读取 `SQL_REDO` 和合并续片前跳过未选表。schema 内的引擎内部表（Oracle 的 `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`，达梦的 `##` 临时表）也在 SQL 层直接排除。
 - **SQL Server CDC**：只读取勾选表的 capture instance，不扫描其他表的捕获实例。
 - **崖山 YStream**：服务端只捕获勾选表；取消勾选后残留表由客户端过滤，未选表的 DML/CHUNK/DDL 不会阻塞任务，也不更新延迟/活动统计。
 
 ### 6. Oracle / 达梦 LogMiner 特别检查
 
-- **源端过滤已下推**：`V$LOGMNR_CONTENTS` 查询按项目 schema（`SEG_OWNER`）和显式勾选的表（最多 900 张，`TABLE_NAME`）过滤，不再先把整库/整个 CDB 的所有变更取回 JVM 再丢弃；超过 900 张表时由会话在读取 `SQL_REDO`/合并续片前跳过未选表。共享繁忙库上建议显式选表；CDB 场景如果只同步一个 PDB，优先使用该 PDB 的服务连接而不是 CDB$ROOT。
+- **源端过滤已下推**：`V$LOGMNR_CONTENTS` 查询按项目 schema（`SEG_OWNER`）和显式勾选的表（最多 7200 张，每 900 张一块 `TABLE_NAME` `IN`）过滤，并排除 schema 内引擎生成的内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##`），不再先把整库/整个 CDB 的所有变更取回 JVM 再丢弃；超过 7200 张表时由会话在读取 `SQL_REDO`/合并续片前跳过未选表。共享繁忙库上建议显式选表；CDB 场景如果只同步一个 PDB，优先使用该 PDB 的服务连接而不是 CDB$ROOT。
 - **空闲轮询不再启动挖掘会话**：`CURRENT_SCN` 没有超过已应用位点时只做 `CURRENT_SCN`/`V$TRANSACTION` 轻量查询，不再每秒执行 `ALTER SESSION`、`ADD_LOGFILE`、`START_LOGMNR`、`END_LOGMNR`。
 - **长未提交事务**：文件发现下界会回退到最早未提交事务的 `START_SCN`；事务持续不提交时，每个周期都会从更早的归档开始扫描，源端开销随之上升。先确认是否存在长事务（`V$TRANSACTION`），必要时拆事务或改轮询。
 - **本质限制**：LogMiner 在源端解析 redo，单线程消费，`SQL_REDO` 还要在 JVM 解析；源库 CPU/IO 饱和时无法靠调 Jync 参数消除。

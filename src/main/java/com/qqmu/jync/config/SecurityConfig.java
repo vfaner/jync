@@ -1,7 +1,6 @@
 package com.qqmu.jync.config;
 
 import java.io.IOException;
-import java.util.regex.Pattern;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -12,6 +11,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AccountExpiredException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -42,7 +42,9 @@ import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.repository.AppUserRepository;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.audit.AuditDetail;
+import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.ExternalSessionSignIn;
+import com.qqmu.jync.service.auth.LoginRedirects;
 import com.qqmu.jync.service.auth.ForcePasswordChangeFilter;
 import com.qqmu.jync.service.auth.LoginAttemptService;
 import com.qqmu.jync.service.auth.LoginLockoutFilter;
@@ -577,21 +579,41 @@ public class SecurityConfig {
      */
     private AccessDeniedHandler accessDeniedHandler() {
         return (request, response, denied) -> {
+            // CSRF rejects a POST before authorization. An authenticated session with a missing
+            // or rotated token (an old tab, another tab signing in) is not a read-only account:
+            // say the session expired and reload/re-issue a token instead of showing /?denied.
+            // An anonymous caller likewise cannot be denied a role; send it to sign in.
+            if (isCsrfFailure(denied) || isAnonymous()) {
+                if (isApiRequest(request)) {
+                    // 401 is what postJson()/getJson() use to reload the current page and
+                    // obtain a fresh CSRF meta token.
+                    writeJson(response, HttpStatus.UNAUTHORIZED, "error.sessionExpired");
+                } else if (isAnonymous()) {
+                    response.sendRedirect(request.getContextPath() + "/login/local?expired");
+                } else {
+                    response.sendRedirect(request.getContextPath() + "/");
+                }
+                return;
+            }
             if (isApiRequest(request)) {
-                writeJson(response, HttpStatus.FORBIDDEN, "error.forbidden");
-            } else if (isAnonymous()) {
-                // An anonymous caller cannot be denied a role; the only refusal that reaches this
-                // branch is CSRF, i.e. a sign-in form posted from a page whose session is gone
-                // (an old tab, a back/forward restore). Answering /?denied told that visitor the
-                // wrong story, and the entry point then saved /?denied as the post-login
-                // destination: the NEXT successful sign-in replayed it, so an administrator
-                // landed on the home page under a "no permission" banner that was never true.
-                // Send them back to the form with a notice instead.
-                response.sendRedirect(request.getContextPath() + "/login/local?expired");
+                String messageKey = AccessGuard.current().canWrite()
+                        ? "error.accessDenied" : "error.forbidden";
+                writeJson(response, HttpStatus.FORBIDDEN, messageKey);
             } else {
                 response.sendRedirect(request.getContextPath() + "/?denied");
             }
         };
+    }
+
+    private static boolean isCsrfFailure(AccessDeniedException denied) {
+        Throwable cause = denied;
+        while (cause != null) {
+            if (cause instanceof org.springframework.security.web.csrf.CsrfException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     /**
@@ -625,7 +647,8 @@ public class SecurityConfig {
             // Polling fragments are not pages: resuming one after sign-in renders a bare card
             // with no layout or CSS (the ".../cdc-card?continue" report). Only a top-level
             // document navigation is worth resuming.
-            if (!isResumableNavigation(request) || isFragmentUrl(request.getRequestURI())) {
+            if (!isResumableNavigation(request)
+                    || LoginRedirects.isFragmentUrl(request.getRequestURI())) {
                 return;
             }
             this.delegate.saveRequest(request, response);
@@ -634,8 +657,9 @@ public class SecurityConfig {
         @Override
         public SavedRequest getRequest(HttpServletRequest request, HttpServletResponse response) {
             SavedRequest saved = this.delegate.getRequest(request, response);
-            if (saved != null && (carriesDeniedFlag(saved.getRedirectUrl())
-                    || isFragmentUrl(saved.getRedirectUrl()))) {
+            if (saved != null
+                    && (LoginRedirects.carriesDeniedFlag(saved.getRedirectUrl())
+                        || LoginRedirects.isFragmentUrl(saved.getRedirectUrl()))) {
                 this.delegate.removeRequest(request, response);
                 return null;
             }
@@ -654,84 +678,17 @@ public class SecurityConfig {
         }
     }
 
-    /** Polling fragment paths: they render a card, never a full page shell. */
-    private static final Pattern FRAGMENT_PATH = Pattern.compile(
-            ".*/projects/\\d+/(?:cdc-card|full-load-card|mq-card|fanout-status)"
-                    + "|.*/dashboard/(?:resource-gauges|live-stats|activity-feed|activity-series)"
-                    + "|.*/etl/workflows/runs/\\d+/card"
-                    + "|.*/etl/workflows/\\d+/trend-card");
-
     /**
      * True when this request is worth resuming after sign-in: a top-level document navigation.
-     * The project and dashboard cards poll fragment endpoints every few seconds with fetch();
-     * when a session expires mid-poll, saving that request made login land on a bare fragment
-     * (no layout, no CSS) at {@code .../cdc-card?continue}. Browsers mark polls with
-     * {@code Sec-Fetch-Mode != navigate} or a non-HTML {@code Accept}, so they are skipped.
+     * Delegates to the shared redirect rules so external sign-in applies the same filter.
      */
     static boolean isResumableNavigation(HttpServletRequest request) {
-        if (!"GET".equalsIgnoreCase(request.getMethod())) {
-            return false;
-        }
-        String mode = request.getHeader("Sec-Fetch-Mode");
-        if (mode != null && !"navigate".equalsIgnoreCase(mode)) {
-            return false;
-        }
-        String accept = request.getHeader("Accept");
-        return accept == null || accept.contains("text/html");
+        return LoginRedirects.isResumableNavigation(request);
     }
 
     /** Whether the URL points at a polling fragment rather than a page that renders a shell. */
     static boolean isFragmentUrl(String url) {
-        if (url == null) {
-            return false;
-        }
-        String path = url;
-        int cut = path.length();
-        int query = path.indexOf('?');
-        if (query >= 0 && query < cut) {
-            cut = query;
-        }
-        int fragment = path.indexOf('#');
-        if (fragment >= 0 && fragment < cut) {
-            cut = fragment;
-        }
-        path = path.substring(0, cut);
-        int scheme = path.indexOf("://");
-        if (scheme >= 0) {
-            int slash = path.indexOf('/', scheme + 3);
-            path = slash >= 0 ? path.substring(slash) : "/";
-        }
-        return FRAGMENT_PATH.matcher(path).matches();
-    }
-
-    /**
-     * Whether a URL's query names {@code denied}, the home page's banner trigger.
-     *
-     * <p>Name, not substring: a future {@code ?deniedAt=...} or {@code ?x=denied} is a different
-     * thing. The saved URL is absolute and already ends in Spring Security 7's {@code continue}
-     * marker, which parses as its own empty parameter and is simply skipped.
-     */
-    private static boolean carriesDeniedFlag(String url) {
-        if (url == null) {
-            return false;
-        }
-        int mark = url.indexOf('?');
-        if (mark < 0) {
-            return false;
-        }
-        String query = url.substring(mark + 1);
-        int fragment = query.indexOf('#');
-        if (fragment >= 0) {
-            query = query.substring(0, fragment);
-        }
-        for (String pair : query.split("&")) {
-            int equals = pair.indexOf('=');
-            String name = equals < 0 ? pair : pair.substring(0, equals);
-            if ("denied".equals(name)) {
-                return true;
-            }
-        }
-        return false;
+        return LoginRedirects.isFragmentUrl(url);
     }
 
     /** Unauthenticated JSON calls get JSON, not a redirect to the login page's HTML. */
@@ -754,6 +711,17 @@ public class SecurityConfig {
         if (context != null && !context.isEmpty() && path.startsWith(context)) {
             path = path.substring(context.length());
         }
-        return path.startsWith("/api/");
+        if (path.startsWith("/api/")) {
+            return true;
+        }
+        // Some JSON/AJAX endpoints live outside /api (e.g. /projects/{id}/config with
+        // X-Jync-Ajax, or postJson() callers): give them JSON 401/403 instead of an HTML
+        // redirect their fetch() cannot parse.
+        if (request.getHeader("X-Requested-With") != null
+                || request.getHeader("X-Jync-Ajax") != null) {
+            return true;
+        }
+        String accept = request.getHeader("Accept");
+        return accept != null && accept.contains(MediaType.APPLICATION_JSON_VALUE);
     }
 }

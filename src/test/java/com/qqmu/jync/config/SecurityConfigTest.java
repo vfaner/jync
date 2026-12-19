@@ -808,16 +808,41 @@ class SecurityConfigTest {
      * The reason the Spring Security starter was worth taking on rather than a hand-written
      * filter. With no login there was nothing to forge; once an ADMIN session exists, a
      * third-party page can make that browser POST here.
+     *
+     * <p>A missing token on an already-authenticated session is a stale page/token, not a
+     * read-only account: HTML gets a reload home, API gets 401 {@code error.sessionExpired} so
+     * the frontend reloads and obtains a fresh token instead of showing "read-only".
      */
     @Test
     void aWriteWithoutTheTokenIsRefusedEvenForAnAdmin() throws Exception {
-        // HTML endpoint redirects to /?denied; API endpoint returns 403. A signed-in caller
-        // keeps that banner: only an anonymous post — which cannot be a permission problem —
-        // is answered with the sign-in form and its expiry notice.
         mvc.perform(post(A_WRITE).with(asAdmin()))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/?denied"));
-        assertThat(statusOf(post(AN_API_WRITE).with(asAdmin()))).isEqualTo(403);
+                .andExpect(redirectedUrl("/"));
+        mvc.perform(post(AN_API_WRITE).with(asAdmin()))
+                .andExpect(status().isUnauthorized())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("error.sessionExpired"));
+        // fetch() JSON callers outside /api must receive JSON too, not a login/HTML redirect.
+        mvc.perform(post(A_WRITE).with(asAdmin())
+                        .header("Accept", "application/json"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("error.sessionExpired"));
+        mvc.perform(post(A_WRITE).with(asViewer()).with(csrf())
+                        .header("Accept", "application/json"))
+                .andExpect(status().isForbidden())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("error.forbidden"));
+        // An anonymous API POST is an expired session, never "read-only".
+        mvc.perform(post(AN_API_WRITE).header("Accept", "application/json"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("error.sessionExpired"));
+        // The project AJAX save endpoint identifies itself by X-Jync-Ajax instead of /api.
+        mvc.perform(post("/projects/1/config").with(asAdmin()).header("X-Jync-Ajax", "1"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .contains("error.sessionExpired"));
     }
 
     // ── 集群页与健康检查 ────────────────────────────────────────────────

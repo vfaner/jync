@@ -301,6 +301,22 @@ class HeaderSsoAuthenticationFilterTest {
     }
 
     @Test
+    void aStaleDeniedUrlRedirectsHomeAfterHeaderSignIn() throws Exception {
+        configureSharedSecret();
+        MockHttpServletRequest request = request("/", "127.0.0.1");
+        request.setParameter("denied", "");
+        request.addHeader("X-Auth-User", "admin");
+        addSharedSecret(request);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(response.getRedirectedUrl()).isEqualTo("/");
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
     void theLoginPagesAndAssetsAreNeverAuthenticatedByTheFilter() throws Exception {
         MockHttpServletRequest request = request("/login", "127.0.0.1");
         request.addHeader("X-Auth-User", "alice");

@@ -1,7 +1,5 @@
 package com.qqmu.jync.service.auth;
 
-import java.net.URI;
-
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
@@ -96,7 +94,7 @@ public class ExternalSessionSignIn {
             return "/";
         }
         requestCache.removeRequest(request, response);
-        return localPath(saved.getRedirectUrl());
+        return LoginRedirects.replayable(saved.getRedirectUrl());
     }
 
     /**
@@ -104,19 +102,6 @@ public class ExternalSessionSignIn {
      * URL and no protocol-relative one can send the browser to another host.
      */
     static String localPath(String redirectUrl) {
-        if (redirectUrl == null) {
-            return "/";
-        }
-        try {
-            URI uri = URI.create(redirectUrl);
-            String path = uri.getRawPath();
-            if (path == null || !path.startsWith("/") || path.startsWith("//")) {
-                return "/";
-            }
-            String query = uri.getRawQuery();
-            return query == null ? path : path + "?" + query;
-        } catch (IllegalArgumentException ex) {
-            return "/";
-        }
+        return LoginRedirects.localPath(redirectUrl);
     }
 }

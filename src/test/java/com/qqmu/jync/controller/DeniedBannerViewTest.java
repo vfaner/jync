@@ -29,7 +29,7 @@ import com.qqmu.jync.service.ai.AiProviderService;
 @WebMvcTest(AiProviderController.class)
 @Import(GlobalModelAdvice.class)
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
-@WithMockUser(roles = "ADMIN")
+@WithMockUser(roles = "OPS")
 class DeniedBannerViewTest {
 
     @Autowired
@@ -98,6 +98,16 @@ class DeniedBannerViewTest {
 
         assertThat(html).doesNotContain("data-dismiss");
         assertThat(html).doesNotContain("alert-close");
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void anAdminNeverSeesTheReadOnlyDeniedBanner() throws Exception {
+        String html = mvc.perform(get("/ai?denied"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(html).doesNotContain("id=\"denied-alert\"");
     }
 
     @Test

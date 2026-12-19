@@ -1112,9 +1112,13 @@ public class EtlWorkflowService {
                 if (node.getScriptConnectionId() == null) {
                     throw new IllegalArgumentException("error.etl.workflow.script.connection");
                 }
-                if (node.getScriptSql() == null || node.getScriptSql().isBlank()
-                        || node.getScriptSql().length() > 100_000
-                        || !EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql())) {
+                if (node.getScriptSql() == null || node.getScriptSql().isBlank()) {
+                    throw new IllegalArgumentException("error.etl.workflow.query.sql");
+                }
+                if (node.getScriptSql().length() > 100_000) {
+                    throw new IllegalArgumentException("error.etl.workflow.script.tooLong");
+                }
+                if (!EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql())) {
                     throw new IllegalArgumentException("error.etl.workflow.query.sql");
                 }
                 WorkflowCondition.validate(node.getConditionExpr());

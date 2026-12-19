@@ -127,6 +127,8 @@ class EtlWorkflowViewTest {
                 .contains("class=\"wf-canvas-toolbar\"")
                 .contains("id=\"wf-zoom-reset\"")
                 .contains("id=\"wf-fullscreen\"")
+                .contains("id=\"wf-fullscreen-save\"")
+                .contains("id=\"wf-poll-expr-status\"")
                 .contains("id=\"wf-add-node\"")
                 .contains("id=\"wf-add-popover\"")
                 .contains("id=\"wf-add-search\"")

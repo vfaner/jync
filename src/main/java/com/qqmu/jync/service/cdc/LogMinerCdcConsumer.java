@@ -1158,8 +1158,24 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private boolean lastMatchExplicit;
     private boolean lastMatchResult;
 
+    /** Generated engine tables that must never enter CDC (mirrors the metadata filter). */
+    private static final String[] INTERNAL_TABLE_PREFIXES = {
+            "BIN$", "MLOG$", "RUPD$", "MVIEW$_", "SYS_IOT_"
+    };
+
     private boolean matchesProjectTable(String owner, String table) {
         if (owner == null || table == null) {
+            return false;
+        }
+        String upperTable = table.toUpperCase(Locale.ROOT);
+        for (String prefix : INTERNAL_TABLE_PREFIXES) {
+            if (upperTable.startsWith(prefix)) {
+                return false;
+            }
+        }
+        if (upperTable.startsWith("##") && (currentSessionDm
+                || (ctx != null && ctx.getSourceConfig() != null
+                        && ctx.getSourceConfig().getType() == DatabaseType.DM))) {
             return false;
         }
         com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();

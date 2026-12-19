@@ -306,8 +306,8 @@ public class SupportAssistantService {
                  事件仍会发送，Jync 已在反序列化阶段尽量跳过，可建议开启
                  binlog_transaction_compression 或使用独立实例；PG/金仓优先补齐 publication
                  权限走 pgoutput/syslogical_output（test_decoding 回退只能客户端过滤）；Oracle/
-                 达梦 LogMiner 已将表过滤下推，超过 900 张表时会话层提前过滤；YStream 服务端
-                 只捕获勾选表。
+                 达梦 LogMiner 已将表过滤下推（最多 7200 张分块下推，超过时会话层提前过滤）
+                 并排除 schema 内引擎内部表；YStream 服务端只捕获勾选表。
                排障顺序：先分清用户说的是哪一类任务——同步任务先 diagnose_project；ETL 用
                diagnose_etl_task；专属迁移先 list_migrations 再 diagnose_migration。它们不是
                同一种资源，不要用 diagnose_project 查 ETL 或专属迁移。只看全局异常用

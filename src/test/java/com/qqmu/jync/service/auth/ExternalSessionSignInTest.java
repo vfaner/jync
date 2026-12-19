@@ -87,4 +87,23 @@ class ExternalSessionSignInTest {
         assertThat(ExternalSessionSignIn.localPath("javascript:alert(1)")).isEqualTo("/");
         assertThat(ExternalSessionSignIn.localPath(null)).isEqualTo("/");
     }
+
+    @Test
+    void externalSignInDropsStaleDeniedAndFragmentTargets() {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/");
+        request.setQueryString("denied");
+        request.setScheme("http");
+        request.setServerName("localhost");
+        request.setServerPort(8080);
+        MockHttpSession session = new MockHttpSession();
+        request.setSession(session);
+        new org.springframework.security.web.savedrequest.HttpSessionRequestCache()
+                .saveRequest(request, new MockHttpServletResponse());
+
+        assertThat(signIn.savedTarget(request, new MockHttpServletResponse())).isEqualTo("/");
+        assertThat(LoginRedirects.replayable("/projects?tab=x")).isEqualTo("/projects?tab=x");
+        assertThat(LoginRedirects.replayable("http://localhost/projects/1/cdc-card"))
+                .isEqualTo("/");
+        assertThat(LoginRedirects.replayable("http://localhost/?denied")).isEqualTo("/");
+    }
 }

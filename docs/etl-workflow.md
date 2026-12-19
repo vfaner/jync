@@ -38,7 +38,7 @@
 
 ## JSON 一键跑
 
-- 详情页/列表的「导出 JSON」得到 `{name, description, cronExpression, concurrencyPolicy?, nodes:[{key, kind, name?, task?, x, y, retry, conditionExpr?, scriptConnectionId?, scriptSql?, queryOutputName?, delaySeconds?, httpMethod?, httpUrl?, httpBody?, httpExpectStatus?, httpExtractName?, httpExtractPath?, httpAssertPath?, httpAssertValue?, notifyMessage?, notifyFormat?}], edges:[{from, to, condition}]}`。`kind` 为 `TASK` / `CONDITION` / `SCRIPT` / `QUERY` / `HTTP` / `WAIT` / `NOTIFY`（缺省 `TASK`）；`TASK` 节点用 `task`（**任务名称**），内置节点用各自的配置字段。`condition` 为 `SUCCESS` / `FAILURE` / `ALWAYS`（缺省 `SUCCESS`），与 CSV 模板同款可移植约定。
+- 详情页/列表的「导出 JSON」得到 `{name, description, cronExpression, concurrencyPolicy?, nodes:[{key, kind, name?, task?, x, y, retry, bypassed?, conditionExpr?, scriptConnectionId?, scriptSql?, queryOutputName?, delaySeconds?, timeoutSeconds?, httpMethod?, httpUrl?, httpBody?, httpExpectStatus?, httpExtractName?, httpExtractPath?, httpAssertPath?, httpAssertValue?, notifyMessage?, notifyFormat?, notifyChannel?}], edges:[{from, to, condition}]}`。`kind` 为 `TASK` / `CONDITION` / `SCRIPT` / `QUERY` / `HTTP` / `WAIT` / `WAIT_UNTIL` / `NOTIFY`（缺省 `TASK`）；`TASK` 节点用 `task`（**任务名称**），内置节点用各自的配置字段。`condition` 为 `SUCCESS` / `FAILURE` / `ALWAYS`（缺省 `SUCCESS`），与 CSV 模板同款可移植约定。
 - 列表页「导入 JSON」按名称解析任务；缺任务直接报错，不会隐式创建。多个可引用的同名独立任务（批次成员不算）会报「存在多个同名任务」，不会随机绑定到其中一个。旧版 `edges:[[from, to]]` 仍可导入（按成功边处理）。导入后进入编辑器确认再保存。
 
 ## 与任务自身定时的关系
@@ -68,5 +68,5 @@
 - 管理员可在 **设置 → 系统设置 → ETL 工作流** 全局关闭 **允许调用 API / HTTP 请求节点** 或 **允许 SQL / 回写节点**（默认均开启）。关闭后：编辑器隐藏对应节点，保存、导入（JSON 与配置包）含该类节点时拒绝，已有节点运行到该步骤失败并给出明确中文提示，不会静默跳过；修改开关写入管理员审计日志。
 - 工作流的保存 / 删除 / 手动运行 / 取消 / 导入都写入管理员审计日志（明细只记节点类型构成，不记脚本 SQL 与 Webhook 地址）；JSON 导出要求写权限（viewer 不可导出脚本明文）。
 - 脚本节点在**每次运行时**重新校验「工作流所有者当前仍可编辑该连接」：保存后归属转移、角色变更或用户被删都会让节点以明确错误失败，而不是在别人的连接上执行 SQL。定时触发同样受此约束。
-- 任务 / 脚本 / 通知节点可设 0–10 次失败重试（两次尝试之间的间隔由 `sync.etl.workflow-retry-delay-ms` 控制）；条件节点不重试。重试会重新执行整个动作：UPSERT 与幂等脚本安全，APPEND 或非幂等脚本可能重复写入。
+- 任务 / 脚本 / 查询 / HTTP / 通知节点可设 0–10 次失败重试（两次尝试之间的间隔由 `sync.etl.workflow-retry-delay-ms` 控制）；条件与等待节点不重试。重试会重新执行整个动作：UPSERT 与幂等脚本安全，APPEND 或非幂等脚本可能重复写入。
 - 通知节点复用告警 Webhook；脚本节点的连接必须存在且调用者有编辑权限，删除连接后该节点运行会失败。

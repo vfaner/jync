@@ -220,6 +220,22 @@ class DmLogMinerDialectTest {
     }
 
     @Test
+    void dmContentsQueryAlsoExcludesInternalTempTables() throws SQLException {
+        // DM keeps ##PLAN_TABLE / ##HISTOGRAMS_TABLE in the user's schema; they must not
+        // produce SQL_REDO or unsupported-table noise in a whole-schema CDC project.
+        String sql = DmLogMinerDialect.INSTANCE.contentsQuery(mock(Connection.class));
+
+        assertThat(sql)
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 2)) <> '##'")
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 5)) NOT IN ('MLOG$', 'RUPD$')");
+        assertThat(sql.indexOf("'##'")).isLessThan(sql.indexOf("ORDER BY CSCN"));
+        LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
+                "SYSDBA", List.of("ORDERS"));
+        assertThat(DmLogMinerDialect.INSTANCE.contentsQuery(mock(Connection.class), filter))
+                .contains("UPPER(SUBSTR(TABLE_NAME, 1, 2)) <> '##'");
+    }
+
+    @Test
     void theContentsQueryIsInclusiveOfTheStartScn() throws SQLException {
         // DM's high-water is a file boundary (MAX(NEXT_CHANGE#)): the next file's first
         // commit can land exactly ON that SCN. Oracle's "CSCN > startScn" would drop it, so

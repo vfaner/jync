@@ -47,6 +47,7 @@
   var minimapSvg = document.getElementById('wf-minimap-svg');
   var fullscreenBtn = document.getElementById('wf-fullscreen');
   var fullscreenLabel = document.getElementById('wf-fullscreen-label');
+  var fullscreenSaveBtn = document.getElementById('wf-fullscreen-save');
   var focusMode = false;
 
   var taskScheduled = {};
@@ -56,6 +57,7 @@
   var configPoll = document.getElementById('wf-config-poll');
   var bypassedInput = document.getElementById('wf-node-bypassed');
   var pollExprInput = document.getElementById('wf-node-poll-expr');
+  var pollExprStatus = document.getElementById('wf-poll-expr-status');
   var pollIntervalInput = document.getElementById('wf-node-wait-interval');
   var pollTimeoutInput = document.getElementById('wf-node-wait-timeout');
   var notifyChannel = document.getElementById('wf-node-notify-channel');
@@ -420,6 +422,54 @@
       if (linkLast) updatePreview(linkLast.x, linkLast.y);
     }
     updateCycleWarning();
+    scheduleMinimap();
+  }
+
+  /**
+   * During node dragging only endpoint coordinates change: update the existing SVG
+   * paths/labels instead of rebuilding every edge DOM node on each mousemove. This keeps
+   * large graphs responsive on low-end machines.
+   */
+  function refreshEdgeGeometry() {
+    if (!edges.length) return;
+    var groups = svg.querySelectorAll('.wf-edge-g');
+    if (!groups.length) {
+      drawEdges();
+      return;
+    }
+    var byKey = {};
+    var heights = {};
+    nodes.forEach(function (node) {
+      byKey[node.key] = node;
+      var el = nodeEl(node.key);
+      heights[node.key] = el ? el.offsetHeight : 58;
+    });
+    groups.forEach(function (group) {
+      var index = parseInt(group.getAttribute('data-edge-index'), 10);
+      var edge = edges[index];
+      if (!edge) return;
+      var from = byKey[edge.from];
+      var to = byKey[edge.to];
+      if (!from || !to) return;
+      var x1 = from.x + NODE_W;
+      var y1 = from.y + heights[from.key] / 2;
+      var x2 = to.x;
+      var y2 = to.y + heights[to.key] / 2;
+      var dx = Math.max(40, Math.abs(x2 - x1) / 2);
+      var d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', '
+        + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+      var paths = group.getElementsByTagName('path');
+      for (var p = 0; p < paths.length; p++) {
+        if (paths[p].getAttribute('d') !== d) paths[p].setAttribute('d', d);
+      }
+      if ((edge.condition || 'SUCCESS') !== 'SUCCESS') {
+        var labelEl = group.getElementsByTagName('text')[0];
+        if (labelEl) {
+          labelEl.setAttribute('x', (x1 + x2) / 2);
+          labelEl.setAttribute('y', (y1 + y2) / 2 - 7);
+        }
+      }
+    });
     scheduleMinimap();
   }
 
@@ -799,7 +849,9 @@
     exprInput.value = node.conditionExpr || '';
     var exprValue = node.conditionExpr || '';
     if (exprStatus) exprStatus.hidden = true;
+    if (pollExprStatus) pollExprStatus.hidden = true;
     if (node.kind === 'CONDITION' && exprValue.trim()) validateConditionLive(exprValue.trim());
+    if (node.kind === 'WAIT_UNTIL' && exprValue.trim()) validatePollLive(exprValue.trim());
     scriptConn.value = node.scriptConnectionId || '';
     if (scriptConnPicker) scriptConnPicker.refresh();
     scriptSql.value = node.scriptSql || '';
@@ -1075,7 +1127,7 @@
         if (changed) {
           moved = true;
           markDirty();
-          drawEdges();
+          refreshEdgeGeometry();
         }
       }
       function up() {
@@ -1605,12 +1657,12 @@
     });
   }
 
-  // Live syntax check for the condition expression (server parser is authoritative).
+  // Live syntax check for condition and WAIT_UNTIL expressions (server parser is authoritative).
   var exprValidateTimer = null;
-  function validateConditionLive(expr) {
-    if (!exprStatus) return;
+  function validateExprLive(expr, statusEl, kind, inputEl) {
+    if (!statusEl) return;
     if (!expr || !expr.trim()) {
-      exprStatus.hidden = true;
+      statusEl.hidden = true;
       return;
     }
     if (exprValidateTimer) clearTimeout(exprValidateTimer);
@@ -1620,13 +1672,19 @@
         method: 'POST', headers: postHeaders(), body: JSON.stringify({ expr: expr })
       }).then(function (r) { return r.json(); }).then(function (b) {
         var node = selectedNode();
-        if (!node || node.kind !== 'CONDITION' || exprInput.value.trim() !== expr) return;
-        exprStatus.hidden = false;
-        exprStatus.className = 'help ' + (b && b.ok ? 'wf-ok' : 'wf-bad');
-        exprStatus.textContent = (b && b.ok) ? label('condValid')
+        if (!node || node.kind !== kind || !inputEl || inputEl.value.trim() !== expr) return;
+        statusEl.hidden = false;
+        statusEl.className = 'help ' + (b && b.ok ? 'wf-ok' : 'wf-bad');
+        statusEl.textContent = (b && b.ok) ? label('condValid')
           : ((b && b.error) || label('condInvalid'));
       }).catch(function () { /* offline check is only a hint */ });
     }, 350);
+  }
+  function validateConditionLive(expr) {
+    validateExprLive(expr, exprStatus, 'CONDITION', exprInput);
+  }
+  function validatePollLive(expr) {
+    validateExprLive(expr, pollExprStatus, 'WAIT_UNTIL', pollExprInput);
   }
 
   // 节点失败重试次数在节点设置弹窗内修改，范围 0–10，与服务端保存时的收敛一致。
@@ -1740,6 +1798,7 @@
         if (node && node.kind === 'WAIT_UNTIL') {
           node.conditionExpr = pollExprInput.value;
           touched();
+          validatePollLive(pollExprInput.value.trim());
         }
       });
     }
@@ -2619,10 +2678,16 @@
       if (addPopover && !addPopover.hidden) { closeAddPopover(); return; }
       if (isConfigOpen()) { closeNodeConfig(); return; }
       if (isEdgeConfigOpen()) { closeEdgeConfig(); return; }
+      if (searchInput && document.activeElement === searchInput && searchInput.value) {
+        searchInput.value = '';
+        applySearch();
+        return;
+      }
       hideNodeMenu();
       hideEdgeMenu();
       disarm();
-      if (focusMode) toggleFocusMode();
+      if (focusMode) { toggleFocusMode(); return; }
+      if (selected) select(null);
       return;
     }
     if (isConfigOpen() || isEdgeConfigOpen()) return;
@@ -2731,6 +2796,21 @@
 
   var saveBtn = document.getElementById('wf-save');
   var saveInFlight = false;
+  if (fullscreenSaveBtn) {
+    fullscreenSaveBtn.addEventListener('click', function () {
+      if (!saveBtn.disabled) saveBtn.click();
+    });
+  }
+  // Ctrl/Cmd+S saves without using the browser's "save page" dialog.
+  document.addEventListener('keydown', function (event) {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)
+        || event.altKey || event.shiftKey) {
+      return;
+    }
+    if (String(event.key || '').toLowerCase() !== 's') return;
+    event.preventDefault();
+    if (!saveBtn.disabled) saveBtn.click();
+  });
 
   function numberOrNull(value) {
     if (value === '' || value == null) return null;

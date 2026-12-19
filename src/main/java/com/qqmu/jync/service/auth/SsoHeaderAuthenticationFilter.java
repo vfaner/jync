@@ -115,6 +115,13 @@ public class SsoHeaderAuthenticationFilter extends OncePerRequestFilter {
                 && ExternalIdentity.matches(request.getHeader(adminHeader), config.getAdminValue());
         UserRole role = ExternalIdentity.role(config, username, headerAdmin);
         signIn.signIn(request, response, username, role, "HEADER");
+        // A stale /?denied URL (old tab/bookmark) must not be rendered after header SSO signs
+        // the caller in: the banner would claim an administrator is read-only. Go home clean.
+        if ("GET".equalsIgnoreCase(request.getMethod())
+                && request.getParameter("denied") != null) {
+            response.sendRedirect(request.getContextPath() + "/");
+            return;
+        }
         filterChain.doFilter(request, response);
     }
 }

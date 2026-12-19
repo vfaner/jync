@@ -783,7 +783,8 @@ public class ProjectController {
             @RequestParam(name = "confirmed", required = false) String confirmed,
             RedirectAttributes flash) {
         if (!AccessGuard.current().isAdmin()) {
-            flash.addFlashAttribute("error", "error.forbidden");
+            flash.addFlashAttribute("error", AccessGuard.current().canWrite()
+                    ? "error.accessDenied" : "error.forbidden");
             return "redirect:/projects/" + id;
         }
         if (confirmed == null || confirmed.isBlank()) {
@@ -1906,8 +1907,12 @@ public class ProjectController {
             // The AJAX caller cannot read the HTML redirect the security filter would send;
             // answer in the shape it parses so the page shows "permission denied" instead
             // of a generic network error.
+            String key = e.getMessage();
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
-                    "ok", false, "message", localize("error.forbidden"), "reload", false));
+                    "ok", false,
+                    "message", localize(key == null || key.isBlank()
+                            ? "error.accessDenied" : key),
+                    "reload", false));
         } catch (RuntimeException e) {
             log.warn("Background config save for project {} failed: {}", id, e.toString());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(

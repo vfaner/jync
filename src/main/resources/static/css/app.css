@@ -450,6 +450,9 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 /* 普通模式顶部内置节点与左侧任务面板都在，工具栏不再重复放「添加节点」；仅全屏时显示。 */
 #wf-add-node { display: none; }
 body.wf-canvas-fullscreen #wf-add-node { display: inline-flex; }
+/* 全屏覆盖了页头保存按钮，工具栏补一个仅全屏可见的保存按钮。 */
+#wf-fullscreen-save { display: none; }
+body.wf-canvas-fullscreen #wf-fullscreen-save { display: inline-flex; }
 .wf-tool-group + .wf-tool-group { padding-left: 8px; border-left: 1px solid var(--line); }
 @media (max-width: 640px) {
   .card-head.wf-canvas-head { flex-wrap: wrap; }
