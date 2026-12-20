@@ -245,11 +245,10 @@ public final class CdcEventApplier {
         long started = System.nanoTime();
         String existsSql = ctx.getTargetDialect().getSelectByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), pkColumns);
-        try (PreparedStatement exists = existsSql == null ? null
-                : targetConn.prepareStatement(existsSql)) {
-            if (exists != null) {
-                JdbcUtil.applyQueryTimeout(exists, queryTimeoutSeconds);
-            }
+        // Prepared lazily: most partial UPDATE batches report a positive row count for
+        // every row, so the existence probe is never executed and preparing it up front
+        // was an extra parse round trip on every transaction.
+        try (LazyExists exists = new LazyExists(targetConn, existsSql)) {
             for (Map.Entry<List<String>, List<Map<String, Object>>> group : groups.entrySet()) {
                 List<String> present = group.getKey();
                 String sql = ctx.getTargetDialect().getUpdateByPkSql(ctx.getTargetSchema(),
@@ -313,7 +312,7 @@ public final class CdcEventApplier {
      * large transaction does not pay one network round trip per row. LOB trackers stay
      * alive until the batch executes, then are released before any missing-row check.
      */
-    private int applyPartialGroup(PreparedStatement ps, PreparedStatement exists,
+    private int applyPartialGroup(PreparedStatement ps, LazyExists exists,
                                   List<Map<String, Object>> rows, List<String> pkColumns,
                                   CdcWritePlanCache.UpsertPlan base, List<String> bindOrder)
             throws SQLException {
@@ -323,7 +322,17 @@ public final class CdcEventApplier {
             try {
                 JdbcRowMapper.bind(ps, row, bindOrder, base.types,
                         ctx.getTargetDialect(), lobTracker, base.blobColumns);
-                if (ps.executeUpdate() == 0 && !rowExists(exists, row, pkColumns, base)) {
+                int updated;
+                try {
+                    updated = ps.executeUpdate();
+                } catch (SQLException e) {
+                    if (com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
+                        throw packetTooLarge(e);
+                    }
+                    throw e;
+                }
+                if (updated == 0
+                        && !rowExists(exists.get(), row, pkColumns, base)) {
                     return 1;
                 }
                 return 0;
@@ -349,13 +358,15 @@ public final class CdcEventApplier {
                 batch.add(row);
                 trackers.add(lobTracker);
                 if (batch.size() >= batchLimit) {
-                    missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base);
+                    missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base,
+                            bindOrder);
                     batch.clear();
                     trackers.clear();
                 }
             }
             if (!batch.isEmpty()) {
-                missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base);
+                missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base,
+                        bindOrder);
                 batch.clear();
                 trackers.clear();
             }
@@ -367,10 +378,11 @@ public final class CdcEventApplier {
         }
     }
 
-    private int flushPartialBatch(PreparedStatement ps, PreparedStatement exists,
+    private int flushPartialBatch(PreparedStatement ps, LazyExists exists,
                                   List<Map<String, Object>> batch,
                                   List<LobBinder.Tracker> trackers, List<String> pkColumns,
-                                  CdcWritePlanCache.UpsertPlan base) throws SQLException {
+                                  CdcWritePlanCache.UpsertPlan base, List<String> bindOrder)
+            throws SQLException {
         int[] counts;
         try {
             try {
@@ -386,6 +398,27 @@ public final class CdcEventApplier {
                 }
                 throw e;
             }
+        } catch (SQLException e) {
+            if (com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
+                try {
+                    ps.clearBatch();
+                } catch (SQLException ignored) {
+                    // Broken connection fails again on the rebind below.
+                }
+                if (batch.size() <= 1) {
+                    throw packetTooLarge(e);
+                }
+                // Free the original batch's temporary LOBs before rebinding halves.
+                for (LobBinder.Tracker tracker : trackers) {
+                    tracker.releaseAll();
+                }
+                int mid = batch.size() / 2;
+                return applyPartialGroup(ps, exists, batch.subList(0, mid), pkColumns, base,
+                        bindOrder)
+                        + applyPartialGroup(ps, exists, batch.subList(mid, batch.size()),
+                                pkColumns, base, bindOrder);
+            }
+            throw e;
         } finally {
             for (LobBinder.Tracker tracker : trackers) {
                 tracker.releaseAll();
@@ -395,7 +428,7 @@ public final class CdcEventApplier {
         for (int i = 0; i < counts.length; i++) {
             int count = counts[i];
             if ((count == 0 || count == Statement.SUCCESS_NO_INFO)
-                    && !rowExists(exists, batch.get(i), pkColumns, base)) {
+                    && !rowExists(exists.get(), batch.get(i), pkColumns, base)) {
                 // 0 is ambiguous (MySQL reports changed rows); only a missing key counts as
                 // a partial update the target could not reach. SUCCESS_NO_INFO drivers do
                 // not report per-row counts, so verify only those rows explicitly.
@@ -403,6 +436,40 @@ public final class CdcEventApplier {
             }
         }
         return missed;
+    }
+
+    /**
+     * Lazily prepares the existence probe used when a partial UPDATE's JDBC count is
+     * ambiguous. Closed with the surrounding apply call; a null SQL keeps the probe absent.
+     */
+    private final class LazyExists implements AutoCloseable {
+        private final Connection connection;
+        private final String sql;
+        private PreparedStatement statement;
+        private boolean attempted;
+
+        LazyExists(Connection connection, String sql) {
+            this.connection = connection;
+            this.sql = sql;
+        }
+
+        PreparedStatement get() throws SQLException {
+            if (!attempted) {
+                attempted = true;
+                if (sql != null) {
+                    statement = connection.prepareStatement(sql);
+                    JdbcUtil.applyQueryTimeout(statement, queryTimeoutSeconds);
+                }
+            }
+            return statement;
+        }
+
+        @Override
+        public void close() throws SQLException {
+            if (statement != null) {
+                statement.close();
+            }
+        }
     }
 
     /** Whether the target still holds this row; only consulted when an UPDATE matched none. */
@@ -676,21 +743,23 @@ public final class CdcEventApplier {
         }
         CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding, targetConn);
         long started = System.nanoTime();
-        int batchLimit = currentBatchSize();
+        int batchLimit = Math.max(1, currentBatchSize());
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
-            int inBatch = 0;
+            List<Map<String, Object>> batchRows =
+                    new ArrayList<>(Math.min(batchLimit, rows.size()));
             for (Map<String, Object> row : rows) {
                 JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
                         null, plan.blobColumns);
                 ps.addBatch();
-                if (++inBatch >= batchLimit) {
-                    ps.executeBatch();
-                    inBatch = 0;
+                batchRows.add(row);
+                if (batchRows.size() >= batchLimit) {
+                    executeDeleteBatch(ps, plan, batchRows);
+                    batchRows.clear();
                 }
             }
-            if (inBatch > 0) {
-                ps.executeBatch();
+            if (!batchRows.isEmpty()) {
+                executeDeleteBatch(ps, plan, batchRows);
             }
         } catch (SQLException e) {
             // Delete-only traffic must reach the same verdict as an upsert; otherwise a
@@ -709,6 +778,39 @@ public final class CdcEventApplier {
         if (countTableMetrics) {
             stats.addTableDeletes(binding.getTable(), rows.size());
         }
+    }
+
+    private void executeDeleteBatch(PreparedStatement ps, CdcWritePlanCache.DeletePlan plan,
+                                    List<Map<String, Object>> batch) throws SQLException {
+        try {
+            ps.executeBatch();
+        } catch (SQLException e) {
+            if (!com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
+                throw e;
+            }
+            try {
+                ps.clearBatch();
+            } catch (SQLException ignored) {
+                // A closed/broken connection fails again on the rebind below.
+            }
+            if (batch.size() <= 1) {
+                throw packetTooLarge(e);
+            }
+            int mid = batch.size() / 2;
+            rebindAndExecuteDeletes(ps, plan, batch.subList(0, mid));
+            rebindAndExecuteDeletes(ps, plan, batch.subList(mid, batch.size()));
+        }
+    }
+
+    private void rebindAndExecuteDeletes(PreparedStatement ps,
+                                         CdcWritePlanCache.DeletePlan plan,
+                                         List<Map<String, Object>> rows) throws SQLException {
+        for (Map<String, Object> row : rows) {
+            JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
+                    null, plan.blobColumns);
+            ps.addBatch();
+        }
+        executeDeleteBatch(ps, plan, rows);
     }
 
     /** Names the absent target table for the classifier and the targeted repair. */
@@ -751,38 +853,91 @@ public final class CdcEventApplier {
                 && ctx.getTargetDialect().bindsBinaryLobAsBytes();
         // Bytes of materialized binary LOBs currently sitting in the JDBC batch.
         long pendingLobBytes = 0L;
-        int batchLimit = currentBatchSize();
+        int batchLimit = Math.max(1, currentBatchSize());
         try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
             JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
-            int inBatch = 0;
-            for (Map<String, Object> row : rows) {
+            List<Map<String, Object>> batchRows =
+                    new ArrayList<>(Math.min(batchLimit, rows.size()));
+            for (int i = 0; i < rows.size(); i++) {
+                Map<String, Object> row = rows.get(i);
                 long rowLobBytes = materializesBinary ? materializedBinaryBytes(row) : 0L;
-                if (inBatch > 0 && materializedBatchBytes > 0
+                if (!batchRows.isEmpty() && materializedBatchBytes > 0
                         && pendingLobBytes + rowLobBytes > materializedBatchBytes) {
                     // Draining by size only, order preserved: the transaction still commits
                     // once; only the number of executeBatch calls grows.
-                    ps.executeBatch();
+                    executeUpsertBatch(ps, plan, batchRows, lobTracker);
                     lobTracker.releaseAll();
-                    inBatch = 0;
+                    batchRows.clear();
                     pendingLobBytes = 0L;
                 }
                 JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
                         ctx.getTargetDialect(), lobTracker, plan.blobColumns);
                 ps.addBatch();
+                batchRows.add(row);
                 pendingLobBytes += rowLobBytes;
-                if (++inBatch >= batchLimit) {
-                    ps.executeBatch();
+                if (batchRows.size() >= batchLimit) {
+                    executeUpsertBatch(ps, plan, batchRows, lobTracker);
                     lobTracker.releaseAll();
-                    inBatch = 0;
+                    batchRows.clear();
                     pendingLobBytes = 0L;
                 }
             }
-            if (inBatch > 0) {
-                ps.executeBatch();
+            if (!batchRows.isEmpty()) {
+                executeUpsertBatch(ps, plan, batchRows, lobTracker);
             }
         } finally {
             lobTracker.releaseAll();
         }
+    }
+
+    /**
+     * Executes the JDBC batch already bound into {@code ps}; if MySQL rejects it with
+     * max_allowed_packet (1153), clears the batch and re-executes the same rows in halves
+     * inside the caller's transaction (upserts/deletes are idempotent). A single row that
+     * still does not fit raises an actionable TRANSACTION_TOO_LARGE error instead of
+     * reconnecting and replaying the identical oversized batch forever.
+     */
+    private void executeUpsertBatch(PreparedStatement ps, CdcWritePlanCache.UpsertPlan plan,
+                                    List<Map<String, Object>> batch,
+                                    LobBinder.Tracker tracker) throws SQLException {
+        try {
+            ps.executeBatch();
+        } catch (SQLException e) {
+            if (!com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
+                throw e;
+            }
+            try {
+                ps.clearBatch();
+            } catch (SQLException ignored) {
+                // A closed/broken connection fails again on the rebind below.
+            }
+            if (batch.size() <= 1) {
+                throw packetTooLarge(e);
+            }
+            tracker.releaseAll();
+            int mid = batch.size() / 2;
+            rebindAndExecuteUpserts(ps, plan, batch.subList(0, mid), tracker);
+            rebindAndExecuteUpserts(ps, plan, batch.subList(mid, batch.size()), tracker);
+        }
+    }
+
+    private void rebindAndExecuteUpserts(PreparedStatement ps,
+                                         CdcWritePlanCache.UpsertPlan plan,
+                                         List<Map<String, Object>> rows,
+                                         LobBinder.Tracker tracker) throws SQLException {
+        for (Map<String, Object> row : rows) {
+            JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
+                    ctx.getTargetDialect(), tracker, plan.blobColumns);
+            ps.addBatch();
+        }
+        executeUpsertBatch(ps, plan, rows, tracker);
+        tracker.releaseAll();
+    }
+
+    private static SQLException packetTooLarge(SQLException cause) {
+        return new SQLException("CDC row exceeds the target max_allowed_packet; raise"
+                + " max_allowed_packet on the target or reduce the row size: "
+                + cause.getMessage(), cause);
     }
 
     /**

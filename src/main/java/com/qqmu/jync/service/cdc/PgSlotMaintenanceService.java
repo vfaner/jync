@@ -66,8 +66,11 @@ public class PgSlotMaintenanceService {
 
     /** First sweep time a disabled PG project was seen; value 0 means the slot was released. */
     private final Map<Long, Long> disabledSince = new ConcurrentHashMap<>();
-    /** Projects whose slot was already released by this sweep; retried best-effort if source was down. */
+    /** Projects whose release API already ran; successful ones are never processed again. */
     private final Set<Long> released = ConcurrentHashMap.newKeySet();
+    /** Release ran locally but the source slot could not be confirmed dropped. */
+    private record PendingDrop(Long sourceDbId, String slotName) { }
+    private final Map<Long, PendingDrop> pendingDrops = new ConcurrentHashMap<>();
     /** First sweep time a slot was seen orphaned (key: sourceDbId:slotName). */
     private final Map<String, Long> orphanSince = new ConcurrentHashMap<>();
 
@@ -134,7 +137,7 @@ public class PgSlotMaintenanceService {
             }
             stillDisabledPg.add(row.getId());
             if (released.contains(row.getId())) {
-                retryDropIfSourceWasDown(row.getId());
+                retryPendingDrop(row.getId());
                 continue;
             }
             long first = disabledSince.computeIfAbsent(row.getId(), k -> now);
@@ -142,8 +145,15 @@ public class PgSlotMaintenanceService {
                 continue;
             }
             try {
-                operationsService.releaseSlot(row.getId());
+                CdcOperationsService.PgSlotRelease outcome =
+                        operationsService.releaseSlot(row.getId());
                 released.add(row.getId());
+                if (outcome != null && !outcome.released()
+                        && outcome.sourceDbId() != null
+                        && outcome.slotName() != null && !outcome.slotName().isBlank()) {
+                    pendingDrops.put(row.getId(),
+                            new PendingDrop(outcome.sourceDbId(), outcome.slotName()));
+                }
                 log.info("Auto-released the PG replication slot of project {} after it stayed"
                         + " disabled for {} hour(s); the next start rebuilds its baseline",
                         row.getId(), hours);
@@ -156,24 +166,34 @@ public class PgSlotMaintenanceService {
         }
         disabledSince.keySet().retainAll(stillDisabledPg);
         released.retainAll(stillDisabledPg);
+        pendingDrops.keySet().retainAll(stillDisabledPg);
     }
 
     /**
-     * A released slot is retried on later sweeps in case the source was unreachable at release
-     * time (dropSlotQuietly is best-effort). Uses the same slot name as the consumer.
+     * Retries only releases whose source slot could not be confirmed dropped on the first
+     * attempt, against the exact source database and recorded slot name captured then.
+     * Successful releases stay in {@link #released} and are never touched again (the old
+     * retry dropped the publication and queried the source every hour forever, and used the
+     * current prefix/source instead of the recorded ones).
      */
-    private void retryDropIfSourceWasDown(Long projectId) {
-        Project project = projectRepository.findById(projectId).orElse(null);
-        if (project == null || project.getSourceDbId() == null) {
+    private void retryPendingDrop(Long projectId) {
+        PendingDrop pending = pendingDrops.get(projectId);
+        if (pending == null) {
             return;
         }
-        DatabaseConfig source = databaseConfigRepository.findById(project.getSourceDbId())
-                .orElse(null);
+        DatabaseConfig source = pending.sourceDbId() == null ? null
+                : databaseConfigRepository.findById(pending.sourceDbId()).orElse(null);
         if (source == null || !isPgFamily(source)) {
             return;
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
-            PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, properties);
+            boolean gone = PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId,
+                    pending.slotName(), properties);
+            if (gone) {
+                pendingDrops.remove(projectId, pending);
+                log.info("Retried release of PG replication slot '{}' of project {}: the"
+                        + " slot is gone", pending.slotName(), projectId);
+            }
         } catch (SQLException | RuntimeException e) {
             log.debug("Could not retry dropping released PG slot of project {}: {}",
                     projectId, e.getMessage());

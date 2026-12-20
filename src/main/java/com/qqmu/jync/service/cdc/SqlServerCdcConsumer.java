@@ -3,8 +3,10 @@ package com.qqmu.jync.service.cdc;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.lob.LobSpillStore;
+import com.qqmu.jync.service.sync.JdbcRowMapper;
 import com.qqmu.jync.service.sync.JdbcValueNormalizer;
 import com.qqmu.jync.service.sync.LockLostException;
 import com.qqmu.jync.service.sync.SyncContext;
@@ -141,6 +144,26 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     /** Capture instances that hit their fair-share row budget last cycle. */
     private final Set<String> cutCaptureInstances = new HashSet<>();
     private final Set<String> knownCaptureInstances = new HashSet<>();
+    /**
+     * Capture instances that have completed at least one valid change query (rows or an
+     * empty range) and therefore existed with captured data below/at the watermark. A 22054
+     * with min_lsn above the watermark on one of these is a real cleanup purge; on an
+     * instance never observed yet it is the normal first-change arrival of a CI that was
+     * empty at the watermark, so it is clamped inclusively at min_lsn instead of parked.
+     */
+    private final Set<String> observedCaptureInstances =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /**
+     * Capture instances whose change table is still empty (min_lsn NULL / no rows) and
+     * whose first captured rows may therefore legitimately land above the watermark. Only
+     * this explicit state — never a default for an unknown/restarted CI — allows clamping
+     * when min_lsn is above the watermark.
+     */
+    private final Set<String> knownEmptyCaptureInstances =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** schema.table -> lower-case computed column names excluded from the binding. */
+    private final Map<String, Set<String>> computedColumnsByTable =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** Capture instance → start_lsn; a change means the instance was re-created. */
     private final Map<String, String> knownCaptureInstanceStarts = new HashMap<>();
     /**
@@ -791,8 +814,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     String minLsn = readMinLsn(conn, ci.captureInstance);
                     String fromCanonical = canonicalLsn(fromLsn);
                     String startCanonical = canonicalLsn(ci.startLsn);
-                    if (startCanonical != null && fromCanonical != null
-                            && startCanonical.compareTo(fromCanonical) > 0) {
+                    boolean startsAboveWatermark = startCanonical != null
+                            && fromCanonical != null
+                            && startCanonical.compareTo(fromCanonical) > 0;
+                    boolean freshOrUnobserved = startCanonical != null
+                            && (startsAboveWatermark
+                                || knownEmptyCaptureInstances.contains(ci.captureInstance));
+                    if (freshOrUnobserved) {
                         // ① new CI. min_lsn is NULL while its change table holds no rows
                         // yet — start_lsn is then the lowest LSN the function accepts.
                         String clampTo = canonicalLsn(minLsn != null ? minLsn : ci.startLsn);
@@ -817,18 +845,41 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // captured by ANY instance — the old claim was false reassurance.
                         // Without CI history the two causes are indistinguishable, so keep
                         // self-healing and say what is actually known.
-                        stats.addUncapturedGap();
-                        log.warn("SQLServer CDC: capture instance {} starts at {} above the"
-                                + " stored watermark {} (enabled or re-created mid-flight);"
-                                + " clamping from_lsn to {} and rescanning inclusively."
-                                + " The interval ({}, {}) was never captured for this"
-                                + " instance — if it was created or re-created after the"
-                                + " baseline, changes in that interval are missing on the"
-                                + " target; verify them against the source and re-baseline"
-                                + " if needed", ci.captureInstance, ci.startLsn, fromLsn,
-                                clampTo, fromLsn, clampTo);
-                        scanEnd = scanCi(conn, ci, changesSqlInclusive(ci.captureInstance),
-                                clampTo, maxLsn, fold, out, ciBudget);
+                        if (startsAboveWatermark) {
+                            stats.addUncapturedGap();
+                            log.warn("SQLServer CDC: capture instance {} starts at {} above the"
+                                    + " stored watermark {} (enabled or re-created mid-flight);"
+                                    + " clamping from_lsn to {} and rescanning inclusively."
+                                    + " The interval ({}, {}) was never captured for this"
+                                    + " instance — if it was created or re-created after the"
+                                    + " baseline, changes in that interval are missing on the"
+                                    + " target; verify them against the source and re-baseline"
+                                    + " if needed", ci.captureInstance, ci.startLsn, fromLsn,
+                                    clampTo, fromLsn, clampTo);
+                        } else {
+                            // A CI that existed at the watermark but had never produced a
+                            // readable change until this first row: min_lsn is its first
+                            // captured change, so nothing before it was ever captured.
+                            log.info("SQLServer CDC: capture instance {} delivered its first"
+                                    + " captured change(s) at {} above the stored watermark"
+                                    + " {}; scanning inclusively from {}",
+                                    ci.captureInstance, clampTo, fromLsn, clampTo);
+                        }
+                        try {
+                            scanEnd = scanCi(conn, ci, changesSqlInclusive(ci.captureInstance),
+                                    clampTo, maxLsn, fold, out, ciBudget);
+                        } catch (SQLException retryFailure) {
+                            if (!lsnRejectedFault(retryFailure)) {
+                                throw retryFailure;
+                            }
+                            String movedMin = readMinLsn(conn, ci.captureInstance);
+                            throw new SQLException("SQLServer CDC purge: capture instance "
+                                    + ci.captureInstance + " rejected the clamp at " + clampTo
+                                    + " (min_lsn is now " + movedMin + "); changes in the"
+                                    + " interval were removed by the CDC cleanup job —"
+                                    + " re-baseline the project from a fresh snapshot",
+                                    retryFailure);
+                        }
                         boundedTo = earlierLsn(boundedTo, scanEnd);
                         if (scanEnd != null) {
                             cutNow.add(ci.captureInstance);
@@ -839,7 +890,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // An empty change table has no lower bound, so EVERY call is
                         // rejected — and there is nothing to read anyway. Skipping it is
                         // not a gap: the moment the capture job writes its first row the
-                        // next cycle scans it normally.
+                        // next cycle may clamp it inclusively at min_lsn.
+                        knownEmptyCaptureInstances.add(ci.captureInstance);
                         log.debug("SQLServer CDC: capture instance {} has no captured rows"
                                 + " yet (min_lsn is NULL); skipping it this cycle",
                                 ci.captureInstance);
@@ -924,6 +976,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     throw ex;
                 }
                 transactions.remove();
+                fold.forgetBudget(e.getKey());
                 continue;
             }
             if (group == null) {
@@ -936,6 +989,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             }
             groupLsn = e.getKey();
             transactions.remove();
+            fold.forgetBudget(e.getKey());
         }
         if (groupCommit && groupLsn != null) {
             try {
@@ -1031,10 +1085,49 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         void consume() {
             if (remaining > 0) {
                 remaining--;
-                if (parent != null) {
-                    parent.consume();
-                }
             }
+            // Always charge the shared parent: once this slice's own allowance is spent
+            // its last (crossing) transaction still consumes shared rows, otherwise the
+            // parent undercounts them and the aggregate cycle ceiling can be exceeded.
+            if (parent != null) {
+                parent.consume();
+            }
+        }
+    }
+
+    /**
+     * Records how much this successful scan proves about the capture instance: rows read
+     * definitely establish it; an empty result is checked against min_lsn (only a CI with
+     * captured rows at/below from_lsn is established; an empty one is eligible for the
+     * first-row clamp). Unknown/restarted CIs never enter either set and stay conservative.
+     */
+    private void classifyObservedInstance(Connection conn, CaptureInstance ci, String fromBind,
+                                          boolean readAnyRow) {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            return;                 // incomplete scan (stop) proves nothing either way
+        }
+        if (readAnyRow) {
+            observedCaptureInstances.add(ci.captureInstance);
+            knownEmptyCaptureInstances.remove(ci.captureInstance);
+            return;
+        }
+        if (observedCaptureInstances.contains(ci.captureInstance)
+                || knownEmptyCaptureInstances.contains(ci.captureInstance)) {
+            return;
+        }
+        String minLsn;
+        try {
+            minLsn = readMinLsn(conn, ci.captureInstance);
+        } catch (SQLException | RuntimeException e) {
+            return;
+        }
+        String minCanonical = canonicalLsn(minLsn);
+        String fromCanonical = canonicalLsn(fromBind);
+        if (minCanonical != null && fromCanonical != null
+                && minCanonical.compareTo(fromCanonical) <= 0) {
+            observedCaptureInstances.add(ci.captureInstance);
+        } else {
+            knownEmptyCaptureInstances.add(ci.captureInstance);
         }
     }
 
@@ -1045,6 +1138,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // A budget cut returns from here; the lag sample still runs for the transaction
         // actually folded, so the helper is called after the result set is closed.
         String resumeAt = null;
+        boolean readAnyRow = false;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, fromBind);
             ps.setString(2, toLsn);
@@ -1065,6 +1159,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 List<String> partialMissing = List.of();
                 boolean unsupportedRecorded = false;
                 while (running && !Thread.currentThread().isInterrupted() && rs.next()) {
+                    readAnyRow = true;
                     if (availableCols == null) {
                         // The binding and the reader are per-window constants: resolving
                         // them once keeps the per-row cost to the actual read (the supplier
@@ -1153,7 +1248,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         continue;
                     }
                     Map<String, Object> row = readerFor(op, reader, keysOnlyReader,
-                            includeBefore).read(rs);
+                            includeBefore).read(rs, spiller());
                     if (op == 2 || op == 4 || (op == 3 && includeBefore)) {
                         // Insert / update-after images reach the target whole; update-before
                         // only needs its payload when the target requested before. Delete (1)
@@ -1176,6 +1271,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 }
             }
         }
+        classifyObservedInstance(conn, ci, fromBind, readAnyRow);
         if (currentTx != null && (lastScannedTxLsn == null
                 || currentTx.compareToIgnoreCase(lastScannedTxLsn) > 0)) {
             lastScannedTxLsn = currentTx;
@@ -1253,7 +1349,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 + " FROM " + captureFunction(captureInstance)
                 + "((SELECT sys.fn_cdc_increment_lsn(CONVERT(binary(10), ?, 1))),"
                 + " CONVERT(binary(10), ?, 1),'all update old')"
-                + " ORDER BY __$start_lsn, __$seqval";
+                + " ORDER BY __$start_lsn, __$seqval, __$operation";
     }
 
     /**
@@ -1268,7 +1364,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         return "SELECT CONVERT(varchar(32), __$start_lsn, 1), __$operation, *"
                 + " FROM " + captureFunction(captureInstance)
                 + "(CONVERT(binary(10), ?, 1), CONVERT(binary(10), ?, 1),'all update old')"
-                + " ORDER BY __$start_lsn, __$seqval";
+                + " ORDER BY __$start_lsn, __$seqval, __$operation";
     }
 
     /**
@@ -1564,6 +1660,9 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             } else if (previousStart != null && ci.startLsn != null
                     && !previousStart.equalsIgnoreCase(ci.startLsn)) {
                 topologyChanged = true;
+                observedCaptureInstances.remove(ci.captureInstance);
+                knownEmptyCaptureInstances.remove(ci.captureInstance);
+                rowReadersByInstance.remove(ci.captureInstance);
                 log.info("SQLServer CDC for project {}: capture instance {} was re-created"
                         + " (start_lsn {} -> {}); refreshing column bindings",
                         project.getId(), ci.captureInstance, previousStart, ci.startLsn);
@@ -1578,6 +1677,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // otherwise leave this instance's bindings and column metadata cached
                 // forever; a same-name recreation overwrites, but a renamed one does not.
                 rowReadersByInstance.remove(name);
+                observedCaptureInstances.remove(name);
+                knownEmptyCaptureInstances.remove(name);
                 topologyChanged = true;
                 log.warn("SQLServer CDC for project {} no longer sees capture instance {} in"
                         + " cdc.change_tables — CDC was disabled for that table, or the table"
@@ -1694,10 +1795,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
     /** The CT's column names in ResultSet order; the cached reader's indexes depend on it. */
     private static List<String> availableColumnOrder(ResultSet rs) throws SQLException {
-        int n = rs.getMetaData().getColumnCount();
+        ResultSetMetaData md = rs.getMetaData();
+        int n = md.getColumnCount();
         List<String> out = new ArrayList<>(n);
         for (int i = 1; i <= n; i++) {
-            String name = rs.getMetaData().getColumnName(i);
+            String name = md.getColumnName(i);
             if (name != null && !name.isBlank()) {
                 out.add(name.toLowerCase(Locale.ROOT));
             }
@@ -1754,7 +1856,16 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                                          Set<String> availableCols, List<String> columnOrder,
                                          ResultSet rs)
             throws SQLException {
-        if (hasUnboundCapturedColumn(binding, availableCols)) {
+        Set<String> capturedForCheck = availableCols;
+        Set<String> computed = computedColumnsByTable.get(ci.schema + "." + ci.table);
+        if (computed != null && !computed.isEmpty()) {
+            // SQL Server always exposes computed columns in the change table with NULL
+            // values, and the binding excludes them by design; do not mistake those for a
+            // new captured column and refresh metadata on every window.
+            capturedForCheck = new HashSet<>(availableCols);
+            capturedForCheck.removeAll(computed);
+        }
+        if (hasUnboundCapturedColumn(binding, capturedForCheck)) {
             // The capture instance now carries a column the cached binding does not know
             // (typically the table was re-enabled after a source ADD COLUMN). Re-read
             // metadata; otherwise the new column is silently never applied.
@@ -1837,6 +1948,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
 
     static final class RowReader {
 
+        private final CdcTableBinding binding;
         private final List<String> names;
         private final int[] indexes;
         private final ColumnMeta[] metas;
@@ -1844,11 +1956,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         /** Normalized type name when the vendor normalizer applies; null otherwise. */
         private final String[] vendorNames;
 
-        private RowReader(List<String> names, int[] indexes, ColumnMeta[] metas) {
+        private RowReader(CdcTableBinding binding, List<String> names, int[] indexes,
+                          ColumnMeta[] metas, CompactRow.RowSchema schema) {
+            this.binding = binding;
             this.names = names;
             this.indexes = indexes;
             this.metas = metas;
-            this.schema = new CompactRow.RowSchema(names);
+            this.schema = schema;
             this.vendorNames = new String[metas.length];
             for (int i = 0; i < metas.length; i++) {
                 String typeName = metas[i] == null ? null : metas[i].getTypeName();
@@ -1902,17 +2016,45 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 indexes.add(rs.findColumn(col));
                 metas.add(binding.getMeta().column(col).orElse(null));
             }
-            return new RowReader(names,
+            CompactRow.RowSchema schema;
+            if (onlyColumns == null && names.equals(binding.columnNames())) {
+                schema = binding.rowSchema();
+            } else if (onlyColumns != null && names.equals(binding.pkNames())) {
+                schema = binding.keyRowSchema();
+            } else {
+                schema = new CompactRow.RowSchema(names);
+            }
+            return new RowReader(binding, names,
                     indexes.stream().mapToInt(Integer::intValue).toArray(),
-                    metas.toArray(new ColumnMeta[0]));
+                    metas.toArray(new ColumnMeta[0]), schema);
         }
 
         Map<String, Object> read(ResultSet rs) throws SQLException {
+            return read(rs, CdcLobSpiller.disabled());
+        }
+
+        Map<String, Object> read(ResultSet rs, CdcLobSpiller lobSpiller) throws SQLException {
             CompactRow row = schema.newRow();
             for (int i = 0; i < names.size(); i++) {
                 int index = indexes[i];
                 ColumnMeta column = metas[i];
                 String vendorName = vendorNames[i];
+                int streamKind = column == null ? 0 : streamableLobKind(column);
+                if (streamKind != 0 && lobSpiller != null
+                        && lobSpiller.canStreamColumn(binding, column.getName())) {
+                    try {
+                        Object streamed = streamKind == 1
+                                ? lobSpiller.readTextStream(binding, column.getName(),
+                                        rs.getCharacterStream(index))
+                                : lobSpiller.readBinaryStream(binding, column.getName(),
+                                        rs.getBinaryStream(index));
+                        row.putDirect(i, streamed);
+                        continue;
+                    } catch (java.io.IOException e) {
+                        throw new SQLException("Failed to stream SQL Server LOB column "
+                                + column.getName(), e);
+                    }
+                }
                 Object normalized = vendorName != null
                         ? JdbcValueNormalizer.readNormalized(rs, index, column.getJdbcType(),
                                 vendorName, DatabaseType.SQLSERVER)
@@ -1925,10 +2067,20 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 }
                 // TIME: getObject maps time(7) to java.sql.Time, which carries only
                 // milliseconds; the baseline reads the server literal and keeps all
-                // digits. Read the literal so both paths write the same value.
-                Object value = column != null && column.getJdbcType() == java.sql.Types.TIME
-                        ? rs.getString(index)
-                        : rs.getObject(index);
+                // digits. TIMESTAMP/datetime2 use the shared reader so the wall clock
+                // stays a LocalDateTime instead of a JVM-zone-dependent Timestamp.
+                Object value;
+                int jdbcType = column == null ? java.sql.Types.OTHER : column.getJdbcType();
+                if (column != null && jdbcType == Types.TIME) {
+                    value = rs.getString(index);
+                } else if (column != null
+                        && (jdbcType == Types.TIMESTAMP
+                            || jdbcType == Types.TIMESTAMP_WITH_TIMEZONE)) {
+                    value = JdbcRowMapper.readValue(rs, index, jdbcType,
+                            column.getTypeName(), DatabaseType.SQLSERVER);
+                } else {
+                    value = rs.getObject(index);
+                }
                 // Remaining unknown types (hierarchyid, geography) arrive as
                 // driver-proprietary classes that the target JDBC cannot bind. Fall back
                 // to getString() so the row still flows through — with a string, the
@@ -1941,6 +2093,39 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             }
             return row;
         }
+    }
+
+    /**
+     * SQL Server reports varchar(max)/nvarchar(max)/varbinary(max) with ordinary max-type
+     * JDBC codes and a huge COLUMN_SIZE, so streaming must key off type name + declared
+     * size (like LobReadPolicy) rather than JDBC type alone. Returns 1 text, 2 binary, 0
+     * not a streamable LOB.
+     */
+    private static int streamableLobKind(ColumnMeta column) {
+        String type = column.getTypeName();
+        if (type == null) {
+            return 0;
+        }
+        String base = type.trim().toLowerCase(java.util.Locale.ROOT);
+        int paren = base.indexOf('(');
+        if (paren > 0) {
+            base = base.substring(0, paren).trim();
+        }
+        boolean text = base.equals("varchar") || base.equals("nvarchar")
+                || base.equals("char") || base.equals("nchar")
+                || base.equals("text") || base.equals("ntext")
+                || base.equals("xml");
+        boolean binary = base.equals("varbinary") || base.equals("binary")
+                || base.equals("image");
+        if (!text && !binary) {
+            return 0;
+        }
+        Integer size = column.getSize();
+        boolean unbounded = base.equals("text") || base.equals("ntext")
+                || base.equals("image") || base.equals("xml")
+                || size == null || size <= 0 || size >= 1_000_000_000
+                || size == Integer.MAX_VALUE;
+        return unbounded ? (text ? 1 : 2) : 0;
     }
 
     private static boolean looksLikeDriverProprietary(String className) {
@@ -2090,6 +2275,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // target ordinary values with NULL on every full upsert. Drop them from the
                 // CDC binding only; the full-load path keeps them and target computed
                 // columns recompute themselves.
+                Set<String> computed = new HashSet<>();
+                for (ColumnMeta column : meta.getColumns()) {
+                    if (column != null && column.isGenerated() && column.getName() != null) {
+                        computed.add(column.getName().toLowerCase(Locale.ROOT));
+                    }
+                }
+                String tableKey = ci.schema + "." + ci.table;
+                if (computed.isEmpty()) {
+                    computedColumnsByTable.remove(tableKey);
+                } else {
+                    computedColumnsByTable.put(tableKey, computed);
+                }
                 TableMeta streamMeta = withoutComputedColumns(meta);
                 CdcTableBinding b = CdcTableBinding.of(ci.schema, ci.table, streamMeta,
                         ctx.getConfig().targetTableName(meta.getName()),

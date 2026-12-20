@@ -309,6 +309,22 @@ class SqlServerTxFoldTest {
     }
 
     @Test
+    void sameKeyUpdatesPairByPrimaryKeyEvenWhenEqualSeqvalRowsArriveOutOfOrder() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        // All rows of one multi-row log record share __$seqval; the DB sort may return the
+        // op4 rows in a different order than op3. Matching by PK keeps them paired.
+        fold.accept(TX_A, b, 3, row(1L, "a"));
+        fold.accept(TX_A, b, 3, row(2L, "b"));
+        fold.accept(TX_A, b, 4, row(2L, "b2"));
+        fold.accept(TX_A, b, 4, row(1L, "a2"));
+
+        SqlServerTxFold.Buffer buf = buffer(fold, TX_A, b);
+        assertThat(ids(buf.upserts())).containsExactly(2L, 1L);
+        assertThat(ids(buf.deletes())).isEmpty();
+    }
+
+    @Test
     void aTransactionOverTheRowCapIsRefused() {
         // 一个源事务 = 一个目标提交,行只能在内存里等 COMMIT。超限必须立刻非瞬态失败,
         // 否则 OOM 会被当成可重试错误,重连后重放同一个事务,直到项目停车。

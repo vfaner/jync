@@ -53,6 +53,21 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class CdcOperationsService {
 
+    /**
+     * Result of releasing a project's PG replication slot. {@code released == false} means
+     * the local reset still proceeded but the source slot could not be confirmed gone; the
+     * maintenance sweep retries that exact source/slot instead of recomputing today's name.
+     */
+    public record PgSlotRelease(boolean released, Long sourceDbId, String slotName) {
+        static PgSlotRelease done() {
+            return new PgSlotRelease(true, null, null);
+        }
+
+        static PgSlotRelease pending(Long sourceDbId, String slotName) {
+            return new PgSlotRelease(false, sourceDbId, slotName);
+        }
+    }
+
     private final ProjectRepository projectRepository;
     private final DatabaseConfigRepository databaseConfigRepository;
     private final DataSourceManager dataSourceManager;
@@ -1181,7 +1196,7 @@ public class CdcOperationsService {
      * It refuses an enabled task: stop it first, otherwise supervision would immediately
      * start a consumer against the reset position.
      */
-    public void releaseSlot(Long projectId) {
+    public PgSlotRelease releaseSlot(Long projectId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
         if (CaptureStrategyParser.parse(project.getSyncConfig())
@@ -1200,7 +1215,7 @@ public class CdcOperationsService {
         cdcManager.ensureStopped(projectId);
         String recordedPgSlot = positionStore.find(projectId)
                 .map(CdcPosition::getPgSlotName).orElse(null);
-        releasePgSlotForRebaseline(project, recordedPgSlot);
+        PgSlotRelease outcome = releasePgSlotForRebaseline(project, recordedPgSlot);
         positionStore.delete(projectId);
         stateWriter.resetProject(projectId);
         taskStore.markStoppedClearingResult(projectId);
@@ -1210,6 +1225,7 @@ public class CdcOperationsService {
         auditService.record(AuditAction.PROJECT_CDC_REBASELINE,
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:slotReleased"));
+        return outcome;
     }
 
     /**
@@ -1228,28 +1244,39 @@ public class CdcOperationsService {
      * local reset. When the drop fails the old slot survives and the next stream resumes
      * from it — the pre-fix behaviour, not a corruption.
      */
-    private void releasePgSlotForRebaseline(Project project, String recordedPgSlot) {
+    private PgSlotRelease releasePgSlotForRebaseline(Project project, String recordedPgSlot) {
         if (properties == null
                 || CaptureStrategyParser.parse(project.getSyncConfig())
                         != CaptureStrategy.PG_LOGICAL_CDC) {
-            return;
+            return PgSlotRelease.done();
         }
         Long sourceDbId = project.getSourceDbId();
+        String retrySlot = recordedPgSlot;
+        if (retrySlot == null || retrySlot.isBlank()) {
+            try {
+                retrySlot = PgLogicalCdcConsumer.slotName(project.getId(), properties);
+            } catch (RuntimeException ignored) {
+                retrySlot = null;
+            }
+        }
         DatabaseConfig source = sourceDbId == null ? null
                 : databaseConfigRepository.findById(sourceDbId).orElse(null);
         if (source == null) {
             log.warn("Rebaseline of PG-logical project {} cannot release its replication"
                     + " slot: source database {} is not configured; the old slot (if any)"
                     + " keeps pinning WAL", project.getId(), sourceDbId);
-            return;
+            return PgSlotRelease.pending(sourceDbId, retrySlot);
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
-            PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(), recordedPgSlot,
-                    properties);
+            boolean gone = PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(),
+                    recordedPgSlot, properties);
+            return gone ? PgSlotRelease.done()
+                    : PgSlotRelease.pending(sourceDbId, retrySlot);
         } catch (SQLException | RuntimeException e) {
             log.warn("Rebaseline of PG-logical project {} could not reach its source to"
                     + " release the replication slot: {}; keeping the old slot", project.getId(),
                     e.getMessage());
+            return PgSlotRelease.pending(sourceDbId, retrySlot);
         }
     }
 

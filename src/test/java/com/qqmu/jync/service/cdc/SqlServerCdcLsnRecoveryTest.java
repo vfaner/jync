@@ -84,13 +84,16 @@ class SqlServerCdcLsnRecoveryTest {
         when(maxPs.executeQuery()).thenReturn(maxRs);
 
         // discovery: one tracked CI dbo.orders / dbo_orders; start_lsn is column 4.
-        ResultSet discoveryRs = mock(ResultSet.class);
-        when(discoveryRs.next()).thenReturn(true, false);
-        when(discoveryRs.getString(1)).thenReturn("dbo");
-        when(discoveryRs.getString(2)).thenReturn("orders");
-        when(discoveryRs.getString(3)).thenReturn("dbo_orders");
-        when(discoveryRs.getString(4)).thenAnswer(inv -> ciStartLsn.get());
-        when(discoveryPs.executeQuery()).thenReturn(discoveryRs);
+        // A fresh ResultSet per executeQuery: a test may drain more than once.
+        when(discoveryPs.executeQuery()).thenAnswer(inv -> {
+            ResultSet rs = mock(ResultSet.class);
+            when(rs.next()).thenReturn(true, false);
+            when(rs.getString(1)).thenReturn("dbo");
+            when(rs.getString(2)).thenReturn("orders");
+            when(rs.getString(3)).thenReturn("dbo_orders");
+            when(rs.getString(4)).thenAnswer(i -> ciStartLsn.get());
+            return rs;
+        });
 
         ResultSet minLsnRs = mock(ResultSet.class);
         when(minLsnRs.next()).thenReturn(true);
@@ -198,12 +201,16 @@ class SqlServerCdcLsnRecoveryTest {
     }
 
     @Test
-    void purgedEstablishedInstanceParksInsteadOfSilentlyClamping() throws SQLException {
-        // #2②: established CI (start_lsn ≤ watermark) whose min_lsn the cleanup job
-        // advanced PAST the watermark → [watermark, min_lsn) is gone. Must throw a
-        // PURGED-classified SQLException (→ park ERROR), never clamp-and-lose.
+    void purgedEstablishedInstanceParksInsteadOfSilentlyClamping() throws Exception {
+        // #2②: an established CI (already scanned successfully before) whose min_lsn the
+        // cleanup job advanced PAST the watermark → [watermark, min_lsn) is gone. Must
+        // throw a PURGED-classified SQLException (→ park ERROR), never clamp-and-lose.
         ciStartLsn.set("0x00000000000000000001"); // ≤ FROM_LSN (…0a)
-        ciMinLsn.set("0x00000000000000000050");   // > FROM_LSN → purged past it
+        ciMinLsn.set("0x00000000000000000001");   // captured rows exist at/below the watermark
+        ResultSet firstRs = emptyChangesRs();
+        when(normalChangesPs.executeQuery()).thenReturn(firstRs);
+        consumer.drain(conn, FROM_LSN);           // establishes the CI as observed
+        ciMinLsn.set("0x00000000000000000050");   // cleanup advanced min_lsn past the watermark
         when(normalChangesPs.executeQuery())
                 .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
 
@@ -211,6 +218,27 @@ class SqlServerCdcLsnRecoveryTest {
                 .isInstanceOf(SQLException.class)
                 .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
                         .isEqualTo(CdcFailureClassifier.Kind.PURGED));
+    }
+
+    @Test
+    void firstCapturedRowsOfAnUnobservedInstanceClampInsteadOfParking() throws Exception {
+        // A CI that existed at the watermark but had not produced a readable change yet:
+        // another table's commits moved the watermark past its start_lsn, then this CI's
+        // first change arrives at min_lsn above it. Nothing was purged; clamping at
+        // min_lsn reads the first rows instead of falsely parking as PURGED.
+        ciStartLsn.set("0x00000000000000000001"); // ≤ FROM_LSN (…0a)
+        ciMinLsn.set(null);                        // capture table still empty on the first poll
+        ResultSet firstRs = emptyChangesRs();
+        when(normalChangesPs.executeQuery()).thenReturn(firstRs);
+        consumer.drain(conn, FROM_LSN);            // records known-empty for the fresh CI
+        ciMinLsn.set("0x00000000000000000050");   // first captured change > FROM_LSN
+        when(normalChangesPs.executeQuery())
+                .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
+
+        SqlServerCdcConsumer.DrainResult r = consumer.drain(conn, FROM_LSN);
+
+        assertThat(r.nextLsn).isEqualTo(MAX_LSN);
+        verify(clampedChangesPs).executeQuery();
     }
 
     @Test
@@ -227,7 +255,7 @@ class SqlServerCdcLsnRecoveryTest {
         SqlServerCdcConsumer.DrainResult r = consumer.drain(conn, FROM_LSN);
 
         assertThat(r.nextLsn).isEqualTo(MAX_LSN);
-        verify(minLsnPs).executeQuery();
+        verify(minLsnPs, org.mockito.Mockito.atLeastOnce()).executeQuery();
         verify(clampedChangesPs).executeQuery();
     }
 

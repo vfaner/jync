@@ -68,11 +68,12 @@ public final class PgOutputParser {
     }
 
     private record Relation(String schema, String name, List<Column> columns,
-                            CompactRow.RowSchema rowSchema, CompactRow.RowSchema keySchema,
-                            String qualifiedName) {
+                            CompactRow.RowSchema rowSchema, List<Column> keyColumns,
+                            CompactRow.RowSchema keySchema, String qualifiedName) {
         Relation(String schema, String name, List<Column> columns) {
             this(schema, name, columns,
                     new CompactRow.RowSchema(columns.stream().map(Column::name).toList()),
+                    columns.stream().filter(Column::key).toList(),
                     new CompactRow.RowSchema(columns.stream().filter(Column::key)
                             .map(Column::name).toList()),
                     PgTestDecodingParser.formatQualified(schema, name));
@@ -113,7 +114,22 @@ public final class PgOutputParser {
         if (data == null || data.length == 0) {
             return null;
         }
-        ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN);
+        return parseBuffer(ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN));
+    }
+
+    /**
+     * Streaming form that decodes pgjdbc's message ByteBuffer directly, avoiding the
+     * per-message byte[] copy {@code parse(byte[])} would require. The caller's position is
+     * not modified.
+     */
+    public PgTestDecodingParser.SlotLine parse(ByteBuffer data) {
+        if (data == null || !data.hasRemaining()) {
+            return null;
+        }
+        return parseBuffer(data.slice().order(ByteOrder.BIG_ENDIAN));
+    }
+
+    private PgTestDecodingParser.SlotLine parseBuffer(ByteBuffer buf) {
         char type = (char) (buf.get() & 0xFF);
         try {
             switch (type) {
@@ -302,7 +318,7 @@ public final class PgOutputParser {
             columns = relation.columns;
             schema = relation.rowSchema;
         } else {
-            List<Column> keys = relation.columns.stream().filter(Column::key).toList();
+            List<Column> keys = relation.keyColumns;
             if (count != keys.size()) {
                 return new Tuple(null, Set.of(),
                         PgTestDecodingParser.ParsedChange.decodeFailure(
@@ -377,7 +393,17 @@ public final class PgOutputParser {
             // scan
         }
         int end = buf.position() - 1;
-        return new String(buf.array(), start, Math.max(0, end - start), charset);
+        int length = Math.max(0, end - start);
+        if (buf.hasArray()) {
+            // pgjdbc's stream buffer is a slice with a non-zero arrayOffset; relative
+            // positions must be translated before indexing the backing array.
+            return new String(buf.array(), buf.arrayOffset() + start, length, charset);
+        }
+        byte[] bytes = new byte[length];
+        ByteBuffer dup = buf.duplicate();
+        dup.position(start);
+        dup.get(bytes);
+        return new String(bytes, charset);
     }
 
     private String text(ByteBuffer buf, int length) {
@@ -386,6 +412,13 @@ public final class PgOutputParser {
         }
         int start = buf.position();
         buf.position(start + length);
-        return new String(buf.array(), buf.arrayOffset() + start, length, charset);
+        if (buf.hasArray()) {
+            return new String(buf.array(), buf.arrayOffset() + start, length, charset);
+        }
+        byte[] bytes = new byte[length];
+        ByteBuffer dup = buf.duplicate();
+        dup.position(start);
+        dup.get(bytes);
+        return new String(bytes, charset);
     }
 }

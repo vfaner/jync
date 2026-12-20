@@ -928,11 +928,47 @@ public final class PgTestDecodingParser {
                 escapeString = isEscapeStringPrefix(body, i);
             } else if (c == '"') {
                 inIdentifier = true;
+            } else if (c == '{') {
+                // test_decoding prints array values unquoted; an apostrophe or marker text
+                // inside {it's} / {" new-tuple: "} is data, not SQL syntax.
+                i = skipArrayLiteral(body, i);
             } else if (isMarkerAt(body, i, NEW_TUPLE_MARKER)) {
                 return i + NEW_TUPLE_MARKER.length();
             }
         }
         return -1;
+    }
+
+    /**
+     * Returns the index of the {@code }} closing the array literal starting at {@code open}
+     * (or the last index when unterminated). Double-quoted elements and backslash escapes
+     * are respected; single quotes are literal array content and never open SQL strings.
+     */
+    private static int skipArrayLiteral(String body, int open) {
+        int depth = 0;
+        boolean inDouble = false;
+        for (int j = open; j < body.length(); j++) {
+            char c = body.charAt(j);
+            if (inDouble) {
+                if (c == '\\' && j + 1 < body.length()) {
+                    j++;
+                } else if (c == '"') {
+                    inDouble = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inDouble = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth <= 0) {
+                    return j;
+                }
+            }
+        }
+        return body.length() - 1;
     }
 
     /** True when the quote at {@code quoteIndex} opens a PostgreSQL {@code E'...'} literal. */
@@ -1087,7 +1123,9 @@ public final class PgTestDecodingParser {
      * guessing at binary content is worse than an honest fallback.
      */
     private static Object parseBytea(String raw) {
-        String body = raw.trim();
+        // Do NOT trim: under bytea_output=escape leading/trailing 0x20 bytes are emitted
+        // as literal spaces and belong to the value. Hex output never carries padding.
+        String body = raw;
         if (body.startsWith("\\x") || body.startsWith("\\X")) {
             String hex = body.substring(2);
             if (hex.length() % 2 != 0) {

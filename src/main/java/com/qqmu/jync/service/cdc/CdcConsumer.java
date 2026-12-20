@@ -334,6 +334,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 } catch (Exception e) {
                     lastFailure.compareAndSet(null, e);
                 } finally {
+                    // Stop this client's reader/keepalive FIRST: an interrupted consumer
+                    // (awaitStreamEnd returns on interrupt while still connected) would
+                    // otherwise race target events into closeOpenGroup/flushPosition, and
+                    // a dropped client's keepalive would reconnect with the same server_id
+                    // against the next round's client. disconnect() shuts both down.
+                    disconnectQuietly(client);
                     // An open group belongs to this connection's replay window. Commit it
                     // now if the target accepts it (data-first), or roll it back; never let
                     // it survive into the next connection, where reloaded bindings would
@@ -346,13 +352,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     // Cycle boundary: the position throttle may still hold the newest
                     // committed position; write it before the connection goes away.
                     flushPosition(projectId);
-                    // This iteration's client is replaced by the next one, so it must be
-                    // disconnected HERE. A dropped BinaryLogClient keeps its keepalive
-                    // thread: every ~1 minute it reconnects with the same server_id and
-                    // kicks the current connection off (SERVER_ID_CONFLICT), the loop
-                    // reconnects and kicks it back, until the project parks in ERROR.
-                    // disconnect() is the only call that shuts that thread down.
-                    disconnectQuietly(client);
                 }
                 stats.setConnected(false);
                 if (!running) {
@@ -746,6 +745,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     project.getId());
             stats.forceProjection();
         }
+        CdcEventStreamHandler[] handlerRef = new CdcEventStreamHandler[1];
         CdcEventStreamHandler handler = new CdcEventStreamHandler(
                 ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
                 new GtidSetCache(client::getGtidSet), sink, spillStore(),
@@ -774,11 +774,17 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     }
                     Boolean eligible = autoSyncEligible(db, table);
                     if (eligible == null) {
-                        // Metadata temporarily unreadable: keep streaming; the periodic
-                        // reconcile will retry the source table list.
-                        log.debug("CDC project {}: cannot check new table {}.{} for auto-sync;"
-                                + " periodic reconcile will retry",
-                                project.getId(), db, table);
+                        // Metadata temporarily unreadable: reconnect and let the outer loop
+                        // run reconcileAutoSync again; keep the CREATE unreplayed in the
+                        // position (suppress the autonomous advance) so the new table is not
+                        // silently filtered out forever.
+                        log.info("CDC project {}: cannot check new table {}.{} for auto-sync;"
+                                + " reconnecting to retry", project.getId(), db, table);
+                        lastAutoSyncCheckMs = 0L;
+                        if (handlerRef[0] != null) {
+                            handlerRef[0].suppressNextPositionAdvance();
+                        }
+                        disconnectQuietly(client);
                         return;
                     }
                     if (!eligible) {
@@ -837,6 +843,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 table, e.toString());
                     }
                 });
+        handlerRef[0] = handler;
         handler.setPartialUpdatesEnabled(partialUpdatesEnabled);
         handler.setIncludeBefore(includeBefore);
         handler.setBeforeImageMaxBytes(includeBefore && targetTransactions != null
@@ -913,6 +920,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         client.registerLifecycleListener(new BinaryLogClient.AbstractLifecycleListener() {
             @Override
             public void onConnect(BinaryLogClient client) {
+                handler.resetForReconnect();                     // keep-alive may reconnect the same client mid-tx
                 groupPoisoned = false;                           // a replay starts from the last persisted position
                 stats.setConnected(true);
                 // C3:吞吐窗口从真实建流时刻起算;连上即宣告上一次失败已成历史——
@@ -945,6 +953,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
             @Override
             public void onDisconnect(BinaryLogClient client) {
+                stats.setConnected(false);
+            }
+
+            @Override
+            public void onReconnectAbandoned(BinaryLogClient client, Throwable cause,
+                                             int failedAttempts) {
+                // The keep-alive thread gave up; surface its real cause so the outer
+                // reconnect loop classifies/backoffs instead of treating this as a clean
+                // EOF and losing e.g. an authentication or server-id error.
+                lastFailure.compareAndSet(null, cause);
                 stats.setConnected(false);
             }
         });
@@ -1141,14 +1159,19 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     /** Folds one source transaction into the group's net-by-primary-key buffer. */
     private void foldIntoGroup(List<CdcEventStreamHandler.TableChange> changes) {
         for (CdcEventStreamHandler.TableChange change : changes) {
-            for (Map<String, Object> row : change.fullUpserts()) {
-                groupBuffer.upsert(change.binding, row);
+            // Reuse the canonical PK tuple the handler already folded by instead of
+            // rebuilding a list+hash for every row on the default group-commit path.
+            for (Map.Entry<List<Object>, Map<String, Object>> e
+                    : change.fullUpsertEntries().entrySet()) {
+                groupBuffer.upsertByKey(change.binding, e.getKey(), e.getValue());
             }
-            for (Map<String, Object> row : change.partialUpserts()) {
-                groupBuffer.partialUpsert(change.binding, row);
+            for (Map.Entry<List<Object>, Map<String, Object>> e
+                    : change.partialUpsertEntries().entrySet()) {
+                groupBuffer.partialUpsertByKey(change.binding, e.getKey(), e.getValue());
             }
-            for (Map<String, Object> row : change.deletes()) {
-                groupBuffer.delete(change.binding, row);
+            for (Map.Entry<List<Object>, Map<String, Object>> e
+                    : change.deleteEntries().entrySet()) {
+                groupBuffer.deleteByKey(change.binding, e.getKey(), e.getValue());
             }
         }
     }
@@ -1505,7 +1528,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 ColumnDetails details = readColumnDetails(conn, database, actual);
                 CdcTableBinding binding = CdcTableBinding.of(database, actual, meta,
                         ctx.getConfig().targetTableName(actual), details.charsets,
-                        details.enums);
+                        details.enums, details.unsigned);
                 verifyLayoutAgainstPosition(binding);
                 cache.put(key, binding);
                 lastDatabase = database;
@@ -1622,9 +1645,14 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         if (charset != null && !charset.isBlank()) {
                             details.charsets.put(name.toUpperCase(Locale.ROOT), charset);
                         }
-                        CdcEnumDefinition definition = CdcEnumDefinition.parse(rs.getString(3));
+                        String columnType = rs.getString(3);
+                        CdcEnumDefinition definition = CdcEnumDefinition.parse(columnType);
                         if (definition != null) {
                             details.enums.put(name.toUpperCase(Locale.ROOT), definition);
+                        }
+                        if (columnType != null
+                                && columnType.toLowerCase(Locale.ROOT).contains("unsigned")) {
+                            details.unsigned.add(name.toUpperCase(Locale.ROOT));
                         }
                     }
                 }
@@ -1635,6 +1663,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         private static final class ColumnDetails {
             private final Map<String, String> charsets = new LinkedHashMap<>();
             private final Map<String, CdcEnumDefinition> enums = new LinkedHashMap<>();
+            private final java.util.Set<String> unsigned = new java.util.HashSet<>();
         }
     }
 

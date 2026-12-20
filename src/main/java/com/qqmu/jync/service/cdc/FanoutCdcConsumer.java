@@ -322,6 +322,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             current.registerLifecycleListener(new BinaryLogClient.AbstractLifecycleListener() {
                 @Override
                 public void onConnect(BinaryLogClient client) {
+                    handler.resetForReconnect();                 // keep-alive in-place reconnect replays mid-tx
                     stats.setConnected(true);
                     stats.markStarted();
                     // A successful reconnect clears the panel's stale error; the R3b dwell
@@ -346,6 +347,13 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                                 projectId, handlerFailures.get());
                         disconnect(current);
                     }
+                }
+
+                @Override
+                public void onReconnectAbandoned(BinaryLogClient client, Throwable cause,
+                                                 int failedAttempts) {
+                    lastFailure.compareAndSet(null, cause);
+                    stats.setConnected(false);
                 }
             });
             try {

@@ -197,8 +197,57 @@ final class SqlServerTxFold {
     /** binding -> FIFO queue of op=3 before-images awaiting their paired op=4. A set-based
      *  UPDATE emits several op=3 rows before their op=4 counterparts; a single slot overwrote
      *  all but the last, mis-pairing moved-PK updates and leaving ghost rows on the target. */
-    private final Map<CdcTableBinding, Deque<Map<String, Object>>> pendingBefore =
-            new LinkedHashMap<>();
+    private final Map<CdcTableBinding, PendingBefore> pendingBefore = new LinkedHashMap<>();
+
+    /**
+     * Queued op=3 images, indexed both in FIFO order and by normalized PK so an op=4
+     * whose unchanged key matches finds its own before-image even when several rows of one
+     * log record share __$seqval and the database returns them in arbitrary order.
+     */
+    private static final class PendingBefore {
+        private record Entry(List<Object> key, Map<String, Object> row) { }
+
+        private final ArrayDeque<Entry> all = new ArrayDeque<>();
+        private final Map<List<Object>, ArrayDeque<Entry>> byKey = new LinkedHashMap<>();
+
+        void add(List<Object> key, Map<String, Object> row) {
+            Entry entry = new Entry(key, row);
+            all.addLast(entry);
+            byKey.computeIfAbsent(key, k -> new ArrayDeque<>()).addLast(entry);
+        }
+
+        Map<String, Object> pollMatching(List<Object> key) {
+            ArrayDeque<Entry> queue = byKey.get(key);
+            if (queue == null || queue.isEmpty()) {
+                return null;
+            }
+            Entry entry = queue.pollFirst();
+            if (queue.isEmpty()) {
+                byKey.remove(key);
+            }
+            all.remove(entry);
+            return entry.row();
+        }
+
+        Map<String, Object> pollFirst() {
+            Entry entry = all.pollFirst();
+            if (entry == null) {
+                return null;
+            }
+            ArrayDeque<Entry> queue = byKey.get(entry.key());
+            if (queue != null) {
+                queue.remove(entry);
+                if (queue.isEmpty()) {
+                    byKey.remove(entry.key());
+                }
+            }
+            return entry.row();
+        }
+
+        boolean isEmpty() {
+            return all.isEmpty();
+        }
+    }
 
     /** txLsn -> per-transaction buffer cap; see {@link CdcTransactionBudget}. */
     private final Map<String, CdcTransactionBudget> budgets = new LinkedHashMap<>();
@@ -236,15 +285,31 @@ final class SqlServerTxFold {
         switch (op) {
             case 3:
                 // Update-before: never applied on its own; the paired op=4 decides whether
-                // the old PK needs a delete. Queue FIFO so the k-th op=4 pairs with the k-th
-                // op=3 — correct whether the capture interleaves per row or emits all op=3
-                // then all op=4 (a single slot overwrote all but the last).
-                pendingBefore.computeIfAbsent(binding, k -> new ArrayDeque<>()).addLast(row);
+                // the old PK needs a delete. Index by PK when possible and keep FIFO for
+                // moved-key updates. Charge both byte and row caps now so an all-op3
+                // emission cannot buffer a huge before-image set before the first op4.
+                pendingBefore.computeIfAbsent(binding, k -> new PendingBefore())
+                        .add(CdcPrimaryKey.of(row, binding), row);
+                budget(txLsn).addAuxiliaryBytes(row);
+                budget(txLsn).addAuxiliaryRows(1);
                 return true;
             case 4: {
-                Deque<Map<String, Object>> befores = pendingBefore.get(binding);
-                Map<String, Object> before = befores == null || befores.isEmpty()
-                        ? null : befores.pollFirst();
+                PendingBefore befores = pendingBefore.get(binding);
+                Map<String, Object> before = befores == null ? null
+                        : befores.pollMatching(CdcPrimaryKey.of(row, binding));
+                if (before == null && befores != null) {
+                    before = befores.pollFirst();
+                }
+                if (befores != null && befores.isEmpty()) {
+                    pendingBefore.remove(binding);
+                }
+                if (before != null) {
+                    // The op3 enqueue charge is released here; if the image is retained as
+                    // a before-image, appendUpsert charges it again in the buffer budget.
+                    budget(txLsn).releaseAuxiliaryBytes(
+                            CdcTransactionBudget.estimateBytes(before));
+                    budget(txLsn).releaseAuxiliaryRows(1);
+                }
                 if (befores != null && befores.isEmpty()) {
                     pendingBefore.remove(binding);
                 }
@@ -287,6 +352,11 @@ final class SqlServerTxFold {
     /** Transactions in txLsn ascending order; values are the per-binding buffers. */
     Map<String, Map<CdcTableBinding, Buffer>> ordered() {
         return byTx;
+    }
+
+    /** Releases one applied transaction's budget entry once its rows were flushed. */
+    void forgetBudget(String txLsn) {
+        budgets.remove(txLsn);
     }
 
     private Buffer buffer(String txLsn, CdcTableBinding binding) {

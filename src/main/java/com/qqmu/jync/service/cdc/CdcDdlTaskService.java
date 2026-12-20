@@ -316,8 +316,9 @@ public class CdcDdlTaskService {
      * drops the qualifier by hand, against the unmapped source table name on the target.
      */
     private static final String INDEX_HEAD =
-            "(?:CREATE\\s+(?:UNIQUE\\s+|FULLTEXT\\s+|SPATIAL\\s+)?INDEX\\s+" + IDENT
-                    + "\\s+ON\\s+"
+            "(?:CREATE\\s+(?:UNIQUE\\s+|FULLTEXT\\s+|SPATIAL\\s+)?INDEX\\s+"
+                    + "(?:IF\\s+NOT\\s+EXISTS\\s+)?"
+                    + IDENT + "(?:\\s+USING\\s+[A-Za-z0-9_]+)?\\s+ON\\s+"
                     + "|DROP\\s+INDEX\\s+" + IDENT + "\\s+ON\\s+)";
 
     /** A CREATE/ALTER/TRUNCATE or an index statement always names exactly one table. */
@@ -463,6 +464,66 @@ public class CdcDdlTaskService {
             return result;
         }
         return List.of();
+    }
+
+    /**
+     * True when any table reference in a DDL statement resolves to {@code sourceSchema}
+     * (taking unqualified references as {@code defaultSchema}). Multi-table DROP/RENAME
+     * statements are checked across ALL references instead of only the first one.
+     */
+    static boolean touchesSchema(String sql, String defaultSchema, String sourceSchema) {
+        if (sourceSchema == null || sourceSchema.isBlank()) {
+            return true;
+        }
+        String statement = CdcDdlStatements.stripLeadingNoise(sql).trim();
+        while (statement.endsWith(";")) {
+            statement = statement.substring(0, statement.length() - 1).trim();
+        }
+        List<String> refs = new ArrayList<>();
+        java.util.regex.Matcher rename = java.util.regex.Pattern
+                .compile("(?is)^RENAME\\s+TABLE\\s+(.+)$").matcher(statement);
+        if (rename.matches()) {
+            for (String part : splitTopLevelComma(rename.group(1))) {
+                java.util.regex.Matcher pair = java.util.regex.Pattern
+                        .compile("(?is)^(.+?)\\s+TO\\s+(.+)$").matcher(part.trim());
+                if (pair.matches()) {
+                    refs.add(pair.group(1));
+                    refs.add(pair.group(2));
+                }
+            }
+        } else {
+            java.util.regex.Matcher drop = java.util.regex.Pattern
+                    .compile("(?is)^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(.+)$")
+                    .matcher(statement);
+            if (drop.matches()) {
+                refs.addAll(splitTopLevelComma(drop.group(1)));
+            }
+        }
+        if (refs.isEmpty()) {
+            String schema = qualifiedSchema(statement);
+            String resolved = schema == null || schema.isBlank() ? defaultSchema : schema;
+            return resolved == null || resolved.isBlank()
+                    || resolved.equalsIgnoreCase(sourceSchema);
+        }
+        for (String ref : refs) {
+            String schema = tableSchemaOf(ref);
+            String resolved = schema == null || schema.isBlank() ? defaultSchema : schema;
+            if (resolved == null || resolved.isBlank()
+                    || resolved.equalsIgnoreCase(sourceSchema)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String tableSchemaOf(String reference) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)^(" + IDENT + ")(?:\\s*\\.\\s*(" + IDENT + "))?$")
+                .matcher(reference.trim());
+        if (!m.matches() || m.group(2) == null) {
+            return null;
+        }
+        return unquoteIdentifier(m.group(1));
     }
 
     private static String tableNameOf(String reference) {

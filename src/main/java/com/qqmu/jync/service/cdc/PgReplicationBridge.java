@@ -87,6 +87,12 @@ public final class PgReplicationBridge {
                     PgLogicalCdcConsumer.publicationOptionName(publication));
             int interval = Math.max(1, statusIntervalSeconds);
             builder = h.withStatusInterval.invoke(builder, interval, TimeUnit.SECONDS);
+            // pgjdbc's automatic flush rewrites lastFlushedLSN to the server's WAL end on a
+            // keepalive once the explicitly flushed LSN reaches the last message boundary.
+            // That would acknowledge WAL the target has not applied yet (and bypass the
+            // durable-position gate). Only the explicit applied(lsn) after commit + durable
+            // position may move the slot's confirmed_flush_lsn.
+            builder = h.withAutomaticFlush.invoke(builder, false);
             Object stream = h.start.invoke(builder);
             return new Stream(stream, h);
         } catch (InvocationTargetException e) {
@@ -131,9 +137,16 @@ public final class PgReplicationBridge {
          * message is immediately available.
          */
         public byte[] readPending() throws SQLException {
+            return copy(readPendingBuffer());
+        }
+
+        /**
+         * Zero-copy pending read for the parser: pgjdbc returns a fresh message view whose
+         * backing array is valid until the next read, and parsing consumes it immediately.
+         */
+        public ByteBuffer readPendingBuffer() throws SQLException {
             try {
-                ByteBuffer buffer = (ByteBuffer) handles.readPending.invoke(delegate);
-                return copy(buffer);
+                return (ByteBuffer) handles.readPending.invoke(delegate);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
             } catch (ReflectiveOperationException | RuntimeException e) {
@@ -152,9 +165,10 @@ public final class PgReplicationBridge {
         }
 
         /**
-         * Marks {@code lsn} as applied and flushed. With pgjdbc's automatic flush the
-         * driver sends a standby status update on the next interval; {@link #forceStatus()}
-         * sends one immediately.
+         * Marks {@code lsn} as applied and flushed. Automatic flush is disabled on the
+         * stream, so the slot's confirmed_flush only moves when the caller feeds this LSN
+         * after the target commit and durable local position; {@link #forceStatus()} sends
+         * the standby status update immediately.
          */
         public void applied(String lsn) throws SQLException {
             if (lsn == null || lsn.isBlank()) {
@@ -234,6 +248,7 @@ public final class PgReplicationBridge {
         final Method withSlotOptionInt;
         final Method withSlotOptionString;
         final Method withStatusInterval;
+        final Method withAutomaticFlush;
         final Method start;
         final Method read;
         final Method readPending;
@@ -264,6 +279,7 @@ public final class PgReplicationBridge {
             withSlotName = common.getMethod("withSlotName", String.class);
             withStatusInterval = common.getMethod("withStatusInterval", int.class,
                     TimeUnit.class);
+            withAutomaticFlush = common.getMethod("withAutomaticFlush", boolean.class);
             withSlotOptionInt = logical.getMethod("withSlotOption", String.class, int.class);
             withSlotOptionString = logical.getMethod("withSlotOption", String.class,
                     String.class);

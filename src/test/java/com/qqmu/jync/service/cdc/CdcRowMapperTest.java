@@ -539,6 +539,9 @@ class CdcRowMapperTest {
         // The connector returns signed two's-complement primitives for unsigned columns.
         assertThat(CdcRowMapper.unsignedIntegerValue(Byte.valueOf((byte) -56),
                 "TINYINT UNSIGNED")).isEqualTo(200);
+        // Connector/J reports TINYINT(1) as BIT; COLUMN_TYPE unsigned still means 8-bit.
+        assertThat(CdcRowMapper.unsignedIntegerValue(Byte.valueOf((byte) -56), "BIT"))
+                .isEqualTo(200);
         assertThat(CdcRowMapper.unsignedIntegerValue(Short.valueOf((short) -15536),
                 "SMALLINT UNSIGNED")).isEqualTo(50000);
         assertThat(CdcRowMapper.unsignedIntegerValue(Integer.valueOf(-8388608),

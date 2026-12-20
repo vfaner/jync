@@ -173,6 +173,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private volatile String publishedSignature;
     /** Cached signature inputs: the per-cycle check must not sort/join hundreds of tables. */
     private java.util.Set<String> signatureTables;
+    /** Config's live Set reference + size for the O(1) unchanged-poll fast path. */
+    private java.util.Set<String> signatureSource;
+    private int signatureSourceSize = -1;
+    private long lastSignatureVerifyNs;
     private boolean signatureExplicit;
     private String cachedPublicationSignature;
 
@@ -750,12 +754,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         dialect = detectDialect(conn);
                         dialectDetected = true;
                     }
-                    if (!partitionMapLoaded && hasCatalogMetadata(conn)) {
-                        // One catalog read per run (or after auto-sync): maps leaf partition
-                        // names to their selected parent so test_decoding/Kingbase rows do
-                        // not get filtered out under the leaf's name.
-                        refreshPartitionMap(conn);
-                    }
+                    refreshPartitionMapIfDue(conn);
                     resolvePluginIfNeeded(conn, slotName);
                     validateBinaryPlugin();
                     long slotNowNs = System.nanoTime();
@@ -789,7 +788,23 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         // needs it here, before START_REPLICATION captures the publication.
                         refreshPublicationIfNeeded(conn);
                     }
-                    rowsDrained = streaming ? drainStreaming(slotName) : drain(conn, slotName);
+                    if (streaming) {
+                        if (reusedPollingSource) {
+                            // The stream uses its own replication connection and only
+                            // borrowed this pooled connection for setup/probes. Holding it
+                            // for the whole stream starves a small source pool (and makes
+                            // streaming maintenance borrow another connection).
+                            closePollingSource();
+                            conn = null;
+                            reusedPollingSource = false;
+                        }
+                        rowsDrained = drainStreaming(slotName);
+                        if (running && rowsDrained == 0 && lastFailure.get() == null) {
+                            idleFlushAfterStream(projectId, slotName);
+                        }
+                    } else {
+                        rowsDrained = drain(conn, slotName);
+                    }
                 } catch (Exception e) {
                     // JDK Errors (OOM, StackOverflow) must kill this thread, not re-enter the
                     // reconnect loop for the same state: the cycle's catch used to swallow
@@ -1378,14 +1393,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * the backend fails with "out of relcacheCallbackList slots". Falls back to the caller's
      * connection when no source config/opener is available (hand-built tests).
      */
-    private boolean probeSyslogicalOutput(Connection fallback) {
+    private boolean probeSyslogicalOutput(Connection fallback) throws SQLException {
         Connection fresh = null;
-        if (dataSourceManager != null && ctx != null && ctx.getSourceConfig() != null) {
+        SQLException freshFailure = null;
+        boolean sourceConfigured = dataSourceManager != null && ctx != null
+                && ctx.getSourceConfig() != null;
+        if (sourceConfigured) {
             try {
                 fresh = dataSourceManager.openFreshConnection(ctx.getSourceConfig());
-            } catch (SQLException | RuntimeException e) {
-                log.debug("Could not open a fresh Kingbase probe connection: {}",
-                        e.getMessage());
+            } catch (SQLException e) {
+                freshFailure = e;
+            } catch (RuntimeException e) {
+                freshFailure = new SQLException(e.getMessage(), e);
+            }
+            if (freshFailure != null) {
+                // Do not run the leaking binary probe on the caller's pooled backend and
+                // do NOT cache test_decoding: this is a transient "cannot tell" outcome.
+                log.debug("Skipping syslogical_output probe for project {}: could not open a"
+                        + " fresh source connection", ctx.getProject() == null ? null
+                        : ctx.getProject().getId());
+                throw new SQLException("Could not open a fresh Kingbase probe connection: "
+                        + freshFailure.getMessage(), freshFailure);
             }
         }
         try {
@@ -2379,6 +2407,20 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /** Cheap candidate check; the full auto-sync baseline runs between stream cycles. */
+    private boolean hasAutoSyncCandidate(long projectId) {
+        if (!ctx.getConfig().isAutoSyncNewTables()) {
+            return false;
+        }
+        try {
+            return baselineService.hasNewAutoSyncTables(ctx);
+        } catch (RuntimeException e) {
+            log.debug("Project {}: auto-sync candidate check failed: {}",
+                    projectId, e.toString());
+            return false;
+        }
+    }
+
     /** Standby feedback cadence while streaming; the slot follows the applied/flushed LSN. */
     private static final int STREAM_STATUS_INTERVAL_SECONDS = 10;
 
@@ -2513,6 +2555,71 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Streaming counterpart of the polling idle flush. With pgjdbc automatic flush disabled
+     * the stream only acknowledges commit messages, so an idle source would never advance
+     * confirmed_flush_lsn and the slot would pin WAL across reconnects. After an idle
+     * streaming cycle the stream is closed (slot inactive); capture the durable flush LSN,
+     * prove a peek returns no changes, refuse when prepared transactions exist, then
+     * persist the position and advance the slot exactly like the polling path.
+     */
+    private long lastIdleFlushAfterStreamNs;
+
+    private void idleFlushAfterStream(long projectId, String slotName) {
+        long idleMs = properties.getCdc().getPg().getIdleFlushMs();
+        long now = System.nanoTime();
+        if (idleMs <= 0 || dialect == null || !dialect.canIdleFlush() || !running
+                || (lastIdleFlushAfterStreamNs != 0L
+                    && now - lastIdleFlushAfterStreamNs < idleMs * 1_000_000L)) {
+            return;
+        }
+        lastIdleFlushAfterStreamNs = now;
+        try (Connection conn = openMetadataConnection()) {
+            String flushLsn = dialect.currentFlushLsn(conn);
+            if (flushLsn == null) {
+                return;
+            }
+            if (!slotPeekEmpty(conn, slotName)) {
+                return;
+            }
+            if (hasPreparedTransactions(conn, projectId)) {
+                return;
+            }
+            ctx.requireLease();
+            positionStore.advanceLsn(projectId, flushLsn);
+            if (!positionStore.flushDurably(projectId)) {
+                throw new SQLException("the local CDC position could not be persisted for"
+                        + " streaming idle slot advance");
+            }
+            advanceSlot(conn, slotName, flushLsn);
+            committedLsn = flushLsn;
+            stats.recordPositionLsn(flushLsn);
+            log.debug("Idle PG stream slot '{}' of project {} advanced to {} with no changes",
+                    slotName, projectId, flushLsn);
+        } catch (LockLostException e) {
+            throw e;
+        } catch (Exception e) {
+            log.debug("Idle PG stream slot '{}' of project {} could not advance: {}",
+                    slotName, projectId, e.getMessage());
+        }
+    }
+
+    /** True when a one-row non-consuming peek of the slot returns no changes. */
+    private boolean slotPeekEmpty(Connection conn, String slotName) throws SQLException {
+        String inner = binaryOutput ? BINARY_PEEK_SQL : dialect.peekChangesSql();
+        String sql = "SELECT 1 FROM (" + inner + ") _jync_peek LIMIT 1";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, slotName);
+            ps.setLong(2, 1L);
+            if (binaryOutput) {
+                ps.setString(3, publicationOptionName(publicationName));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return !rs.next();
+            }
+        }
+    }
+
+    /**
      * One streaming cycle: PostgreSQL pushes decoded WAL through START_REPLICATION instead of
      * the poll loop asking the slot for it. The cycle is bounded (idle timeout, message
      * budget, wall clock) so the outer lease/backoff/repair loop keeps its structure. The
@@ -2576,16 +2683,40 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // changes the publication, so leave this cycle to refresh it and reconnect.
                 if (!insideTransaction && now - lastMaintenanceNs >= maintenanceEveryNanos) {
                     lastMaintenanceNs = now;
-                    if (reconcileAutoSync(projectId)) {
-                        // The publication table list changed: flush any completed group
-                        // before leaving the stream; the outer cycle refreshes the
-                        // publication and starts a new stream carrying the new table.
-                        if (pendingLsn != null) {
-                            flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
-                            pendingLsn = null;
-                            rowsSinceFlush = 0;
+                    // A partition attached while the stream is open otherwise arrives under
+                    // an unknown leaf name and is dropped until restart; refresh on the same
+                    // maintenance tick (internally throttled).
+                    refreshPartitionMapIfDue(null);
+                    // Streaming uses its own replication connection; do not block the stream
+                    // waiting for a seat in a saturated source pool from maintenance probes.
+                    DatabaseConfig sourceCfg = ctx.getSourceConfig();
+                    boolean sourcePoolBusy = sourceCfg != null && dataSourceManager != null
+                            && dataSourceManager.isPoolSaturated(sourceCfg);
+                    if (!sourcePoolBusy) {
+                        try {
+                            baselineService.recheckMissingColumns(ctx);
+                        } catch (RuntimeException e) {
+                            log.debug("Project {}: idle column re-check failed: {}",
+                                    projectId, e.toString());
                         }
-                        break;
+                    }
+                    long nowMs = System.currentTimeMillis();
+                    if (!sourcePoolBusy && nowMs - lastAutoSyncCandidateCheckMs >= 60_000L) {
+                        lastAutoSyncCandidateCheckMs = nowMs;
+                        if (hasAutoSyncCandidate(projectId)) {
+                            // A new table was detected. Close the stream at this transaction
+                            // boundary and let the outer cycle run the heavy baseline between
+                            // connections: loading while the walsender waits can exceed
+                            // wal_sender_timeout and kill the replication connection. The
+                            // outer cycle also refreshes the publication for the new table.
+                            lastAutoSyncCheckMs = 0L;   // outer reconcile must not skip its turn
+                            if (pendingLsn != null) {
+                                flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+                                pendingLsn = null;
+                                rowsSinceFlush = 0;
+                            }
+                            break;
+                        }
                     }
                 }
                 // Never stop mid-transaction: the stream has no resume point inside a
@@ -2600,9 +2731,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         && (now - started >= cycleNanos || total >= cycleBudget)) {
                     break;
                 }
-                byte[] message;
+                java.nio.ByteBuffer message;
                 try {
-                    message = stream.readPending();
+                    message = stream.readPendingBuffer();
                 } catch (SQLException e) {
                     if (!running) {
                         break;             // requestStop closed the stream under us
@@ -2797,34 +2928,68 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /** One-entry membership cache: consecutive rows usually target the same table. */
-    private String lastMatchedQualified;
-    private int lastMatchSelectionSize = -1;
-    private boolean lastMatchExplicit;
-    private int lastMatchPartitionVersion;
-    private boolean lastMatchResult;
+    /**
+     * Small bounded membership/ canonical-name caches. Transactions interleave rows of
+     * several tables, so the old one-entry cache missed on every row and re-split the
+     * qualified name plus re-scanned includesTable. Cleared whenever the selection shape or
+     * partition map changes.
+     */
+    private static final int TABLE_MATCH_CACHE_MAX = 512;
+    private final Map<String, Boolean> matchCache =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > TABLE_MATCH_CACHE_MAX;
+                }
+            };
+    private final Map<String, String> canonicalCache =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > TABLE_MATCH_CACHE_MAX;
+                }
+            };
+    private int cachedMatchSelectionSize = -1;
+    private boolean cachedMatchExplicit;
+    private int cachedMatchPartitionVersion = -1;
 
     /**
      * Child/leaf partition display name (schema.table) -> top-level partitioned parent display
-     * name. Loaded once per run from pg_inherits; lets test_decoding/syslogical_output rows
-     * arriving under a leaf partition name be matched and applied through the selected parent.
+     * name. Loaded from pg_inherits and refreshed periodically so partitions attached while
+     * the consumer runs are picked up without a restart; lets test_decoding/syslogical_output
+     * rows arriving under a leaf partition name be matched and applied through the selected
+     * parent.
      */
     private Map<String, String> partitionParents = Map.of();
-    private int partitionMapVersion;
-    private boolean partitionMapLoaded;
+    private volatile int partitionMapVersion;
+    private volatile boolean partitionMapLoaded;
+    private volatile long lastPartitionRefreshNs;
+    private static final long PARTITION_REFRESH_INTERVAL_NS = 60_000_000_000L;
+    /** Streaming-side throttle for the auto-sync catalog scan (reconcile itself is 60s). */
+    private long lastAutoSyncCandidateCheckMs;
+
+    private void syncTableMatchCaches(com.qqmu.jync.dto.SyncConfig config) {
+        int size = config == null || config.getTables() == null ? 0 : config.getTables().size();
+        boolean explicit = config != null && config.isObjectSelectionExplicit();
+        if (size != cachedMatchSelectionSize || explicit != cachedMatchExplicit
+                || partitionMapVersion != cachedMatchPartitionVersion) {
+            matchCache.clear();
+            canonicalCache.clear();
+            cachedMatchSelectionSize = size;
+            cachedMatchExplicit = explicit;
+            cachedMatchPartitionVersion = partitionMapVersion;
+        }
+    }
 
     private boolean matchesProjectTable(String qualified) {
         if (qualified == null) {
             return false;
         }
         com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
-        int selectionSize = config.getTables().size();
-        boolean explicit = config.isObjectSelectionExplicit();
-        if (qualified.equals(lastMatchedQualified)
-                && selectionSize == lastMatchSelectionSize
-                && explicit == lastMatchExplicit
-                && partitionMapVersion == lastMatchPartitionVersion) {
-            return lastMatchResult;
+        syncTableMatchCaches(config);
+        Boolean cached = matchCache.get(qualified);
+        if (cached != null) {
+            return cached;
         }
         String[] parts = PgTestDecodingParser.splitQualifiedTable(qualified);
         String schema = parts[0];
@@ -2839,11 +3004,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         && config.includesTable(parentParts[1]);
             }
         }
-        lastMatchedQualified = qualified;
-        lastMatchSelectionSize = selectionSize;
-        lastMatchExplicit = explicit;
-        lastMatchPartitionVersion = partitionMapVersion;
-        lastMatchResult = match;
+        matchCache.put(qualified, match);
         return match;
     }
 
@@ -2867,19 +3028,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * parent's target table mapping (partitions share their parent's column layout).
      */
     private String canonicalTable(String qualified) {
+        if (ctx != null && ctx.getConfig() != null) {
+            syncTableMatchCaches(ctx.getConfig());
+        }
+        String cached = canonicalCache.get(qualified);
+        if (cached != null) {
+            return cached;
+        }
         String parent = partitionParents.get(qualified);
-        if (parent == null) {
-            return qualified;
+        String result = qualified;
+        if (parent != null) {
+            // A leaf explicitly selected by the operator stays its own table; only rows that
+            // match solely through the parent are applied to the parent's binding/target.
+            String[] leaf = PgTestDecodingParser.splitQualifiedTable(qualified);
+            String expected = ctx == null ? null : ctx.getSourceSchema();
+            if (!(schemaAllowed(leaf[0], expected) && ctx != null
+                    && ctx.getConfig().includesTable(leaf[1]))) {
+                result = parent;
+            }
         }
-        // A leaf explicitly selected by the operator stays its own table; only rows that
-        // match solely through the parent are applied to the parent's binding/target.
-        String[] leaf = PgTestDecodingParser.splitQualifiedTable(qualified);
-        String expected = ctx == null ? null : ctx.getSourceSchema();
-        if (schemaAllowed(leaf[0], expected) && ctx != null
-                && ctx.getConfig().includesTable(leaf[1])) {
-            return qualified;
-        }
-        return parent;
+        canonicalCache.put(qualified, result);
+        return result;
     }
 
     /**
@@ -2889,21 +3058,24 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     void refreshPartitionMap(Connection conn) {
         String sourceSchema = ctx == null ? null : ctx.getSourceSchema();
-        if (sourceSchema == null || sourceSchema.isBlank()) {
-            sourceSchema = "public";
-        }
+        boolean restrictSchema = sourceSchema != null && !sourceSchema.isBlank();
         Map<String, String> direct = new HashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT cn.nspname, c.relname, pn.nspname, p.relname"
-                        + " FROM pg_inherits i"
-                        + " JOIN pg_class c ON c.oid = i.inhrelid"
-                        + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
-                        + " JOIN pg_class p ON p.oid = i.inhparent"
-                        + " JOIN pg_namespace pn ON pn.oid = p.relnamespace"
-                        + " WHERE p.relkind = 'p' AND c.relkind IN ('r', 'p')"
-                        + " AND (cn.nspname = ? OR pn.nspname = ?)")) {
-            ps.setString(1, sourceSchema);
-            ps.setString(2, sourceSchema);
+        Map<String, String> loaded = null;
+        String sql = "SELECT cn.nspname, c.relname, pn.nspname, p.relname"
+                + " FROM pg_inherits i"
+                + " JOIN pg_class c ON c.oid = i.inhrelid"
+                + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
+                + " JOIN pg_class p ON p.oid = i.inhparent"
+                + " JOIN pg_namespace pn ON pn.oid = p.relnamespace"
+                + " WHERE p.relkind = 'p' AND c.relkind IN ('r', 'p')";
+        if (restrictSchema) {
+            sql += " AND (cn.nspname = ? OR pn.nspname = ?)";
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (restrictSchema) {
+                ps.setString(1, sourceSchema);
+                ps.setString(2, sourceSchema);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String child = PgTestDecodingParser.formatQualified(
@@ -2930,14 +3102,50 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     resolved.put(child, current);
                 }
             }
-            partitionParents = Map.copyOf(resolved);
+            loaded = Map.copyOf(resolved);
         } catch (SQLException | RuntimeException e) {
+            // Keep the last known-good hierarchy: a transient catalog failure must not
+            // wipe it and silently drop rows arriving under leaf partition names. Retry
+            // after the normal interval.
             log.debug("Could not read PG partition hierarchy on source of project {}: {}",
                     project.getId(), e.getMessage());
-            partitionParents = Map.of();
-        } finally {
-            partitionMapVersion++;
             partitionMapLoaded = true;
+            lastPartitionRefreshNs = System.nanoTime();
+            return;
+        }
+        if (loaded != null && !loaded.equals(partitionParents)) {
+            partitionParents = loaded;
+            partitionMapVersion++;
+        }
+        partitionMapLoaded = true;
+        lastPartitionRefreshNs = System.nanoTime();
+    }
+
+    /** Periodically reloads the partition hierarchy so live ATTACH PARTITION is noticed. */
+    private void refreshPartitionMapIfDue(Connection available) {
+        long now = System.nanoTime();
+        if (partitionMapLoaded
+                && now - lastPartitionRefreshNs < PARTITION_REFRESH_INTERVAL_NS) {
+            return;
+        }
+        if (available != null) {
+            if (hasCatalogMetadata(available)) {
+                refreshPartitionMap(available);
+            } else {
+                lastPartitionRefreshNs = now;
+            }
+            return;
+        }
+        try (Connection meta = openMetadataConnection()) {
+            if (hasCatalogMetadata(meta)) {
+                refreshPartitionMap(meta);
+            } else {
+                lastPartitionRefreshNs = now;
+            }
+        } catch (SQLException | RuntimeException e) {
+            lastPartitionRefreshNs = now;
+            log.debug("Could not refresh PG partition hierarchy of project {}: {}",
+                    project.getId(), e.getMessage());
         }
     }
 
@@ -3967,12 +4175,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         // Compare the copied content, not the Set reference: auto-sync mutates the same
         // Set instance in place, and a same-size replacement would otherwise keep a stale
         // publication signature (and skip refreshing the publication).
-        if (signatureTables != null && signatureTables.equals(tables)
-                && explicit == signatureExplicit && cachedPublicationSignature != null) {
-            return cachedPublicationSignature;
+        long nowNs = System.nanoTime();
+        if (cachedPublicationSignature != null && explicit == signatureExplicit) {
+            // Idle projects call this every 500 ms: trust the live Set identity+size for at
+            // most 30 s, then re-verify content so an in-place same-size replacement cannot
+            // leave the publication stale forever.
+            if (tables == signatureSource && tables.size() == signatureSourceSize
+                    && nowNs - lastSignatureVerifyNs < 30_000_000_000L) {
+                return cachedPublicationSignature;
+            }
+            if (signatureTables != null && signatureTables.equals(tables)) {
+                signatureSource = tables;
+                signatureSourceSize = tables.size();
+                lastSignatureVerifyNs = nowNs;
+                return cachedPublicationSignature;
+            }
         }
+        lastSignatureVerifyNs = nowNs;
         String computed = publicationSignature(ctx);
         signatureTables = new java.util.HashSet<>(tables);
+        signatureSource = tables;
+        signatureSourceSize = tables.size();
         signatureExplicit = explicit;
         cachedPublicationSignature = computed;
         return computed;
@@ -4285,15 +4508,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
          * table re-opens a source connection, re-reads metadata and logs the same WARN — the
          * exact storm SqlServerCdcConsumer's sentinel prevents.
          */
-        private final Map<String, Resolution> cache =
-                Collections.synchronizedMap(new LinkedHashMap<>());
+        private final Map<String, Resolution> cache = new ConcurrentHashMap<>();
         private final Map<String, Long> refreshedAt = new ConcurrentHashMap<>();
         /** Tables already warned as unmappable; rechecks stay silent until mapped again. */
         private final Set<String> warnedUnmappable = ConcurrentHashMap.newKeySet();
 
         Resolution resolve(String qualified) {
             Resolution cached = cache.get(qualified);
-            if (cached != null && !cached.recheckDue(System.currentTimeMillis())) {
+            if (cached != null && (cached.binding != null
+                    || !cached.recheckDue(System.currentTimeMillis()))) {
                 return cached;
             }
             return read(qualified);

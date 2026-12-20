@@ -98,6 +98,26 @@ final class CdcTransactionBudget {
         }
     }
 
+    /** Charges queued auxiliary rows (op=3 before-images) against the row cap too. */
+    void addAuxiliaryRows(long count) {
+        if ((maxRows == 0 && maxBytes == 0) || count <= 0) {
+            return;
+        }
+        rows += count;
+        if (maxRows > 0 && rows > maxRows) {
+            throw new CdcTransactionTooLargeException(rows, bytes, maxRows, maxBytes,
+                    observedHeapGrowth());
+        }
+    }
+
+    /** Releases queued auxiliary row charges when their paired op=4 consumes them. */
+    void releaseAuxiliaryRows(long count) {
+        if ((maxRows == 0 && maxBytes == 0) || count <= 0) {
+            return;
+        }
+        rows = Math.max(0L, rows - count);
+    }
+
     /** Releases auxiliary before-image bytes when the retained image is discarded. */
     void releaseAuxiliaryBytes(long bytes) {
         if (bytes <= 0L || (maxRows == 0 && maxBytes == 0)) {

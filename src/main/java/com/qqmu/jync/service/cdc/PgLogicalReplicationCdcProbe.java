@@ -380,12 +380,23 @@ public class PgLogicalReplicationCdcProbe {
                                                          DataSourceManager dataSourceManager,
                                                          List<String[]> ownerTables) {
         Connection fresh = null;
+        boolean freshFailed = false;
         if (dataSourceManager != null && source != null) {
             try {
                 fresh = dataSourceManager.openFreshConnection(source);
             } catch (SQLException | RuntimeException e) {
+                freshFailed = true;
                 log.debug("Could not open a fresh Kingbase probe connection: {}",
                         e.getMessage());
+            }
+            if (freshFailed) {
+                // Never probe syslogical_output on the caller's pooled backend: every
+                // binary peek leaks a relcache callback on this kernel, and repeated
+                // connection tests would exhaust the backend's callback list.
+                return CdcProbeResult.Check.of(CdcProbeResult.PG_PLUGIN_AVAILABLE, false,
+                        "could not open a fresh connection to probe KingbaseES"
+                                + " syslogical_output safely; retry when the source allows"
+                                + " another connection (use test_decoding as plugin if needed)");
             }
         }
         try {

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,29 @@ class PgOutputParserTest {
         assertThat(line.change.row.get("amount")).isEqualTo(new BigDecimal("12.50"));
         assertThat(line.change.row.get("active")).isEqualTo(Boolean.TRUE);
         assertThat((byte[]) line.change.row.get("data")).containsExactly(1, 2);
+    }
+
+    @Test
+    void parsesBuffersWithANonZeroArrayOffsetLikePgjdbcStreamSlices() throws Exception {
+        PgOutputParser parser = new PgOutputParser();
+        // pgjdbc's V3PGReplicationStream hands out slice() views whose backing array starts
+        // with the CopyData header (arrayOffset != 0); cstring/text must add arrayOffset.
+        parser.parse(slicedAt(25, relation()));
+
+        PgTestDecodingParser.SlotLine line = parser.parse(slicedAt(25, insert(
+                field('t', 7), field('t', "abc"), field('t', "12.50"),
+                field('t', "t"), field('t', "\\x0102"))));
+
+        assertThat(line.change.qualifiedTable).isEqualTo("public.items");
+        assertThat(line.change.row.get("id")).isEqualTo(7);
+        assertThat(line.change.row.get("name")).isEqualTo("abc");
+        assertThat((byte[]) line.change.row.get("data")).containsExactly(1, 2);
+    }
+
+    private static ByteBuffer slicedAt(int offset, byte[] bytes) {
+        byte[] padded = new byte[offset + bytes.length + 7];
+        System.arraycopy(bytes, 0, padded, offset, bytes.length);
+        return ByteBuffer.wrap(padded, offset, bytes.length).slice();
     }
 
     @Test

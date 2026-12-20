@@ -35,6 +35,9 @@ public final class JdbcValueNormalizer {
     private static final long JSON_WARN_INTERVAL_MS = 60_000L;
     private static final Logger LOG = LoggerFactory.getLogger(JdbcValueNormalizer.class);
     private static final AtomicLong LAST_JSON_WARN = new AtomicLong();
+    /** Spatial class -> public STAsBinary() method (reflection lookup once per driver class). */
+    private static final java.util.Map<Class<?>, java.util.Optional<java.lang.reflect.Method>>
+            SPATIAL_WKB_METHODS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private JdbcValueNormalizer() {
     }
@@ -116,6 +119,9 @@ public final class JdbcValueNormalizer {
                 if (sourceType == DatabaseType.POSTGRESQL) {
                     return ewkbOrText(rs.getString(idx));
                 }
+                if (sourceType == DatabaseType.SQLSERVER) {
+                    return sqlServerSpatialWkb(rs, idx);
+                }
                 return rs.getBytes(idx);
             case "DATETIMEOFFSET":
             case "TIMESTAMPTZ":
@@ -137,6 +143,43 @@ public final class JdbcValueNormalizer {
             default:
                 return UNHANDLED;
         }
+    }
+
+    /**
+     * SQL Server's getBytes/getObject returns the proprietary CLR serialization, not OGC
+     * WKB; call STAsBinary() on the driver's Geometry/Geography object (reflectively: the
+     * driver is runtime-scoped) so every non-SQLServer target receives standard WKB.
+     */
+    private static Object sqlServerSpatialWkb(ResultSet rs, int idx) throws SQLException {
+        Object value = rs.getObject(idx);
+        if (value == null) {
+            // A SQL NULL yields null from both getters; a driver/mock whose getObject is
+            // unavailable can still expose the raw bytes through getBytes.
+            return rs.getBytes(idx);
+        }
+        if (value instanceof byte[] bytes) {
+            return bytes;
+        }
+        try {
+            java.lang.reflect.Method stAsBinary = SPATIAL_WKB_METHODS.computeIfAbsent(
+                    value.getClass(), cls -> {
+                        try {
+                            return java.util.Optional.of(cls.getMethod("STAsBinary"));
+                        } catch (ReflectiveOperationException | RuntimeException missing) {
+                            return java.util.Optional.empty();
+                        }
+                    }).orElse(null);
+            if (stAsBinary != null) {
+                Object wkb = stAsBinary.invoke(value);
+                if (wkb instanceof byte[] bytes) {
+                    return bytes;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.debug("Could not convert SQL Server spatial value to WKB ({}); falling back"
+                    + " to raw bytes", e.toString());
+        }
+        return rs.getBytes(idx);
     }
 
     /** Hex EWKB text to bytes; anything that is not plain even-length hex stays as text. */

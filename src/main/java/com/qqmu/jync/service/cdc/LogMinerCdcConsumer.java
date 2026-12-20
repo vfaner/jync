@@ -141,6 +141,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      * already open at session start is uncommitted, it is that transaction's start SCN.
      */
     private volatile long advanceCeilingScn = Long.MAX_VALUE;
+    /** Highest commit SCN delivered in the current session (DM +1 advance boundary guard). */
+    private volatile long lastDeliveredCommitScn = -1L;
     /**
      * Whether THIS cycle failed while applying to the target. Set only around a target
      * flush (see {@link #drainSession}), so a source-side read failure mid-mining retries
@@ -285,6 +287,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 // retries with backoff (the same rule as "source unreachable"). Counting
                 // every drain exception parked the project after ~30 s of network trouble.
                 applyFailedThisCycle = false;
+                lastDeliveredCommitScn = -1L;
                 int drained;
                 try {
                     Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig());
@@ -292,7 +295,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // P0-2: on a CDB the session must run on a CDB$ROOT connection made
                     // with the mining account; on anything else this returns conn itself.
                     Connection miningConn = resolveMiningConnection(conn, projectId);
-                    maybeSwitchDmArchive(miningConn);
+                    maybeSwitchDmArchive(miningConn, lastScn);
                     int batchSize = (int) Math.min(Integer.MAX_VALUE,
                             properties.getCdc().getLogminer().getBatchSize());
                     LogMinerSession session = sessionFactory.open(miningConn, conn, lastScn,
@@ -309,19 +312,23 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     if (activeFloor != null && activeFloor > 0 && activeFloor < safeResumeScn) {
                         // Persist the file floor before applying: if this process dies, the
                         // next session must still include the open transaction's DML files.
-                        resumeFloorScn = resumeFloorScn == null
+                        // Only write when the floor actually lowers: a long-lived open
+                        // transaction otherwise cost a REQUIRES_NEW find/save on every poll.
+                        long nextFloor = resumeFloorScn == null
                                 ? activeFloor : Math.min(resumeFloorScn, activeFloor);
-                        // Persist the throttled SCN first, so the floor save cannot be
-                        // overwritten by a pending position write carrying the old row.
-                        positionStore.flush(projectId);
-                        positionStore.recordResumeFloorScn(projectId, resumeFloorScn);
+                        if (resumeFloorScn == null || nextFloor < resumeFloorScn) {
+                            // Persist the throttled SCN first, so the floor save cannot be
+                            // overwritten by a pending position write carrying the old row.
+                            positionStore.flush(projectId);
+                            positionStore.recordResumeFloorScn(projectId, nextFloor);
+                            resumeFloorScn = nextFloor;
+                        }
                     }
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
                     drained = drain(session);
-                    if (session.activeTransactionKnown()
-                            && session.activeTransactionFloorScn() == null
+                    if (session.canClearResumeFloor()
                             && resumeFloorScn != null
                             && running && !Thread.currentThread().isInterrupted()) {
                         // A fully drained session saw no open transaction: the floor did its
@@ -339,7 +346,12 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // session's high-water, but capped at the start SCN of any transaction
                     // that was already open when the session began. positionStore.advanceScn
                     // already persisted each committed CSCN during drain (also capped).
-                    lastScn = session.safeResumeScn();
+                    long safeResume = session.safeResumeScn();
+                    if (currentSessionDm && lastDeliveredCommitScn >= 0
+                            && lastDeliveredCommitScn < Long.MAX_VALUE) {
+                        safeResume = Math.max(safeResume, lastDeliveredCommitScn + 1);
+                    }
+                    lastScn = safeResume;
                     session.close();
                 } catch (Exception e) {
                     // JDK Errors (OOM, StackOverflow) must kill this thread rather than
@@ -595,7 +607,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             throws SQLException {
         if (ownConId < 0) {
             int cid = OracleCdbSupport.currentConId(conn);
-            ownConId = Math.max(cid, 0);
+            if (cid >= 0) {
+                ownConId = cid;             // -1 stays "unknown" so it is retried next cycle
+            }
         }
         if (miningPlan == null) {
             Boolean cdb = OracleCdbSupport.isCdb(conn);
@@ -603,7 +617,40 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             boolean minerConfigured = cfg.getMinerUsername() != null
                     && !cfg.getMinerUsername().isBlank()
                     && cfg.getMinerPassword() != null && !cfg.getMinerPassword().isBlank();
-            miningPlan = decideMiningPlan(cdb, ownConId, minerConfigured);
+            if (cdb == null) {
+                java.sql.DatabaseMetaData md = null;
+                try {
+                    md = conn.getMetaData();
+                } catch (SQLException | RuntimeException ignored) {
+                    // no metadata: hand-built test connections keep the SOURCE fallback
+                }
+                if (md == null) {
+                    miningPlan = MiningPlan.SOURCE;
+                } else {
+                    int major = 0;
+                    try {
+                        major = md.getDatabaseMajorVersion();
+                    } catch (SQLException | RuntimeException ignored) {
+                        // unknown version on a real driver: do not cache a guess
+                    }
+                    if (major >= 12 || major <= 0) {
+                        // Indeterminate on 12c+ is not proof of a non-CDB; do not cache a
+                        // guess that would later park on ORA-65040.
+                        throw new SQLException("Oracle CDB detection failed: V$DATABASE.CDB is"
+                                + " unreadable — grant SELECT ON V$DATABASE to the source"
+                                + " account so Jync can choose the mining container");
+                    }
+                    miningPlan = MiningPlan.SOURCE;
+                }
+            } else if (Boolean.TRUE.equals(cdb) && ownConId <= 0) {
+                // Never guess the container on a CDB: ROOT mining without a positive CON_ID
+                // disables both the SQL and Java SRC_CON_ID gates and leaks other PDBs' rows.
+                throw new SQLException("Oracle CDB detected but SYS_CONTEXT('USERENV',"
+                        + "'CON_ID') is unreadable; cannot isolate this PDB's rows — retry"
+                        + " after checking the source session/grants");
+            } else {
+                miningPlan = decideMiningPlan(cdb, ownConId, minerConfigured);
+            }
             if (Boolean.TRUE.equals(cdb) && ownConId == 1) {
                 log.warn("Project {}: connected directly to CDB$ROOT — only root-container"
                         + " objects are captured; to mine a PDB, configure its service plus"
@@ -652,7 +699,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
      * archive file per second; a missing ALTER SYSTEM privilege warns once and keeps the
      * old behaviour.
      */
-    private void maybeSwitchDmArchive(Connection conn) {
+    private void maybeSwitchDmArchive(Connection conn, long positionScn) {
         if (ctx == null || ctx.getConfig() == null
                 || !ctx.getConfig().isDmSwitchArchiveOnDemand()
                 || ctx.getSourceConfig() == null
@@ -666,7 +713,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         }
         lastDmSwitchAtMs = now;
         try {
-            if (DmLogMinerDialect.INSTANCE.hasUnarchivedChanges(conn)) {
+            if (DmLogMinerDialect.INSTANCE.hasUnarchivedChanges(conn, positionScn)) {
                 DmLogMinerDialect.INSTANCE.switchArchive(conn);
                 log.debug("Switched the DM archive log for project {} to lower CDC latency",
                         project.getId());
@@ -799,11 +846,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             tx.clear();
                             groupCsn = currentCsn;
                         }
-                        if (!group.isEmpty()) {
-                            flushGroup(projectId, groupCsn, group, budget);
-                        } else {
-                            budget.reset();
-                        }
+                        // Flush even when the fold cancelled to empty: flushGroup's empty
+                        // branch also clears the window counters and releases spilled LOBs.
+                        flushGroup(projectId, groupCsn, group, budget);
                         groupCsn = -1L;
                     }
                     supplier.invalidate(rowOwner, row.tableName);
@@ -1092,7 +1137,28 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             target.commit();
         }
         ctx.requireLease();
-        long advanceTo = Math.min(csn, advanceCeilingScn);
+        // DM's cursor is inclusive (CSCN >= ?) because its resume SCN is a file boundary.
+        // Persisting the just-committed CSCN verbatim would re-read that same transaction
+        // after any later failure/stop in the session; advancing one past the commit keeps
+        // the boundary semantics for future commits while excluding this one.
+        long nextScn = currentSessionDm && csn < Long.MAX_VALUE ? csn + 1 : csn;
+        long advanceTo;
+        if (currentSessionDm) {
+            // Allow +1 past the session ceiling when the delivered commit sits exactly on
+            // it (DM's inclusive cursor may return a row at highWater); otherwise the
+            // boundary transaction would replay next cycle. A row above the ceiling is
+            // still capped defensively.
+            if (csn > advanceCeilingScn) {
+                advanceTo = advanceCeilingScn;
+            } else {
+                advanceTo = nextScn;
+            }
+        } else {
+            advanceTo = Math.min(csn, advanceCeilingScn);
+        }
+        if (csn <= advanceCeilingScn && csn > lastDeliveredCommitScn) {
+            lastDeliveredCommitScn = csn;
+        }
         positionStore.advanceScn(projectId, advanceTo);
         stats.recordPositionScn(advanceTo);
         if (targetRepair != null) {
@@ -1356,6 +1422,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         String label;
         if (kind != CdcFailureClassifier.Kind.TRANSIENT) {
             label = kind.name();
+        } else if (failure != null && failure.getMessage() != null
+                && failure.getMessage().contains(MISSING_LOB_POLICY_KEY)) {
+            label = "MISSING_LOB_POLICY";
         } else if (applyStrikeOut()) {
             // F-12: checked before parse — a poison-row-only project keeps its old label.
             label = "APPLY_STRIKE_OUT";

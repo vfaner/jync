@@ -541,6 +541,74 @@ public class CdcBaselineService {
     }
 
     /**
+     * Cheap check used at a safe transaction boundary inside a long-lived PG replication
+     * stream: true when a newly created table looks eligible for auto-sync. The caller then
+     * closes/reconnects the stream and lets the outer cycle run the heavy baseline between
+     * connections instead of leaving the walsender without status replies while the load
+     * runs (which can exceed wal_sender_timeout and kill the stream). This does not mutate
+     * the config or ignore-list; the real reconcile decides eligibility afterward.
+     */
+    public boolean hasNewAutoSyncTables(SyncContext ctx) {
+        if (autoSync == null || ctx == null || ctx.getConfig() == null
+                || !ctx.getConfig().isAutoSyncNewTables()) {
+            return false;
+        }
+        CaptureStrategy strategy = ctx.getConfig().getCaptureStrategyOrDefault();
+        if (strategy != CaptureStrategy.BINLOG_CDC
+                && strategy != CaptureStrategy.PG_LOGICAL_CDC
+                && strategy != CaptureStrategy.LOGMINER_CDC
+                && strategy != CaptureStrategy.SQLSERVER_CDC
+                && strategy != CaptureStrategy.YSTREAM_CDC) {
+            return false;
+        }
+        if (ctx.getProject() == null
+                || ctx.getProject().getTargetKindOrDefault().isEventTarget()) {
+            return false;
+        }
+        com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
+        List<String> known = config.getAutoSyncKnownTables();
+        if (known == null) {
+            return false;                  // first-enable snapshot happens in reconcile()
+        }
+        if (!config.isObjectSelectionExplicit() && config.getTables().isEmpty()) {
+            return false;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String t : known) {
+            if (t != null) {
+                seen.add(t.toUpperCase(java.util.Locale.ROOT));
+            }
+        }
+        for (String t : config.getTables()) {
+            if (t != null) {
+                seen.add(t.toUpperCase(java.util.Locale.ROOT));
+            }
+        }
+        if (config.getAutoSyncIgnoredTables() != null) {
+            for (String t : config.getAutoSyncIgnoredTables()) {
+                if (t != null) {
+                    seen.add(t.toUpperCase(java.util.Locale.ROOT));
+                }
+            }
+        }
+        try (Connection conn = dataSourceManager.getConnection(ctx.getSourceConfig())) {
+            for (String table : ctx.getSourceReader().listTableNames(conn, ctx.getSourceSchema())) {
+                if (table == null || table.isBlank()) {
+                    continue;
+                }
+                if (!seen.contains(table.toUpperCase(java.util.Locale.ROOT))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Project {}: auto-sync candidate check skipped: {}",
+                    ctx.projectId(), e.toString());
+            return false;
+        }
+    }
+
+    /**
      * @param beforeLoad runs after the new tables were added to the config and before their
      *     full load; the YStream engine uses it to extend the service's table list first, so
      *     changes made after the snapshot are already inside the stream.

@@ -114,6 +114,12 @@ public final class CdcFailureClassifier {
                     // so the fatal purge parked as TRANSIENT and hot-looped the reconnect.
                     || message.contains("purged required binary logs")
                     || message.contains("missing transactions")
+                    // MySQL 1236: resumed file/position is beyond the source binlog size
+                    // (binlog reset/restored/truncated while stopped), or the source on the
+                    // other side of a failover has fewer executed GTIDs than the persisted
+                    // set. Neither can be fixed by reconnecting; re-baseline.
+                    || message.contains("start replication from position > file size")
+                    || message.contains("replica has more gtids than the source has")
                     // #2: SQL Server — the sentinel SqlServerCdcConsumer throws when
                     // error 22054 hits an ESTABLISHED capture instance (start_lsn at or
                     // below the watermark): the CDC cleanup job purged change rows past
@@ -150,6 +156,10 @@ public final class CdcFailureClassifier {
                     // is a contrib module): a reconnect cannot install it.
                     || message.contains("could not access file")
                     || message.contains("unknown output plugin")
+                    // MySQL GTID mode flipped after the baseline (AUTO_POSITION=1 on a
+                    // non-GTID source, or a GTID transaction on a GTID_MODE=OFF source).
+                    || message.contains("cannot replicate anonymous transaction when auto_position = 1")
+                    || message.contains("cannot replicate gtid-transaction when @@global.gtid_mode = off")
                     // MySQL compressed binlog payloads Jync cannot decode: the event sits
                     // at the same position forever, so reconnecting replays the same wall.
                     // The source must disable binlog_transaction_compression or Jync must
@@ -242,6 +252,10 @@ public final class CdcFailureClassifier {
             if (message.contains("cdc transaction exceeds the configured buffer limit")
                     || message.contains("spill-max-bytes")
                     || message.contains("kafka event cannot encode")
+                    || message.contains("max_allowed_packet")
+                    || message.contains("packet bigger than")
+                    || message.contains("packet for query is too large")
+                    || typeName.contains("packettoolargeexception")
                     || typeName.contains("recordtoolargeexception")
                     // RocketMQ words its broker-side ceiling differently (MQClientException
                     // "the message size over max value"); without this the single-target CDC
@@ -416,14 +430,19 @@ public final class CdcFailureClassifier {
                 return true;
             }
             if (c instanceof java.sql.SQLException sql) {
-                // SQLState class 08 is "connection exception" in every JDBC driver
-                // (PostgreSQL 08006, SQL Server 08S01, ...). Drivers report a mid-write
-                // socket drop this way without wrapping it in a connection exception
-                // subclass; letting it count as an apply strike parked the project
-                // through an outage that would have healed on reconnect.
-                String state = sql.getSQLState();
-                if (state != null && state.startsWith("08")) {
-                    return true;
+                // MySQL 1153 max_allowed_packet arrives with SQLState 08S01 but is a
+                // deterministic oversized row/batch error, not a connectivity outage.
+                if (sql.getErrorCode() != 1153
+                        && !c.getClass().getName().contains("PacketTooBigException")) {
+                    // SQLState class 08 is "connection exception" in every JDBC driver
+                    // (PostgreSQL 08006, SQL Server 08S01, ...). Drivers report a mid-write
+                    // socket drop this way without wrapping it in a connection exception
+                    // subclass; letting it count as an apply strike parked the project
+                    // through an outage that would have healed on reconnect.
+                    String state = sql.getSQLState();
+                    if (state != null && state.startsWith("08")) {
+                        return true;
+                    }
                 }
             }
             String message = c.getMessage();

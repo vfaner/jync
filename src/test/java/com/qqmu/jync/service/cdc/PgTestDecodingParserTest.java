@@ -343,6 +343,17 @@ class PgTestDecodingParserTest {
         assertThat(line.change.row.get("e")).isEqualTo(true);
     }
 
+    @Test
+    void anUnquotedArrayWithAnApostropheDoesNotHideTheNewTupleMarker() {
+        PgTestDecodingParser parser = new PgTestDecodingParser();
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: UPDATE: old-key: id[bigint]:1 tags[text[]]:{it's}"
+                        + " new-tuple: id[bigint]:1 tags[text[]]:{a,b}");
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.UPDATE);
+        assertThat(line.change.row.get("tags")).isEqualTo("{a,b}");
+        assertThat(line.change.oldImage).containsEntry("tags", "{it's}");
+    }
+
     // —— P2-2:"new-tuple:" 分隔符的扫描必须是 quote-aware 的 ——
 
     @Test

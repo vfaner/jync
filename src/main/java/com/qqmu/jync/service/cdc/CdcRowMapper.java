@@ -367,7 +367,9 @@ public final class CdcRowMapper {
     static Object unsignedIntegerValue(Number number, String typeName) {
         String name = typeName == null
                 ? "" : typeName.trim().toUpperCase(java.util.Locale.ROOT);
-        if (name.startsWith("TINYINT")) {
+        // Connector/J reports TINYINT(1) as BIT/typeName "BIT"; the 8-bit unsigned
+        // reinterpretation still applies when COLUMN_TYPE marked the column unsigned.
+        if (name.startsWith("TINYINT") || name.startsWith("BIT")) {
             return number.byteValue() & 0xFF;
         }
         if (name.startsWith("SMALLINT")) {

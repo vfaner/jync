@@ -250,7 +250,7 @@ public class LogMinerCdcProbe {
     private CdcProbeResult.Check checkDmArchivePeriod(Connection conn) {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT COUNT(*), MIN(FIRST_CHANGE#),"
-                     + " MAX(NEXT_CHANGE#), MAX(NEXT_TIME) FROM V$ARCHIVED_LOG"
+                     + " MAX(NEXT_CHANGE#), MAX(COMPLETION_TIME) FROM V$ARCHIVED_LOG"
                      + " WHERE NAME IS NOT NULL AND NVL(DELETED, 'NO') = 'NO'"
                      + " AND NVL(STATUS, 'A') = 'A'")) {
             if (!rs.next() || rs.getLong(1) == 0L) {
@@ -327,6 +327,12 @@ public class LogMinerCdcProbe {
             return null;
         }
         int conId = OracleCdbSupport.currentConId(conn);
+        if (conId <= 0) {
+            return CdcProbeResult.Check.of(CdcProbeResult.CDB_MINING_MODE, false,
+                    "CDB detected but SYS_CONTEXT('USERENV','CON_ID') is unreadable — the"
+                            + " consumer cannot isolate this PDB's rows and would refuse to"
+                            + " mine; check the source session and retry");
+        }
         if (conId == 1) {
             return CdcProbeResult.Check.of(CdcProbeResult.CDB_MINING_MODE, true,
                     "CDB — connected to CDB$ROOT directly: only root-container objects"
@@ -499,6 +505,14 @@ public class LogMinerCdcProbe {
             try (Connection mining =
                          dataSourceManager.openOracleRootConnection(config, cdbName)) {
                 CdcProbeResult.Check check = checkMiningPrivileges(mining, major);
+                if (check.isPassed() && !transactionViewReadable(conn)) {
+                    return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
+                            "mining account '" + config.getMinerUsername()
+                                    + "' is ready, but the source PDB account cannot read"
+                                    + " V$TRANSACTION (the consumer checks open transactions"
+                                    + " before advancing) — GRANT SELECT ON V$TRANSACTION TO"
+                                    + " <source user>");
+                }
                 return CdcProbeResult.Check.of(check.getName(), check.isPassed(),
                         "mining account '" + config.getMinerUsername() + "': "
                                 + check.getDetail());
@@ -511,7 +525,24 @@ public class LogMinerCdcProbe {
                                 + " mining username/password");
             }
         }
-        return checkMiningPrivileges(conn, major);
+        CdcProbeResult.Check direct = checkMiningPrivileges(conn, major);
+        if (direct.isPassed() && !transactionViewReadable(conn)) {
+            return CdcProbeResult.Check.of(CdcProbeResult.MINING_PRIVILEGES, false,
+                    "the source account cannot read V$TRANSACTION (required to detect open"
+                            + " transactions before advancing) — GRANT SELECT ON"
+                            + " V$TRANSACTION TO <source user>");
+        }
+        return direct;
+    }
+
+    private static boolean transactionViewReadable(Connection conn) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT 1 FROM V$TRANSACTION WHERE ROWNUM <= 1")) {
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            return false;
+        }
     }
 
     private CdcProbeResult.Check checkMiningPrivileges(Connection conn, int major) {

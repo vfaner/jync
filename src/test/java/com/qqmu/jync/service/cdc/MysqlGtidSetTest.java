@@ -27,6 +27,17 @@ class MysqlGtidSetTest {
         // Legacy tag-first spelling accepted by the connector.
         assertThat(MysqlGtidSet.covers("tag_a:" + UUID + ":1-5", UUID + ":tag_a:1-5"))
                 .isTrue();
+        // MySQL 8.3+ canonical chained TSIDs printed by Gtid_set::to_string and the
+        // connector's getGtidSet(): the UUID appears once and tags chain after intervals.
+        assertThat(MysqlGtidSet.covers(
+                UUID + ":1-3:tag_a:1-5:tag_b:4-6",
+                UUID + ":2-3," + UUID + ":tag_a:5:tag_b:4-6")).isTrue();
+        assertThat(MysqlGtidSet.covers(
+                UUID + ":1-3:tag_a:1-5", UUID + ":tag_a:6")).isFalse();
+        assertThatThrownBy(() -> MysqlGtidSet.parse(UUID + ":tag_a:tag_b:1-5"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MysqlGtidSet.parse(UUID + ":1-5:tag_a"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

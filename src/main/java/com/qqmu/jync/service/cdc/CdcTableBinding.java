@@ -41,6 +41,8 @@ public final class CdcTableBinding {
      * (ENUM) or bitmask (SET); the labels come from information_schema at binding time.
      */
     private final Map<String, CdcEnumDefinition> enumByUpperColumn;
+    /** Upper-case columns whose MySQL COLUMN_TYPE says UNSIGNED (covers TINYINT(1) reported as BIT). */
+    private final Set<String> unsignedByUpperColumn;
     private final boolean applicable;
     /**
      * SHA-256 over the ordered column names this binding decodes with; {@code null} when the
@@ -79,13 +81,15 @@ public final class CdcTableBinding {
 
     private CdcTableBinding(String database, String table, TableMeta meta, String targetTable,
                             Map<String, String> charsetByUpperColumn,
-                            Map<String, CdcEnumDefinition> enumByUpperColumn, boolean applicable) {
+                            Map<String, CdcEnumDefinition> enumByUpperColumn,
+                            Set<String> unsignedByUpperColumn, boolean applicable) {
         this.database = database;
         this.table = table;
         this.meta = meta;
         this.targetTable = targetTable;
         this.charsetByUpperColumn = charsetByUpperColumn;
         this.enumByUpperColumn = enumByUpperColumn;
+        this.unsignedByUpperColumn = unsignedByUpperColumn;
         this.applicable = applicable;
         this.layoutSignature = layoutSignature(meta);
     }
@@ -98,10 +102,20 @@ public final class CdcTableBinding {
     public static CdcTableBinding of(String database, String table, TableMeta meta,
                                      String targetTable, Map<String, String> charsetByUpperColumn,
                                      Map<String, CdcEnumDefinition> enumByUpperColumn) {
+        return of(database, table, meta, targetTable, charsetByUpperColumn, enumByUpperColumn,
+                null);
+    }
+
+    public static CdcTableBinding of(String database, String table, TableMeta meta,
+                                     String targetTable, Map<String, String> charsetByUpperColumn,
+                                     Map<String, CdcEnumDefinition> enumByUpperColumn,
+                                     Set<String> unsignedByUpperColumn) {
         boolean applicable = meta != null && meta.hasPrimaryKey();
         return new CdcTableBinding(database, table, meta, targetTable,
                 charsetByUpperColumn == null ? new LinkedHashMap<>() : charsetByUpperColumn,
                 enumByUpperColumn == null ? new LinkedHashMap<>() : enumByUpperColumn,
+                unsignedByUpperColumn == null ? Set.of()
+                        : Collections.unmodifiableSet(new HashSet<>(unsignedByUpperColumn)),
                 applicable);
     }
 
@@ -311,7 +325,8 @@ public final class CdcTableBinding {
                         CdcRowMapper.isCharLikeType(column.getJdbcType(), column.getTypeName()),
                         CdcRowMapper.isMysqlYear(column.getTypeName()),
                         CdcRowMapper.isMysqlDatetime(column.getTypeName()),
-                        CdcRowMapper.isMysqlUnsignedInteger(column)));
+                        unsignedByUpperColumn.contains(upper)
+                                || CdcRowMapper.isMysqlUnsignedInteger(column)));
             }
             plans = List.copyOf(built);
             columnPlans = plans;

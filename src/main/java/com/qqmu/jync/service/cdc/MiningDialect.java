@@ -115,4 +115,13 @@ public interface MiningDialect {
     static String threadSequence(int thread, long sequence) {
         return thread + ":" + sequence;
     }
+
+    /**
+     * A live upper bound on any commit SCN that happened before the caller's active
+     * transaction snapshot, or null when this dialect cannot provide one. Used to prove
+     * that clearing a persisted resume floor is safe: the mined high-water must cover it.
+     */
+    default Long liveUpperBoundScn(Connection source) throws SQLException {
+        return null;
+    }
 }

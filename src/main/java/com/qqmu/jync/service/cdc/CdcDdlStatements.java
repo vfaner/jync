@@ -188,10 +188,16 @@ final class CdcDdlStatements {
                 statement = statement.substring(end + 1);
                 continue;
             }
-            java.util.regex.Matcher use = USE_PREFIX.matcher(statement);
-            if (use.find()) {
-                statement = statement.substring(use.end());
-                continue;
+            // The regex engine ran on every BEGIN/SET/COMMIT Query event in the binlog;
+            // only a statement actually starting with USE + whitespace can match.
+            if (statement.length() > 3
+                    && statement.regionMatches(true, 0, "USE", 0, 3)
+                    && Character.isWhitespace(statement.charAt(3))) {
+                java.util.regex.Matcher use = USE_PREFIX.matcher(statement);
+                if (use.find()) {
+                    statement = statement.substring(use.end());
+                    continue;
+                }
             }
             return stripComments(statement);
         }
@@ -206,6 +212,11 @@ final class CdcDdlStatements {
     static String stripComments(String sql) {
         if (sql == null || sql.isEmpty()) {
             return sql == null ? "" : sql;
+        }
+        // Fast path: the overwhelming majority of statements carry no comment at all;
+        // avoid allocating and copying the whole SQL into a StringBuilder.
+        if (sql.indexOf("--") < 0 && sql.indexOf('#') < 0 && sql.indexOf("/*") < 0) {
+            return sql;
         }
         StringBuilder out = new StringBuilder(sql.length());
         char quote = 0;

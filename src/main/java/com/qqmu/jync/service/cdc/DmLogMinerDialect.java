@@ -106,6 +106,16 @@ public final class DmLogMinerDialect implements MiningDialect {
      * {@code NEXT_CHANGE#} share the same LSN space (measured: equal right after a switch).
      */
     public boolean hasUnarchivedChanges(Connection source) throws SQLException {
+        return hasUnarchivedChanges(source, Long.MAX_VALUE);
+    }
+
+    /**
+     * As above, but only asks for a switch when the already-archived backlog is caught up
+     * (archive high-water at or below the project's applied position). Otherwise the switch
+     * would create a new archive file every throttle interval while the consumer is still
+     * mining older archived files, adding needless checkpoints/archive churn on the source.
+     */
+    public boolean hasUnarchivedChanges(Connection source, long appliedScn) throws SQLException {
         long fileLsn = currentFileLsn(source);
         if (fileLsn == NO_FILE_LSN) {
             return false;
@@ -116,6 +126,9 @@ public final class DmLogMinerDialect implements MiningDialect {
             if (rs.next()) {
                 archiveHighWater = rs.getLong(1);
             }
+        }
+        if (archiveHighWater != NO_HIGH_WATER && archiveHighWater > appliedScn) {
+            return false;               // archived backlog ahead: switch would not help the lag
         }
         return archiveHighWater == NO_HIGH_WATER || fileLsn > archiveHighWater;
     }
@@ -161,6 +174,12 @@ public final class DmLogMinerDialect implements MiningDialect {
             long nextChange = rs.getLong(1);
             return rs.wasNull() ? NO_HIGH_WATER : nextChange;
         }
+    }
+
+    @Override
+    public Long liveUpperBoundScn(Connection source) throws SQLException {
+        long lsn = currentFileLsn(source);
+        return lsn <= 0L ? null : lsn;
     }
 
     @Override
@@ -239,7 +258,8 @@ public final class DmLogMinerDialect implements MiningDialect {
         // Inclusive start: DM's resume SCN is a file boundary (MAX(NEXT_CHANGE#)), so the
         // next file's first commit can sit exactly on it. Oracle's "CSCN > ?" would drop
         // that row. Version 0 requests the pre-12c shape — no DM build has SRC_CON_ID.
-        return LogMinerSession.contentsQuery(0, true, null, false, true);
+        // No RS_ID secondary sort: DM's RS_ID is not monotonic within one transaction.
+        return LogMinerSession.contentsQuery(0, true, null, false, true, false);
     }
 
     @Override
@@ -247,7 +267,7 @@ public final class DmLogMinerDialect implements MiningDialect {
         // DM DDL rows carry SEG_OWNER=NULL (TABLE_NAME is populated), so keep them past the
         // pushed-down owner predicate; the consumer resolves their owner and files the
         // skipped DDL / invalidates the table binding.
-        return LogMinerSession.contentsQuery(0, true, filter, true, true);
+        return LogMinerSession.contentsQuery(0, true, filter, true, true, false);
     }
 
     @Override

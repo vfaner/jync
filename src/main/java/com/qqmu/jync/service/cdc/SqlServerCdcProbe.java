@@ -236,20 +236,19 @@ public class SqlServerCdcProbe {
                     "SELECT capture_instance FROM cdc.change_tables"
                             + " WHERE OBJECT_SCHEMA_NAME(source_object_id) = ?"
                             + " AND OBJECT_NAME(source_object_id) = ?"
-                            // A re-captured table keeps its OLD change_tables row; newest wins
-                            // so the probe checks the instance the consumer prefers.
+                            // A re-captured table keeps its OLD change_tables row and the
+                            // consumer scans every instance, so probe every one of them.
                             + " ORDER BY start_lsn")) {
                 ps.setString(1, schema);
                 ps.setString(2, table);
                 try (ResultSet rs = ps.executeQuery()) {
-                    String newest = null;
+                    boolean any = false;
                     while (rs.next()) {
-                        newest = rs.getString(1);
+                        any = true;
+                        ciNames.add(rs.getString(1));
                     }
-                    if (newest == null) {
+                    if (!any) {
                         missing.add(schema + "." + table);
-                    } else {
-                        ciNames.add(newest);
                     }
                 }
             } catch (SQLException e) {
@@ -309,12 +308,14 @@ public class SqlServerCdcProbe {
         }
         if (unprobed.isEmpty()) {
             return CdcProbeResult.Check.of(CdcProbeResult.MSSQL_CAPTURE_INSTANCE, true,
-                    schemaTables.size() + " table(s) with CDC capture instance (readable)");
+                    schemaTables.size() + " table(s) with CDC capture instance ("
+                            + ciNames.size() + " capture instance(s) readable)");
         }
         int readable = ciNames.size() - unprobed.size();
         return CdcProbeResult.Check.of(CdcProbeResult.MSSQL_CAPTURE_INSTANCE, true,
                 schemaTables.size() + " table(s) with CDC capture instance ("
-                        + readable + " readable, " + unprobed.size()
+                        + readable + " of " + ciNames.size() + " capture instance(s)"
+                        + " readable, " + unprobed.size()
                         + " not probed: no change captured yet — start the SQL Server"
                         + " Agent so the capture job runs)");
     }

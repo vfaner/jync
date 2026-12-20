@@ -83,8 +83,8 @@ final class CdcTransactionBuffer {
         upsertByKey(binding, CdcPrimaryKey.of(row, binding), row, before);
     }
 
-    private void upsertByKey(CdcTableBinding binding, List<Object> key,
-                             Map<String, Object> row) {
+    void upsertByKey(CdcTableBinding binding, List<Object> key,
+                     Map<String, Object> row) {
         upsertByKey(binding, key, row, null);
     }
 
@@ -134,8 +134,8 @@ final class CdcTransactionBuffer {
         partialUpsertByKey(binding, CdcPrimaryKey.of(row, binding), row);
     }
 
-    private void partialUpsertByKey(CdcTableBinding binding, List<Object> key,
-                                    Map<String, Object> row) {
+    void partialUpsertByKey(CdcTableBinding binding, List<Object> key,
+                            Map<String, Object> row) {
         partialUpsertByKey(binding, key, row, null);
     }
 
@@ -164,8 +164,8 @@ final class CdcTransactionBuffer {
         deleteByKey(binding, CdcPrimaryKey.of(row, binding), row);
     }
 
-    private void deleteByKey(CdcTableBinding binding, List<Object> key,
-                             Map<String, Object> row) {
+    void deleteByKey(CdcTableBinding binding, List<Object> key,
+                     Map<String, Object> row) {
         if (trackBefore) {
             if (beforeImages == null) {
                 beforeImages = new LinkedHashMap<>();

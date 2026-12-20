@@ -3286,10 +3286,24 @@ public class DataSyncService {
         }
     }
 
-    static boolean isPacketTooLarge(Throwable failure) {
+    public static boolean isPacketTooLarge(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getErrorCode() == 1153) {
-                return true;
+            if (t instanceof SQLException sql) {
+                for (SQLException link = sql; link != null;
+                     link = link.getNextException() == link ? null : link.getNextException()) {
+                    if (link.getErrorCode() == 1153) {
+                        return true;
+                    }
+                    String linkMessage = link.getMessage();
+                    if (linkMessage != null) {
+                        String lowerLink = linkMessage.toLowerCase(java.util.Locale.ROOT);
+                        if (lowerLink.contains("packet bigger than")
+                                || lowerLink.contains("max_allowed_packet")
+                                || lowerLink.contains("packet for query is too large")) {
+                            return true;
+                        }
+                    }
+                }
             }
             String message = t.getMessage();
             if (message != null) {

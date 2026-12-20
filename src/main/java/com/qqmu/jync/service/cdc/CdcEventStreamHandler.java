@@ -178,6 +178,41 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return partialUpsertView;
         }
 
+        /**
+         * Keyed views for the group-commit fold: the map already holds the canonical PK
+         * tuple, so the consumer can fold without rebuilding/hashing the key per row.
+         */
+        Map<List<Object>, Map<String, Object>> fullUpsertEntries() {
+            if (partialKeys.isEmpty()) {
+                return upserts;
+            }
+            Map<List<Object>, Map<String, Object>> out = new LinkedHashMap<>();
+            for (Map.Entry<List<Object>, Map<String, Object>> e : upserts.entrySet()) {
+                if (!partialKeys.contains(e.getKey())) {
+                    out.put(e.getKey(), e.getValue());
+                }
+            }
+            return out;
+        }
+
+        Map<List<Object>, Map<String, Object>> partialUpsertEntries() {
+            if (partialKeys.isEmpty()) {
+                return Map.of();
+            }
+            Map<List<Object>, Map<String, Object>> out = new LinkedHashMap<>();
+            for (List<Object> key : partialKeys) {
+                Map<String, Object> row = upserts.get(key);
+                if (row != null) {
+                    out.put(key, row);
+                }
+            }
+            return out;
+        }
+
+        Map<List<Object>, Map<String, Object>> deleteEntries() {
+            return deletes;
+        }
+
         /** Net deletes, ready to apply; cached because a folded transaction is read several times. */
         public List<Map<String, Object>> deletes() {
             if (deleteView == null) {
@@ -447,6 +482,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private final AtomicReference<Throwable> listenerFailure = new AtomicReference<>();
     /** The client this handler must disconnect when event handling fails; set at wire time. */
     private volatile BinaryLogClient attachedClient;
+    /** Set by a NewTableSink callback to keep the CREATE position for a retry. */
+    private boolean suppressPositionAdvance;
 
     /**
      * Reports a transaction boundary that buffered no tracked change. The data needs no
@@ -554,6 +591,15 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /**
+     * Called by a new-table sink that could not decide yet: the CREATE TABLE fails to
+     * advance the position this cycle so the reconnect/reconcile sees the same CREATE and
+     * retries instead of silently filtering the new table's rows forever.
+     */
+    public void suppressNextPositionAdvance() {
+        this.suppressPositionAdvance = true;
+    }
+
+    /**
      * Enables the update-only path for partial row images. Disable it for targets that only
      * accept complete rows (fan-out transport, Redis projection, Kafka/RocketMQ): partial
      * rows are then skipped and counted at decode time instead of being buffered.
@@ -646,7 +692,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 // session's commit (an ordinary XID) flushed those rows and advanced the
                 // position, so a later XA ROLLBACK left phantom rows with no replay path.
                 XAPrepareEventData prepare = event.getData();
-                if (prepare != null && !prepare.isOnePhase()) {
+                if (prepare != null && prepare.isOnePhase()) {
+                    // XA COMMIT ... ONE PHASE: the one-phase prepare event IS the commit
+                    // point (no XID/COMMIT query follows). Flush and clear the branch here.
+                    commitOnePhaseXa(header);
+                } else if (prepare != null) {
                     prepareXaBranch();
                 }
                 break;
@@ -705,12 +755,30 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         EventDeserializer deserializer = compressedDeserializer.nextTransaction();
         try (ZstdInputStream zstd = new ZstdInputStream(new java.io.ByteArrayInputStream(payload));
              ByteArrayInputStream in = new ByteArrayInputStream(zstd)) {
-            Event event;
-            while ((event = deserializer.nextEvent(in)) != null) {
+            while (true) {
+                Event event;
+                try {
+                    event = deserializer.nextEvent(in);
+                } catch (IOException e) {
+                    throw e;
+                } catch (RuntimeException e) {
+                    // A malformed or unknown inner event throws from the decoder, not from
+                    // our handler. Wrap it in the same parking verdict as an IOException;
+                    // left unwrapped it would classify as TRANSIENT and reconnect into the
+                    // identical poison payload forever.
+                    throw new IllegalStateException("compressed binlog transaction payload"
+                            + " could not be decoded; the stream cannot skip it without"
+                            + " losing rows", e);
+                }
+                if (event == null) {
+                    break;
+                }
                 // Dispatch one event at a time instead of materializing the whole decoded
                 // transaction in a list: the transaction budget, LOB spiller and handler
                 // buffer are then exercised while decompressing, so a large compressed
                 // transaction cannot blow the heap before either guard sees a row.
+                // Handler failures (schema drift, XA ordering, buffer limit) intentionally
+                // propagate unwrapped so the classifier keeps their own verdicts.
                 dispatchTransactionPayloadEvent(event, end);
             }
         } catch (IOException e) {
@@ -953,6 +1021,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     }
                     Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
                             afterImage, binding, stats, spiller());
+                    // binlog_row_image=MINIMAL marks only the SET columns in the after
+                    // image; the PK is carried by the before image. Copy the missing PK
+                    // values so key folding/update-only SQL has the row identity (a
+                    // changed PK present in the after image is left untouched and still
+                    // detected as a key move below).
+                    for (String pk : binding.pkNames()) {
+                        if (!after.containsKey(pk) && before.containsKey(pk)) {
+                            after.put(pk, before.get(pk));
+                        }
+                    }
                     requireKeyColumns(after, binding);
                     if (CdcPrimaryKey.changed(before, after, binding)) {
                         // The new key has no target row yet; update-only cannot create it
@@ -1159,8 +1237,25 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         String statementSchema = CdcDdlTaskService.qualifiedSchema(normalized);
         String owningSchema = statementSchema == null ? data.getDatabase() : statementSchema;
         if (owningSchema != null && !owningSchema.equalsIgnoreCase(sourceSchema)) {
-            log.debug("Ignoring DDL of schema {} in the CDC stream of {}: {}",
-                    owningSchema, sourceSchema, normalized);
+            // A multi-table DROP/RENAME can name tables in several schemas; the first one
+            // must not make the whole statement look foreign when another is our table.
+            if (!CdcDdlTaskService.touchesSchema(normalized, data.getDatabase(),
+                    sourceSchema)) {
+                log.debug("Ignoring DDL of schema {} in the CDC stream of {}: {}",
+                        owningSchema, sourceSchema, normalized);
+                advancePastAutonomousDdl(header);
+                return;
+            }
+            // Mixed-schema multi-table DDL cannot be filed as an executable task safely:
+            // targetize/retarget would rewrite foreign-schema qualifiers to the target
+            // schema and could drop/rename an unrelated target table. Surface it loudly
+            // for manual handling instead of filing a dangerous task.
+            log.error("Skipping mixed-schema DDL in the CDC stream of {} (touches {} and"
+                    + " another schema); apply the statement for {} manually on the target:"
+                    + " {}", sourceSchema, owningSchema, sourceSchema, normalized);
+            stats.addSkippedDdl(1);
+            supplier.invalidate(null, null);
+            clearBuffer();
             advancePastAutonomousDdl(header);
             return;
         }
@@ -1209,12 +1304,19 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                             ? header.getNextPosition() : lastNextPosition;
                     // The statement's own schema wins: CREATE TABLE src.t executed from a
                     // session whose default database is other must probe src, not other.
+                    suppressPositionAdvance = false;
                     newTableSink.created(owningSchema, singleTable, normalized,
                             currentFile, createdPosition);
                 } catch (RuntimeException e) {
                     log.warn("New-table sink failed for {}.{}: {}", owningSchema,
                             singleTable, e.toString());
                 }
+            }
+            if (suppressPositionAdvance) {
+                suppressPositionAdvance = false;
+                // The sink asked to retry this CREATE after reconnecting (metadata probe
+                // failed); do not move the position past it.
+                return;
             }
             advancePastAutonomousDdl(header);
             log.debug("Ignoring DDL for unsynced tables {}: {}", namedTables, normalized);
@@ -1338,9 +1440,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         flushTransaction(pos);
         if (xaBranchOpen) {
-            // One-phase XA ends at this XID (the ONE PHASE prepare was a no-op above).
-            // Leaving xaBranchOpen armed made the next legitimate XA START park the
-            // project as an XA ordering failure.
+            // Some servers/tests still emit an XID after a one-phase XA; close the
+            // branch state so the next XA START is not mistaken for interleaving.
             xaBranchOpen = false;
             trackedRowsWhilePrepared = false;
         }
@@ -1359,6 +1460,22 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     + "; the buffered rows cannot be attributed to one branch");
         }
         xaBranchOpen = true;
+    }
+
+    /**
+     * One-phase XA commit (MySQL 8.0.30+): the XA_prepare_log_event with one_phase=true
+     * is the last event of the transaction and there is no later XID/COMMIT query.
+     */
+    private void commitOnePhaseXa(EventHeaderV4 header) {
+        if (xaPrepared) {
+            throw xaOrderingFailure("a one-phase XA commit arrived while branch "
+                    + describeBranch() + " was still prepared");
+        }
+        long pos = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
+        // A failing flush retains the buffer and pending branch state so the reconnect
+        // replays the transaction instead of silently dropping it.
+        flushTransaction(pos);
+        clearXaState();
     }
 
     /** XA PREPARE: the branch is now durably in the binlog but not yet committed. */
@@ -1766,6 +1883,21 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * stream ends (a failed flush deliberately keeps them open while the buffer is still
      * retained, but that buffer dies with this handler). Idempotent.
      */
+    /**
+     * Discards partial transaction state after the library's keep-alive thread reconnects
+     * the SAME client in place: it rewinds to the transaction start and replays the
+     * interrupted transaction into this handler. Keeping the old partial rows would charge
+     * the transaction budget twice (and can leave savepoint/XA state from before the drop).
+     * Bindings/table maps are kept: fresh TABLE_MAP events precede the replayed rows.
+     */
+    public synchronized void resetForReconnect() {
+        clearBuffer();
+        xaPrepared = false;
+        xaPreparedXid = null;
+        xaBranchOpen = false;
+        trackedRowsWhilePrepared = false;
+    }
+
     public synchronized void releaseSpill() {
         CdcLobSpiller current = spiller;
         spiller = null;

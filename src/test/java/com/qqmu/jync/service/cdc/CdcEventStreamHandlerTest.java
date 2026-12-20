@@ -1014,6 +1014,29 @@ class CdcEventStreamHandlerTest {
 
 
     @Test
+    void onePhaseXaPrepareEventIsItselfTheCommitBoundary() {
+        // XA COMMIT xid ONE PHASE has no XID/COMMIT query after it: the one-phase
+        // XA_PREPARE control event is the final event of the transaction.
+        tableMap(11L, "app", "orders");
+        query("XA START 'gtrid-one'");
+        write(11L, row(1L, "a"));
+        query("XA END 'gtrid-one'");
+        XAPrepareEventData prepare = new XAPrepareEventData();
+        prepare.setOnePhase(true);
+        handler.onEvent(event(EventType.XA_PREPARE, prepare, 350L));
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts().get(0)).containsEntry("id", 1L);
+        assertThat(sink.marks).hasSize(1);
+        // The branch state is cleared: a second one-phase branch starts cleanly.
+        query("XA START 'gtrid-two'");
+        write(11L, row(2L, "b"));
+        query("XA END 'gtrid-two'");
+        handler.onEvent(event(EventType.XA_PREPARE, prepare, 360L));
+        assertThat(sink.changes).hasSize(2);
+    }
+
+    @Test
     void partialJsonRowEventsParkInsteadOfAdvancing() {
         // binlog_row_value_options=PARTIAL_JSON: the partial image cannot be merged into
         // the target row. Ignoring the event let the next XID advance past the change.
@@ -1517,6 +1540,25 @@ class CdcEventStreamHandlerTest {
         assertThat(row).containsEntry("id", 1L).containsEntry("name", "new")
                 .doesNotContainKey("note");
         assertThat(tc.deletes()).isEmpty();
+    }
+
+    @Test
+    void minimalUpdateTakesTheMissingPrimaryKeyFromTheBeforeImage() {
+        when(supplier.binding("app", "orders3")).thenReturn(orders3Binding());
+        config.getTables().add("orders3");
+        tableMap(34L, "app", "orders3");
+        // Real MySQL MINIMAL: before marks the PK; after marks ONLY SET columns (no PK).
+        partialUpdate(34L, 0b001L, new Serializable[] {1L},
+                0b010L, new Serializable[] {"new".getBytes(StandardCharsets.UTF_8)});
+        xid(735L);
+
+        assertThat(sink.changes).hasSize(1);
+        CdcEventStreamHandler.TableChange tc = sink.changes.get(0);
+        assertThat(tc.partialUpserts()).hasSize(1);
+        Map<String, Object> row = tc.partialUpserts().get(0);
+        assertThat(row).containsEntry("id", 1L).containsEntry("name", "new")
+                .doesNotContainKey("note");
+        assertThat(stats.snapshot().get("unmappable")).isEqualTo(0L);
     }
 
     @Test

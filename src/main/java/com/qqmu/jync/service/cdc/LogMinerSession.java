@@ -91,6 +91,8 @@ public class LogMinerSession implements AutoCloseable {
             " AND OPERATION IN ('INSERT','UPDATE','DELETE','DDL')"
                     + Q_CONTENTS_INTERNAL_TABLES_FILTER;
     private static final String Q_CONTENTS_ORDER = " ORDER BY CSCN, RS_ID";
+    /** DM's RS_ID is not monotonic within a CSCN; sorting by it reorders statements. */
+    private static final String Q_CONTENTS_ORDER_DM = " ORDER BY CSCN";
     private static final String Q_CONTENTS_FILTER = Q_CONTENTS_WHERE + Q_CONTENTS_ORDER;
 
     /**
@@ -114,6 +116,8 @@ public class LogMinerSession implements AutoCloseable {
     private final Long activeTransactionFloorScn;
     /** False when V$TRANSACTION could not be read; then the resume SCN is held. */
     private final boolean activeTransactionKnown;
+    /** Live upper bound captured after the active snapshot; null when unavailable. */
+    private Long floorClearUpperBoundScn;
     /** RS_ID fragments not yet terminated by ';' — RS_ID → accumulated SQL_REDO. */
     private final Map<String, StringBuilder> pending = new LinkedHashMap<>();
     /** Optional row pre-filter; drops unselected tables before SQL_REDO is materialised. */
@@ -190,6 +194,19 @@ public class LogMinerSession implements AutoCloseable {
         return activeTransactionKnown;
     }
 
+    /**
+     * Whether a persisted resume floor may be cleared after this drained session: no open
+     * transaction was seen, and the mined high-water covers a live upper bound captured
+     * after that snapshot. Without a live bound the conservative old rule applies.
+     */
+    boolean canClearResumeFloor() {
+        if (!activeTransactionKnown || activeTransactionFloorScn != null) {
+            return false;
+        }
+        return floorClearUpperBoundScn == null
+                || currentScnAtOpen >= floorClearUpperBoundScn;
+    }
+
     /** True when this session mines with the DM dialect (partial-update compatibility). */
     boolean isDmDialect() {
         return dialect instanceof DmLogMinerDialect;
@@ -224,8 +241,10 @@ public class LogMinerSession implements AutoCloseable {
         long high = highWaterScn();
         // An Oracle open transaction only widened the FILE discovery floor. It must not cap
         // the applied position: the row filter already starts at last-applied startScn, so
-        // capping here would re-mine/re-apply the whole window on every poll.
-        return high;
+        // capping here would re-mine/re-apply the whole window on every poll. A source
+        // view whose high-water temporarily reads below the anchor (archived-log view
+        // reset / flashback / resetlogs) must never move the applied position backwards.
+        return Math.max(startScn, high);
     }
 
     /**
@@ -277,11 +296,13 @@ public class LogMinerSession implements AutoCloseable {
                 continue;
             }
             String accumulated;
-            if (pending.isEmpty() && endsComplete(sqlRedo)) {
+            boolean maybeComplete = endsWithTerminator(sqlRedo);
+            boolean complete = maybeComplete && endsComplete(sqlRedo);
+            if (pending.isEmpty() && complete) {
                 // Most rows are one complete statement: skip the pending-map lookup/hash.
                 accumulated = sqlRedo;
             } else {
-                accumulated = accumulate(rsId, sqlRedo);
+                accumulated = accumulate(rsId, sqlRedo, complete, maybeComplete);
             }
             if (accumulated == null) {
                 continue;                                   // fragment only, wait for more
@@ -301,12 +322,13 @@ public class LogMinerSession implements AutoCloseable {
      * logical statement terminates (';' as the last non-whitespace char). Returns null while
      * more fragments are expected.
      */
-    private String accumulate(String rsId, String fragment) {
+    private String accumulate(String rsId, String fragment, boolean fragmentComplete,
+                              boolean maybeComplete) {
         StringBuilder buf = pending.get(rsId);
         if (buf == null) {
             // Fast path: most statements fit one V$LOGMNR_CONTENTS row and end with ';'.
             // Skip the throwaway StringBuilder + toString copy for the common case.
-            if (endsComplete(fragment)) {
+            if (fragmentComplete) {
                 return fragment;
             }
             buf = new StringBuilder();
@@ -315,11 +337,22 @@ public class LogMinerSession implements AutoCloseable {
         // 续片逐字拼接：Oracle 按 4000 字节任意偏移切片，插入 '\n' 会把源值里不存在的换行
         // 写进字符串字面量（>4KB 内联文本必中，静默 corruption）。
         buf.append(fragment);
-        if (endsComplete(buf)) {
+        // The accumulated statement can only become complete when the newest fragment
+        // contributes a trailing terminator; otherwise rescanning the whole buffer after
+        // every fragment was O(N²) for a multi-MB SQL_REDO.
+        if (maybeComplete && endsComplete(buf)) {
             pending.remove(rsId);
             return buf.toString();
         }
         return null;
+    }
+
+    private static boolean endsWithTerminator(CharSequence text) {
+        int end = text.length() - 1;
+        while (end >= 0 && Character.isWhitespace(text.charAt(end))) {
+            end--;
+        }
+        return end >= 0 && text.charAt(end) == ';';
     }
 
     /**
@@ -328,7 +361,7 @@ public class LogMinerSession implements AutoCloseable {
      * 再拼一条假语句），构建出源里不存在的 SQL。'' / "" 转义按两字符处理，标识符内的另一类
      * 引号不参与计数。
      */
-    private static boolean endsComplete(CharSequence text) {
+    static boolean endsComplete(CharSequence text) {
         int end = text.length() - 1;
         while (end >= 0 && Character.isWhitespace(text.charAt(end))) {
             end--;
@@ -350,6 +383,14 @@ public class LogMinerSession implements AutoCloseable {
                     i = qEnd - 1;
                     continue;
                 }
+                if (isQQuoteOpener(text, i)) {
+                    // A fragment cut inside a q-quote (even when the chunk ends in ';'
+                    // and the literal contains an apostrophe) is NOT a complete statement.
+                    // Falling through to plain-quote scanning toggles inSingle on the
+                    // interior apostrophe and accepts the truncated chunk; the tail is
+                    // then dropped as an unterminated pending fragment.
+                    return false;
+                }
             }
             if (c == '\'' && !inDouble) {
                 if (inSingle && i + 1 < text.length() && text.charAt(i + 1) == '\'') {
@@ -366,6 +407,21 @@ public class LogMinerSession implements AutoCloseable {
             }
         }
         return !inSingle && !inDouble;
+    }
+
+    /** True when {@code q'<delim>...} starts at {@code i} (the q is a separate token). */
+    private static boolean isQQuoteOpener(CharSequence text, int i) {
+        if ((text.charAt(i) != 'q' && text.charAt(i) != 'Q')
+                || i + 1 >= text.length() || text.charAt(i + 1) != '\'') {
+            return false;
+        }
+        if (i > 0) {
+            char before = text.charAt(i - 1);
+            if (Character.isLetterOrDigit(before) || before == '_') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -576,6 +632,21 @@ public class LogMinerSession implements AutoCloseable {
     static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
                                 ContentsFilter filter, boolean allowNullOwner,
                                 boolean excludeDmInternalTables) {
+        return contentsQuery(databaseMajorVersion, inclusiveStartScn, filter, allowNullOwner,
+                excludeDmInternalTables, true);
+    }
+
+    /**
+     * As the 5-argument form, with {@code orderByRsId} selecting the secondary sort key.
+     * Oracle's RS_ID increases in redo order and is part of the full order; DM's RS_ID is
+     * explicitly NOT monotonic within one CSCN (measured 11,16,20,7 for a single
+     * transaction), so sorting by it reorders statements inside the transaction and makes
+     * the last-image-wins fold keep the earlier state. DM therefore orders by CSCN only
+     * and preserves the view's redo order for rows sharing the commit SCN.
+     */
+    static String contentsQuery(int databaseMajorVersion, boolean inclusiveStartScn,
+                                ContentsFilter filter, boolean allowNullOwner,
+                                boolean excludeDmInternalTables, boolean orderByRsId) {
         String container = databaseMajorVersion >= 12 ? "SRC_CON_ID" : "0 AS SRC_CON_ID";
         StringBuilder sql = new StringBuilder();
         sql.append(Q_CONTENTS_HEAD).append(container).append(Q_CONTENTS_FROM)
@@ -623,7 +694,7 @@ public class LogMinerSession implements AutoCloseable {
         if (excludeDmInternalTables) {
             sql.append(Q_CONTENTS_DM_INTERNAL_TABLES_FILTER);
         }
-        sql.append(Q_CONTENTS_ORDER);
+        sql.append(orderByRsId ? Q_CONTENTS_ORDER : Q_CONTENTS_ORDER_DM);
         return sql.toString();
     }
 
@@ -711,14 +782,26 @@ public class LogMinerSession implements AutoCloseable {
             log.warn("LogMiner cannot read V$TRANSACTION ({}); holding the resume SCN {}"
                     + " instead of advancing to {}", e.getMessage(), startScn, highWaterScn);
         }
+        Long liveUpperBound = null;
+        if (activeKnown) {
+            // Re-read the high-water AFTER the active snapshot; its own SQLException
+            // propagates unwrapped (not mislabeled as a V$TRANSACTION privilege error).
+            long refreshed = dialect.highWaterScn(source);
+            highWaterScn = Math.max(startScn, refreshed);
+            if (activeFloor == null) {
+                liveUpperBound = dialect.liveUpperBoundScn(source);
+            }
+        }
         if (highWaterScn <= startScn) {
             // No commit exists past the anchor, so the cursor could return nothing. Skip
             // session setup / log discovery / ADD_LOGFILE / START_LOGMNR for this poll, but
             // carry the open-transaction floor: a transaction that commits after this poll
             // may have DML before startScn and must still be mined from its start. The
             // cursor stays null, so isIdle() is true and the caller keeps a persisted floor.
-            return new LogMinerSession(source, startScn, startScn, startScn, null, null,
-                    dialect, activeFloor, activeKnown);
+            LogMinerSession idleWithFloor = new LogMinerSession(source, startScn, startScn,
+                    startScn, null, null, dialect, activeFloor, activeKnown);
+            idleWithFloor.floorClearUpperBoundScn = liveUpperBound;
+            return idleWithFloor;
         }
         dialect.prepareSession(source);
         long miningStartScn = startScn;
@@ -790,6 +873,7 @@ public class LogMinerSession implements AutoCloseable {
             ResultSet rows = cursor.executeQuery();
             LogMinerSession session = new LogMinerSession(source, startScn, miningStartScn,
                     highWaterScn, cursor, rows, dialect, activeFloor, activeKnown);
+            session.floorClearUpperBoundScn = liveUpperBound;
             session.setRowFilter(filter);
             return session;
         } catch (SQLException | RuntimeException e) {

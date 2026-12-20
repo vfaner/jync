@@ -146,6 +146,7 @@ class SqlServerCdcConsumerLobSpillTest {
         when(rs.findColumn("body")).thenReturn(4);
         when(rs.getObject(3)).thenReturn(1);
         when(rs.getObject(4)).thenReturn(body);
+        when(rs.getCharacterStream(4)).thenReturn(new java.io.StringReader(body));
 
         PreparedStatement changesPs = mock(PreparedStatement.class);
         when(changesPs.executeQuery()).thenReturn(rs);

@@ -29,7 +29,8 @@ final class CdcPrimaryKey {
     static List<Object> of(Map<String, Object> row, CdcTableBinding binding) {
         List<String> pkNames = binding.pkNames();
         if (row instanceof CompactRow compact) {
-            if (compact.schema == binding.keyRowSchema()) {
+            CompactRow.RowSchema keySchema = binding.keyRowSchema();
+            if (compact.schema == keySchema || compact.schema.sameColumns(keySchema)) {
                 // Key-only rows are in pkNames order: read the slots directly.
                 if (pkNames.size() == 1) {
                     return java.util.Collections.singletonList(
@@ -41,7 +42,8 @@ final class CdcPrimaryKey {
                 }
                 return key;
             }
-            if (compact.schema == binding.rowSchema()) {
+            CompactRow.RowSchema rowSchema = binding.rowSchema();
+            if (compact.schema == rowSchema || compact.schema.sameColumns(rowSchema)) {
                 int[] indexes = binding.pkRowSchemaIndexes();
                 if (pkNames.size() == 1 && indexes.length == 1 && indexes[0] >= 0) {
                     // Most tables have a single-column PK; a singleton list needs no

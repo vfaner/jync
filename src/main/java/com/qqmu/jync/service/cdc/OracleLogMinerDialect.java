@@ -52,6 +52,23 @@ public final class OracleLogMinerDialect implements MiningDialect {
     }
 
     @Override
+    public Long liveUpperBoundScn(Connection source) {
+        try (Statement st = source.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT DBMS_FLASHBACK.GET_SYSTEM_CHANGE_NUMBER FROM DUAL")) {
+            if (!rs.next()) {
+                return null;
+            }
+            long scn = rs.getLong(1);
+            return rs.wasNull() ? null : scn;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read a live SCN upper bound ({}); keeping the conservative"
+                    + " floor-clear rule", e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
     public long highWaterScn(Connection source) throws SQLException {
         try (Statement st = source.createStatement();
              ResultSet rs = st.executeQuery(Q_VERIFY)) {
@@ -111,7 +128,8 @@ public final class OracleLogMinerDialect implements MiningDialect {
     public Long oldestActiveTransactionScn(Connection source) throws SQLException {
         try (Statement st = source.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT MIN(START_SCN) FROM V$TRANSACTION")) {
+                     "SELECT MIN(START_SCN) FROM V$TRANSACTION"
+                             + " WHERE USED_UBLK > 0 OR USED_UREC > 0")) {
             if (!rs.next()) {
                 return null;
             }

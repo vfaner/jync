@@ -849,4 +849,17 @@ class LogMinerSessionTest {
         session.close();
     }
 
+
+    @Test
+    void anUnterminatedQQuoteFragmentEndingInSemicolonIsNotComplete() {
+        // Oracle may split a SQL_REDO row anywhere, including inside q'[...]'. If the first
+        // fragment ends with a ';' inside the literal and contains an apostrophe, the old
+        // plain-quote fallback toggled inSingle twice and accepted the truncated fragment.
+        assertThat(LogMinerSession.endsComplete(
+                "INSERT INTO t VALUES (q'[it's;")).isFalse();
+        assertThat(LogMinerSession.endsComplete(
+                "INSERT INTO t VALUES (q'[it's;]');")).isTrue();
+        // A complete statement with a normal string ending in ; still terminates.
+        assertThat(LogMinerSession.endsComplete("INSERT INTO t VALUES ('a;');")).isTrue();
+    }
 }

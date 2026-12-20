@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import com.qqmu.jync.service.lob.LobValue;
+
 import lombok.extern.slf4j.Slf4j;
 
 /** Small shared helpers for optional UPDATE pre-images; unused when the target keeps it off. */
@@ -96,6 +98,11 @@ public final class CdcBeforeImages {
                 }
             } else if (value instanceof byte[] bytes && bytes.length > maxBytes) {
                 return true;
+            } else if (value instanceof LobValue lob && lob.length() > maxBytes) {
+                // A spilled value is already at least this large before JSON escaping; the
+                // encoded form can only grow, so it is a definite overrun. TEXT length() is
+                // in chars and UTF-8 bytes are never fewer than chars.
+                return true;
             }
         }
         return false;
@@ -111,15 +118,59 @@ public final class CdcBeforeImages {
         if (maxRequestBytes <= 0 || value == null) {
             return false;
         }
-        long total = utf8Length(value) + utf8Length(key) + 256L
-                + utf8Length(table) + utf8Length(schema)
-                + utf8Length(String.valueOf(projectId));
-        return total > maxRequestBytes;
+        // Measure without encoding: a large JSON payload is already in memory, and
+        // value.getBytes(UTF_8) would allocate a second copy of it just to count bytes.
+        long remaining = maxRequestBytes - 256L;
+        remaining -= utf8LengthCapped(table, remaining);
+        if (remaining < 0) {
+            return true;
+        }
+        remaining -= utf8LengthCapped(schema, remaining);
+        if (remaining < 0) {
+            return true;
+        }
+        remaining -= utf8LengthCapped(String.valueOf(projectId), remaining);
+        if (remaining < 0) {
+            return true;
+        }
+        remaining -= utf8LengthCapped(key, remaining);
+        if (remaining < 0) {
+            return true;
+        }
+        return utf8LengthCapped(value, remaining) > remaining;
     }
 
-    private static long utf8Length(String text) {
-        return text == null ? 0L
-                : text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    /**
+     * UTF-8 byte length without allocating an encoded copy; stops once {@code limit} is
+     * exceeded and returns {@code limit + 1} (the caller only compares against the limit).
+     */
+    private static long utf8LengthCapped(String text, long limit) {
+        if (text == null) {
+            return 0L;
+        }
+        if (limit < 0) {
+            return limit + 1;
+        }
+        long bytes = 0L;
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < length
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+            if (bytes > limit) {
+                return limit + 1;
+            }
+        }
+        return bytes;
     }
 
     /** True when the old image carries every column of the binding (complete row). */

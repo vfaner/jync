@@ -51,32 +51,54 @@ final class MysqlGtidSet {
             }
             String uuid = pieces[uuidIndex].toLowerCase(Locale.ROOT);
             int intervalsStart = uuidIndex + 1;
-            String tag = uuidIndex == 1 ? pieces[0] : null;
-            if (pieces.length > intervalsStart + 1
-                    && !isInterval(pieces[intervalsStart])) {
-                tag = pieces[intervalsStart];
-                if (!TAG_FORMAT.matcher(tag).matches()) {
-                    throw new IllegalArgumentException("invalid GTID set");
-                }
-                intervalsStart++;
-            }
             if (intervalsStart >= pieces.length) {
                 throw new IllegalArgumentException("invalid GTID set");
             }
-            String key = tag == null ? uuid : uuid + ":" + tag;
-            List<long[]> intervals = out.computeIfAbsent(key, ignored -> new ArrayList<>());
+            // MySQL 8.3+ canonical text (and the connector's getGtidSet()) prints the UUID
+            // once and chains every TSID as colon segments: uuid:1-3:tag_a:1-5:tag_b:4-6.
+            // A non-interval segment switches the current tag; intervals attach to it.
+            String tag = uuidIndex == 1 ? pieces[0] : null;
+            if (uuidIndex == 1 && !TAG_FORMAT.matcher(tag).matches()) {
+                throw new IllegalArgumentException("invalid GTID set");
+            }
+            boolean hasIntervalForCurrentTag = false;
+            boolean anyInterval = false;
             for (int i = intervalsStart; i < pieces.length; i++) {
-                String[] range = pieces[i].split("-", 2);
-                try {
-                    long low = Long.parseLong(range[0]);
-                    long high = range.length == 1 ? low : Long.parseLong(range[1]);
-                    if (low < 1 || high < low) {
-                        throw new NumberFormatException();
+                String piece = pieces[i];
+                if (isInterval(piece)) {
+                    String[] range = piece.split("-", 2);
+                    try {
+                        long low = Long.parseLong(range[0]);
+                        long high = range.length == 1 ? low : Long.parseLong(range[1]);
+                        if (low < 1 || high < low) {
+                            throw new NumberFormatException();
+                        }
+                        String key = tag == null ? uuid : uuid + ":" + tag;
+                        out.computeIfAbsent(key, ignored -> new ArrayList<>())
+                                .add(new long[] {low, high});
+                        hasIntervalForCurrentTag = true;
+                        anyInterval = true;
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException("invalid GTID set");
                     }
-                    intervals.add(new long[] {low, high});
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException("invalid GTID set");
+                } else {
+                    if (!TAG_FORMAT.matcher(piece).matches()) {
+                        throw new IllegalArgumentException("invalid GTID set");
+                    }
+                    // uuid:tag_a:1-5 is valid (tag right after UUID), but a legacy
+                    // tag-first part or two tags in a row are not.
+                    if (uuidIndex == 1 && i == intervalsStart) {
+                        throw new IllegalArgumentException("invalid GTID set");
+                    }
+                    if (!hasIntervalForCurrentTag && i != intervalsStart) {
+                        throw new IllegalArgumentException("invalid GTID set");
+                    }
+                    tag = piece;
+                    hasIntervalForCurrentTag = false;
                 }
+            }
+            if (!anyInterval || !hasIntervalForCurrentTag) {
+                throw new IllegalArgumentException("invalid GTID set");
             }
         }
         return out;

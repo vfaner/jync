@@ -2,6 +2,8 @@ package com.qqmu.jync.service.cdc;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
 import java.io.StringReader;
 import java.util.HashMap;
 import java.util.Map;
@@ -10,8 +12,10 @@ import java.util.function.Function;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.service.lob.LobBinder;
+import com.qqmu.jync.service.lob.LobReadPolicy;
 import com.qqmu.jync.service.lob.LobSpillSession;
 import com.qqmu.jync.service.lob.LobSpillStore;
+import com.qqmu.jync.service.lob.LobStreams;
 import com.qqmu.jync.service.lob.LobValue;
 import com.qqmu.jync.service.converter.VendorTypeMap;
 import com.qqmu.jync.service.sync.ColumnCleanser;
@@ -55,6 +59,7 @@ public final class CdcLobSpiller implements AutoCloseable {
      * from the buffer to the target write.
      */
     private final boolean keepJsonInline;
+    private final LobReadPolicy streamPolicy;
 
     /** binding -> upper-cased names of columns that must stay in memory (PKs + ruled). */
     private final Map<CdcTableBinding, Set<String>> forceInline = new HashMap<>();
@@ -91,6 +96,10 @@ public final class CdcLobSpiller implements AutoCloseable {
         this.config = config;
         this.cleansers = cleansers;
         this.keepJsonInline = keepJsonInline;
+        this.streamPolicy = enabled()
+                ? LobReadPolicy.forTable("cdc", LobReadPolicy.Mode.SPILL, thresholdBytes,
+                        0L, java.util.List.of())
+                : null;
     }
 
     public boolean enabled() {
@@ -136,6 +145,36 @@ public final class CdcLobSpiller implements AutoCloseable {
             }
         }
         return row;
+    }
+
+    /**
+     * Whether a source cell may be streamed straight into the spill path instead of being
+     * materialized by a driver getter first. PK/ruled/JSON inline columns keep the old path.
+     */
+    public boolean canStreamColumn(CdcTableBinding binding, String column) {
+        return enabled() && column != null && !forceInline(binding).contains(column);
+    }
+
+    /** Streams a text LOB, spilling above threshold; inline values return as String. */
+    public Object readTextStream(CdcTableBinding binding, String column, Reader source)
+            throws IOException {
+        if (source == null) {
+            return null;
+        }
+        try {
+            return LobStreams.readText(source, streamPolicy, session());
+        } catch (IOException | RuntimeException e) {
+            throw e;
+        }
+    }
+
+    /** Streams a binary LOB, spilling above threshold; inline values return as byte[]. */
+    public Object readBinaryStream(CdcTableBinding binding, String column, InputStream source)
+            throws IOException {
+        if (source == null) {
+            return null;
+        }
+        return LobStreams.readBinary(source, streamPolicy, session());
     }
 
     /** Returns the value to keep; a distinct instance means the caller must store it. */

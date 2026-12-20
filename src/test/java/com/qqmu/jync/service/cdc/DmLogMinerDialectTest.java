@@ -229,6 +229,9 @@ class DmLogMinerDialectTest {
                 .contains("UPPER(SUBSTR(TABLE_NAME, 1, 2)) <> '##'")
                 .contains("UPPER(SUBSTR(TABLE_NAME, 1, 5)) NOT IN ('MLOG$', 'RUPD$')");
         assertThat(sql.indexOf("'##'")).isLessThan(sql.indexOf("ORDER BY CSCN"));
+        // DM's RS_ID is not monotonic within one CSCN; sorting by it reorders statements
+        // inside a transaction and corrupts the last-image-wins fold.
+        assertThat(sql).contains("ORDER BY CSCN").doesNotContain("ORDER BY CSCN, RS_ID");
         LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
                 "SYSDBA", List.of("ORDERS"));
         assertThat(DmLogMinerDialect.INSTANCE.contentsQuery(mock(Connection.class), filter))

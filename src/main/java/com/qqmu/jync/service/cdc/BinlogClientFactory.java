@@ -182,8 +182,11 @@ public class BinlogClientFactory {
         if (at >= 0) {
             authority = authority.substring(at + 1);
         }
-        if (authority.isEmpty() || authority.indexOf(',') >= 0) {
-            return null; // load-balanced URL: fall back to the configured host/port
+        if (authority.isEmpty() || authority.indexOf(',') >= 0
+                || authority.indexOf('(') >= 0 || authority.indexOf('=') >= 0) {
+            // Load-balanced comma lists and Connector/J's address=(protocol=tcp)(host=...)
+            // syntax are not a plain host[:port]; fall back to the configured host/port.
+            return null;
         }
         String host;
         int port = source.getType() == null
