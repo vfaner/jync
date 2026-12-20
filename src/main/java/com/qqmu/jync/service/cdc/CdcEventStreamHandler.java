@@ -89,6 +89,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         /** Optional pre-update images keyed by the net upsert key; only used when enabled. */
         private final boolean trackBefore;
         private Map<List<Object>, Map<String, Object>> beforeImages;
+        /** True when any mapped image in this transaction became a spilled LobValue. */
+        private boolean hasLob;
+        private boolean lobStateKnown;
         /** Materialized views for the apply/fold phase; invalidated whenever the maps grow. */
         private List<Map<String, Object>> upsertView;
         private List<Map<String, Object>> fullUpsertView;
@@ -239,6 +242,44 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
         boolean isEmpty() {
             return upserts.isEmpty() && deletes.isEmpty();
+        }
+
+        void noteLob(boolean spilled) {
+            lobStateKnown = true;
+            if (spilled) {
+                hasLob = true;
+            }
+        }
+
+        /** Lazily scans direct-built buffers (tests) when the mapper never reported state. */
+        boolean hasLob() {
+            if (!lobStateKnown) {
+                lobStateKnown = true;
+                for (Map<String, Object> row : upserts.values()) {
+                    if (row instanceof CompactRow compact) {
+                        for (Object value : compact.values) {
+                            if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                                hasLob = true;
+                                return true;
+                            }
+                        }
+                        Map<String, Object> overflow = compact.overflowEntries();
+                        if (overflow != null && overflow.values().stream()
+                                .anyMatch(v -> v instanceof com.qqmu.jync.service.lob.LobValue)) {
+                            hasLob = true;
+                            return true;
+                        }
+                    } else {
+                        for (Object value : row.values()) {
+                            if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                                hasLob = true;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return hasLob;
         }
     }
 
@@ -946,7 +987,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         TableChange change = changeFor(binding);
         for (Serializable[] row : data.getRows()) {
             try {
-                appendUpsert(change, mapper.mapRow(row, binding, stats, spiller()));
+                Map<String, Object> mapped = mapper.mapRow(row, binding, stats, spiller());
+                change.noteLob(spiller().lastSpillReplaced());
+                appendUpsert(change, mapped);
                 noteTrackedRowsBuffered();
             } catch (CdcUnmappableValueException e) {
                 countAndLogUnmappable(binding, "INSERT", e);
@@ -985,10 +1028,12 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 if (afterFull) {
                     Map<String, Object> after = mapper.mapRow(entry.getValue(), binding,
                             stats, spiller());
+                    boolean spilled = spiller().lastSpillReplaced();
                     Map<String, Object> fullBefore = null;
                     if (includeBefore && beforeFull) {
                         try {
                             fullBefore = mapper.mapRow(entry.getKey(), binding, stats, spiller());
+                            spilled |= spiller().lastSpillReplaced();
                         } catch (CdcUnmappableValueException e) {
                             // before is optional: an unmappable old value must not drop the
                             // valid after-image; omit before and report it via the counters.
@@ -1009,6 +1054,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                             CdcBeforeImages.record(stats, true, fullBefore, context);
                         }
                     }
+                    change.noteLob(spilled);
                     appendUpsert(change, after, fullBefore);
                     if (CdcPrimaryKey.changed(before, after, binding)) {
                         appendDelete(change, before);
@@ -1021,6 +1067,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     }
                     Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
                             afterImage, binding, stats, spiller());
+                    change.noteLob(spiller().lastSpillReplaced());
                     // binlog_row_image=MINIMAL marks only the SET columns in the after
                     // image; the PK is carried by the before image. Copy the missing PK
                     // values so key folding/update-only SQL has the row identity (a

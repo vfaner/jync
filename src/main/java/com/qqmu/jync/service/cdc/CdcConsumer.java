@@ -1212,25 +1212,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             return false;          // no value can have been spilled to a LobValue
         }
         for (CdcEventStreamHandler.TableChange change : changes) {
-            for (Map<String, Object> row : change.upserts()) {
-                if (row instanceof CompactRow compact) {
-                    for (Object value : compact.values) {
-                        if (value instanceof com.qqmu.jync.service.lob.LobValue) {
-                            return true;
-                        }
-                    }
-                    Map<String, Object> overflow = compact.overflowEntries();
-                    if (overflow != null && overflow.values().stream()
-                            .anyMatch(v -> v instanceof com.qqmu.jync.service.lob.LobValue)) {
-                        return true;
-                    }
-                    continue;
-                }
-                for (Object value : row.values()) {
-                    if (value instanceof com.qqmu.jync.service.lob.LobValue) {
-                        return true;
-                    }
-                }
+            if (change.hasLob()) {
+                return true;
             }
         }
         return false;

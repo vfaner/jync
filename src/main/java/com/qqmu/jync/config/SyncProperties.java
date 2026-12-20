@@ -1129,6 +1129,14 @@ public class SyncProperties {
              */
             private int orphanSlotGraceHours = 24;
             /**
+             * Safety cap on how many inactive orphan slots one sweep may auto-drop from a
+             * source. A misclassification or metadata restore must never be able to wipe a
+             * whole cluster's slots in one run; exceeding this cap skips all drops for that
+             * source and logs an error for manual review. {@code <= 0} disables automatic
+             * orphan drops entirely.
+             */
+            private int orphanSlotMaxDropsPerSweep = 5;
+            /**
              * Apply an UPDATE whose stream omitted unchanged TOASTed columns as an
              * update-only statement, leaving those columns at their current target values,
              * instead of skipping the whole change (and counting it as a missing LOB).

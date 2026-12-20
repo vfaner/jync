@@ -144,6 +144,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     /** Highest commit SCN delivered in the current session (DM +1 advance boundary guard). */
     private volatile long lastDeliveredCommitScn = -1L;
     /**
+     * Fixed high-water target that must be reached before a persisted resume floor may be
+     * cleared. Captured once from the first session that saw no open transaction (not
+     * recomputed every poll), otherwise a continuously advancing live upper bound could
+     * never be caught by the archived/current high-water and the floor would never clear.
+     */
+    private volatile long floorClearTargetScn = -1L;
+    /**
      * Whether THIS cycle failed while applying to the target. Set only around a target
      * flush (see {@link #drainSession}), so a source-side read failure mid-mining retries
      * with backoff instead of accumulating towards APPLY_STRIKE_OUT.
@@ -322,24 +329,41 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                             positionStore.flush(projectId);
                             positionStore.recordResumeFloorScn(projectId, nextFloor);
                             resumeFloorScn = nextFloor;
+                            floorClearTargetScn = -1L;
                         }
                     }
                     stats.setConnected(true);
                     stats.setLastError(null);
                     connectedAtNs.set(System.nanoTime());
                     drained = drain(session);
-                    if (session.canClearResumeFloor()
-                            && resumeFloorScn != null
+                    if (resumeFloorScn != null
                             && running && !Thread.currentThread().isInterrupted()) {
                         // A fully drained session saw no open transaction: the floor did its
-                        // job and can be dropped. A stop/failure keeps it for the retry.
-                        try {
-                            positionStore.flush(projectId);
-                            positionStore.clearResumeFloorScn(projectId);
-                            resumeFloorScn = null;
-                        } catch (RuntimeException e) {
-                            log.warn("Could not clear the LogMiner resume floor for project {}:"
-                                    + " {}", projectId, e.toString());
+                        // job once the high-water reaches the bound captured at the first
+                        // such session (not a moving bound recomputed every poll).
+                        boolean canClear = session.activeTransactionKnown()
+                                && session.activeTransactionFloorScn() == null;
+                        if (canClear) {
+                            Long bound = session.floorClearUpperBoundScn();
+                            if (bound != null) {
+                                if (floorClearTargetScn <= 0L) {
+                                    floorClearTargetScn = bound;
+                                }
+                                canClear = session.highWaterScn() >= floorClearTargetScn;
+                            }
+                        } else if (session.activeTransactionFloorScn() != null) {
+                            floorClearTargetScn = -1L;
+                        }
+                        if (canClear) {
+                            try {
+                                positionStore.flush(projectId);
+                                positionStore.clearResumeFloorScn(projectId);
+                                resumeFloorScn = null;
+                                floorClearTargetScn = -1L;
+                            } catch (RuntimeException e) {
+                                log.warn("Could not clear the LogMiner resume floor for project"
+                                        + " {}: {}", projectId, e.toString());
+                            }
                         }
                     }
                     // Advance the local anchor only to the safe resume SCN: normally this

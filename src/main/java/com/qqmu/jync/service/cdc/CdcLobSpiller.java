@@ -66,6 +66,8 @@ public final class CdcLobSpiller implements AutoCloseable {
 
     private LobSpillSession session;
     private boolean closed;
+    /** True when the most recent spill(row) call substituted at least one LobValue. */
+    private boolean lastSpillReplaced;
 
     /** A shared no-op spiller: hot paths request it per row, so never allocate per call. */
     private static final CdcLobSpiller DISABLED =
@@ -111,6 +113,7 @@ public final class CdcLobSpiller implements AutoCloseable {
      * values and already-spilled handles are left untouched.
      */
     public Map<String, Object> spill(CdcTableBinding binding, Map<String, Object> row) {
+        lastSpillReplaced = false;
         if (!enabled() || row == null) {
             return row;
         }
@@ -125,6 +128,7 @@ public final class CdcLobSpiller implements AutoCloseable {
                 Object spilled = spilledValue(names[i], value, keepInline);
                 if (spilled != value) {
                     compact.values[i] = spilled;
+                    lastSpillReplaced = true;
                 }
             }
             Map<String, Object> overflow = compact.overflowEntries();
@@ -133,6 +137,7 @@ public final class CdcLobSpiller implements AutoCloseable {
                     Object spilled = spilledValue(entry.getKey(), entry.getValue(), keepInline);
                     if (spilled != entry.getValue()) {
                         entry.setValue(spilled);
+                        lastSpillReplaced = true;
                     }
                 }
             }
@@ -142,9 +147,15 @@ public final class CdcLobSpiller implements AutoCloseable {
             Object spilled = spilledValue(entry.getKey(), entry.getValue(), keepInline);
             if (spilled != entry.getValue()) {
                 entry.setValue(spilled);
+                lastSpillReplaced = true;
             }
         }
         return row;
+    }
+
+    /** Whether the last {@link #spill} call substituted a LobValue handle. */
+    public boolean lastSpillReplaced() {
+        return lastSpillReplaced;
     }
 
     /**

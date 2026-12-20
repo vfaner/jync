@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
@@ -207,5 +208,34 @@ class PgSlotMaintenanceServiceTest {
         service.sweep();
 
         verify(st, never()).execute(contains("pg_drop_replication_slot('jync_7')"));
+    }
+
+    @Test
+    void massOrphanCleanupAboveTheSafetyCapDropsNothing() throws Exception {
+        properties.getCdc().getPg().setOrphanSlotGraceHours(0);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setName("pg-source");
+        source.setRole(ConnectionRole.SOURCE);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findAll()).thenReturn(List.of(source));
+        Connection conn = mock(Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        Statement st = mock(Statement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, true, true, false);
+        when(rs.getString(1)).thenReturn("jync_1", "jync_2", "jync_3", "jync_4", "jync_5",
+                "jync_6");
+        when(rs.getBoolean(2)).thenReturn(false, false, false, false, false, false);
+        when(projectRepository.findById(anyLong())).thenReturn(Optional.empty());
+
+        service.sweep();
+
+        // Six candidates exceed the default cap of 5: the whole batch is refused.
+        verify(st, never()).execute(contains("pg_drop_replication_slot"));
     }
 }

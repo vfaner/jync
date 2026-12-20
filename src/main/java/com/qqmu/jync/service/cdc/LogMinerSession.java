@@ -207,6 +207,11 @@ public class LogMinerSession implements AutoCloseable {
                 || currentScnAtOpen >= floorClearUpperBoundScn;
     }
 
+    /** Live upper bound captured after the active snapshot, or null when unavailable. */
+    Long floorClearUpperBoundScn() {
+        return floorClearUpperBoundScn;
+    }
+
     /** True when this session mines with the DM dialect (partial-update compatibility). */
     boolean isDmDialect() {
         return dialect instanceof DmLogMinerDialect;
@@ -788,7 +793,9 @@ public class LogMinerSession implements AutoCloseable {
             // propagates unwrapped (not mislabeled as a V$TRANSACTION privilege error).
             long refreshed = dialect.highWaterScn(source);
             highWaterScn = Math.max(startScn, refreshed);
-            if (activeFloor == null) {
+            if (activeFloor == null && resumeFloorScn != null && resumeFloorScn > 0) {
+                // Only needed to prove a persisted floor is safe to clear; avoid an extra
+                // source query on the common path where no floor is stored.
                 liveUpperBound = dialect.liveUpperBoundScn(source);
             }
         }

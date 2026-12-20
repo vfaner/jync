@@ -712,7 +712,7 @@ public final class PgTestDecodingParser {
                     i++;
                 }
                 value = sb.toString();
-            } else if (isArrayType(type) && i < n && body.charAt(i) == '{') {
+            } else if (isArrayType(type) && arrayBraceIndex(body, i) >= 0) {
                 // test_decoding prints an array unquoted but its text form can contain
                 // spaces inside quoted elements ({a b,c}); stopping at whitespace would
                 // truncate it. Scan to the matching brace, honouring quoted elements and
@@ -928,15 +928,51 @@ public final class PgTestDecodingParser {
                 escapeString = isEscapeStringPrefix(body, i);
             } else if (c == '"') {
                 inIdentifier = true;
-            } else if (c == '{') {
+            } else if (c == '{' || (c == '[' && arrayBraceIndex(body, i) >= 0)) {
                 // test_decoding prints array values unquoted; an apostrophe or marker text
-                // inside {it's} / {" new-tuple: "} is data, not SQL syntax.
-                i = skipArrayLiteral(body, i);
+                // inside {it's} / {" new-tuple: "} is data, not SQL syntax. Arrays with
+                // non-default lower bounds carry a "[lo:hi]=" prefix before the brace.
+                int brace = arrayBraceIndex(body, i);
+                i = skipArrayLiteral(body, brace >= 0 ? brace : i);
             } else if (isMarkerAt(body, i, NEW_TUPLE_MARKER)) {
                 return i + NEW_TUPLE_MARKER.length();
             }
         }
         return -1;
+    }
+
+    /**
+     * Index of the opening brace of an unquoted PostgreSQL array at {@code start}, or -1.
+     * Accepts both plain {@code {..}} and the dimension-prefixed form
+     * {@code [lo:hi]={..}} (and multiple {@code [lo:hi]} prefixes).
+     */
+    private static int arrayBraceIndex(String body, int start) {
+        int n = body.length();
+        if (start < 0 || start >= n) {
+            return -1;
+        }
+        if (body.charAt(start) == '{') {
+            return start;
+        }
+        if (body.charAt(start) != '[') {
+            return -1;
+        }
+        int j = start;
+        while (j < n && body.charAt(j) == '[') {
+            int close = body.indexOf(']', j + 1);
+            if (close < 0 || close == j + 1) {
+                return -1;
+            }
+            for (int k = j + 1; k < close; k++) {
+                char c = body.charAt(k);
+                if (!((c >= '0' && c <= '9') || c == ':' || c == '-')) {
+                    return -1;
+                }
+            }
+            j = close + 1;
+        }
+        return j + 1 < n && body.charAt(j) == '=' && body.charAt(j + 1) == '{'
+                ? j + 1 : -1;
     }
 
     /**

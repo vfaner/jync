@@ -344,6 +344,15 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void anArrayWithExplicitLowerBoundsIsParsedAsOneValue() {
+        PgTestDecodingParser parser = new PgTestDecodingParser();
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[bigint]:1 tags[text[]]:[0:1]={\"a b\",it's}");
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.INSERT);
+        assertThat(line.change.row.get("tags")).isEqualTo("[0:1]={\"a b\",it's}");
+    }
+
+    @Test
     void anUnquotedArrayWithAnApostropheDoesNotHideTheNewTupleMarker() {
         PgTestDecodingParser parser = new PgTestDecodingParser();
         PgTestDecodingParser.SlotLine line = parser.parse(

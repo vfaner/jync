@@ -449,6 +449,9 @@ sync:
       # 仅扫描当前数据库；仍在使用 PG 逻辑 CDC 的项目不会因源连接配置变化被自动删槽。
       # 0 = 立即删除。
       orphan-slot-grace-hours: 24
+      # 单次巡检对同一源库最多自动清理多少个孤儿槽；超过则整批拒绝并报错人工核对，
+      # 防止误判/元数据恢复异常一次性清空源库复制槽数据。<=0 关闭自动清理。
+      orphan-slot-max-drops-per-sweep: 5
       # 低写入源库即使没有数据变更也会产生 WAL(其他库、
       # autovacuum、checkpoint);Jync 只在 COMMIT 时推进槽,空闲时槽会一直保留 WAL,
       # 最终撞到 max_slot_wal_keep_size 被 PostgreSQL 判为失效。空闲时定期把槽推进到

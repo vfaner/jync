@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -212,6 +213,7 @@ public class PgSlotMaintenanceService {
         }
         int graceHours = Math.max(0, properties.getCdc().getPg().getOrphanSlotGraceHours());
         long graceMs = graceHours * 3_600_000L;
+        int maxDropsPerSweep = properties.getCdc().getPg().getOrphanSlotMaxDropsPerSweep();
         long now = System.currentTimeMillis();
         Set<String> stillOrphaned = new HashSet<>();
         for (DatabaseConfig source : databaseConfigRepository.findAll()) {
@@ -255,6 +257,7 @@ public class PgSlotMaintenanceService {
                         }
                     }
                 }
+                List<String[]> dropCandidates = new ArrayList<>();
                 for (Map.Entry<String, Long> entry : slots.entrySet()) {
                     String slotName = entry.getKey();
                     long projectId = entry.getValue();
@@ -295,17 +298,45 @@ public class PgSlotMaintenanceService {
                                 Math.max(1, (now - firstSeen) / 60_000L));
                         continue;
                     }
-                    if (PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, slotName,
-                            properties)) {
-                        orphanSince.remove(key);
-                        log.warn("Dropped orphan PG replication slot '{}' on source '{}' after"
-                                + " grace period (project deleted or switched"
-                                + " strategy/source); check active projects before they"
-                                + " restart if this was unexpected", slotName, source.getName());
-                    } else {
-                        log.warn("Could not drop orphan PG replication slot '{}' on source '{}'"
-                                + " yet; it will be retried on the next sweep", slotName,
-                                source.getName());
+                    dropCandidates.add(new String[] {slotName, String.valueOf(projectId)});
+                }
+                if (maxDropsPerSweep <= 0) {
+                    if (!dropCandidates.isEmpty()) {
+                        log.error("Automatic orphan PG slot cleanup is disabled by"
+                                + " sync.cdc.pg.orphan-slot-max-drops-per-sweep<=0; {} orphan"
+                                + " slot(s) left untouched on source '{}': {}", dropCandidates.size(),
+                                source.getName(), dropCandidates.stream()
+                                        .map(c -> c[0]).toList());
+                    }
+                } else if (dropCandidates.size() > maxDropsPerSweep) {
+                    // A mass-drop is far more likely a misclassification bug / metadata
+                    // restore than a legitimate cleanup. Refuse the whole batch and surface
+                    // it for manual review instead of wiping the cluster's slots.
+                    log.error("Refusing automatic orphan PG slot cleanup on source '{}': {}"
+                            + " slots exceed the per-sweep safety cap {} — inspect the"
+                            + " projects/slots before dropping manually (raise"
+                            + " sync.cdc.pg.orphan-slot-max-drops-per-sweep only if every"
+                            + " candidate is confirmed orphaned): {}", source.getName(),
+                            dropCandidates.size(), maxDropsPerSweep,
+                            dropCandidates.stream().map(c -> c[0]).toList());
+                } else {
+                    for (String[] candidate : dropCandidates) {
+                        String slotName = candidate[0];
+                        long projectId = Long.parseLong(candidate[1]);
+                        String key = source.getId() + ":" + slotName;
+                        if (PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, slotName,
+                                properties)) {
+                            orphanSince.remove(key);
+                            log.warn("Dropped orphan PG replication slot '{}' on source '{}'"
+                                    + " after grace period (project deleted or switched"
+                                    + " strategy/source); check active projects before they"
+                                    + " restart if this was unexpected", slotName,
+                                    source.getName());
+                        } else {
+                            log.warn("Could not drop orphan PG replication slot '{}' on source"
+                                    + " '{}' yet; it will be retried on the next sweep", slotName,
+                                    source.getName());
+                        }
                     }
                 }
             } catch (SQLException | RuntimeException e) {
