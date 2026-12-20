@@ -241,6 +241,29 @@ class PgLogicalCdcConsumerPluginTest {
     }
 
     @Test
+    void kingbaseSyslogicalStreamingIsOnByDefault() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.KINGBASE, null, new SyncProperties(), stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot("syslogical_output", false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("syslogical_output");
+        assertThat(consumer.binaryOutput()).isTrue();
+        assertThat(stats.snapshot()).containsEntry("pgTransport", "streaming");
+    }
+
+    @Test
+    void kingbaseSyslogicalStreamingCanBeDisabled() throws Exception {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().getPg().setKingbaseStreaming(false);
+        PgLogicalCdcConsumer consumer = consumer(DatabaseType.KINGBASE, null, properties, stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot("syslogical_output", false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("syslogical_output");
+        assertThat(consumer.binaryOutput()).isTrue();
+        assertThat(stats.snapshot()).containsEntry("pgTransport", "polling");
+    }
+
+    @Test
     void nativePostgresExplicitTestDecodingIsNotOverriddenByAutoProbe() throws Exception {
         PgLogicalCdcConsumer consumer =
                 consumer(DatabaseType.POSTGRESQL, "test_decoding", new SyncProperties());

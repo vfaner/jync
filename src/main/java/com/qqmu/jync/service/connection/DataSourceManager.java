@@ -378,20 +378,23 @@ public class DataSourceManager {
     }
 
     /**
-     * One unpooled connection in PostgreSQL replication mode, for logical replication
-     * streaming. pgjdbc only accepts {@code START_REPLICATION} on a connection opened with
-     * the {@code replication=database} startup property, which no pooled URL carries (the
-     * pool is also the wrong lifetime: the stream outlives every normal cycle). Native
-     * pgjdbc only — the replication API is not part of the Kingbase/openGauss forks.
+     * One unpooled connection in replication mode, for logical replication streaming.
+     * pgjdbc and the KingbaseES driver only accept {@code START_REPLICATION} on a connection
+     * opened with the {@code replication=database} startup property, which no pooled URL
+     * carries (the pool is also the wrong lifetime: the stream outlives every normal cycle).
+     * Other PG-family forks (openGauss, HighGo, Vastbase) stay on the polling transport.
      */
     public Connection openReplicationConnection(DatabaseConfig config) throws SQLException {
         if (config == null) {
             throw new SQLException("A source connection is required for replication streaming");
         }
         String driverClass = resolveDriverClass(config);
-        if (!driverClass.startsWith("org.postgresql.")) {
-            throw new SQLException("Logical replication streaming needs the PostgreSQL JDBC"
-                    + " driver; connection '" + config.getName() + "' uses " + driverClass);
+        boolean pgDriver = driverClass.startsWith("org.postgresql.");
+        boolean kingbaseDriver = driverClass.startsWith("com.kingbase8.");
+        if (!pgDriver && !kingbaseDriver) {
+            throw new SQLException("Logical replication streaming needs the PostgreSQL or"
+                    + " KingbaseES JDBC driver; connection '" + config.getName()
+                    + "' uses " + driverClass);
         }
         return openUnpooled(driverClass, config.getCustomJarPath(),
                 replicationUrl(buildJdbcUrl(config)),

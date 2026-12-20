@@ -1096,6 +1096,14 @@ public class SyncProperties {
              */
             private long streamingIdleMs = 300_000L;
             /**
+             * Streaming for KingbaseES {@code syslogical_output} through the kingbase8
+             * driver's KBReplicationConnection API (on by default). Verified on
+             * KingbaseES V8R6C008B0014 and V9R1C001B0025 with the bundled kingbase8 9.x
+             * driver; an unsupported driver/kernel falls back to the polling transport
+             * automatically. Set false to force pull polling.
+             */
+            private boolean kingbaseStreaming = true;
+            /**
              * WAL a slot may hold back before the status panel flags it. A slot that stops
              * advancing pins every WAL segment after its {@code restart_lsn}, and a full
              * source disk takes the whole database down. {@code 0} disables the flag; the

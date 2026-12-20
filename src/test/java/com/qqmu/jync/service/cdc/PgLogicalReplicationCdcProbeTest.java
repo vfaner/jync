@@ -70,6 +70,7 @@ class PgLogicalReplicationCdcProbeTest {
         when(conn.createStatement()).thenReturn(stmt);
         DatabaseMetaData md = mock(DatabaseMetaData.class);
         when(md.getDatabaseProductName()).thenReturn("PostgreSQL");
+        when(md.getDatabaseMajorVersion()).thenReturn(16);
         when(conn.getMetaData()).thenReturn(md);
 
         // ②③ 走 Statement,按 SQL 内容分发;④ 的 slot create/drop 是 execute(),mock 默认放行。

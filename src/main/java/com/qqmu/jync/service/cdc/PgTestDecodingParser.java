@@ -374,7 +374,8 @@ public final class PgTestDecodingParser {
         // The old image can carry a placeholder even when the new image does not (FULL
         // identity UPDATE whose TOASTed column became inline): clean it independently so
         // the sentinel never reaches key comparison or delete binding.
-        if (op == Op.UPDATE && oldImage != null) {
+        if (op == Op.UPDATE && oldImage != null
+                && oldImage.containsValue(UNCHANGED_TOAST_MARKER)) {
             oldImage.values().removeIf(value -> value == UNCHANGED_TOAST_MARKER);
         }
         Set<String> unchangedColumns = Set.of();
@@ -633,7 +634,7 @@ public final class PgTestDecodingParser {
         if (op == Op.DELETE) {
             return "no-tuple-data: DELETE has no old tuple (the source table may lack a primary key or use REPLICA IDENTITY NOTHING)";
         }
-        return "no-tuple-data: test_decoding produced no tuple for this " + op + " 的行数据";
+        return "no-tuple-data: test_decoding produced no tuple for this " + op;
     }
 
     /**
@@ -644,7 +645,10 @@ public final class PgTestDecodingParser {
     static Map<String, Object> parseColumns(String payload) {
         String body = payload;
         List<String> names = new ArrayList<>();
-        List<Object> values = new ArrayList<>();
+        // Dense value array instead of ArrayList: one fewer per-row container allocation
+        // and no entry boxing on the text-decoding fallback hot path.
+        Object[] values = new Object[8];
+        int valueCount = 0;
         int i = 0;
         int n = body.length();
         while (i < n) {
@@ -692,26 +696,51 @@ public final class PgTestDecodingParser {
                 // (Windows paths, JSON unicode escapes, bytea hex output) or dropped the whole
                 // row when a space split the token.
                 EString parsed = readEscapeString(body, i + 2);
+                if (parsed == null) {
+                    return null;
+                }
                 value = parsed.value();
                 i = parsed.next();
             } else if (i < n && body.charAt(i) == '\'') {
-                StringBuilder sb = new StringBuilder();
-                i++; // consume opening quote
-                while (i < n) {
-                    char c = body.charAt(i);
+                // Fast path: scan for the closing quote once; only values carrying a
+                // doubled-quote escape need the StringBuilder rewrite. Most text values
+                // have no escapes, so this avoids a char-by-char copy on every cell.
+                int quoteStart = i;
+                int scan = i + 1;
+                boolean escaped = false;
+                while (scan < n) {
+                    char c = body.charAt(scan);
                     if (c == '\'') {
-                        if (i + 1 < n && body.charAt(i + 1) == '\'') {
-                            sb.append('\'');
-                            i += 2;
+                        if (scan + 1 < n && body.charAt(scan + 1) == '\'') {
+                            escaped = true;
+                            scan += 2;
                             continue;
                         }
-                        i++; // consume closing quote
                         break;
                     }
-                    sb.append(c);
-                    i++;
+                    scan++;
                 }
-                value = sb.toString();
+                if (scan >= n) {
+                    return null; // unterminated string literal: malformed payload
+                }
+                if (!escaped) {
+                    value = body.substring(quoteStart + 1, scan);
+                } else {
+                    StringBuilder sb = new StringBuilder(scan - quoteStart);
+                    int k = quoteStart + 1;
+                    while (k < scan) {
+                        char c = body.charAt(k);
+                        if (c == '\'') {
+                            sb.append('\'');
+                            k += 2; // doubled quote escape
+                        } else {
+                            sb.append(c);
+                            k++;
+                        }
+                    }
+                    value = sb.toString();
+                }
+                i = scan + 1;
             } else if (isArrayType(type) && arrayBraceIndex(body, i) >= 0) {
                 // test_decoding prints an array unquoted but its text form can contain
                 // spaces inside quoted elements ({a b,c}); stopping at whitespace would
@@ -765,11 +794,14 @@ public final class PgTestDecodingParser {
                 value = coerceByType(s, type);
             }
             names.add(name);
-            values.add(value);
+            if (valueCount == values.length) {
+                values = java.util.Arrays.copyOf(values, values.length * 2);
+            }
+            values[valueCount++] = value;
         }
         CompactRow row = schemaFor(names).newRow();
-        for (int j = 0; j < names.size(); j++) {
-            row.putDirect(j, values.get(j));
+        for (int j = 0; j < valueCount; j++) {
+            row.putDirect(j, values[j]);
         }
         return row;
     }
@@ -787,6 +819,7 @@ public final class PgTestDecodingParser {
         int n = body.length();
         int i = start;
         StringBuilder sb = new StringBuilder();
+        boolean closed = false;
         while (i < n) {
             char c = body.charAt(i);
             if (c == '\'') {
@@ -796,6 +829,7 @@ public final class PgTestDecodingParser {
                     continue;
                 }
                 i++; // closing quote
+                closed = true;
                 break;
             }
             if (c != '\\' || i + 1 >= n) {
@@ -853,7 +887,7 @@ public final class PgTestDecodingParser {
                 }
             }
         }
-        return new EString(sb.toString(), i);
+        return closed ? new EString(sb.toString(), i) : null;
     }
 
     /**

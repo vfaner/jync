@@ -126,7 +126,17 @@ public final class PgOutputParser {
         if (data == null || !data.hasRemaining()) {
             return null;
         }
-        return parseBuffer(data.slice().order(ByteOrder.BIG_ENDIAN));
+        // Parse in place and restore the caller's view: avoids allocating a slice wrapper
+        // for every protocol message on the streaming hot path.
+        int savedPosition = data.position();
+        ByteOrder savedOrder = data.order();
+        try {
+            data.order(ByteOrder.BIG_ENDIAN);
+            return parseBuffer(data);
+        } finally {
+            data.order(savedOrder);
+            data.position(savedPosition);
+        }
     }
 
     private PgTestDecodingParser.SlotLine parseBuffer(ByteBuffer buf) {
@@ -287,7 +297,7 @@ public final class PgOutputParser {
             }
         } catch (RuntimeException e) {
             return row(PgTestDecodingParser.ParsedChange.decodeFailure(
-                    "failed to parse pgoutput message '" + type + "' 解析失败：" + e.getMessage()));
+                    "failed to parse pgoutput message '" + type + "': " + e.getMessage()));
         }
     }
 

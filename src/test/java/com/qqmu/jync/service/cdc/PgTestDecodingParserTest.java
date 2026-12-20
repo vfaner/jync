@@ -204,6 +204,24 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void unterminatedQuotedStringIsAMalformedPayloadNotAPartialRow() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[integer]:1 body[text]:'never closed");
+
+        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.DECODE_FAILURE);
+        assertThat(line.change.row).isNull();
+    }
+
+    @Test
+    void unterminatedEscapeStringIsAMalformedPayload() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.t: INSERT: id[integer]:1 body[text]:E'never closed\\");
+
+        assertThat(line.change.skip).isEqualTo(PgTestDecodingParser.Skip.DECODE_FAILURE);
+        assertThat(line.change.row).isNull();
+    }
+
+    @Test
     void nonTableLineIsSkippedWithReason() {
         PgTestDecodingParser.SlotLine line = parser.parse("some random noise");
         assertThat(line.change).isNotNull();

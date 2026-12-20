@@ -138,6 +138,8 @@ class KingbaseSyslogicalOutputIT {
         project.setId(1L);
         project.setName("kb-syslogical");
         CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(true);
         DataSourceManager dsm = mock(DataSourceManager.class);
         when(dsm.getConnection(any())).thenAnswer(inv -> source());
         when(dsm.openFreshConnection(any())).thenAnswer(inv -> source());

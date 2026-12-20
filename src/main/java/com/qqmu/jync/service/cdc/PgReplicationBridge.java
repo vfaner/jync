@@ -10,18 +10,25 @@ import java.util.concurrent.TimeUnit;
 import com.qqmu.jync.model.DatabaseType;
 
 /**
- * Reflection bridge to pgjdbc's logical replication stream
- * ({@code org.postgresql.PGConnection#getReplicationAPI} → {@code START_REPLICATION}). The
- * PostgreSQL driver is bundled at {@code runtime} scope, so its replication types must not
+ * Reflection bridge to the logical replication streaming APIs of the bundled PostgreSQL and
+ * KingbaseES JDBC drivers:
+ * <ul>
+ *   <li>pgjdbc ({@code org.postgresql.PGConnection#getReplicationAPI} →
+ *       {@code START_REPLICATION});</li>
+ *   <li>KingbaseES ({@code com.kingbase8.jdbc.KbConnection#getReplicationAPI} →
+ *       {@code com.kingbase8.replication.KBReplicationConnection}).</li>
+ * </ul>
+ * Both drivers are bundled at {@code runtime} scope, so their replication types must not
  * appear on the compile classpath; every call goes through reflection, exactly like
  * {@code PgCopyBridge} does for COPY.
  *
  * <p>Streaming is the alternative to polling {@code pg_logical_slot_peek_changes}: the
  * server pushes decoded WAL as it commits instead of being asked for it, removing the
  * poll interval from the end-to-end latency and the repeated peek queries from the source.
- * Only native pgjdbc is bridged; KingbaseES/openGauss and other forks keep polling.
+ * KingbaseES support is opt-in ({@code sync.cdc.pg.kingbase-streaming}); the caller falls
+ * back to polling on an unsupported endpoint, driver or vendor kernel.
  *
- * <p>The caller opens the connection in replication mode (pgjdbc requires the
+ * <p>The caller opens the connection in replication mode (the driver requires the
  * {@code replication=database} startup property; see
  * {@code DataSourceManager#openReplicationConnection}) and owns its lifetime. This class
  * only wraps the stream.
@@ -32,27 +39,35 @@ public final class PgReplicationBridge {
     private static final String STREAM = "org.postgresql.replication.PGReplicationStream";
     private static final String LSN = "org.postgresql.replication.LogSequenceNumber";
 
+    private static final String KB_CONNECTION = "com.kingbase8.jdbc.KbConnection";
+    private static final String KB_REPLICATION_CONNECTION =
+            "com.kingbase8.replication.KBReplicationConnection";
+    private static final String KB_STREAM = "com.kingbase8.replication.KBReplicationStream";
+    private static final String KB_LSN = "com.kingbase8.replication.LogSequenceNumber";
+
     /** Resolved once; a null handle means the driver does not expose the API. */
-    private static volatile Handles handles;
-    private static volatile boolean handlesResolved;
+    private static volatile PgHandles pgHandles;
+    private static volatile boolean pgHandlesResolved;
+    private static volatile KbHandles kbHandles;
+    private static volatile boolean kbHandlesResolved;
 
     private PgReplicationBridge() {
     }
 
-    /** Whether this source supports the streaming transport (native pgjdbc only). */
+    /** Whether this source supports the streaming transport for its driver family. */
     public static boolean available(Connection conn, DatabaseType type) {
-        if (conn == null || type != DatabaseType.POSTGRESQL) {
+        if (conn == null) {
             return false;
         }
-        Handles h = handles();
-        if (h == null) {
+        if (type == DatabaseType.KINGBASE) {
+            KbHandles h = kbHandles();
+            return h != null && h.matches(conn);
+        }
+        if (type != DatabaseType.POSTGRESQL && type != DatabaseType.CUSTOM) {
             return false;
         }
-        try {
-            return conn.isWrapperFor(h.pgConnection);
-        } catch (SQLException | RuntimeException e) {
-            return false;
-        }
+        PgHandles h = pgHandles();
+        return h != null && h.matches(conn);
     }
 
     /**
@@ -60,8 +75,9 @@ public final class PgReplicationBridge {
      * slot's own {@code confirmed_flush_lsn}; callers that need a specific position supply
      * a slot already restored to it (the consumer's baseline does).
      *
-     * <p>{@code publication} and protocol version are pgoutput options. The caller must
-     * have created the slot with the pgoutput plugin and ensured the publication exists.
+     * <p>{@code publication} and protocol version are pgoutput/syslogical_output options.
+     * The caller must have created the slot with the matching plugin and ensured the
+     * publication exists.
      */
     public static Stream open(Connection conn, String slotName, String publication,
                               int statusIntervalSeconds) throws SQLException {
@@ -71,7 +87,15 @@ public final class PgReplicationBridge {
         if (publication == null || publication.isBlank()) {
             throw new SQLException("pgoutput streaming requires a publication name");
         }
-        Handles h = handles();
+        if (conn != null && isKingbaseConnection(conn)) {
+            return openKingbase(conn, slotName, publication, statusIntervalSeconds);
+        }
+        return openPostgres(conn, slotName, publication, statusIntervalSeconds);
+    }
+
+    private static Stream openPostgres(Connection conn, String slotName, String publication,
+                                       int statusIntervalSeconds) throws SQLException {
+        PgHandles h = pgHandles();
         if (h == null) {
             throw new SQLException("Logical replication streaming needs the PostgreSQL"
                     + " JDBC driver (org.postgresql), which this connection does not use");
@@ -94,7 +118,7 @@ public final class PgReplicationBridge {
             // position may move the slot's confirmed_flush_lsn.
             builder = h.withAutomaticFlush.invoke(builder, false);
             Object stream = h.start.invoke(builder);
-            return new Stream(stream, h);
+            return new Stream(stream, h.streamMethods());
         } catch (InvocationTargetException e) {
             throw asSqlException(e.getCause());
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -106,14 +130,44 @@ public final class PgReplicationBridge {
         }
     }
 
+    private static Stream openKingbase(Connection conn, String slotName, String publication,
+                                       int statusIntervalSeconds) throws SQLException {
+        KbHandles h = kbHandles();
+        if (h == null) {
+            throw new SQLException("Logical replication streaming needs the KingbaseES"
+                    + " JDBC driver (com.kingbase8), which this connection does not use");
+        }
+        try {
+            Object api = h.replicationApi(conn);
+            Object chained = h.replicationStream.invoke(api);
+            Object builder = h.logical.invoke(chained);
+            builder = h.withSlotName.invoke(builder, slotName);
+            builder = h.withSlotOptionInt.invoke(builder, "proto_version", 1);
+            builder = h.withSlotOptionString.invoke(builder, "publication_names",
+                    PgLogicalCdcConsumer.publicationOptionName(publication));
+            int interval = Math.max(1, statusIntervalSeconds);
+            builder = h.withStatusInterval.invoke(builder, interval, TimeUnit.SECONDS);
+            // KingbaseES's KBReplicationStream has no automatic-flush switch; its
+            // V3KBReplicationStream sends exactly the applied/flushed LSNs set below (unlike
+            // pgjdbc's auto flush it does not promote lastFlushed to the server WAL end).
+            Object stream = h.start.invoke(builder);
+            return new Stream(stream, h.streamMethods());
+        } catch (InvocationTargetException e) {
+            throw asSqlException(e.getCause());
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new SQLException("Logical replication streaming is not supported by this"
+                    + " KingbaseES JDBC driver: " + e.getMessage(), e);
+        }
+    }
+
     /** One open logical replication stream; close it to end {@code START_REPLICATION}. */
     public static final class Stream implements AutoCloseable {
         private final Object delegate;
-        private final Handles handles;
+        private final StreamMethods methods;
 
-        private Stream(Object delegate, Handles handles) {
+        private Stream(Object delegate, StreamMethods methods) {
             this.delegate = delegate;
-            this.handles = handles;
+            this.methods = methods;
         }
 
         /**
@@ -123,7 +177,7 @@ public final class PgReplicationBridge {
          */
         public byte[] read() throws SQLException {
             try {
-                ByteBuffer buffer = (ByteBuffer) handles.read.invoke(delegate);
+                ByteBuffer buffer = (ByteBuffer) methods.read.invoke(delegate);
                 return copy(buffer);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
@@ -146,7 +200,7 @@ public final class PgReplicationBridge {
          */
         public ByteBuffer readPendingBuffer() throws SQLException {
             try {
-                return (ByteBuffer) handles.readPending.invoke(delegate);
+                return (ByteBuffer) methods.readPending.invoke(delegate);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
             } catch (ReflectiveOperationException | RuntimeException e) {
@@ -157,8 +211,8 @@ public final class PgReplicationBridge {
         /** LSN the driver received last; the slot feedback position after a commit. */
         public String lastReceiveLsn() {
             try {
-                Object lsn = handles.getLastReceiveLsn.invoke(delegate);
-                return lsn == null ? null : (String) handles.asString.invoke(lsn);
+                Object lsn = methods.getLastReceiveLsn.invoke(delegate);
+                return lsn == null ? null : (String) methods.asString.invoke(lsn);
             } catch (ReflectiveOperationException | RuntimeException e) {
                 return null;
             }
@@ -175,9 +229,9 @@ public final class PgReplicationBridge {
                 return;
             }
             try {
-                Object value = handles.lsnValueOf.invoke(null, lsn);
-                handles.setAppliedLsn.invoke(delegate, value);
-                handles.setFlushedLsn.invoke(delegate, value);
+                Object value = methods.lsnValueOf.invoke(null, lsn);
+                methods.setAppliedLsn.invoke(delegate, value);
+                methods.setFlushedLsn.invoke(delegate, value);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
             } catch (ReflectiveOperationException | RuntimeException e) {
@@ -189,7 +243,7 @@ public final class PgReplicationBridge {
         /** Sends the standby status update now instead of waiting for the interval. */
         public void forceStatus() throws SQLException {
             try {
-                handles.forceUpdateStatus.invoke(delegate);
+                methods.forceUpdateStatus.invoke(delegate);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
             } catch (ReflectiveOperationException | RuntimeException e) {
@@ -201,7 +255,7 @@ public final class PgReplicationBridge {
         @Override
         public void close() {
             try {
-                handles.close.invoke(delegate);
+                methods.close.invoke(delegate);
             } catch (ReflectiveOperationException | RuntimeException ignored) {
                 // Closing is best-effort: the caller is tearing the connection down anyway.
             }
@@ -222,24 +276,76 @@ public final class PgReplicationBridge {
                 : new SQLException("Logical replication failed: " + cause, cause);
     }
 
-    private static Handles handles() {
-        if (!handlesResolved) {
+    private static boolean isKingbaseConnection(Connection conn) {
+        String name = conn.getClass().getName();
+        if (name.startsWith("com.kingbase8.")) {
+            return true;
+        }
+        if (name.startsWith("org.postgresql.")) {
+            return false;
+        }
+        try {
+            return conn.isWrapperFor(Class.forName(KB_CONNECTION));
+        } catch (SQLException | ClassNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static PgHandles pgHandles() {
+        if (!pgHandlesResolved) {
             synchronized (PgReplicationBridge.class) {
-                if (!handlesResolved) {
+                if (!pgHandlesResolved) {
                     try {
-                        handles = new Handles();
+                        pgHandles = new PgHandles();
                     } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
-                        handles = null;
+                        pgHandles = null;
                     } finally {
-                        handlesResolved = true;
+                        pgHandlesResolved = true;
                     }
                 }
             }
         }
-        return handles;
+        return pgHandles;
     }
 
-    private static final class Handles {
+    private static KbHandles kbHandles() {
+        if (!kbHandlesResolved) {
+            synchronized (PgReplicationBridge.class) {
+                if (!kbHandlesResolved) {
+                    try {
+                        kbHandles = new KbHandles();
+                    } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+                        kbHandles = null;
+                    } finally {
+                        kbHandlesResolved = true;
+                    }
+                }
+            }
+        }
+        return kbHandles;
+    }
+
+    /** Reflective handles shared by both drivers' stream objects (method names match). */
+    private record StreamMethods(Method read, Method readPending, Method getLastReceiveLsn,
+                                 Method setAppliedLsn, Method setFlushedLsn,
+                                 Method forceUpdateStatus, Method close,
+                                 Method lsnValueOf, Method asString) {
+        static StreamMethods of(Class<?> streamType, Class<?> lsnType)
+                throws ReflectiveOperationException {
+            return new StreamMethods(
+                    streamType.getMethod("read"),
+                    streamType.getMethod("readPending"),
+                    streamType.getMethod("getLastReceiveLSN"),
+                    streamType.getMethod("setAppliedLSN", lsnType),
+                    streamType.getMethod("setFlushedLSN", lsnType),
+                    streamType.getMethod("forceUpdateStatus"),
+                    streamType.getMethod("close"),
+                    lsnType.getMethod("valueOf", String.class),
+                    lsnType.getMethod("asString"));
+        }
+    }
+
+    private static final class PgHandles {
         final Class<?> pgConnection;
         final Method getReplicationApi;
         final Method replicationStream;
@@ -250,17 +356,9 @@ public final class PgReplicationBridge {
         final Method withStatusInterval;
         final Method withAutomaticFlush;
         final Method start;
-        final Method read;
-        final Method readPending;
-        final Method getLastReceiveLsn;
-        final Method asString;
-        final Method setAppliedLsn;
-        final Method setFlushedLsn;
-        final Method forceUpdateStatus;
-        final Method close;
-        final Method lsnValueOf;
+        final StreamMethods streamMethods;
 
-        Handles() throws ReflectiveOperationException {
+        PgHandles() throws ReflectiveOperationException {
             pgConnection = Class.forName(PG_CONNECTION);
             Class<?> replicationConnection =
                     Class.forName("org.postgresql.replication.PGReplicationConnection");
@@ -284,15 +382,76 @@ public final class PgReplicationBridge {
             withSlotOptionString = logical.getMethod("withSlotOption", String.class,
                     String.class);
             start = logical.getMethod("start");
-            read = streamType.getMethod("read");
-            readPending = streamType.getMethod("readPending");
-            getLastReceiveLsn = streamType.getMethod("getLastReceiveLSN");
-            setAppliedLsn = streamType.getMethod("setAppliedLSN", lsnType);
-            setFlushedLsn = streamType.getMethod("setFlushedLSN", lsnType);
-            forceUpdateStatus = streamType.getMethod("forceUpdateStatus");
-            close = streamType.getMethod("close");
-            lsnValueOf = lsnType.getMethod("valueOf", String.class);
-            asString = lsnType.getMethod("asString");
+            streamMethods = StreamMethods.of(streamType, lsnType);
+        }
+
+        boolean matches(Connection conn) {
+            try {
+                return conn.isWrapperFor(pgConnection);
+            } catch (SQLException | RuntimeException e) {
+                return false;
+            }
+        }
+
+        StreamMethods streamMethods() {
+            return streamMethods;
+        }
+    }
+
+    private static final class KbHandles {
+        final Method getReplicationApi;
+        final Method replicationStream;
+        final Method logical;
+        final Method withSlotName;
+        final Method withSlotOptionInt;
+        final Method withSlotOptionString;
+        final Method withStatusInterval;
+        final Method start;
+        final StreamMethods streamMethods;
+
+        KbHandles() throws ReflectiveOperationException {
+            Class<?> kbConnection = Class.forName(KB_CONNECTION);
+            Class<?> replicationConnection = Class.forName(KB_REPLICATION_CONNECTION);
+            Class<?> chained = Class.forName(
+                    "com.kingbase8.replication.fluent.ChainedStreamBuilder");
+            Class<?> common = Class.forName(
+                    "com.kingbase8.replication.fluent.ChainedCommonStreamBuilder");
+            Class<?> logical = Class.forName(
+                    "com.kingbase8.replication.fluent.logical.ChainedLogicalStreamBuilder");
+            Class<?> streamType = Class.forName(KB_STREAM);
+            Class<?> lsnType = Class.forName(KB_LSN);
+
+            getReplicationApi = kbConnection.getMethod("getReplicationAPI");
+            replicationStream = replicationConnection.getMethod("replicationStream");
+            this.logical = chained.getMethod("logical");
+            withSlotName = common.getMethod("withSlotName", String.class);
+            withStatusInterval = common.getMethod("withStatusInterval", int.class,
+                    TimeUnit.class);
+            withSlotOptionInt = logical.getMethod("withSlotOption", String.class, int.class);
+            withSlotOptionString = logical.getMethod("withSlotOption", String.class,
+                    String.class);
+            start = logical.getMethod("start");
+            streamMethods = StreamMethods.of(streamType, lsnType);
+        }
+
+        Object replicationApi(Connection conn) throws ReflectiveOperationException,
+                SQLException {
+            if (getReplicationApi.getDeclaringClass().isInstance(conn)) {
+                return getReplicationApi.invoke(conn);
+            }
+            return conn.unwrap(Class.forName(KB_REPLICATION_CONNECTION));
+        }
+
+        boolean matches(Connection conn) {
+            try {
+                return getReplicationApi.getDeclaringClass().isInstance(conn);
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+
+        StreamMethods streamMethods() {
+            return streamMethods;
         }
     }
 }

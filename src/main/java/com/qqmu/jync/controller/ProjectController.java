@@ -2047,16 +2047,21 @@ public class ProjectController {
             }
             config.setPgPlugin(pgPlugin == null || pgPlugin.isBlank()
                     ? null : pgPlugin.trim().toLowerCase(java.util.Locale.ROOT));
-            // Streaming pushes the plugin's output over START_REPLICATION, so it only makes
-            // sense with native PostgreSQL's pgoutput. Reject an explicit contradiction at
-            // save time instead of parking the project at the first cycle.
+            // Streaming pushes the plugin's output over START_REPLICATION: native
+            // PostgreSQL uses pgoutput; KingbaseES uses syslogical_output only when the
+            // opt-in kingbase-streaming switch is enabled. Reject an explicit contradiction
+            // at save time instead of parking the project at the first cycle.
             if (Boolean.TRUE.equals(form.getPgStreaming())) {
                 String effectivePlugin = pgPlugin == null || pgPlugin.isBlank()
                         ? properties.getCdc().getPg().getPlugin() : pgPlugin.trim();
                 boolean autoPlugin = effectivePlugin == null || effectivePlugin.isBlank()
                         || "auto".equalsIgnoreCase(effectivePlugin);
-                if (kingbasePluginSource
-                        || !(autoPlugin || "pgoutput".equalsIgnoreCase(effectivePlugin))) {
+                boolean allowed = kingbasePluginSource
+                        ? properties.getCdc().getPg().isKingbaseStreaming()
+                                && (autoPlugin || "syslogical_output"
+                                        .equalsIgnoreCase(effectivePlugin))
+                        : autoPlugin || "pgoutput".equalsIgnoreCase(effectivePlugin);
+                if (!allowed) {
                     return ConfigSaveOutcome.error(
                             "error.project.cdc.pgStreaming.requiresPgOutput");
                 }

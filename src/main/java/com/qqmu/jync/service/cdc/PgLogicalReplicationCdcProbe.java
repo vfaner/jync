@@ -317,7 +317,14 @@ public class PgLogicalReplicationCdcProbe {
         boolean slotCreated = false;
         boolean pubCreated = false;
         try (Statement st = conn.createStatement()) {
-            st.execute("CREATE PUBLICATION " + pubName + probePublicationTarget(ownerTables));
+            List<String[]> publicationTables = ownerTables;
+            if (ownerTables != null && !ownerTables.isEmpty()
+                    && !PgLogicalCdcConsumer.supportsPublishViaPartitionRoot(conn, plugin)) {
+                publicationTables = PgLogicalCdcConsumer.expandPublicationTables(conn,
+                        ownerTables);
+            }
+            st.execute("CREATE PUBLICATION " + pubName
+                    + probePublicationTarget(publicationTables));
             pubCreated = true;
             st.execute("SELECT pg_create_logical_replication_slot('" + slotName
                     + "', '" + plugin + "')");

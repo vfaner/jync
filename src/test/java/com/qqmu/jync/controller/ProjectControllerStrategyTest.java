@@ -262,7 +262,7 @@ class ProjectControllerStrategyTest {
 
         stubDetail(DatabaseType.KINGBASE);
         MvcResult streamingRejected = mvc.perform(configPost("PG_LOGICAL_CDC")
-                        .param("pgPlugin", "syslogical_output")
+                        .param("pgPlugin", "test_decoding")
                         .param("pgStreaming", "true"))
                 .andExpect(status().is3xxRedirection())
                 .andReturn();

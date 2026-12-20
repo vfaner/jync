@@ -797,6 +797,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             closePollingSource();
                             conn = null;
                             reusedPollingSource = false;
+                        } else if (dedicatedSource) {
+                            // Same for the dedicated KingbaseES setup connection: the
+                            // stream opens its own replication-mode connection.
+                            closeSyslogicalSource();
+                            conn = null;
+                            dedicatedSource = false;
                         }
                         rowsDrained = drainStreaming(slotName);
                         if (running && rowsDrained == 0 && lastFailure.get() == null) {
@@ -817,6 +823,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         break;
                     }
                     if (binaryOutput && isMissingPublicationError(e)) {
+                        if (kingbaseSource && PLUGIN_SYSLOGICAL_OUTPUT.equals(decodingPlugin)) {
+                            // KingbaseES syslogical_output cannot resolve a publication that
+                            // did not exist when its slot was created even after the publication
+                            // is later created; recreating the publication cannot repair that
+                            // slot, so surface the actionable recovery instead of looping
+                            // silently forever.
+                            String hint = "KingbaseES syslogical_output slot '" + slotName
+                                    + "' cannot resolve publication '" + publicationName
+                                    + "' (the slot was likely created before the publication;"
+                                    + " KingbaseES requires the publication to exist first)."
+                                    + " Release the replication slot and rebuild the baseline.";
+                            log.warn("PG project {}: {}", projectId, hint);
+                            e = new SQLException(
+                                    CdcFailureClassifier.describe(e) + " — " + hint, e);
+                        }
                         // The publication may have been dropped externally while the cached
                         // signature still matched; clear it so the next cycle re-creates it.
                         publishedSignature = null;
@@ -1076,6 +1097,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 String lower = message.toLowerCase(Locale.ROOT);
                 if (lower.contains("logical replication streaming needs the postgresql"
                         + " jdbc driver")
+                        || lower.contains("logical replication streaming needs the kingbasees"
+                                + " jdbc driver")
+                        || lower.contains("logical replication streaming needs the postgresql"
+                                + " or kingbasees jdbc driver")
                         || lower.contains("unsupported startup parameter")
                         || lower.contains("no pg_hba.conf entry")
                         || lower.contains("max_wal_senders")
@@ -1132,11 +1157,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String resolved = isBinaryPlugin(plugin) ? plugin : PLUGIN_TEST_DECODING;
         this.decodingPlugin = resolved;
         this.binaryOutput = isBinaryPlugin(resolved);
-        // START_REPLICATION is only implemented for native PostgreSQL's pgoutput.
-        this.streaming = wantedStreaming && PLUGIN_PGOUTPUT.equals(resolved);
-        if (wantedStreaming && !PLUGIN_PGOUTPUT.equals(resolved)) {
-            log.debug("Project {} uses {}; streaming applies only to native PostgreSQL +"
-                    + " pgoutput, keeping the pull transport", project.getId(), resolved);
+        boolean streamingCapable = PLUGIN_PGOUTPUT.equals(resolved)
+                || (kingbaseSource && PLUGIN_SYSLOGICAL_OUTPUT.equals(resolved)
+                        && properties.getCdc().getPg().isKingbaseStreaming());
+        this.streaming = wantedStreaming && streamingCapable;
+        if (wantedStreaming && !streamingCapable) {
+            log.debug("Project {} uses {}; keeping the pull transport (streaming applies to"
+                    + " native PostgreSQL pgoutput, or KingbaseES syslogical_output with"
+                    + " sync.cdc.pg.kingbase-streaming=true)",
+                    project.getId(), resolved);
         }
         if (stats != null) {
             stats.setPgPlugin(resolved);
@@ -1269,7 +1298,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 return false;
             }
             try (Statement st = conn.createStatement()) {
-                String target = publicationTarget(ctx);
+                String target = publicationTarget(conn, ctx, plugin);
                 st.execute("CREATE PUBLICATION " + quotePgIdentifier(pubName)
                         + " FOR " + target);
                 pubCreated = true;
@@ -2573,7 +2602,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         lastIdleFlushAfterStreamNs = now;
-        try (Connection conn = openMetadataConnection()) {
+        try (Connection conn = openIdleFlushConnection()) {
             String flushLsn = dialect.currentFlushLsn(conn);
             if (flushLsn == null) {
                 return;
@@ -2661,6 +2690,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long lastMaintenanceNs = started;
         long lastData = started;
         long lastRenew = started;
+        // Adaptive poll wait for readPending(): 5 ms right after activity so a quiet burst
+        // is picked up promptly, doubling to the idle 50 ms to keep wakeups low.
+        long idleWaitMs = 5L;
         Connection replication = null;
         PgReplicationBridge.Stream stream = null;
         try {
@@ -2685,8 +2717,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     lastMaintenanceNs = now;
                     // A partition attached while the stream is open otherwise arrives under
                     // an unknown leaf name and is dropped until restart; refresh on the same
-                    // maintenance tick (internally throttled).
+                    // maintenance tick (internally throttled). When the hierarchy changed,
+                    // close the stream at this transaction boundary so the outer cycle
+                    // refreshes an expanded publication with the new leaf partitions.
+                    int partitionVersionBefore = partitionMapVersion;
                     refreshPartitionMapIfDue(null);
+                    if (partitionMapVersion != partitionVersionBefore) {
+                        if (pendingLsn != null) {
+                            flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
+                            pendingLsn = null;
+                            rowsSinceFlush = 0;
+                        }
+                        break;
+                    }
                     // Streaming uses its own replication connection; do not block the stream
                     // waiting for a seat in a saturated source pool from maintenance probes.
                     DatabaseConfig sourceCfg = ctx.getSourceConfig();
@@ -2751,16 +2794,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         break;
                     }
                     try {
-                        // 10 ms made an idle streaming project wake up 100 times a second for
-                        // the whole idle-flush window; 50 ms keeps sub-100 ms CDC latency at a
-                        // fifth of the CPU wakeups.
-                        Thread.sleep(50);
+                        // Idle wait ramps 5 → 10 → 20 → 40 → 50 ms: active streams stay
+                        // responsive while a long idle window settles at 50 ms (a fifth of
+                        // the old 10 ms wakeup rate) without paying 50 ms on every burst.
+                        Thread.sleep(idleWaitMs);
+                        idleWaitMs = Math.min(50L, idleWaitMs * 2L);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
                     }
                     continue;
                 }
+                idleWaitMs = 5L;
                 lastData = now;
                 total++;
                 rowsSinceFlush++;
@@ -3116,6 +3161,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         if (loaded != null && !loaded.equals(partitionParents)) {
             partitionParents = loaded;
             partitionMapVersion++;
+            // The publication may have been expanded to leaf partitions on a server that
+            // cannot publish a partitioned parent; a newly attached/detached leaf needs the
+            // next ensurePublication pass to rebuild the table list.
+            publishedSignature = null;
         }
         partitionMapLoaded = true;
         lastPartitionRefreshNs = System.nanoTime();
@@ -4061,7 +4110,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * (which needs a superuser). Permission failures surface with the remedy in the message.
      */
     /** Target clause shared by the real publication and the auto-probe publication. */
-    private static String publicationTarget(SyncContext ctx) throws SQLException {
+    private static String publicationTarget(Connection conn, SyncContext ctx, String plugin)
+            throws SQLException {
         List<String> tables = ctx.getConfig() == null || ctx.getConfig().getTables() == null
                 ? List.of() : new ArrayList<>(ctx.getConfig().getTables());
         if (tables.isEmpty() && ctx.getConfig() != null
@@ -4071,16 +4121,152 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         if (tables.isEmpty()) {
             return "ALL TABLES";
         }
-        List<String> qualified = new ArrayList<>(tables.size());
+        String sourceSchema = ctx.getSourceSchema();
+        List<String[]> selected = new ArrayList<>(tables.size());
         for (String table : tables) {
-            qualified.add(quotePgQualified(ctx.getSourceSchema(), table));
+            selected.add(new String[]{sourceSchema, table});
         }
-        return "TABLE " + String.join(", ", qualified);
+        boolean partitionRoot = supportsPublishViaPartitionRoot(conn, plugin);
+        return "TABLE " + String.join(", ", qualifiedTablesForPublication(conn, selected,
+                partitionRoot));
+    }
+
+    /**
+     * Expands selected partitioned tables to their leaf partitions for publication on
+     * servers that cannot publish a partitioned parent directly (KingbaseES, PG < 13).
+     * Regular tables come back unchanged. A partitioned table with no leaf partition is
+     * rejected with a clear message rather than sending an unsupported parent to
+     * CREATE PUBLICATION.
+     */
+    static List<String[]> expandPublicationTables(Connection conn, List<String[]> tables)
+            throws SQLException {
+        if (tables == null || tables.isEmpty()) {
+            return List.of();
+        }
+        // One round trip for every selected table: the recursive catalog walk runs on the
+        // server for all roots at once instead of one query per table (a 200+ table
+        // project would otherwise issue 200+ catalog round trips on publication refresh).
+        List<String[]> inputs = new ArrayList<>(tables.size());
+        StringBuilder roots = new StringBuilder();
+        for (String[] table : tables) {
+            if (table == null || table.length < 2 || table[1] == null || table[1].isBlank()) {
+                continue;
+            }
+            int ord = inputs.size();
+            if (roots.length() > 0) {
+                roots.append(", ");
+            }
+            roots.append("(CAST(? AS integer), CAST(? AS text), CAST(? AS text))");
+            String schema = table[0] == null || table[0].isBlank() ? "" : table[0];
+            inputs.add(new String[]{String.valueOf(ord), schema, table[1]});
+        }
+        if (inputs.isEmpty()) {
+            return List.of();
+        }
+        String sql = "WITH RECURSIVE roots(ord, schema_name, table_name) AS (VALUES "
+                + roots + "), tree(ord, input_schema, input_table, oid, relname, nspname,"
+                + " relkind) AS ("
+                + " SELECT r.ord, r.schema_name, r.table_name, c.oid, c.relname, n.nspname,"
+                + " c.relkind"
+                + " FROM roots r"
+                + " JOIN pg_class c ON c.relname = r.table_name"
+                + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE r.schema_name = '' OR n.nspname = r.schema_name"
+                + " UNION ALL"
+                + " SELECT t.ord, t.input_schema, t.input_table, ch.oid, ch.relname,"
+                + " cn.nspname, ch.relkind"
+                + " FROM tree t"
+                + " JOIN pg_inherits i ON i.inhparent = t.oid"
+                + " JOIN pg_class ch ON ch.oid = i.inhrelid"
+                + " JOIN pg_namespace cn ON cn.oid = ch.relnamespace)"
+                + " SELECT t.ord, t.input_schema, t.input_table, t.nspname, t.relname,"
+                + " t.relkind,"
+                + " EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = t.oid)"
+                + " AS has_children"
+                + " FROM tree t ORDER BY t.ord";
+        List<List<String[]>> rowsByOrd = new ArrayList<>(inputs.size());
+        for (int i = 0; i < inputs.size(); i++) {
+            rowsByOrd.add(new ArrayList<>());
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = 1;
+            for (String[] input : inputs) {
+                ps.setInt(idx++, Integer.parseInt(input[0]));
+                ps.setString(idx++, input[1]);
+                ps.setString(idx++, input[2]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int ord = rs.getInt(1);
+                    if (ord < 0 || ord >= rowsByOrd.size()) {
+                        continue;
+                    }
+                    rowsByOrd.get(ord).add(new String[]{rs.getString(4), rs.getString(5),
+                            rs.getString(6), rs.getString(7)});
+                }
+            }
+        }
+        List<String[]> expanded = new ArrayList<>();
+        for (int i = 0; i < inputs.size(); i++) {
+            String[] input = inputs.get(i);
+            List<String[]> rows = rowsByOrd.get(i);
+            String[] original = new String[]{input[1], input[2]};
+            if (rows.isEmpty()) {
+                // Let the server report the missing/invalid table with its usual message.
+                expanded.add(original);
+                continue;
+            }
+            List<String[]> leaves = new ArrayList<>();
+            boolean partitioned = false;
+            for (String[] row : rows) {
+                String relkind = row[2];
+                boolean hasChildren = "t".equalsIgnoreCase(row[3])
+                        || "true".equalsIgnoreCase(row[3]);
+                if ("p".equals(relkind)) {
+                    partitioned = true;
+                }
+                if (!hasChildren && !"p".equals(relkind)) {
+                    leaves.add(new String[]{row[0], row[1]});
+                }
+            }
+            if (leaves.isEmpty()) {
+                if (partitioned) {
+                    throw new SQLException("partitioned table " + input[2]
+                            + " has no leaf partitions to publish; create a partition first");
+                }
+                expanded.add(original);
+            } else {
+                expanded.addAll(leaves);
+            }
+        }
+        return expanded;
+    }
+
+    static List<String> qualifiedTablesForPublication(Connection conn, List<String[]> tables,
+                                                      boolean publishViaPartitionRoot)
+            throws SQLException {
+        List<String[]> actual = publishViaPartitionRoot ? tables
+                : expandPublicationTables(conn, tables);
+        List<String> quoted = new ArrayList<>(actual.size());
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (String[] table : actual) {
+            if (table == null || table.length < 2 || table[1] == null || table[1].isBlank()) {
+                continue;
+            }
+            String q = quotePgQualified(table[0], table[1]);
+            if (seen.add(q)) {
+                quoted.add(q);
+            }
+        }
+        if (quoted.isEmpty()) {
+            throw new SQLException("binary logical decoding has no publishable selected table");
+        }
+        return quoted;
     }
 
     private void ensurePublication(Connection conn, String publication, SyncContext ctx)
             throws SQLException {
-        String target = publicationTarget(ctx);
+        String target = publicationTarget(conn, ctx, decodingPlugin);
         boolean tablesSpecified = !"ALL TABLES".equals(target);
         String quotedPub = quotePgIdentifier(publication);
         boolean partitionRoot = supportsPublishViaPartitionRoot(conn);
@@ -4145,7 +4331,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * which may not implement the option, are never altered with it.
      */
     private boolean supportsPublishViaPartitionRoot(Connection conn) {
-        if (!PLUGIN_PGOUTPUT.equals(decodingPlugin)) {
+        return supportsPublishViaPartitionRoot(conn, decodingPlugin);
+    }
+
+    static boolean supportsPublishViaPartitionRoot(Connection conn, String plugin) {
+        if (!PLUGIN_PGOUTPUT.equals(plugin)) {
             return false;
         }
         try {
@@ -4602,6 +4792,22 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             }
         }
         return dataSourceManager.getConnection(source);
+    }
+
+    /**
+     * A short-lived connection for the streaming idle flush. On KingbaseES the binary peek
+     * leaks a relcache callback per invocation on the backend, so it must never run on a
+     * pooled connection; a fresh connection is closed at the end of the flush instead.
+     */
+    private Connection openIdleFlushConnection() throws SQLException {
+        if (kingbaseSource && dataSourceManager != null && ctx != null
+                && ctx.getSourceConfig() != null) {
+            Connection fresh = dataSourceManager.openFreshConnection(ctx.getSourceConfig());
+            if (fresh != null) {
+                return fresh;
+            }
+        }
+        return openMetadataConnection();
     }
 
     /**
