@@ -1151,6 +1151,57 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void mixedSchemaDdlWhileABranchIsPreparedIsFatalInsteadOfClearingItsRows() {
+        // RENAME touches both a foreign schema and the tracked one; the mixed-schema branch
+        // clears the buffer for manual handling, which must not discard a prepared branch.
+        tableMap(11L, "app", "orders");
+        query("XA START 'branchA'");
+        write(11L, row(1L, "a"));
+        query("XA END 'branchA'");
+        query("XA PREPARE 'branchA'");
+
+        QueryEventData ddl = new QueryEventData();
+        ddl.setSql("RENAME TABLE `reporting`.`daily` TO `app`.`orders_archive`");
+        ddl.setDatabase("app");
+        assertThatThrownBy(() -> handler.onEvent(event(EventType.QUERY, ddl, 455L)))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining(CdcEventStreamHandler.XA_ORDERING_MARKER);
+        assertThat(sink.changes).isEmpty();
+    }
+
+    @Test
+    void truncateTableIsReplayedAsATruncateChangeInsteadOfASkippedDdlTask() {
+        tableMap(11L, "app", "orders");
+        QueryEventData truncate = new QueryEventData();
+        truncate.setSql("TRUNCATE TABLE `app`.`orders`");
+        truncate.setDatabase("app");
+
+        handler.onEvent(event(EventType.QUERY, truncate, 450L));
+
+        assertThat(sink.changes).hasSize(1);
+        CdcEventStreamHandler.TableChange change = sink.changes.get(0);
+        assertThat(change.isTruncate()).isTrue();
+        assertThat(change.truncateRestartIdentity()).isTrue();
+        assertThat(change.binding.getTable()).isEqualTo("orders");
+        assertThat(sink.marks).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(450L);
+    }
+
+    @Test
+    void truncateOfAnUntrackedTableStillAdvancesPastTheAutonomousDdl() {
+        handler.onEmptyTransaction(mark -> sink.marks.add(mark));
+        QueryEventData truncate = new QueryEventData();
+        truncate.setSql("TRUNCATE TABLE `app`.`other`");
+        truncate.setDatabase("app");
+
+        handler.onEvent(event(EventType.QUERY, truncate, 456L));
+
+        assertThat(sink.changes).isEmpty();
+        assertThat(sink.marks).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(456L);
+    }
+
+    @Test
     void ddlOfAnotherSchemaWhileABranchIsPreparedIsIgnored() {
         // 别的库的 DDL 既不改被跟踪表的结构,也不进 buffer:没有理由为它清掉已准备
         // 分支的行,更没有理由让整个项目致命停车(停车后必须人工处置)。

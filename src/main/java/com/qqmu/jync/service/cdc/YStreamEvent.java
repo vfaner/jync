@@ -34,13 +34,14 @@ import com.qqmu.jync.service.cdc.YStreamPositionCodec.YStreamPosition;
 public record YStreamEvent(Kind kind, Operation operation, String schema, String table,
                            Map<String, Object> newValues, Map<String, Object> oldValues,
                            boolean chunked, YStreamPosition position, long sourceTimeMillis,
-                           long savepointSsn) {
+                           long savepointSsn, String ddlText, boolean truncateTable) {
 
     /** Compatibility form for LCRs that carry no source time. */
     public YStreamEvent(Kind kind, Operation operation, String schema, String table,
                         Map<String, Object> newValues, Map<String, Object> oldValues,
                         boolean chunked, YStreamPosition position) {
-        this(kind, operation, schema, table, newValues, oldValues, chunked, position, 0L, 0L);
+        this(kind, operation, schema, table, newValues, oldValues, chunked, position, 0L, 0L,
+                null, false);
     }
 
     /** Compatibility form for LCRs that carry a source time but no savepoint SSN. */
@@ -48,7 +49,16 @@ public record YStreamEvent(Kind kind, Operation operation, String schema, String
                         Map<String, Object> newValues, Map<String, Object> oldValues,
                         boolean chunked, YStreamPosition position, long sourceTimeMillis) {
         this(kind, operation, schema, table, newValues, oldValues, chunked, position,
-                sourceTimeMillis, 0L);
+                sourceTimeMillis, 0L, null, false);
+    }
+
+    /** Compatibility form for the current canonical callers (no DDL payload). */
+    public YStreamEvent(Kind kind, Operation operation, String schema, String table,
+                        Map<String, Object> newValues, Map<String, Object> oldValues,
+                        boolean chunked, YStreamPosition position, long sourceTimeMillis,
+                        long savepointSsn) {
+        this(kind, operation, schema, table, newValues, oldValues, chunked, position,
+                sourceTimeMillis, savepointSsn, null, false);
     }
 
     /** What a YStream LCR is; the client's {@code LcrType} plus the xact subtypes. */
@@ -103,6 +113,12 @@ public record YStreamEvent(Kind kind, Operation operation, String schema, String
     }
 
     public static YStreamEvent ddl(String schema, String table, YStreamPosition position) {
-        return new YStreamEvent(Kind.DDL, null, schema, table, null, null, false, position);
+        return ddl(schema, table, position, null, false);
+    }
+
+    public static YStreamEvent ddl(String schema, String table, YStreamPosition position,
+                                   String ddlText, boolean truncateTable) {
+        return new YStreamEvent(Kind.DDL, null, schema, table, null, null, false, position,
+                0L, 0L, ddlText, truncateTable);
     }
 }

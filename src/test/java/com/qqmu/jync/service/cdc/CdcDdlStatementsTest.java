@@ -69,6 +69,19 @@ class CdcDdlStatementsTest {
     }
 
     @Test
+    void truncateStatementsAreRecognizedAcrossDialects() {
+        assertThat(CdcDdlStatements.isTruncateTable("TRUNCATE TABLE t")).isTrue();
+        assertThat(CdcDdlStatements.isTruncateTable("truncate t")).isTrue();
+        assertThat(CdcDdlStatements.isTruncateTable(
+                "/* c */ TRUNCATE TABLE `app`.`orders`;")).isTrue();
+        assertThat(CdcDdlStatements.isTruncateTable(
+                "truncate table \"APP\".\"ORDERS\"")).isTrue();
+        assertThat(CdcDdlStatements.isTruncateTable("TRUNCATE TABLE")).isFalse();
+        assertThat(CdcDdlStatements.isTruncateTable("ALTER TABLE t TRUNCATE PARTITION p"))
+                .isFalse();
+    }
+
+    @Test
     void tableDdlStillChangesStructure() {
         assertThat(CdcDdlStatements.changesTableStructure(
                 "ALTER TABLE orders ADD COLUMN note VARCHAR(64)")).isTrue();

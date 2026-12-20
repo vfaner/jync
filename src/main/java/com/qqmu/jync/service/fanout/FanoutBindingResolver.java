@@ -31,6 +31,9 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
      * reads are rare — once per table — so serializing them costs nothing.
      */
     private final Object readLock = new Object();
+    /** When a negative ("no PK / missing") resolution was cached; rechecked after a minute. */
+    private final Map<String, Long> negativeCachedAt = new ConcurrentHashMap<>();
+    private static final long NEGATIVE_TTL_MS = 60_000L;
     /**
      * Last WARN per table for a failed catalog read. One high-volume table whose metadata
      * cannot be read must not print a warning per row event; a minute between warnings keeps
@@ -51,27 +54,54 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
         String key = (schema == null ? "" : schema) + "." + table;
         CdcTableBinding cached = cache.get(key);
         if (cached != null) {
-            return cached == NULL_BINDING ? null : cached;
+            if (cached != NULL_BINDING) {
+                return cached;
+            }
+            Long negativeAt = negativeCachedAt.get(key);
+            if (negativeAt != null
+                    && System.currentTimeMillis() - negativeAt < NEGATIVE_TTL_MS) {
+                return null;
+            }
+            cache.remove(key);
+            negativeCachedAt.remove(key);
         }
         try {
             TableMeta meta;
+            String actualTable = table;
             synchronized (readLock) {
                 // A connection per (cache-miss) read: the runtime holds no long-lived
                 // binding connection, so a source restart or an idle timeout cannot leave
                 // every target resolving against a dead socket.
                 try (Connection conn = sourceCtx.getConnectionProvider()
                         .open(sourceCtx.getSourceConfig())) {
-                    meta = sourceCtx.getSourceReader()
-                            .readTable(conn, sourceCtx.getSourceSchema(), table);
+                    String sourceSchema = sourceCtx.getSourceSchema();
+                    meta = sourceCtx.getSourceReader().readTable(conn, sourceSchema, table);
+                    if ((meta == null || !meta.hasPrimaryKey())
+                            && conn != null && isMysqlFamily()) {
+                        // MySQL TABLE_MAP spelling can differ in case from the catalog name
+                        // and MetadataReader matches exact case; resolve the on-disk name.
+                        String resolved = resolveActualTableName(conn, sourceSchema, table);
+                        if (resolved != null && !resolved.equals(table)) {
+                            TableMeta again = sourceCtx.getSourceReader()
+                                    .readTable(conn, sourceSchema, resolved);
+                            if (again != null
+                                    && (meta == null || again.hasPrimaryKey())) {
+                                meta = again;
+                                actualTable = resolved;
+                            }
+                        }
+                    }
                 }
             }
             if (meta == null || !meta.hasPrimaryKey()) {
                 cache.put(key, NULL_BINDING);
+                negativeCachedAt.put(key, System.currentTimeMillis());
                 return null;
             }
-            CdcTableBinding binding = CdcTableBinding.of(schema, table, meta,
-                    sourceCtx.getConfig().targetTableName(table), null);
+            CdcTableBinding binding = CdcTableBinding.of(schema, actualTable, meta,
+                    sourceCtx.getConfig().targetTableName(actualTable), null);
             cache.put(key, binding);
+            negativeCachedAt.remove(key);
             return binding;
         } catch (SQLException | RuntimeException e) {
             // NOT cached, and NOT reported as null: null means "this table is not synced",
@@ -94,6 +124,28 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
     /** A DDL invalidates every cached layout; the next TABLE_MAP re-reads it. */
     public void invalidateAll() {
         cache.clear();
+        negativeCachedAt.clear();
+    }
+
+    private boolean isMysqlFamily() {
+        com.qqmu.jync.model.DatabaseConfig source = sourceCtx == null
+                ? null : sourceCtx.getSourceConfig();
+        return source != null && source.getType() != null
+                && source.getType().getFamily()
+                        == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL;
+    }
+
+    private static String resolveActualTableName(Connection conn, String schema, String table)
+            throws SQLException {
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_NAME FROM information_schema.TABLES"
+                        + " WHERE TABLE_SCHEMA = ? AND LOWER(TABLE_NAME) = LOWER(?) LIMIT 1")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     private static final CdcTableBinding NULL_BINDING =

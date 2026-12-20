@@ -60,6 +60,13 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
      * single transaction, so per-instance state could never observe a change.
      */
     private final Map<String, Set<String>> hashColumnsByTable;
+    /**
+     * Bindings whose column layout already passed the HASH check in this run: a stable
+     * binding skips rebuilding the column sets on every transaction (the common case).
+     */
+    private final Map<CdcTableBinding, Boolean> hashCheckedBindings;
+    /** Lower-cased projection exclusions; dropped excluded columns leave no Redis field. */
+    private final Set<String> excludedLower;
     private final Map<String, Long> upsertsByTable = new LinkedHashMap<>();
     private final Map<String, Long> deletesByTable = new LinkedHashMap<>();
 
@@ -109,13 +116,24 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
                                      RedisProjectionWriter writer, CdcRuntimeStats stats,
                                      Map<String, Set<String>> hashColumnsByTable,
                                      Map<String, ColumnCleanser> cleansers) {
+        this(ctx, target, writer, stats, hashColumnsByTable, cleansers,
+                new ConcurrentHashMap<>());
+    }
+
+    public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
+                                     RedisProjectionWriter writer, CdcRuntimeStats stats,
+                                     Map<String, Set<String>> hashColumnsByTable,
+                                     Map<String, ColumnCleanser> cleansers,
+                                     Map<CdcTableBinding, Boolean> hashCheckedBindings) {
         this.ctx = ctx;
         this.hashColumnsByTable = hashColumnsByTable;
+        this.hashCheckedBindings = hashCheckedBindings;
         this.cleansers = cleansers;
         this.writer = writer;
         this.stats = stats;
         this.target = target;
         this.projection = requireProjection(ctx);
+        this.excludedLower = RedisValues.lowerCase(projection.getExcludedColumns());
         this.keys = new RedisKeyBuilder(projection.getKeyPrefix());
         this.serializer = projection.getValueFormat() == RedisValueFormat.HASH
                 ? new RedisRowSerializerHash(projection.getExcludedColumns(),
@@ -231,27 +249,44 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
         if (!binding.isApplicable()) {
             return;                      // no PK: its rows are never decoded, so nothing is written
         }
+        if (hashCheckedBindings.containsKey(binding)) {
+            return;                      // same binding: layout already validated this run
+        }
         List<String> names = binding.columnNames();
         if (names == null || names.isEmpty()) {
             return;
         }
         Set<String> current = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        current.addAll(names);
+        for (String name : names) {
+            if (excludedLower == null || !excludedLower.contains(RedisValues.lower(name))) {
+                current.add(name);
+            }
+        }
         String qualified = binding.getDatabase() + "." + binding.getTable();
-        Set<String> previous = hashColumnsByTable.put(qualified,
-                Collections.unmodifiableSet(current));
-        if (previous == null) {
-            return;
+        Set<String> previous = hashColumnsByTable.get(qualified);
+        if (previous != null) {
+            Set<String> vanished = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (String name : previous) {
+                if (excludedLower == null
+                        || !excludedLower.contains(RedisValues.lower(name))) {
+                    vanished.add(name);
+                }
+            }
+            vanished.removeAll(current);
+            if (!vanished.isEmpty()) {
+                // Do NOT advance the history / checked set on a failed validation: the
+                // replay of this transaction must still see the dropped column.
+                throw new RedisLayoutDriftException(CdcSchemaDrift.MARKER + ": table "
+                        + qualified + " no longer has column(s) " + vanished + " in its HASH"
+                        + " projection; their fields would stay in Redis forever — rebuild"
+                        + " the projection (re-baseline) to clear them");
+            }
         }
-        Set<String> vanished = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        vanished.addAll(previous);
-        vanished.removeAll(current);
-        if (!vanished.isEmpty()) {
-            throw new RedisLayoutDriftException(CdcSchemaDrift.MARKER + ": table " + qualified
-                    + " no longer has column(s) " + vanished + " in its HASH projection; their"
-                    + " fields would stay in Redis forever — rebuild the projection"
-                    + " (re-baseline) to clear them");
+        hashColumnsByTable.put(qualified, Collections.unmodifiableSet(current));
+        if (hashCheckedBindings.size() >= 4096) {
+            hashCheckedBindings.clear();
         }
+        hashCheckedBindings.put(binding, Boolean.TRUE);
     }
 
     /** Null when the row cannot be keyed (a missing primary-key component or unsupported type). */

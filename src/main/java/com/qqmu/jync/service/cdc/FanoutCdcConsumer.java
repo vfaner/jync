@@ -57,7 +57,12 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
     private volatile BinaryLogClient client;
     private final LazyLobSpillStore lobSpillStore = new LazyLobSpillStore();
     private final AtomicInteger handlerFailures = new AtomicInteger();
+    /** Consecutive binlog decode failures; reset by a published transaction. */
+    private final AtomicInteger deserializationFailures = new AtomicInteger();
     private final AtomicReference<Throwable> lastFailure = new AtomicReference<>();
+    /** Run-scoped column cleanser cache for the LOB spiller (rules compiled once). */
+    private final java.util.Map<String, com.qqmu.jync.service.sync.ColumnCleanser>
+            spillCleansers = new java.util.concurrent.ConcurrentHashMap<>();
     /** R3b dwell gate, matching the single-target consumer: 0 means this attempt never connected. */
     private final AtomicLong connectedAtNs = new AtomicLong();
 
@@ -87,6 +92,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
     public void run() {
         long projectId = project.getId();
         FanoutRuntime runtime = null;
+        boolean rebaselinePending = false;
         try {
             // Inside the try: a metadata failure here must not leave the caller's lease
             // handle open with an uncaught exception (the single-target path was fixed the
@@ -112,8 +118,18 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             // column layouts.
             registry.register(projectId, runtime);
             while (running && !Thread.currentThread().isInterrupted()) {
-                reconcileAutoSync(projectId);
+                boolean reconciled = reconcileAutoSync(projectId);
+                if (rebaselinePending && !reconciled) {
+                    // The CREATE already moved the anchor forward; resuming the stream
+                    // without the new table selected would skip its rows. Retry the
+                    // reconciliation with a small pause instead of losing the table.
+                    if (!CdcWaits.sleepWhileRunning(() -> running, 1_000L)) {
+                        break;
+                    }
+                    continue;
+                }
                 ensureBaseline(runtime, projectId);
+                rebaselinePending = false;
                 if (!running) {
                     break;
                 }
@@ -125,6 +141,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                 // reconcileAutoSync, so the next iteration re-baselines every target before
                 // resuming. The spools keep the old rows; baseline upserts make replay safe.
                 rebaselineRequested = false;
+                rebaselinePending = true;
             }
         } catch (Exception e) {
             String detail = CdcFailureClassifier.describe(e);
@@ -184,8 +201,12 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
         log.info("Fan-out baseline for project {} finished", projectId);
     }
 
-    /** Keyless tables are never added; disconnecting for them would loop on the CREATE. */
-    private boolean autoSyncEligible(String db, String table) {
+    /**
+     * Keyless tables are never added; null means the metadata read failed transiently and the
+     * CREATE must be retried rather than silently advancing past it (which would lose the
+     * new table from auto-sync).
+     */
+    private Boolean autoSyncEligible(String db, String table) {
         try (java.sql.Connection conn = openSource()) {
             String schema = db == null || db.isBlank() ? ctx.getSourceSchema() : db;
             com.qqmu.jync.dto.meta.TableMeta meta =
@@ -193,7 +214,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             return meta != null && meta.hasPrimaryKey();
         } catch (Exception e) {
             log.debug("Auto-sync: cannot check {}: {}", table, e.toString());
-            return false;
+            return null;
         }
     }
 
@@ -202,9 +223,9 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
      * re-baseline is the safe first version: the new table has no history on any target, and
      * every target must receive it before the shared stream resumes.
      */
-    private void reconcileAutoSync(long projectId) {
+    private boolean reconcileAutoSync(long projectId) {
         if (!ctx.getConfig().isAutoSyncNewTables()) {
-            return;
+            return true;
         }
         try (java.sql.Connection conn = openSource()) {
             java.util.List<String> sourceTables = ctx.getSourceReader()
@@ -229,26 +250,32 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                 log.info("Fan-out auto-sync added {} table(s); dropping the capture anchor to"
                         + " re-baseline every target: {}", added.size(), added);
             }
+            return true;
         } catch (Exception e) {
             // A metadata blip must not stop the existing stream; the next reconnect retries.
             log.warn("Fan-out auto-sync reconciliation failed: {}", e.toString());
+            return false;
         }
     }
 
     private void stream(long projectId, FanoutRuntime runtime) throws Exception {
         CdcEventStreamHandler.TransactionSink capture = new CdcFanoutSink(
                 runtime.transport(), stats, properties.getLob().getMetricsLogIntervalMs());
+        FanoutMetaSupplier[] supplierRef = new FanoutMetaSupplier[1];
+        CdcEventStreamHandler[] handlerRef = new CdcEventStreamHandler[1];
         CdcEventStreamHandler.TransactionSink sink = (changes, mark) -> {
             capture.apply(changes, mark);
             // A published transaction proves the handler is making progress again.
             handlerFailures.set(0);
+            deserializationFailures.set(0);
             // The inner stream loop can run for hours without reaching its own lease check;
             // an expired/force-released lease must stop this node before it advances the
             // shared anchor, or a takeover node would stream the same window in parallel.
             ctx.requireLease();
             if (mark.getFile() != null) {
                 positionStore.advance(projectId, mark.getFile(), mark.getPos(),
-                        mark.getGtidSet());
+                        mark.getGtidSet(), CdcLayoutSignatures.of(changes),
+                        supplierRef[0].consumeDdlSeen());
                 stats.recordPosition(mark.getFile(), mark.getPos(), mark.getGtidSet());
             }
             stats.touchActivity();
@@ -274,19 +301,38 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             this.client = current;
             FanoutMetaSupplier supplier = new FanoutMetaSupplier(
                     new com.qqmu.jync.service.fanout.FanoutBindingResolver(ctx));
+            supplierRef[0] = supplier;
+            supplier.beginStream(resume == null ? null : resume.getSchemaSignatures());
             CdcEventStreamHandler handler = new CdcEventStreamHandler(
                     ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
-                    current::getGtidSet, sink, lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx)),
+                    new CdcGtidSetCache(current::getGtidSet), sink,
+                    lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx)),
                     properties.getLob().getCdcSpillThresholdBytes(),
                     CdcBudgetEscalation.budgetFor(projectId, properties),
                     (db, sql, file, position) -> stateWriter.recordSkippedDdl(
                             projectId, db, sql, file, position),
-                    null,
+                    table -> spillCleansers.computeIfAbsent(table,
+                            name -> com.qqmu.jync.service.sync.ColumnCleanser.forTable(
+                                    ctx.getConfig(), name)),
                     (db, table, sql, file, position) -> {
                         if (!ctx.getConfig().isAutoSyncNewTables()) {
                             return;
                         }
-                        if (!autoSyncEligible(db, table)) {
+                        Boolean eligible = autoSyncEligible(db, table);
+                        if (eligible == null) {
+                            // Metadata temporarily unreadable: reconnect and replay this
+                            // CREATE instead of advancing past it and silently losing the
+                            // new table from auto-sync.
+                            log.info("Fan-out capture: cannot check new table {}.{} for"
+                                    + " auto-sync; reconnecting to retry", db, table);
+                            CdcEventStreamHandler h = handlerRef[0];
+                            if (h != null) {
+                                h.suppressNextPositionAdvance();
+                            }
+                            disconnect(current);
+                            return;
+                        }
+                        if (!eligible) {
                             log.info("Fan-out capture: new table {}.{} has no primary key;"
                                     + " auto-sync keeps streaming without it", db, table);
                             return;
@@ -301,6 +347,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                                 + " re-baseline", db, table);
                         disconnect(current);
                     });
+            handlerRef[0] = handler;
             handler.setPartialUpdatesEnabled(false);
             handler.setIncludeBefore(runtime.wantsBeforeImage());
             handler.setBeforeImageMaxBytes(runtime.wantsBeforeImage()
@@ -308,11 +355,17 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             handler.seedCurrentFile(resume == null ? null : resume.getBinlogFile());
             handler.useTableBaselineAnchors(positionStore.tableBaselineAnchors(projectId));
             handler.onEmptyTransaction(mark -> {
-                if (mark.getFile() == null || !ctx.renewLease()) {
+                if (mark.getFile() == null) {
+                    return;
+                }
+                if (!ctx.renewLease()) {
+                    // Drop the stream so a takeover node can connect with the same
+                    // server_id instead of waiting for the source to kick this one.
+                    disconnect(current);
                     return;
                 }
                 positionStore.advance(projectId, mark.getFile(), mark.getPos(),
-                        mark.getGtidSet());
+                        mark.getGtidSet(), null, supplierRef[0].consumeDdlSeen());
                 stats.recordPosition(mark.getFile(), mark.getPos(), mark.getGtidSet());
                 stats.touchActivity();
             });
@@ -339,14 +392,17 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                 @Override
                 public void onEventDeserializationFailure(BinaryLogClient client, Exception e) {
                     lastFailure.compareAndSet(null, e);
-                    if (handlerFailures.incrementAndGet() > MAX_HANDLER_FAILURES) {
-                        // The client would otherwise stream past poison events; force the
-                        // drop so the loop below can park instead of advancing past them.
-                        log.error("Fan-out capture for project {} hit {} consecutive"
-                                + " deserialization failures; dropping the connection",
-                                projectId, handlerFailures.get());
-                        disconnect(current);
-                    }
+                    int decodeFailures = deserializationFailures.incrementAndGet();
+                    int strike = handlerFailures.incrementAndGet();
+                    // The connector swallows the decode failure and continues to the next
+                    // event; any later commit would advance the anchor past the undecoded
+                    // rows. Drop the stream immediately so the same position is replayed.
+                    log.error("Fan-out capture for project {} binlog event deserialization"
+                            + " failed ({}/{}); dropping the stream so the undecoded event"
+                            + " is replayed, not skipped: {}", projectId, decodeFailures,
+                            Math.max(MAX_HANDLER_FAILURES, strike),
+                            CdcFailureClassifier.describe(e));
+                    disconnect(client);
                 }
 
                 @Override
@@ -403,14 +459,22 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                     stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
                             ChangeType.INFO, escalationNote, true, 0L);
                     handlerFailures.set(0);
+                    deserializationFailures.set(0);
                     continue;
                 }
                 if (kind != CdcFailureClassifier.Kind.TRANSIENT
                         || handlerFailures.get() > MAX_HANDLER_FAILURES) {
                     // Rethrow so run() applies the normal fatal/transient bookkeeping
                     // (recordCdcFailure + ERROR hat). The cause chain keeps the classifier's
-                    // original verdict intact.
-                    throw new IllegalStateException("fan-out capture stopped: "
+                    // original verdict intact; a strike-out adds a non-transient marker so a
+                    // persistently undecodable stream parks instead of looping under
+                    // supervision.
+                    String label = kind == CdcFailureClassifier.Kind.TRANSIENT
+                            ? (deserializationFailures.get() > MAX_HANDLER_FAILURES
+                                    ? "DESERIALIZATION_STRIKE_OUT"
+                                    : "FANOUT_STRIKE_OUT")
+                            : kind.name();
+                    throw new IllegalStateException(label + ": fan-out capture stopped: "
                             + CdcFailureClassifier.describe(failure), failure);
                 }
             }

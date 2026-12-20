@@ -4,8 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -123,6 +126,59 @@ class LogMinerTransactionFoldingTest {
         for (Connection conn : openedTargets) {
             assertThat(conn.isClosed()).as("target connection returned to the pool").isTrue();
         }
+    }
+
+    @Test
+    void dmCommitAtTheSessionHighWaterResumesOnePastItWithoutARewind() throws Exception {
+        try (Connection c = h2conn(); Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE dm_resume (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+        }
+        LogMinerSession dm = new LogMinerSession(null, 1_000L, 1_000L, null, null) {
+            private boolean consumed;
+
+            @Override
+            public List<LogMinerSession.Row> nextBatch() {
+                if (consumed) {
+                    return Collections.emptyList();
+                }
+                consumed = true;
+                return List.of(row("insert into \"SRC\".\"DM_RESUME\"(\"ID\",\"NAME\")"
+                        + " values ('1','one');", "INSERT", "DM_RESUME", 1_000L));
+            }
+
+            @Override
+            public long highWaterScn() {
+                return 1_000L;
+            }
+
+            @Override
+            boolean isDmDialect() {
+                return true;
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        runConsumer(dm, 2);
+
+        assertThat(rowsOf("dm_resume")).containsExactly("1|one");
+        verify(positionStore, atLeastOnce()).advanceScn(1L, 1_001L);
+        verify(positionStore, never()).advanceScn(1L, 1_000L);
+    }
+
+    @Test
+    void aTruncateDdlReplaysToTheTarget() throws Exception {
+        try (Connection c = h2conn(); Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE tr (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+            st.execute("INSERT INTO tr (id, name) VALUES (1, 'old')");
+        }
+
+        runConsumer(session(List.of(
+                row("truncate table \"SRC\".\"TR\"", "DDL", "TR", 1_000L))), 2);
+
+        assertThat(rowsOf("tr")).isEmpty();
     }
 
     @Test

@@ -84,6 +84,10 @@ public final class RocketMqFanoutApplier implements EventApplier {
                 ? null : target.getTags();
         boolean targetWantsBefore = target.isIncludeBefore();
         int skipped = 0;
+        String lastSchema = null;
+        String lastTable = null;
+        CdcTableBinding lastBinding = null;
+        boolean haveLast = false;
         for (ChangeEvent event : rows) {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
                 continue;
@@ -94,7 +98,17 @@ public final class RocketMqFanoutApplier implements EventApplier {
                         + event.schema() + "." + event.table()
                         + "; reset the downstream state manually or use a JDBC target", null);
             }
-            CdcTableBinding binding = bindings.resolve(event.schema(), event.table());
+            CdcTableBinding binding;
+            if (haveLast && java.util.Objects.equals(lastSchema, event.schema())
+                    && java.util.Objects.equals(lastTable, event.table())) {
+                binding = lastBinding;
+            } else {
+                binding = bindings.resolve(event.schema(), event.table());
+                lastSchema = event.schema();
+                lastTable = event.table();
+                lastBinding = binding;
+                haveLast = true;
+            }
             if (binding == null || !binding.isApplicable()) {
                 continue;
             }

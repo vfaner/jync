@@ -1955,6 +1955,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         private final CompactRow.RowSchema schema;
         /** Normalized type name when the vendor normalizer applies; null otherwise. */
         private final String[] vendorNames;
+        /** Precomputed 0/1/2 LOB stream kind per column (never re-derive type strings per cell). */
+        private final int[] streamKinds;
+        /** Precomputed JDBC type per column (Types.OTHER for an absent metadata column). */
+        private final int[] jdbcTypes;
 
         private RowReader(CdcTableBinding binding, List<String> names, int[] indexes,
                           ColumnMeta[] metas, CompactRow.RowSchema schema) {
@@ -1964,11 +1968,15 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             this.metas = metas;
             this.schema = schema;
             this.vendorNames = new String[metas.length];
+            this.streamKinds = new int[metas.length];
+            this.jdbcTypes = new int[metas.length];
             for (int i = 0; i < metas.length; i++) {
                 String typeName = metas[i] == null ? null : metas[i].getTypeName();
                 String normalized = JdbcValueNormalizer.normalizedTypeName(typeName);
                 vendorNames[i] = JdbcValueNormalizer.handlesNormalized(normalized)
                         ? normalized : null;
+                streamKinds[i] = metas[i] == null ? 0 : streamableLobKind(metas[i]);
+                jdbcTypes[i] = metas[i] == null ? Types.OTHER : metas[i].getJdbcType();
             }
         }
 
@@ -2038,25 +2046,27 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             for (int i = 0; i < names.size(); i++) {
                 int index = indexes[i];
                 ColumnMeta column = metas[i];
+                String columnName = names.get(i);
                 String vendorName = vendorNames[i];
-                int streamKind = column == null ? 0 : streamableLobKind(column);
+                int streamKind = streamKinds[i];
                 if (streamKind != 0 && lobSpiller != null
-                        && lobSpiller.canStreamColumn(binding, column.getName())) {
+                        && lobSpiller.canStreamColumn(binding, columnName)) {
                     try {
                         Object streamed = streamKind == 1
-                                ? lobSpiller.readTextStream(binding, column.getName(),
+                                ? lobSpiller.readTextStream(binding, columnName,
                                         rs.getCharacterStream(index))
-                                : lobSpiller.readBinaryStream(binding, column.getName(),
+                                : lobSpiller.readBinaryStream(binding, columnName,
                                         rs.getBinaryStream(index));
                         row.putDirect(i, streamed);
                         continue;
                     } catch (java.io.IOException e) {
                         throw new SQLException("Failed to stream SQL Server LOB column "
-                                + column.getName(), e);
+                                + columnName, e);
                     }
                 }
+                int jdbcType = jdbcTypes[i];
                 Object normalized = vendorName != null
-                        ? JdbcValueNormalizer.readNormalized(rs, index, column.getJdbcType(),
+                        ? JdbcValueNormalizer.readNormalized(rs, index, jdbcType,
                                 vendorName, DatabaseType.SQLSERVER)
                         : JdbcValueNormalizer.UNHANDLED;
                 if (normalized != JdbcValueNormalizer.UNHANDLED) {
@@ -2070,7 +2080,6 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // digits. TIMESTAMP/datetime2 use the shared reader so the wall clock
                 // stays a LocalDateTime instead of a JVM-zone-dependent Timestamp.
                 Object value;
-                int jdbcType = column == null ? java.sql.Types.OTHER : column.getJdbcType();
                 if (column != null && jdbcType == Types.TIME) {
                     value = rs.getString(index);
                 } else if (column != null

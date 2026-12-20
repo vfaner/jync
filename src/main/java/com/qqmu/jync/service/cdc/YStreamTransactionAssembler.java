@@ -162,8 +162,28 @@ final class YStreamTransactionAssembler {
         buffer = new CdcTransactionBuffer();
         buffer.trackBefore(trackBefore);
         buffer.trackBudget(budget);
+        releaseSavepointSnapshotCharges();
         savepoints.clear();
         return taken;
+    }
+
+    /**
+     * A committed/discarded transaction drops its savepoint stack, so the snapshot-copy
+     * charge those savepoints held must be returned to the shared budget. Without this a
+     * group-commit window keeps every committed transaction's snapshot rows charged until
+     * the whole group flushes and can trip the transaction limit falsely.
+     */
+    private void releaseSavepointSnapshotCharges() {
+        if (budget == null || savepoints.isEmpty()) {
+            return;
+        }
+        long heldRows = 0L;
+        for (Savepoint savepoint : savepoints) {
+            heldRows += savepoint.heldRows();
+        }
+        if (heldRows > 0) {
+            budget.releaseSavepointSnapshot(heldRows);
+        }
     }
 
     /** Drops everything buffered, savepoints included — a savepoint may never cross a commit. */

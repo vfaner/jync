@@ -56,6 +56,16 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
         try {
             for (CdcEventStreamHandler.TableChange change : changes) {
                 CdcTableBinding binding = change.binding;
+                if (change.isTruncate()) {
+                    batch.add(ChangeEvent.truncate(position, transactionId,
+                            binding.getDatabase(), binding.getTable(),
+                            change.truncateRestartIdentity(), now));
+                    if (batch.size() >= 500) {
+                        EventTransport.publishAll(transport, batch);
+                        batch.clear();
+                    }
+                    continue;
+                }
                 // Fan-out events carry complete rows: a partial image cannot be applied via
                 // the UPSERT event contract (workers bind every target column, so an omitted
                 // column would be overwritten with NULL). Skip and count like PG fan-out.

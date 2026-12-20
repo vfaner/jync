@@ -187,6 +187,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private final AtomicLong connectedAtNs = new AtomicLong();
     /** Auto-sync table discovery is a metadata listing; do not pay it on every tight reconnect. */
     private volatile long lastAutoSyncCheckMs;
+    /** A CREATE advanced the anchor; do not stream until reconciliation has added the table. */
+    private volatile boolean autoSyncRetryPending;
 
     /** Minimum demonstrated connection lifetime before the backoff resets (ruling R3b). */
     static final long MIN_BACKOFF_RESET_DWELL_MS = 30_000L;
@@ -305,7 +307,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     break;                                       // 安静退出:绝不 ERROR
                 }
                 if (position != null && Boolean.TRUE.equals(position.isBaselineDone())) {
-                    reconcileAutoSync(projectId);
+                    boolean reconciled = reconcileAutoSync(projectId);
+                    if (autoSyncRetryPending && !reconciled) {
+                        if (!CdcWaits.sleepWhileRunning(() -> running, 1_000L)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (reconciled) {
+                        autoSyncRetryPending = false;
+                    }
                 }
                 lastFailure.set(null);
                 connectedAtNs.set(0L);                             // R3b:本轮连接的存活计时从零起
@@ -707,13 +718,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    private void reconcileAutoSync(long projectId) {
+    private boolean reconcileAutoSync(long projectId) {
         if (!ctx.getConfig().isAutoSyncNewTables()) {
-            return;
+            return true;
         }
         long now = System.currentTimeMillis();
-        if (now - lastAutoSyncCheckMs < 60_000L) {
-            return;
+        if (!autoSyncRetryPending && now - lastAutoSyncCheckMs < 60_000L) {
+            return true;
         }
         lastAutoSyncCheckMs = now;
         try {
@@ -723,6 +734,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             if (baselineService.reconcileAutoSync(ctx)) {
                 tableBaselineAnchors = positionStore.tableBaselineAnchors(projectId);
             }
+            return true;
         } catch (Exception e) {
             // The baseline service already rolled the additions back; the next reconnect
             // retries. Do not park the project for a new table the operator can still see.
@@ -730,6 +742,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     + " streaming and the new tables are retried on a later reconnect: {}",
                     projectId, e.toString());
             stats.setLastError("auto-sync: " + CdcFailureClassifier.describe(e));
+            return false;
         }
     }
 
@@ -748,7 +761,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         CdcEventStreamHandler[] handlerRef = new CdcEventStreamHandler[1];
         CdcEventStreamHandler handler = new CdcEventStreamHandler(
                 ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
-                new GtidSetCache(client::getGtidSet), sink, spillStore(),
+                new CdcGtidSetCache(client::getGtidSet), sink, spillStore(),
                 properties.getLob().getCdcSpillThresholdBytes(),
                 CdcBudgetEscalation.budgetFor(project.getId(), properties),
                 (db, sql, file, position) -> {
@@ -833,6 +846,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     if (file != null && position > 0) {
                         positionStore.advance(project.getId(), file, position,
                                 client.getGtidSet());
+                        // The reconnect resumes mid-file at the new anchor without a ROTATE
+                        // event; seed the next handler from this file, not the previous
+                        // transaction's file (a rotation here would make every later mark
+                        // carry the old file name and fail the monotonic position check).
+                        lastFile = file;
+                        autoSyncRetryPending = true;
                     }
                     log.info("CDC project {}: new source table {}.{} created; reconnecting"
                             + " to run its baseline", project.getId(), db, table);
@@ -999,6 +1018,18 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 return;
             }
             synchronized (groupLock) {
+                if (containsTruncate(changes)) {
+                    if (groupPoisoned) {
+                        throw new SQLException("CDC group commit failed; waiting for the"
+                                + " stream to reconnect and replay from the last persisted"
+                                + " position");
+                    }
+                    if (groupTarget != null) {
+                        flushGroupLocked();
+                    }
+                    applyOne(changes, mark);
+                    return;
+                }
                 applyToGroup(changes, mark);
                 if (groupTxns >= groupTransactions
                         || (groupMaxRows > 0 && groupRows >= groupMaxRows)) {
@@ -1006,6 +1037,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
             }
         };
+    }
+
+    private static boolean containsTruncate(
+            List<CdcEventStreamHandler.TableChange> changes) {
+        for (CdcEventStreamHandler.TableChange change : changes) {
+            if (change.isTruncate()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** One source transaction = one target commit (the default behavior). */
@@ -1234,6 +1275,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                               List<CdcEventStreamHandler.TableChange> changes)
             throws SQLException {
         for (CdcEventStreamHandler.TableChange tc : changes) {
+            if (tc.isTruncate()) {
+                target.applyTruncate(tc.binding, tc.truncateRestartIdentity());
+            }
+        }
+        for (CdcEventStreamHandler.TableChange tc : changes) {
             List<Map<String, Object>> full = tc.fullUpserts();
             if (!full.isEmpty()) {
                 if (tc.tracksBefore()) {
@@ -1412,15 +1458,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      */
     private static Map<String, String> layoutSignatures(
             List<CdcEventStreamHandler.TableChange> changes) {
-        Map<String, String> layouts = new LinkedHashMap<>();
-        for (CdcEventStreamHandler.TableChange change : changes) {
-            String signature = change.binding.getLayoutSignature();
-            if (signature != null) {
-                layouts.put(change.binding.getDatabase() + "." + change.binding.getTable(),
-                        signature);
-            }
-        }
-        return layouts;
+        return CdcLayoutSignatures.of(changes);
     }
 
     /**
@@ -1447,32 +1485,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         private final java.util.Set<String> missing = Collections.synchronizedSet(
                 new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER));
 
-        /**
-         * Layouts recorded with the resume position; empty until {@link #beginStream} runs.
-         * Case-insensitive for the same reason the binding cache is: the persisted spelling
-         * and the TABLE_MAP spelling may differ in case.
-         */
-        private Map<String, String> persistedLayouts = Collections.emptyMap();
+        /** Layout verification shared with the fan-out capture's supplier. */
+        private final CdcPositionLayoutGuard layoutGuard = new CdcPositionLayoutGuard();
         /** One-entry cache for consecutive TABLE_MAP events of the same table. */
         private String lastDatabase;
         private String lastTable;
         private CdcTableBinding lastBinding;
 
-        /**
-         * Set by the first DDL this connection sees. A DDL Query event invalidates every
-         * cached binding and the binlog does not say which table it touched, so after one
-         * the catalog is known-newer than any earlier image — comparing it against the
-         * persisted layouts would flag tables the DDL never touched. Checks resume at the
-         * next connection, which reloads layouts from the position.
-         */
-        private final AtomicBoolean ddlSeen = new AtomicBoolean();
-
         @Override
         public void beginStream(String persistedLayoutSignatures) {
-            Map<String, String> decoded = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-            decoded.putAll(CdcPositionStore.decodeLayoutSignatures(persistedLayoutSignatures));
-            persistedLayouts = Collections.unmodifiableMap(decoded);
-            ddlSeen.set(false);
+            layoutGuard.beginStream(persistedLayoutSignatures);
             cache.clear();                       // 连接从位点重放:必须按当前 catalog 重读
             missing.clear();
             lastBinding = null;
@@ -1515,7 +1537,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 CdcTableBinding binding = CdcTableBinding.of(database, actual, meta,
                         ctx.getConfig().targetTableName(actual), details.charsets,
                         details.enums, details.unsigned);
-                verifyLayoutAgainstPosition(binding);
+                layoutGuard.verify(binding);
                 cache.put(key, binding);
                 lastDatabase = database;
                 lastTable = table;
@@ -1542,50 +1564,20 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             // RuntimeExceptions propagate as-is through the same listener-failure path.
         }
 
-        /**
-         * Refuses a binding whose ordered column list no longer matches the layout the
-         * position was written with: the stream is about to replay row images that were
-         * encoded positionally against the old layout, and the values would land in the
-         * wrong columns — silently, since the count still matches for add/drop pairs.
-         *
-         * <p>Skipped when the table is unsupported (no PK: its rows are never decoded),
-         * when no layout was recorded for it, and after a DDL on this connection (see
-         * {@link #ddlSeen}). A null signature cannot be compared and passes.
-         */
-        private void verifyLayoutAgainstPosition(CdcTableBinding binding) {
-            if (ddlSeen.get() || !binding.isApplicable() || binding.getLayoutSignature() == null) {
-                return;
-            }
-            String expected = persistedLayouts.get(
-                    binding.getDatabase() + "." + binding.getTable());
-            if (expected != null && !expected.equals(binding.getLayoutSignature())) {
-                throw CdcSchemaDrift.failure(binding.getDatabase(), binding.getTable(),
-                        "no longer matches the column layout recorded with the resume"
-                                + " position (a DDL ran while the consumer was not"
-                                + " streaming)");
-            }
-        }
-
-        /**
-         * True when a DDL has run since the last advance on this connection. The sink uses it
-         * to REPLACE the persisted layouts instead of merging: the DDL's target is unknown,
-         * so every untouched table's entry may now describe a layout that no longer exists.
-         */
         boolean consumeDdlSeen() {
-            // getAndSet: the group-flush timer and the reader thread both consume it.
-            return ddlSeen.getAndSet(false);
+            return layoutGuard.consumeDdlSeen();
         }
 
         /** Non-consuming check, used to drop pre-DDL layout signatures before a flush. */
         boolean peekDdlSeen() {
-            return ddlSeen.get();
+            return layoutGuard.peekDdlSeen();
         }
 
         @Override
         public void invalidate(String database, String table) {
             lastBinding = null;
             if (database == null) {
-                ddlSeen.set(true);                               // 之后的 catalog 已新于旧镜像
+                layoutGuard.markDdl();                           // 之后的 catalog 已新于旧镜像
                 cache.clear();                                   // DDL:全清(Review Focus #1)
                 missing.clear();
             } else {
@@ -1653,31 +1645,4 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /**
-     * Throttles the GTID-set serialization. BinaryLogClient.getGtidSet() takes a lock and
-     * rebuilds the whole set string; the handler asks for it on every source transaction,
-     * while the position itself is persisted at most once per second. A cache older than
-     * that window is safe: a restart from an older GTID set can only replay idempotent
-     * transactions, never skip one.
-     */
-    private static final class GtidSetCache implements java.util.function.Supplier<String> {
-        private static final long TTL_MS = 1_000L;
-        private final java.util.function.Supplier<String> source;
-        private String value;
-        private long at;
-
-        GtidSetCache(java.util.function.Supplier<String> source) {
-            this.source = source;
-        }
-
-        @Override
-        public String get() {
-            long now = System.currentTimeMillis();
-            if (value == null || now - at >= TTL_MS) {
-                value = source.get();
-                at = now;
-            }
-            return value;
-        }
-    }
 }

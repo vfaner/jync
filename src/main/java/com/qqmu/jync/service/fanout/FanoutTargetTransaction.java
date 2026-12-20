@@ -31,7 +31,8 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
 
     private record Pending(ChangeEvent.ChangeOperation operation,
                            com.qqmu.jync.service.cdc.CdcTableBinding binding,
-                           Map<String, Object> row, Map<String, Object> before) {
+                           Map<String, Object> row, Map<String, Object> before,
+                           boolean restartIdentity) {
     }
     /** Set by the engine right before commit; the commit event carries it to every target. */
     private String position;
@@ -45,7 +46,7 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     public void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows) {
         for (Map<String, Object> row : rows) {
             buffer.add(new Pending(ChangeEvent.ChangeOperation.UPSERT, binding,
-                    new LinkedHashMap<>(row), null));
+                    new LinkedHashMap<>(row), null, false));
         }
     }
 
@@ -58,7 +59,7 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
                     ? beforeRows.get(index) : null;
             buffer.add(new Pending(ChangeEvent.ChangeOperation.UPSERT, binding,
                     new LinkedHashMap<>(rows.get(index)),
-                    before == null ? null : new LinkedHashMap<>(before)));
+                    before == null ? null : new LinkedHashMap<>(before), false));
         }
     }
 
@@ -66,7 +67,7 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     public void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows) {
         for (Map<String, Object> row : rows) {
             buffer.add(new Pending(ChangeEvent.ChangeOperation.DELETE, binding,
-                    new LinkedHashMap<>(row), null));
+                    new LinkedHashMap<>(row), null, false));
         }
     }
 
@@ -75,9 +76,8 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
         if (binding == null) {
             return;
         }
-        // The event contract carries table-level TRUNCATE without a restart-identity flag;
-        // JDBC fan-out targets clear the table and keep their own sequence state.
-        buffer.add(new Pending(ChangeEvent.ChangeOperation.TRUNCATE, binding, Map.of(), null));
+        buffer.add(new Pending(ChangeEvent.ChangeOperation.TRUNCATE, binding, Map.of(), null,
+                restartIdentity));
     }
 
     @Override
@@ -99,9 +99,9 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
                             pending.binding().getDatabase(), pending.binding().getTable(),
                             ChangeEvent.ChangeOperation.DELETE, null, pending.row(), now);
                 } else if (pending.operation() == ChangeEvent.ChangeOperation.TRUNCATE) {
-                    event = ChangeEvent.row(position, transactionId,
+                    event = ChangeEvent.truncate(position, transactionId,
                             pending.binding().getDatabase(), pending.binding().getTable(),
-                            ChangeEvent.ChangeOperation.TRUNCATE, Map.of(), null, now);
+                            pending.restartIdentity(), now);
                 } else {
                     event = ChangeEvent.row(position, transactionId,
                             pending.binding().getDatabase(), pending.binding().getTable(),

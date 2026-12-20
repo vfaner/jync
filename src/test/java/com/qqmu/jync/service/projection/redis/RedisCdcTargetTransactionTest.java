@@ -206,6 +206,42 @@ class RedisCdcTargetTransactionTest {
     }
 
     @Test
+    void aDroppedExcludedHashColumnDoesNotParkTheStream() {
+        projection.setValueFormat(RedisValueFormat.HASH);
+        projection.setExcludedColumns(java.util.Set.of("secret"));
+        RedisCdcTargetTransaction tx = transaction();
+        tx.applyUpserts(binding("id", "name", "secret"),
+                List.of(row("id", 1L, "name", "a", "secret", "x")));
+
+        // The excluded column was never written to Redis as a field, so its drop leaves
+        // no stale field behind and must not park the stream.
+        tx.applyUpserts(binding("id", "name"), List.of(row("id", 1L, "name", "a")));
+        tx.commit();
+
+        assertThat(captureMutations(1)).hasSize(2);
+    }
+
+    @Test
+    void aFailedHashLayoutCheckDoesNotMaskTheDriftOnReplay() {
+        projection.setValueFormat(RedisValueFormat.HASH);
+        RedisCdcTargetTransaction tx = transaction();
+        tx.applyUpserts(binding("id", "name", "extra"),
+                List.of(row("id", 1L, "name", "a", "extra", "x")));
+
+        assertThatThrownBy(() -> tx.applyUpserts(binding("id", "name"),
+                List.of(row("id", 1L, "name", "a"))))
+                .isInstanceOf(RedisLayoutDriftException.class)
+                .hasMessageContaining("extra");
+        // Replaying the same transaction must report the same drift, not treat the failed
+        // attempt as proof that the new layout is already the baseline.
+        assertThatThrownBy(() -> tx.applyUpserts(binding("id", "name"),
+                List.of(row("id", 1L, "name", "a"))))
+                .isInstanceOf(RedisLayoutDriftException.class)
+                .hasMessageContaining("extra");
+        tx.close();
+    }
+
+    @Test
     void anAddedHashColumnDoesNotParkTheStream() {
         // A HASH projection writes the fields of this row only, so a column ADDED by a DDL
         // leaves no stale data behind: parking here would take a healthy stream down for

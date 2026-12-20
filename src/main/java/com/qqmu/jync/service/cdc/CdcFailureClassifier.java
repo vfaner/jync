@@ -252,6 +252,13 @@ public final class CdcFailureClassifier {
             if (message.contains("unsupported xa transaction ordering")) {
                 return Kind.XA_ORDERING;
             }
+            // Fan-out MySQL capture repeated-handler strike-out: the stream itself (or its
+            // target publisher) cannot make progress on replay, so supervision must not
+            // restart it forever under a TRANSIENT verdict.
+            if (message.contains("deserialization_strike_out")
+                    || message.contains("fanout_strike_out")) {
+                return Kind.SCHEMA_CONFLICT;
+            }
             // A binlog row image whose layout no longer matches the catalog: retrying replays
             // the same positional images into the same wrong columns. A human must re-baseline.
             if (message.contains("cdc schema drift")

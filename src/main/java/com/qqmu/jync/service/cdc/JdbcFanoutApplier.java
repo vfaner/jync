@@ -60,11 +60,26 @@ public final class JdbcFanoutApplier implements EventApplier {
         Map<CdcTableBinding, List<Map<String, Object>>> upserts = new LinkedHashMap<>();
         Map<CdcTableBinding, List<Map<String, Object>>> deletes = new LinkedHashMap<>();
         Map<CdcTableBinding, Boolean> truncates = new LinkedHashMap<>();
+        String lastSchema = null;
+        String lastTable = null;
+        CdcTableBinding lastBinding = null;
+        boolean haveLast = false;
         for (ChangeEvent event : events) {
-            CdcTableBinding binding = bindings.resolve(event.schema(), event.table());
+            CdcTableBinding binding;
+            if (haveLast && java.util.Objects.equals(lastSchema, event.schema())
+                    && java.util.Objects.equals(lastTable, event.table())) {
+                binding = lastBinding;
+            } else {
+                binding = bindings.resolve(event.schema(), event.table());
+                lastSchema = event.schema();
+                lastTable = event.table();
+                lastBinding = binding;
+                haveLast = true;
+            }
             if (event.operation() == ChangeEvent.ChangeOperation.TRUNCATE) {
                 if (binding != null) {
-                    truncates.put(binding, true);
+                    truncates.merge(binding, event.truncateRestartIdentity(),
+                            Boolean::logicalOr);
                 } else {
                     log.debug("Fan-out target skips TRUNCATE for {}.{}: no applicable binding",
                             event.schema(), event.table());
@@ -99,8 +114,8 @@ public final class JdbcFanoutApplier implements EventApplier {
         try {
             originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
-            for (CdcTableBinding binding : truncates.keySet()) {
-                applier.applyTruncate(conn, binding, false);
+            for (Map.Entry<CdcTableBinding, Boolean> e : truncates.entrySet()) {
+                applier.applyTruncate(conn, e.getKey(), Boolean.TRUE.equals(e.getValue()));
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e : upserts.entrySet()) {
                 applier.applyUpserts(conn, e.getKey(), e.getValue());

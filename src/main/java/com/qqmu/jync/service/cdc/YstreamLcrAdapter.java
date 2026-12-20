@@ -125,8 +125,19 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
             case YSTREAM_DDL: {
                 YstreamDdlInterface ddl = (YstreamDdlInterface) lcr;
                 TableId table = ddl.getTableId();
+                String ddlText = null;
+                boolean truncate = false;
+                try {
+                    ddlText = ddl.getDdlText();
+                    truncate = ddl.getDdlType()
+                            == com.sics.ystream.result.DdlType.TRUNCATE_TABLE
+                            && !ddl.isRecover();
+                } catch (RuntimeException ignored) {
+                    // A stream/library build that does not expose the DDL payload keeps the
+                    // old skip-DDL behaviour.
+                }
                 return YStreamEvent.ddl(table == null ? null : table.getSchema(),
-                        table == null ? null : table.getTable(), position);
+                        table == null ? null : table.getTable(), position, ddlText, truncate);
             }
             case YSTREAM_CHUNK: {
                 TableId table = ((YstreamChunkInterface) lcr).getTableId();

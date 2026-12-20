@@ -92,6 +92,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         /** True when any mapped image in this transaction became a spilled LobValue. */
         private boolean hasLob;
         private boolean lobStateKnown;
+        /** True for a synthetic MySQL TRUNCATE change (no row images). */
+        private final boolean truncate;
+        private final boolean restartIdentity;
         /** Materialized views for the apply/fold phase; invalidated whenever the maps grow. */
         private List<Map<String, Object>> upsertView;
         private List<Map<String, Object>> fullUpsertView;
@@ -103,8 +106,28 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
 
         TableChange(CdcTableBinding binding, boolean trackBefore) {
+            this(binding, trackBefore, false, false);
+        }
+
+        private TableChange(CdcTableBinding binding, boolean trackBefore, boolean truncate,
+                            boolean restartIdentity) {
             this.binding = binding;
             this.trackBefore = trackBefore;
+            this.truncate = truncate;
+            this.restartIdentity = restartIdentity;
+        }
+
+        /** A change that only truncates its bound target table. */
+        static TableChange truncation(CdcTableBinding binding, boolean restartIdentity) {
+            return new TableChange(binding, false, true, restartIdentity);
+        }
+
+        boolean isTruncate() {
+            return truncate;
+        }
+
+        boolean truncateRestartIdentity() {
+            return restartIdentity;
         }
 
         boolean tracksBefore() {
@@ -241,7 +264,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
 
         boolean isEmpty() {
-            return upserts.isEmpty() && deletes.isEmpty();
+            return upserts.isEmpty() && deletes.isEmpty() && !truncate;
         }
 
         void noteLob(boolean spilled) {
@@ -1178,6 +1201,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         String upper = control.toUpperCase(Locale.ROOT);
+        if (CdcDdlStatements.isTruncateTable(control)) {
+            handleTruncateStatement(header, data, control);
+            return;
+        }
         if ("BEGIN".equals(upper) || upper.startsWith("BEGIN WORK")
                 || upper.startsWith("START TRANSACTION")) {
             return; // transaction control, not DDL: the buffer stays
@@ -1297,6 +1324,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // targetize/retarget would rewrite foreign-schema qualifiers to the target
             // schema and could drop/rename an unrelated target table. Surface it loudly
             // for manual handling instead of filing a dangerous task.
+            if (xaPrepared) {
+                // clearBuffer() below would drop the prepared branch's rows: its XA COMMIT
+                // would then flush nothing and the source's committed rows would never reach
+                // the target.
+                throw xaOrderingFailure("DDL was executed while branch " + describeBranch()
+                        + " was prepared; clearing the buffer would discard its rows");
+            }
             log.error("Skipping mixed-schema DDL in the CDC stream of {} (touches {} and"
                     + " another schema); apply the statement for {} manually on the target:"
                     + " {}", sourceSchema, owningSchema, sourceSchema, normalized);
@@ -1392,6 +1426,71 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         supplier.invalidate(null, null);
         clearBuffer();
         advancePastAutonomousDdl(header);
+    }
+
+    /**
+     * MySQL logs TRUNCATE TABLE as an autonomous Query event (no row events, no XID).
+     * Unlike other DDL it is replayed to the target (empty table) instead of only filed as
+     * a manual task; the target truncate runs in its own committed step at this position.
+     */
+    private void handleTruncateStatement(EventHeaderV4 header, QueryEventData data,
+                                         String statement) {
+        String table = CdcDdlTaskService.exclusivelyNamedTable(statement);
+        if (table == null) {
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        String statementSchema = CdcDdlTaskService.qualifiedSchema(statement);
+        String owningSchema = statementSchema == null ? data.getDatabase() : statementSchema;
+        if (owningSchema != null && !owningSchema.equalsIgnoreCase(sourceSchema)) {
+            log.debug("Ignoring TRUNCATE of schema {} in the CDC stream of {}: {}",
+                    owningSchema, sourceSchema, statement);
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        if (!config.includesTable(table)) {
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        if (beforeTableBaseline(table, header)) {
+            log.debug("Ignoring pre-baseline TRUNCATE for {}: {}", table, statement);
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        if (xaPrepared) {
+            throw xaOrderingFailure("TRUNCATE was executed while branch " + describeBranch()
+                    + " was prepared; clearing the buffer would discard its rows");
+        }
+        String bindingDatabase = sourceSchema != null && !sourceSchema.isBlank()
+                ? sourceSchema
+                : (owningSchema != null ? owningSchema : data.getDatabase());
+        CdcTableBinding binding = supplier.binding(bindingDatabase, table);
+        if (binding == null || !binding.isApplicable()) {
+            log.debug("Ignoring TRUNCATE of unmappable source table {}.{}",
+                    bindingDatabase, table);
+            advancePastAutonomousDdl(header);
+            return;
+        }
+        long position = header.getNextPosition() > 0
+                ? header.getNextPosition() : lastNextPosition;
+        if (position <= 0) {
+            log.warn("Ignoring TRUNCATE of {}.{} without a resumable binlog position",
+                    bindingDatabase, table);
+            return;
+        }
+        // TRUNCATE commits any preceding transaction on the source; drop stale buffer state
+        // just like the structural-DDL path does.
+        clearBuffer();
+        CdcPositionMark mark = new CdcPositionMark(currentFile, position, gtidSetSupplier.get());
+        TableChange change = TableChange.truncation(binding, true);
+        try {
+            sink.apply(List.of(change), mark);
+        } catch (SQLException e) {
+            log.error("CDC truncate flush failed at {}:{}", mark.getFile(), mark.getPos(), e);
+            throw new RuntimeException("CDC truncate flush failed at " + mark.getFile()
+                    + ":" + mark.getPos(), e);
+        }
+        log.info("Replayed source TRUNCATE on {}.{} to the target", bindingDatabase, table);
     }
 
     /**

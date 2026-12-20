@@ -833,6 +833,47 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // reaches here — previously DDL on unrelated tables flooded the WARN
                     // log and invalidated caches.
                     String sql = row.sqlRedo == null ? "" : row.sqlRedo;
+                    if (CdcDdlStatements.isTruncateTable(sql)) {
+                        CdcTableBinding truncateBinding = supplier.binding(rowOwner,
+                                row.tableName);
+                        if (truncateBinding != null && truncateBinding.isApplicable()) {
+                            boolean restartIdentity = sql.toUpperCase(Locale.ROOT)
+                                    .replaceAll("\\s+", " ").contains("RESTART IDENTITY");
+                            if (group != null) {
+                                if (!tx.isEmpty() && currentCsn >= 0) {
+                                    group.add(tx);
+                                    tx.clear();
+                                    groupCsn = currentCsn;
+                                }
+                                flushGroup(projectId, groupCsn, group, budget);
+                                groupCsn = -1L;
+                            } else {
+                                if (currentCsn >= 0 && !tx.isEmpty()) {
+                                    try {
+                                        flushTransaction(projectId, currentCsn, tx);
+                                    } catch (Exception e) {
+                                        if (!isStopUnwind(e)) {
+                                            applyFailedThisCycle = true;
+                                        }
+                                        throw e;
+                                    }
+                                    if (CdcBudgetEscalation.installed() != null) {
+                                        CdcBudgetEscalation.installed().committed(projectId);
+                                    }
+                                }
+                                tx.clear();
+                                budget.reset();
+                                resetSpiller();
+                            }
+                            currentCsn = row.csn;
+                            tx.truncate(truncateBinding, restartIdentity);
+                            if (row.rowTime != null) {
+                                stats.touchEvent(row.rowTime.getTime());
+                            }
+                            applied++;
+                            continue;
+                        }
+                    }
                     if (!CdcDdlStatements.changesTableStructure(sql)) {
                         // SHRINK/MOVE/ALTER INDEX REBUILD and friends are storage maintenance:
                         // the target's columns did not change, so neither a pending task nor
@@ -1053,9 +1094,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // not move the position the takeover node resumes from. A no-change idle session
             // (no mining started, safe resume == anchor) has nothing new to persist: skip
             // the extra lease renew and position write on idle polls.
-            if (!(session.isIdle() && session.safeResumeScn() == session.startScn())) {
+            long resumeScn = session.safeResumeScn();
+            if (currentSessionDm && lastDeliveredCommitScn >= 0
+                    && lastDeliveredCommitScn < Long.MAX_VALUE) {
+                resumeScn = Math.max(resumeScn, lastDeliveredCommitScn + 1);
+            }
+            if (!(session.isIdle() && resumeScn == session.startScn())) {
                 ctx.requireLease();
-                positionStore.advanceScn(projectId, session.safeResumeScn());
+                positionStore.advanceScn(projectId, resumeScn);
             }
         }
         return applied;
@@ -1140,6 +1186,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private void flushTransaction(long projectId, long csn, CdcTransactionBuffer tx)
             throws Exception {
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
+            for (Map.Entry<CdcTableBinding, Boolean> e : tx.truncates().entrySet()) {
+                target.applyTruncate(e.getKey(), Boolean.TRUE.equals(e.getValue()));
+            }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.fullUpserts().entrySet()) {
                 CdcBeforeImages.apply(target, tx, e.getKey(), e.getValue());
@@ -1272,12 +1321,8 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         return filter;
     }
 
-    /** One-entry membership cache: consecutive rows usually target the same table. */
-    private String lastMatchedOwner;
-    private String lastMatchedTable;
-    private int lastMatchSelectionSize = -1;
-    private boolean lastMatchExplicit;
-    private boolean lastMatchResult;
+    /** Small allocation-free membership cache for interleaved multi-table transactions. */
+    private final CdcTableNameCache<Boolean> matchCache = new CdcTableNameCache<>();
 
     /** Generated engine tables that must never enter CDC (mirrors the metadata filter). */
     private static final String[] INTERNAL_TABLE_PREFIXES = {
@@ -1288,13 +1333,12 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         if (owner == null || table == null) {
             return false;
         }
-        String upperTable = table.toUpperCase(Locale.ROOT);
         for (String prefix : INTERNAL_TABLE_PREFIXES) {
-            if (upperTable.startsWith(prefix)) {
+            if (startsWithIgnoreCase(table, prefix)) {
                 return false;
             }
         }
-        if (upperTable.startsWith("##") && (currentSessionDm
+        if (table.startsWith("##") && (currentSessionDm
                 || (ctx != null && ctx.getSourceConfig() != null
                         && ctx.getSourceConfig().getType() == DatabaseType.DM))) {
             return false;
@@ -1302,11 +1346,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
         int selectionSize = config.getTables().size();
         boolean explicit = config.isObjectSelectionExplicit();
-        if (table.equalsIgnoreCase(lastMatchedTable)
-                && owner.equalsIgnoreCase(lastMatchedOwner)
-                && selectionSize == lastMatchSelectionSize
-                && explicit == lastMatchExplicit) {
-            return lastMatchResult;
+        int signature = (selectionSize << 1) | (explicit ? 1 : 0)
+                | (currentSessionDm ? 4 : 0);
+        Boolean cached = matchCache.get(owner, table, signature);
+        if (cached != null) {
+            return cached;
         }
         // Schema gate: two schemas with same-named tables must not both flow into CDC.
         // Oracle delivers SEG_OWNER in uppercase; the connection's source schema is
@@ -1315,12 +1359,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         boolean match = !(expected != null && !expected.isBlank()
                 && !owner.equalsIgnoreCase(expected))
                 && config.includesTable(table);
-        lastMatchedOwner = owner;
-        lastMatchedTable = table;
-        lastMatchSelectionSize = selectionSize;
-        lastMatchExplicit = explicit;
-        lastMatchResult = match;
+        matchCache.put(owner, table, signature, match);
         return match;
+    }
+
+    private static boolean startsWithIgnoreCase(String text, String prefix) {
+        return text.length() >= prefix.length()
+                && text.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     private String missingColumnHint() {
@@ -1538,22 +1583,20 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         private final Object unmappable = new Object();
         private final Map<String, Object> cache =
                 Collections.synchronizedMap(new LinkedHashMap<>());
-        /** One-entry cache for consecutive rows of the same table: no key allocation. */
-        private String lastOwner;
-        private String lastTable;
-        private Object lastCached;
+        /** Allocation-free front cache for interleaved tables (keyed case-insensitively). */
+        private final CdcTableNameCache<Object> nameCache = new CdcTableNameCache<>();
 
         private void remember(String owner, String table, Object cached) {
-            lastOwner = owner;
-            lastTable = table;
-            lastCached = cached;
+            nameCache.put(owner, table, 0, cached);
         }
 
         CdcTableBinding binding(String owner, String table) {
-            if (lastCached != null && owner != null && table != null
-                    && owner.equalsIgnoreCase(lastOwner)
-                    && table.equalsIgnoreCase(lastTable)) {
-                return lastCached == unmappable ? null : (CdcTableBinding) lastCached;
+            if (owner == null || table == null) {
+                return null;
+            }
+            Object front = nameCache.get(owner, table, 0);
+            if (front != null) {
+                return front == unmappable ? null : (CdcTableBinding) front;
             }
             String key = (owner + "." + table).toUpperCase(Locale.ROOT);
             Object cached = cache.get(key);
@@ -1604,7 +1647,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
 
         /** Drop the cached binding so the next DML on this table re-reads source columns. */
         void invalidate(String owner, String table) {
-            lastCached = null;
+            nameCache.clear();
             String key = (owner + "." + table).toUpperCase(Locale.ROOT);
             Object removed = cache.remove(key);
             if (removed != null) {

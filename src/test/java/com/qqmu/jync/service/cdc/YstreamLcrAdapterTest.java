@@ -255,6 +255,26 @@ class YstreamLcrAdapterTest {
         assertThat(event.kind()).isEqualTo(Kind.DDL);
         assertThat(event.schema()).isEqualTo("APP");
         assertThat(event.table()).isEqualTo("ORDERS");
+        assertThat(event.truncateTable()).isFalse();
+    }
+
+    @Test
+    void aTruncateDdlIsMarkedAsReplayableTruncateAndRecoveryDdlIsNot() {
+        YstreamDdlInterface lcr = mock(YstreamDdlInterface.class);
+        when(lcr.getLcrType()).thenReturn(LcrType.YSTREAM_DDL);
+        when(lcr.getTableId()).thenReturn(ORDERS);
+        when(lcr.getPosition()).thenReturn(position(17L));
+        when(lcr.getDdlType()).thenReturn(com.sics.ystream.result.DdlType.TRUNCATE_TABLE);
+        when(lcr.getDdlText()).thenReturn("TRUNCATE TABLE APP.ORDERS");
+        when(lcr.isRecover()).thenReturn(false);
+
+        YStreamEvent event = YstreamLcrAdapter.toEvent(lcr);
+        assertThat(event.kind()).isEqualTo(Kind.DDL);
+        assertThat(event.truncateTable()).isTrue();
+        assertThat(event.ddlText()).contains("TRUNCATE TABLE");
+
+        when(lcr.isRecover()).thenReturn(true);
+        assertThat(YstreamLcrAdapter.toEvent(lcr).truncateTable()).isFalse();
     }
 
     @Test

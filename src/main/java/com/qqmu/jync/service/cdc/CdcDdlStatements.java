@@ -297,4 +297,38 @@ final class CdcDdlStatements {
                 && !STRUCTURAL_ALTER_CLAUSE.matcher(upper).find();
         return !storageOnlyTable && !STORAGE_ONLY_INDEX.matcher(upper).matches();
     }
+
+    /** True for a {@code TRUNCATE [TABLE] ...} statement, including Oracle/DM redo shapes. */
+    static boolean isTruncateTable(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        String statement = stripLeadingNoise(sql).trim();
+        while (statement.endsWith(";")) {
+            statement = statement.substring(0, statement.length() - 1).trim();
+        }
+        if (statement.length() <= "TRUNCATE".length()) {
+            return false;
+        }
+        String head = statement.substring(0, "TRUNCATE".length());
+        if (!"TRUNCATE".equalsIgnoreCase(head)) {
+            return false;
+        }
+        char next = statement.charAt("TRUNCATE".length());
+        if (!Character.isWhitespace(next)) {
+            return false;
+        }
+        String rest = statement.substring("TRUNCATE".length()).trim();
+        if (rest.equalsIgnoreCase("TABLE")) {
+            return false;
+        }
+        if (rest.length() > 5 && rest.regionMatches(true, 0, "TABLE", 0, 5)
+                && Character.isWhitespace(rest.charAt(5))) {
+            rest = rest.substring(5).trim();
+            if (rest.isEmpty()) {
+                return false;
+            }
+        }
+        return CdcDdlTaskService.exclusivelyNamedTable(sql) != null;
+    }
 }

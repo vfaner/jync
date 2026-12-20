@@ -158,6 +158,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private YStreamPosition acknowledged;
     /** Throttles acknowledgements (and their synchronous durable flush) to once per second. */
     private long lastAckAtMs;
+    /** Budget totals at the current source transaction's BEGIN (for discard release). */
+    private long transactionBudgetStartRows;
+    private long transactionBudgetStartBytes;
+    /** True between a source BEGIN and its COMMIT; a new BEGIN then means rollback/discard. */
+    private boolean sourceTransactionOpen;
 
     public YStreamCdcConsumer(Project project, SyncLockService.LockHandle lock,
                               SyncContext ctx, CdcPositionStore positionStore,
@@ -222,6 +227,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         this.targetTransactions = targetTransactions;
         this.targetRepair = targetRepair;
         this.budget = CdcBudgetEscalation.budgetFor(project.getId(), properties);
+        this.tx.setBudget(budget);
         this.groupWindow = properties.getCdc().getYstream().isGroupCommit()
                 ? new CdcGroupWindow(
                         properties.getCdc().getYstream().getGroupCommitTransactions(),
@@ -330,6 +336,11 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                         adapter.close();
                     }
                     currentAdapter = null;
+                    // The next open resumes from the last committed position, so anything
+                    // still buffered here (an open group or partial source transaction) is
+                    // replayed by the source; discard it and its budget/spill state rather
+                    // than folding replayed rows into the stale buffer and charging twice.
+                    discardCycleBuffers();
                     // Cycle boundary: the position throttle may still hold the newest
                     // committed position; write it before the stream goes away.
                     flushPosition(projectId);
@@ -744,12 +755,22 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         switch (kind) {
             case XACT_BEGIN:
                 boolean discarded = tx.begin();
-                if (discarded) {
-                    // The source rolled its whole transaction back without saying so (the
-                    // rollback LCR itself is delivered as BEGIN of the next transaction).
-                    log.warn("Project {}: a YStream transaction ended without COMMIT; its"
-                            + " buffered rows are dropped and will not be applied",
-                            project.getId());
+                boolean aborted = sourceTransactionOpen;
+                long droppedRows = 0L;
+                long droppedBytes = 0L;
+                if (aborted) {
+                    droppedRows = budget.usedRows() - transactionBudgetStartRows;
+                    droppedBytes = budget.usedBytes() - transactionBudgetStartBytes;
+                    budget.releaseRolledBackRows(droppedRows, droppedBytes);
+                    if (discarded || droppedRows > 0 || droppedBytes > 0) {
+                        // The source rolled its whole transaction back without saying so
+                        // (the rollback LCR itself is delivered as BEGIN of the next
+                        // transaction). Release every charge it made, including rows that
+                        // folded to a net-empty buffer and savepoint snapshots.
+                        log.warn("Project {}: a YStream transaction ended without COMMIT; its"
+                                + " buffered rows are dropped and will not be applied",
+                                project.getId());
+                    }
                 }
                 // Only one spiller exists per consumer: it may still own files referenced
                 // by an unflushed group. Reset it only when nothing else is buffered.
@@ -759,9 +780,15 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     // it is reset when that group commits in applyCommitted.
                     budget.reset();
                 }
+                transactionBudgetStartRows = budget.usedRows();
+                transactionBudgetStartBytes = budget.usedBytes();
+                sourceTransactionOpen = true;
                 return 0;
-            case XACT_COMMIT:
-                return flushTransaction(event);
+            case XACT_COMMIT: {
+                int appliedOnCommit = flushTransaction(event);
+                sourceTransactionOpen = false;
+                return appliedOnCommit;
+            }
             case XACT_SAVEPOINT:
                 // The snapshot duplicates everything folded so far; charge those copies to the
                 // transaction budget so a savepoint-per-row transaction parks with a clear
@@ -782,6 +809,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             }
             case DDL:
                 if (untrackedTable) {
+                    return 0;
+                }
+                if (event.truncateTable()) {
+                    onTruncate(event);
                     return 0;
                 }
                 onDdl(event);
@@ -1017,6 +1048,48 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     }
 
     /**
+     * Replays a source TRUNCATE (the stream identifies it with {@code DdlType.TRUNCATE_TABLE}).
+     * Pre-truncate transactions are committed first, then the target table is truncated as
+     * its own committed step at the DDL's position, so later transactions apply after it.
+     */
+    private void onTruncate(YStreamEvent event) throws SQLException {
+        CdcTableBinding binding = bindings.binding(event.schema(), event.table());
+        if (binding == null) {
+            log.warn("YStream TRUNCATE on {} skipped: the table cannot be mapped to a target"
+                    + " binding", qualifier(event));
+            return;
+        }
+        flushGroupNow();
+        boolean restartIdentity = event.ddlText() != null
+                && event.ddlText().toUpperCase(java.util.Locale.ROOT)
+                        .replaceAll("\\s+", " ")
+                        .contains("RESTART IDENTITY");
+        CdcTransactionBuffer truncate = new CdcTransactionBuffer();
+        truncate.truncate(binding, restartIdentity);
+        YStreamPosition position = event.position() != null ? event.position() : lastSeen;
+        applyCommitted(truncate, position);
+    }
+
+    /**
+     * Drops buffers that were never committed to the target at a connection boundary. The
+     * source resumes from {@code attachFrom} (the last committed position), so every
+     * buffered row/group is replayed and must not keep its budget or spill charge.
+     */
+    private void discardCycleBuffers() {
+        tx.reset();
+        if (groupWindow != null) {
+            groupWindow.clear();
+        }
+        groupPosition = null;
+        groupStartedAtMs = 0L;
+        budget.reset();
+        transactionBudgetStartRows = 0L;
+        transactionBudgetStartBytes = 0L;
+        sourceTransactionOpen = false;
+        resetSpiller();
+    }
+
+    /**
      * Commits the buffered transaction on the target, re-checks the lease, then advances the
      * stored position — data first, position second, so a crash in between replays the same
      * transaction against idempotent upserts instead of losing it.
@@ -1042,7 +1115,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
     /** Flushes a partial group when the configured quiet-period bound has elapsed. */
     private void flushGroupIfDue() throws SQLException {
-        if (groupWindow == null || !groupWindow.hasTransactions()) {
+        if (groupWindow == null || !groupWindow.hasTransactions() || !tx.isEmpty()) {
             return;
         }
         long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
@@ -1058,7 +1131,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      * flush interval keeps its documented meaning (only at checkpoints).
      */
     private void flushGroupIfOverdue() throws SQLException {
-        if (groupWindow == null || !groupWindow.hasTransactions()) {
+        if (groupWindow == null || !groupWindow.hasTransactions() || !tx.isEmpty()) {
             return;
         }
         long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
@@ -1094,6 +1167,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             // its old classification (transient) instead of feeding the apply-failure cap.
             CdcTargetTransaction target = targetTransactions.open(project, ctx);
             try {
+                for (Map.Entry<CdcTableBinding, Boolean> e : committed.truncates().entrySet()) {
+                    target.applyTruncate(e.getKey(), Boolean.TRUE.equals(e.getValue()));
+                }
                 for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                         : committed.upserts().entrySet()) {
                     CdcBeforeImages.apply(target, committed, e.getKey(), e.getValue());
@@ -1174,12 +1250,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /** One-entry membership cache: consecutive rows usually target the same table. */
-    private String lastMatchedSchema;
-    private String lastMatchedTable;
-    private int lastMatchSelectionSize = -1;
-    private boolean lastMatchExplicit;
-    private boolean lastMatchResult;
+    /** Small allocation-free membership cache for interleaved multi-table transactions. */
+    private final CdcTableNameCache<Boolean> matchCache = new CdcTableNameCache<>();
 
     private boolean matchesProjectTable(String schema, String table) {
         if (table == null) {
@@ -1188,23 +1260,17 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         com.qqmu.jync.dto.SyncConfig config = ctx.getConfig();
         int selectionSize = config.getTables().size();
         boolean explicit = config.isObjectSelectionExplicit();
-        if (table.equalsIgnoreCase(lastMatchedTable)
-                && (schema == null ? lastMatchedSchema == null
-                        : schema.equalsIgnoreCase(lastMatchedSchema))
-                && selectionSize == lastMatchSelectionSize
-                && explicit == lastMatchExplicit) {
-            return lastMatchResult;
+        int signature = (selectionSize << 1) | (explicit ? 1 : 0);
+        Boolean cached = matchCache.get(schema, table, signature);
+        if (cached != null) {
+            return cached;
         }
         // Schema gate: two schemas with same-named tables must not both flow into CDC.
         String expected = ctx.getSourceSchema();
         boolean match = !(expected != null && !expected.isBlank() && schema != null
                 && !schema.equalsIgnoreCase(expected))
                 && config.includesTable(table);
-        lastMatchedSchema = schema;
-        lastMatchedTable = table;
-        lastMatchSelectionSize = selectionSize;
-        lastMatchExplicit = explicit;
-        lastMatchResult = match;
+        matchCache.put(schema, table, signature, match);
         return match;
     }
 
@@ -1261,25 +1327,20 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         /** Bindings removed by a DDL, so in-flight deletes/partials can be rebound. */
         private final Map<String, CdcTableBinding> stale =
                 Collections.synchronizedMap(new LinkedHashMap<>());
-        /** One-entry cache for consecutive rows of the same table: no key allocation. */
-        private String lastSchema;
-        private String lastTable;
-        private Object lastCached;
+        /** Allocation-free front cache for interleaved tables (keyed case-insensitively). */
+        private final CdcTableNameCache<Object> nameCache = new CdcTableNameCache<>();
 
         private void remember(String schema, String table, Object cached) {
-            lastSchema = schema;
-            lastTable = table;
-            lastCached = cached;
+            nameCache.put(schema, table, 0, cached);
         }
 
         CdcTableBinding binding(String schema, String table) {
             if (schema == null || table == null) {
                 return null;
             }
-            if (lastCached != null
-                    && schema.equalsIgnoreCase(lastSchema)
-                    && table.equalsIgnoreCase(lastTable)) {
-                return lastCached == unmappable ? null : (CdcTableBinding) lastCached;
+            Object front = nameCache.get(schema, table, 0);
+            if (front != null) {
+                return front == unmappable ? null : (CdcTableBinding) front;
             }
             String key = (schema + "." + table).toUpperCase(Locale.ROOT);
             Object cached = cache.get(key);
@@ -1344,7 +1405,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
         /** Drop the cached binding so the next DML on this table re-reads source columns. */
         void invalidate(String schema, String table) {
-            lastCached = null;
+            nameCache.clear();
             if (schema == null || table == null) {
                 // Keep every old binding as stale so a later DML in the same transaction
                 // rebinds its buffered rows instead of mixing old/new buckets (which would

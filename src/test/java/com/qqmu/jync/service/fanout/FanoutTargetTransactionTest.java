@@ -147,8 +147,18 @@ class FanoutTargetTransactionTest {
         assertThat(truncate.operation()).isEqualTo(ChangeEvent.ChangeOperation.TRUNCATE);
         assertThat(truncate.table()).isEqualTo("orders");
         assertThat(truncate.row()).isEmpty();
+        assertThat(truncate.truncateRestartIdentity()).isTrue();
         assertThat(upsert.operation()).isEqualTo(ChangeEvent.ChangeOperation.UPSERT);
         assertThat(marker.kind()).isEqualTo(ChangeEvent.EventKind.COMMIT);
+
+        // The flag is carried through the event contract both ways.
+        InMemoryEventTransport plainTransport = new InMemoryEventTransport(8);
+        EventTransport.Subscription plainSub = plainTransport.subscribe("t2");
+        FanoutTargetTransaction plain = new FanoutTargetTransaction(plainTransport);
+        plain.applyTruncate(binding, false);
+        plain.notePosition(FanoutRuntime.TOKEN_LSN + "0/4");
+        plain.commit();
+        assertThat(plainSub.poll(Duration.ofSeconds(1)).truncateRestartIdentity()).isFalse();
     }
 
     @Test

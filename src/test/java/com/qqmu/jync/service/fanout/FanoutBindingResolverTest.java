@@ -105,6 +105,38 @@ class FanoutBindingResolverTest {
     }
 
     @Test
+    void aCaseMismatchedMySqlTableNameIsResolvedFromInformationSchema() throws Exception {
+        MetadataReader reader = mock(MetadataReader.class);
+        when(reader.readTable(any(), any(), org.mockito.ArgumentMatchers.eq("orders")))
+                .thenReturn(null);
+        when(reader.readTable(any(), any(), org.mockito.ArgumentMatchers.eq("ORDERS")))
+                .thenAnswer(invocation -> keyed("ORDERS"));
+        java.sql.Connection conn = mock(java.sql.Connection.class);
+        java.sql.PreparedStatement ps = mock(java.sql.PreparedStatement.class);
+        java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
+        when(conn.prepareStatement(org.mockito.ArgumentMatchers.contains(
+                "information_schema.TABLES"))).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getString(1)).thenReturn("ORDERS");
+        com.qqmu.jync.model.DatabaseConfig source = new com.qqmu.jync.model.DatabaseConfig();
+        source.setType(com.qqmu.jync.model.DatabaseType.MYSQL);
+        SyncContext ctx = SyncContext.builder()
+                .config(new SyncConfig())
+                .sourceConfig(source)
+                .sourceSchema("dbo")
+                .sourceReader(reader)
+                .connectionProvider(config -> conn)
+                .build();
+        FanoutBindingResolver resolver = new FanoutBindingResolver(ctx);
+
+        CdcTableBinding binding = resolver.resolve("dbo", "orders");
+
+        assertThat(binding).isNotNull();
+        assertThat(binding.getTable()).isEqualTo("ORDERS");
+    }
+
+    @Test
     void aFailedReadIsRetriedInsteadOfCachedAsUnsyncable() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         MetadataReader reader = answering(invocation -> {

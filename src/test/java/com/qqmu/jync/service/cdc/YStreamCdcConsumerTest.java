@@ -569,6 +569,87 @@ class YStreamCdcConsumerTest {
     }
 
     @Test
+    void groupCommitReleasesSavepointAndDiscardedTransactionBudget() throws Exception {
+        SyncProperties grouped = new SyncProperties();
+        grouped.getCdc().getYstream().setGroupCommit(true);
+        grouped.getCdc().getYstream().setGroupCommitTransactions(2);
+        grouped.getCdc().setMaxTransactionRows(3);
+        YStreamCdcConsumer budgeted = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), grouped, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        // Committed transaction with a live savepoint: after the commit only its two rows
+        // remain charged; the snapshot copy must be released before the group accumulates.
+        budgeted.handle(YStreamEvent.begin(pos(1)));
+        budgeted.handle(insert("ORDERS", row(1, "a"), pos(1)));
+        budgeted.handle(YStreamEvent.savepoint(100L, pos(1)));
+        budgeted.handle(insert("ORDERS", row(2, "b"), pos(2)));
+        budgeted.handle(YStreamEvent.commit(pos(3)));
+
+        // A rolled-back transaction while the group is open releases its row and snapshot
+        // charges too, so the next transaction still fits under the limit.
+        budgeted.handle(YStreamEvent.begin(pos(4)));
+        budgeted.handle(insert("ORDERS", row(3, "c"), pos(4)));
+        budgeted.handle(YStreamEvent.begin(pos(5)));
+        budgeted.handle(insert("ORDERS", row(4, "d"), pos(5)));
+        assertThat(budgeted.handle(YStreamEvent.commit(pos(6)))).isEqualTo(3);
+
+        assertThat(count("1=1")).isEqualTo(3);
+    }
+
+    @Test
+    void aReconnectDiscardsTheUnflushedGroupAndReleasesItsBudget() throws Exception {
+        SyncProperties grouped = new SyncProperties();
+        grouped.getCdc().getYstream().setGroupCommit(true);
+        grouped.getCdc().getYstream().setGroupCommitTransactions(2);
+        grouped.getCdc().setMaxTransactionRows(2);
+        grouped.getCdc().setReconnectBackoffMs(1L);
+        grouped.getCdc().setReconnectBackoffMaxMs(1L);
+        YStreamCdcConsumer looping = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, stateWriter, dataSourceManager,
+                stats, grouped, clientFactory, lifecycle, conn -> new FakeOps(null));
+        when(lifecycle.ensure(eq(PROJECT), anyList(), any()))
+                .thenReturn(new Outcome(SERVICE, ANCHOR, false));
+
+        Deque<YStreamEvent> firstCycle = new ArrayDeque<>();
+        firstCycle.add(YStreamEvent.begin(pos(101)));
+        firstCycle.add(insert("ORDERS", row(1, "a"), pos(101)));
+        firstCycle.add(YStreamEvent.commit(pos(102)));
+        YStreamClientAdapter first = failingAfter(firstCycle,
+                new SQLException("stream reset"));
+
+        Deque<YStreamEvent> secondCycle = new ArrayDeque<>();
+        // Replay of the first transaction plus a second one; the budget is only 2 rows and
+        // the unflushed group was discarded on the reconnect, so both fit and commit.
+        secondCycle.add(YStreamEvent.begin(pos(101)));
+        secondCycle.add(insert("ORDERS", row(1, "a"), pos(101)));
+        secondCycle.add(YStreamEvent.commit(pos(102)));
+        secondCycle.add(YStreamEvent.begin(pos(103)));
+        secondCycle.add(insert("ORDERS", row(2, "b"), pos(103)));
+        secondCycle.add(YStreamEvent.commit(pos(104)));
+        secondCycle.add(YStreamEvent.chunk("APP", "ORDERS", pos(105)));
+        YStreamClientAdapter second = adapter(secondCycle);
+
+        when(clientFactory.open(any(), any(), any())).thenReturn(first, second);
+
+        looping.run();
+
+        assertThat(count("1=1")).isEqualTo(2);
+        verify(positionStore).advanceLsn(PROJECT, YStreamPositionCodec.encode(pos(104)));
+    }
+
+    @Test
+    void aTruncateDdlEmptiesTheTargetAndAdvancesThePosition() throws Exception {
+        seedTarget(1, "gone");
+        handle(YStreamEvent.ddl("APP", "ORDERS", pos(2), "TRUNCATE TABLE ORDERS", true));
+
+        assertThat(count("1=1")).isZero();
+        verify(positionStore).advanceLsn(PROJECT, YStreamPositionCodec.encode(pos(2)));
+    }
+
+
+    @Test
     void groupCommitFoldsTwoSourceTransactionsIntoOneTargetCommit() throws Exception {
         SyncProperties grouped = new SyncProperties();
         grouped.getCdc().getYstream().setGroupCommit(true);

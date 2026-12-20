@@ -186,6 +186,16 @@ final class CdcTransactionBudget {
         bytes = Math.max(0L, bytes - Math.max(0L, rolledBackBytes));
     }
 
+    /** Current monotonic row charge; used to release a discarded transaction's delta. */
+    long usedRows() {
+        return rows;
+    }
+
+    /** Current monotonic byte charge; used to release a discarded transaction's delta. */
+    long usedBytes() {
+        return bytes;
+    }
+
     /** Starts accounting for the next source transaction. */
     void reset() {
         rows = 0;

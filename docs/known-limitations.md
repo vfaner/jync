@@ -11,7 +11,7 @@ Jync 的 README 只讲它能做什么。这份文档讲清楚它在哪些输入�
 | 双向同步 / 双活写入 | Jync 是单向管道。两个方向互相回放会形成环，且冲突没有仲裁规则 | 业务层分片写入，或专门的冲突消解中间件 |
 | 要求 exactly-once 语义 | 故障恢复采用 at-least-once，重复由幂等 upsert 吸收 | 带事务日志与去重键的流式平台 |
 | 单链路持续数十万行/秒 | 单体进程、单节点的吞吐有上限 | Flink / Kafka 集群横向扩展 |
-| 同步源库 DDL 变更 | CDC 只回放行级变更，DDL 不会自动执行；MySQL binlog、Oracle / 达梦 LogMiner 会把它登记为变更日志里的待办，行值按列裁剪后继续回放（见 4.3 节） | 在【变更日志】对管理员提供的入口执行 DDL 并补齐，或改完结构后重建基线；YStream 仍只跳过并记 WARN |
+| 同步源库 DDL 变更 | CDC 只回放行级变更，DDL 不会自动执行；MySQL binlog、Oracle / 达梦 LogMiner 会把它登记为变更日志里的待办，行值按列裁剪后继续回放（见 4.3 节）；`TRUNCATE` 例外，会直接回放到 JDBC 目标（见 4.4 节） | 在【变更日志】对管理员提供的入口执行 DDL 并补齐，或改完结构后重建基线；YStream 的其他 DDL 仍只跳过并记 WARN |
 | 跨公网、不可信网络直连 | 连接信息与数据在 Jync 进程内解密，部署面按内网设计 | 专线 / VPN / 网关，并启用外部认证与 HTTPS |
 
 ---
@@ -130,7 +130,7 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 
 ### 4.3 DDL 不会自动同步
 
-- CDC 流里的 DDL 默认不会被 Jync 自动执行；可在任务详情开启「自动补齐新增可空列」，只自动执行仅含 `ADD COLUMN`、所有新列可空且无主键/唯一/自增/生成/引用约束的 ALTER，失败会保留待办；轮询项目开启后约每 10 分钟复核一次目标表形状并补可空列（结构同步开启时每轮复核且不限可空列）。一源多目标仍必须人工执行。MySQL binlog 与 Oracle / 达梦 LogMiner 会把语句登记为【变更日志】里的 **DDL 待办**（Webhook 也可收到「CDC DDL 被跳过」告警）。PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句：开启该开关时，Jync 在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据、对比目标结构并自动补上可空列；表一直没有任何变更时，目标列也会等到下一次变更才出现。目标缺**非空列或主键列**时仍不会自动补，继续按下方规则裁剪并等待人工处理。
+- CDC 流里的 DDL 默认不会被 Jync 自动执行；可在任务详情开启「自动补齐新增可空列」，只自动执行仅含 `ADD COLUMN`、所有新列可空且无主键/唯一/自增/生成/引用约束的 ALTER，失败会保留待办；轮询项目开启后约每 10 分钟复核一次目标表形状并补可空列（结构同步开启时每轮复核且不限可空列）。一源多目标仍必须人工执行。MySQL binlog 与 Oracle / 达梦 LogMiner 会把语句登记为【变更日志】里的 **DDL 待办**（Webhook 也可收到「CDC DDL 被跳过」告警）；**TRUNCATE 除外**，MySQL binlog、Oracle / 达梦 LogMiner 与崖山 YStream 会把它直接回放到 JDBC 目标（见下方 `TRUNCATE` 条目）。PostgreSQL 逻辑解码、SQL Server CDC 与 YStream 的流里没有可执行的 DDL 语句：开启该开关时，Jync 在该表下一次被解析时（启动后的首个行事件、行形状变化、检测到源 DDL）读取源表元数据、对比目标结构并自动补上可空列；表一直没有任何变更时，目标列也会等到下一次变更才出现。目标缺**非空列或主键列**时仍不会自动补，继续按下方规则裁剪并等待人工处理。
 - DDL 流经时，**目标库尚缺的列会从行事件里裁剪掉，任务继续回放**，不会因为 `Unknown column` 整条停摆。被裁剪的列值不会同步，需在执行 DDL 后点【重试补齐】从源库重读受影响表（upsert 覆盖，不清空目标表，也不删除目标端多出的行）。
 - DDL 待办支持三种收尾：**在目标库执行**（只允许改 COMMENT 与方言细节；库名按目标库改写，表名映射照常生效）、**重试补齐**、**关闭待办**。重试补齐会在源端重新扫描受影响表并 upsert 到目标，**必须先把任务停止**，否则回放的旧行快照可能覆盖同时到达的新行。自动补齐可空列仍会把任务留在待办，等待这次补齐；不会把未回放的窗口直接标成完成。只接受表与索引类语句（CREATE / ALTER / DROP / TRUNCATE TABLE、CREATE / DROP INDEX）；视图、过程、触发器等其他对象请手工对齐后关闭待办。
 - 缺口列恰好是**主键或唯一键**时无法裁剪，回放会连续失败，项目仍会停摆并提示人工处理；这是有意的——继续写只会写错行。
@@ -147,9 +147,9 @@ CDC 回放依赖主键定位目标行。没有主键的表无法安全地应用 
 - **drain 停止预算**：撤离时 `stopAll` 为所有消费者共享 `shutdown-wait-ms` 预算，超过预算的消费者会被中断并交由重放吸收；项目很多时不会按项目数成倍超过 pod grace period。
 - **达梦 LogMiner 同一事务内的行序**：达梦的 `RS_ID` 不单调（实测同一事务内为 11、16、20、7），`ORDER BY CSCN, RS_ID` 只能稳定输出、不能还原语句的先后。因此同一事务里对**同一主键**的多次修改，或先删后插，折叠后可能按错误的先后落库，最终值不一定是源库的最终值。Oracle 的 redo 顺序正常，不受影响。遇到这类写法时请把操作拆到不同事务，或用轮询/全表比对兜底。
 - **Oracle LogMiner**：行外（out-of-line）LOB 在 `SQL_REDO` 中没有取值。`sync.cdc.logminer.missing-lob-policy` 默认 `skip`：跳过该变更、计数并在状态面板与限流告警中可见；设为 `fail` 会在第一条此类变更处停住且不推进位点。
-- **达梦 LogMiner 的延迟与归档**：只能挖掘归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒内 `V$RLOG.FILE_LSN` 从 463355 走到 463363，`V$ARCHIVED_LOG` 高水位同步从 463356 走到 463364，新增行无需切换归档即可被挖掘到。**刚开启归档、尚无任何归档文件时，基线会以当前在线 redo 的 `V$RLOG.FILE_LSN` 作为起点，不再报错中断**；CDC 启动后等待归档文件出现。若某些环境归档高水位落后，可在项目详情开启「有未归档变更时自动切换归档日志」（`dmSwitchArchiveOnDemand`）：仅当已归档积压已追平（`MAX(NEXT_CHANGE#) <= 已应用 SCN`）且 `V$RLOG.FILE_LSN` 高于归档高水位时才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次），避免边挖旧归档边频繁切换产生小归档风暴；挖掘账号需 `ALTER SYSTEM` 权限。频繁切换会产生较多小归档文件，归档清理策略需相应调整。挖掘账号另需 `SELECT` 权限于 `V$ARCHIVED_LOG`、`V$RLOG`、`V$TRX`（按需切换、无归档首次基线和开放事务检测需要）。达梦的已应用位点按提交 CSCN+1 持久化（游标为 `CSCN >= startScn` 的文件边界语义）；DDL 行 `SEG_OWNER` 为空、`TABLE_NAME` 有值，Jync 会按当前 schema 识别并进入跳过 DDL / 失效表缓存的流程；`BIT` 列按 redo 的 `1`/`0` 还原。若源库无法修改且 `RLOG_APPEND_LOGIC=1`：直连 JDBC 目标会对 UPDATE 做部分列更新（只写改动列，目标行须已存在；主键变更、修改行外 LOB 仍跳过并计入「redo 缺列」，需单表全量补数），扇出、Kafka/RocketMQ、Redis 目标仍要求 2。
+- **达梦 LogMiner 的延迟与归档**：只能挖掘归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒内 `V$RLOG.FILE_LSN` 从 463355 走到 463363，`V$ARCHIVED_LOG` 高水位同步从 463356 走到 463364，新增行无需切换归档即可被挖掘到。**刚开启归档、尚无任何归档文件时，基线会以当前在线 redo 的 `V$RLOG.FILE_LSN` 作为起点，不再报错中断**；CDC 启动后等待归档文件出现。若某些环境归档高水位落后，可在项目详情开启「有未归档变更时自动切换归档日志」（`dmSwitchArchiveOnDemand`）：仅当已归档积压已追平（`MAX(NEXT_CHANGE#) <= 已应用 SCN`）且 `V$RLOG.FILE_LSN` 高于归档高水位时才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次），避免边挖旧归档边频繁切换产生小归档风暴；挖掘账号需 `ALTER SYSTEM` 权限。频繁切换会产生较多小归档文件，归档清理策略需相应调整。挖掘账号另需 `SELECT` 权限于 `V$ARCHIVED_LOG`、`V$RLOG`、`V$TRX`（按需切换、无归档首次基线和开放事务检测需要）。达梦的已应用位点按提交 CSCN+1 持久化（游标为 `CSCN >= startScn` 的文件边界语义）；DDL 行 `SEG_OWNER` 为空、`TABLE_NAME` 有值，Jync 会按当前 schema 识别并进入跳过 DDL / 失效表缓存的流程（`TRUNCATE` 会按事务顺序回放到 JDBC 目标）；`BIT` 列按 redo 的 `1`/`0` 还原。若源库无法修改且 `RLOG_APPEND_LOGIC=1`：直连 JDBC 目标会对 UPDATE 做部分列更新（只写改动列，目标行须已存在；主键变更、修改行外 LOB 仍跳过并计入「redo 缺列」，需单表全量补数），扇出、Kafka/RocketMQ、Redis 目标仍要求 2。
 - **PostgreSQL**：`test_decoding` 无法还原**未被修改的 TOAST 大字段**（流里只有 `unchanged-toast-datum` 占位）。默认 `sync.cdc.pg.partial-lob-update=true`：直连 JDBC 单目标的 UPDATE 只写流里有值的列，未变化的大字段保留目标原值；目标缺失该行（部分更新影响 0 行）时无法补值，按表计入「缺列跳过的变更」并提示单表重载/全量补齐；INSERT 复用已有 TOAST 值，主键变更、fan-out / Redis / 直连 Kafka / RocketMQ 目标仍整行跳过并计数。关闭该开关回到整行跳过。`test_decoding` 的 old-key 前镜像同样会省略未修改/不可还原的列，因此开启更新前镜像（before）时这类 UPDATE 的 before 会被安全省略（不会写入不完整旧行）。
-- **PG / 金仓 `TRUNCATE`**：源库 `TRUNCATE`（含多表、`RESTART IDENTITY`）会按事务顺序回放到 **JDBC 目标**（含 JDBC fan-out 目标）：先清空目标表，再应用同一事务中 truncate 之后的行；truncate 之前已缓冲的行会被丢弃。目标 `TRUNCATE` 因外键引用失败时退回 `DELETE FROM`。Redis / Kafka / RocketMQ 目标无法表达 truncate，遇到时任务会停在错误上并提示人工处理，不再静默跳过后保留旧数据。`CASCADE` 导致的关联表清空只作用于逻辑流实际列出的、项目已选中的表；未选中的关联表不会被清空。
+- **各引擎 `TRUNCATE`**：PostgreSQL / 金仓（逻辑解码事件）、MySQL binlog（Query 事件）、Oracle / 达梦（LogMiner redo 中的 `TRUNCATE`）与崖山 YStream（`TRUNCATE_TABLE` DDL LCR）的源库 `TRUNCATE` 会按顺序回放到 **JDBC 目标**（含 JDBC fan-out 目标）：先清空目标表，再应用 truncate 之后的行；truncate 之前已缓冲的行会被丢弃。`RESTART IDENTITY` 会随事件传递到目标方言（支持该子句的 PG 系目标生效；JDBC fan-out 目标同样保留该标志）。目标 `TRUNCATE` 因外键引用失败时退回 `DELETE FROM`。Redis / Kafka / RocketMQ 目标无法表达 truncate，遇到时任务会停在错误上并提示人工处理，不再静默跳过后保留旧数据。`CASCADE` 导致的关联表清空只作用于逻辑流实际列出的、项目已选中的表；未选中的关联表不会被清空。**SQL Server CDC 不支持对启用 CDC 的表执行 `TRUNCATE TABLE`**（SQL Server 会拒绝；若先禁用 CDC 再 truncate 再重新启用，该操作不会出现在变更表或 `cdc.ddl_history` 中，Jync 无法从 CDC 流感知），需要人工清空目标并重建基线。
 - **物化视图刷新**：结构同步会按源定义创建/重建主键目标上的 `MATERIALIZED VIEW`，但源端 `REFRESH MATERIALIZED VIEW` 是数据操作而非 DDL，逻辑解码不会传递；目标物化视图不会自动刷新，需要按业务周期在目标库手工 `REFRESH MATERIALIZED VIEW`（或重建基线）。函数/过程同理：PG 重载只同步同名例程中 OID 最小的一个签名并输出一次 WARN，其余重载需在目标手工创建。
 - **PostgreSQL 数组列**：逻辑解码给出的是数组的文本表示（如 `{1,2,3}`，含空格的元素按 `{"a b"}` 形式带引号）。Jync 按该文本原样写入：PG 系目标列由服务端按数组字面量解析回 `integer[]`/`text[]`（连接串已带 `stringtype=unspecified`），其他目标存为文本。基线与 CDC 两条路径的取值一致；数组元素内部的空白、引号与反斜杠转义都保留。
 - **Oracle 的非空空二进制值**：Oracle 没有零长度 RAW，`setBytes(new byte[0])` 会写成 NULL。目标列是 BLOB 时 Jync 改用零长度临时 BLOB，保留非空空值（NOT NULL 也能通过）；目标列是 RAW（结构同步给较窄的 `BINARY/VARBINARY` 源列建的列）时 Oracle 本身无法表示非空空值，只能落成 NULL。需要保留空值时请把该目标列建成 BLOB。
@@ -380,7 +380,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 ### 12.3 JSON 是整行镜像，HASH 有布局漂移
 
 - JSON 每次写入整行，源表的 UPDATE/DELETE 都会重写或删除整个 value，所以**加列、删列都能自然跟上**（前提是消费者拿得到新列的值）。
-- HASH 是逐字段写入，源表删列或改名后，旧字段会留在 Hash 里——Redis 不会因为一次 `HSET` 就删掉未提及的字段。CDC 检测到列布局签名变化时项目进入「需要重建」状态并停在 ERROR 帽，操作员执行一次重建；**不在流内做全表扫描**。
+- HASH 是逐字段写入，源表删列或改名后，旧字段会留在 Hash 里——Redis 不会因为一次 `HSET` 就删掉未提及的字段。CDC 检测到列布局变化时项目进入「需要重建」状态并停在 ERROR 帽，操作员执行一次重建；**不在流内做全表扫描**。该检测基于当前消费者进程内的列历史：运行期间发生的删列/改名会被拦截；若在任务停止期间源表发生删列/改名，MySQL 源可由位点列序指纹在重启时拦截，其他源重启后首次写入可能无法发现旧 Hash 字段，请在停机窗口做过列删除/改名时手动重建投影。
 - 两种形态都不支持「一张表一个 Hash、field = 主键」：大表会形成单槽热点，集群下不可用。
 
 ### 12.4 孤儿键：源端删除后没有回写

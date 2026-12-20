@@ -44,6 +44,8 @@ public class CdcTargetTransactionFactory {
      * CDC transaction); this factory lives exactly as long as the run, so it can.
      */
     private final Map<String, Set<String>> hashColumnsByTable = new ConcurrentHashMap<>();
+    /** Bindings already validated against the HASH layout history (per-run fast path). */
+    private final Map<CdcTableBinding, Boolean> hashCheckedBindings = new ConcurrentHashMap<>();
     /**
      * Table name -> compiled column rules, shared by every MQ/Redis transaction of this run.
      * Those transactions live for one source transaction, so compiling the rules per
@@ -297,7 +299,7 @@ public class CdcTargetTransactionFactory {
                 cachedRedisTargetId = redisId;
             }
             return new RedisCdcTargetTransaction(ctx, redisTarget, redisWriter, stats,
-                    hashColumnsByTable, cleansersByTable);
+                    hashColumnsByTable, cleansersByTable, hashCheckedBindings);
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             Long targetId = project.getTargetKafkaId();
