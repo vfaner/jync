@@ -209,6 +209,7 @@
     var rows = Array.prototype.slice.call(
         card.querySelectorAll('tbody tr[data-progress-table]'));
     var template = count ? (count.getAttribute('data-template') || '') : '';
+    var filtered = false;
 
     function incrementalOf(row) {
       var badge = row.querySelector('[data-status-cell="incState"] [data-inc-state]');
@@ -218,6 +219,19 @@
     function apply() {
       var q = nameInput ? nameInput.value.trim().toLowerCase() : '';
       var inc = incSelect ? incSelect.value : '';
+      var active = !!q || !!inc;
+      if (!active && !filtered) {
+        // No filter is set and no row is hidden from an earlier filter: skip the
+        // per-row DOM walk on every 2s status refresh (tens of thousands of tables).
+        if (empty) empty.classList.add('is-hidden');
+        if (clear) clear.classList.add('is-hidden');
+        if (count) {
+          var all = template.replace('{0}', String(rows.length))
+              .replace('{1}', String(rows.length));
+          if (count.textContent !== all) count.textContent = all;
+        }
+        return;
+      }
       var visible = 0;
       rows.forEach(function (row) {
         var name = (row.getAttribute('data-progress-table') || '').toLowerCase();
@@ -226,12 +240,13 @@
         row.classList.toggle('is-hidden', !show);
         if (show) visible++;
       });
+      filtered = active;
       if (empty) empty.classList.toggle('is-hidden', visible > 0);
       if (count) {
         count.textContent = template.replace('{0}', String(visible))
             .replace('{1}', String(rows.length));
       }
-      if (clear) clear.classList.toggle('is-hidden', !q && !inc);
+      if (clear) clear.classList.toggle('is-hidden', !active);
     }
 
     if (nameInput) nameInput.addEventListener('input', apply);
@@ -476,7 +491,7 @@
             window.location.reload();
             return;
           }
-          if (rows && current) {
+          if (rows && current && current.innerHTML !== rows.innerHTML) {
             current.innerHTML = rows.innerHTML;
             var search = box.querySelector('[data-role="fanout-search"]');
             if (search) { search.dispatchEvent(new Event('input')); }
@@ -489,7 +504,11 @@
       if (timer) { clearInterval(timer); timer = null; }
       if (!document.hidden) timer = setInterval(refresh, 5000);
     }
-    document.addEventListener('visibilitychange', apply);
+    document.addEventListener('visibilitychange', function () {
+      var wasOn = timer !== null;
+      apply();
+      if (!document.hidden && !wasOn) refresh();
+    });
     apply();
   }
 

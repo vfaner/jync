@@ -80,6 +80,8 @@ class DataSyncServiceAdaptiveChunkTest {
                 wide, null)).isLessThan(2000).isGreaterThanOrEqualTo(1);
         assertThat(service.fullLoadFetchSize(SyncContext.builder().fullLoadFetchSize(2000).build(),
                 narrow, null)).isEqualTo(2000);
+        assertThat(service.adaptiveFetchSize(2000, wide, null, ctx)).isLessThan(2000);
+        assertThat(service.adaptiveFetchSize(2000, narrow, null, ctx)).isEqualTo(2000);
     }
 
     @Test

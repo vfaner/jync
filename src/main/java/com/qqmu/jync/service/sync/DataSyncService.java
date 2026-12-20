@@ -1925,9 +1925,8 @@ public class DataSyncService {
         boolean nullCursorTargetable = table.hasPrimaryKey()
                 && !strategy.isPseudoColumn() && cursorMayBeNull(table, strategy);
         boolean rangeIsEmpty = lastCursor != null && !isAfter(upperBound, lastCursor);
-        if (upperBound == null || (rangeIsEmpty && !nullCursorTargetable)) {
-            // An unparseable watermark binds an untyped NULL on some drivers; and without a
-            // NULL-cursor branch there is nothing an empty range can deliver.
+        if (rangeIsEmpty && !nullCursorTargetable) {
+            // Without a NULL-cursor branch there is nothing an empty range can deliver.
             return result;
         }
 
@@ -1983,7 +1982,8 @@ public class DataSyncService {
         // therefore skip rows that already hold these values, or each idle cycle files the
         // same edit in the change log again.
         WriteStats stats = copyRows(sourceConn, targetConn, selectSql, params, table, targetTable,
-                ctx, null, null, ctx.getBatchSize(), properties.getFetchSize(), false, true);
+                ctx, null, null, ctx.getBatchSize(),
+                adaptiveFetchSize(properties.getFetchSize(), table, sourceConn, ctx), false, true);
         if (pendingNullScan != null) {
             recordNullScan(pendingNullScan);
         }
@@ -3456,7 +3456,16 @@ public class DataSyncService {
      * keep the configured value unchanged.
      */
     int fullLoadFetchSize(SyncContext ctx, TableMeta table, Connection sourceConn) {
-        int configured = fullLoadFetchSize(ctx);
+        return adaptiveFetchSize(fullLoadFetchSize(ctx), table, sourceConn, ctx);
+    }
+
+    /**
+     * Caps a configured fetch size by the estimated row width so a wide row / LOB does not
+     * turn a streamed read into a multi-hundred-megabyte driver buffer. Shared by full-load
+     * and incremental windows; an ordinary narrow table keeps the configured value.
+     */
+    int adaptiveFetchSize(int configured, TableMeta table, Connection sourceConn,
+                          SyncContext ctx) {
         if (table == null || configured <= 1) {
             return configured;
         }
@@ -6317,7 +6326,7 @@ public class DataSyncService {
             return false;
         }
         int parallelism = resolveParallelism(route, table, ctx);
-        if (parallelism <= 1 && shouldStreamInsteadOfKeysetFallback(table)) {
+        if (parallelism <= 1 && saved.isEmpty() && shouldStreamInsteadOfKeysetFallback(table)) {
             PgKeyStats pgStats = pgTextSingleKey(table, ctx)
                     ? readPgKeyStats(sourceConn, table, ctx) : null;
             if (isLowHeapCorrelation(pgStats)) {
