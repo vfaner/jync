@@ -6320,8 +6320,7 @@ public class DataSyncService {
         if (parallelism <= 1 && shouldStreamInsteadOfKeysetFallback(table)) {
             PgKeyStats pgStats = pgTextSingleKey(table, ctx)
                     ? readPgKeyStats(sourceConn, table, ctx) : null;
-            if (pgStats != null && pgStats.correlation() != null
-                    && Math.abs(pgStats.correlation()) < PG_LOW_HEAP_CORRELATION) {
+            if (isLowHeapCorrelation(pgStats)) {
                 return streamFullScanFallback(sourceConn, table, ctx,
                         "pg_stats correlation " + pgStats.correlation()
                                 + " is low (index order does not match heap order)");
@@ -7070,8 +7069,7 @@ public class DataSyncService {
             } else {
                 PgKeyStats pgStats = pgTextSingleKey(table, ctx)
                         ? readPgKeyStats(sourceConn, table, ctx) : null;
-                boolean lowCorrelation = pgStats != null && pgStats.correlation() != null
-                        && Math.abs(pgStats.correlation()) < PG_LOW_HEAP_CORRELATION;
+                boolean lowCorrelation = isLowHeapCorrelation(pgStats);
                 if (lowCorrelation && shouldStreamInsteadOfKeysetFallback(table)) {
                     if (tidRangeScanSupported(sourceConn, table, ctx)) {
                         if (!saved.isEmpty()) {
@@ -7079,13 +7077,13 @@ public class DataSyncService {
                             // physical range (0, 0) checkpoint or mislead the next retry.
                             checkpoints.deleteByProjectIdAndTableName(ctx.projectId(),
                                     table.getName());
-                            physicalSaved = new ArrayList<>();
+                            physicalSaved.clear();
                         }
                         return parallelPhysicalLoad(sourceConn, targetConn, table, targetTable,
                                 strategy, watermark, upperBound, ctx, result, parallelism,
                                 insertFirst, physicalSaved);
                     }
-                    discardPhysicalCheckpoints(ctx, table, physicalSaved);
+                    // streamFullScanFallback clears every checkpoint for the table.
                     return streamFullScanFallback(sourceConn, table, ctx,
                             "pg_stats correlation " + pgStats.correlation()
                                     + " is low (index order does not match heap order)");
@@ -7457,6 +7455,11 @@ public class DataSyncService {
     private record PgKeyStats(List<String> bounds, Double correlation) {
     }
 
+    private static boolean isLowHeapCorrelation(PgKeyStats pgStats) {
+        return pgStats != null && pgStats.correlation() != null
+                && Math.abs(pgStats.correlation()) < PG_LOW_HEAP_CORRELATION;
+    }
+
     /** Whether a PostgreSQL/Kingbase primary key is a single text/varchar column. */
     private boolean pgTextSingleKey(TableMeta table, SyncContext ctx) {
         if (table == null || ctx == null || table.getPrimaryKeys().size() != 1) {
@@ -7653,6 +7656,7 @@ public class DataSyncService {
                                             List<ChunkCheckpoint> physicalSaved) {
         if (checkpoints != null && physicalSaved != null && !physicalSaved.isEmpty()) {
             checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
+            physicalSaved.clear();
         }
     }
 

@@ -371,7 +371,8 @@ public class SyncProperties {
      * deliberately co-locate on a large instance may raise it, trading metadata availability
      * for faster baselines. Clamped to 1..8.
      */
-    private int metadataSharedInstanceParallelismCap = 2;
+    private int metadataSharedInstanceParallelismCap =
+            com.qqmu.jync.util.MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP;
 
     /**
      * How long a cycle waits for a shared pool to free a seat before deferring to its next

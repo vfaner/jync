@@ -149,8 +149,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     private volatile boolean binaryOutput;
     /**
-     * Whether this project reads through START_REPLICATION instead of polling. Only native
-     * PostgreSQL's pgoutput supports it; KingbaseES syslogical_output stays polling.
+     * Whether this project reads through START_REPLICATION instead of polling. Native
+     * PostgreSQL pgoutput and KingbaseES syslogical_output (kingbase-streaming) can stream;
+     * test_decoding and unsupported drivers/kernels stay on polling.
      */
     private volatile boolean streaming;
     private final boolean wantedStreaming;

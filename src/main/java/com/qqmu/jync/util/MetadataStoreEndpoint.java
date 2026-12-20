@@ -22,8 +22,9 @@ public final class MetadataStoreEndpoint {
 
     /**
      * Full-load workers allowed when a source or target shares the metadata store's physical
-     * instance. The default of four is fine on a dedicated database; two halves the peak
-     * connections and load on an instance that also serves every Jync page.
+     * instance by default; configurable through
+     * {@code sync.metadata-shared-instance-parallelism-cap}. Two halves the peak connections
+     * and load on an instance that also serves every Jync page.
      */
     public static final int SHARED_INSTANCE_PARALLELISM_CAP = 2;
 

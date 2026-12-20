@@ -27,8 +27,8 @@ import com.qqmu.jync.model.DatabaseType;
  * <p>Streaming is the alternative to polling {@code pg_logical_slot_peek_changes}: the
  * server pushes decoded WAL as it commits instead of being asked for it, removing the
  * poll interval from the end-to-end latency and the repeated peek queries from the source.
- * KingbaseES support is opt-in ({@code sync.cdc.pg.kingbase-streaming}); the caller falls
- * back to polling on an unsupported endpoint, driver or vendor kernel.
+ * KingbaseES support is controlled by {@code sync.cdc.pg.kingbase-streaming} (default on);
+ * the caller falls back to polling on an unsupported endpoint, driver or vendor kernel.
  *
  * <p>The caller opens the connection in replication mode (the driver requires the
  * {@code replication=database} startup property; see
