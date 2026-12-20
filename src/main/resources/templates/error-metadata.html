@@ -33,7 +33,7 @@
     <p th:if="${externalDbUnavailable != true}" th:text="#{error.metadata.externalDb}">
         For production, use MySQL / PostgreSQL / Oracle as the metadata store instead.
     </p>
-    <p th:text="#{error.metadata.restart}">Restore the data directory and restart Jync.</p>
+    <p th:if="${externalDbUnavailable != true}" th:text="#{error.metadata.restart}">Restore the data directory and restart Jync.</p>
     <p th:if="${externalDbUnavailable != true}" th:text="#{error.metadata.fallback}">
         If those steps cannot fix it, move or delete data/jync.mv.db and restart as a last-resort
         recovery. This creates an empty database; connections, projects, users and settings are

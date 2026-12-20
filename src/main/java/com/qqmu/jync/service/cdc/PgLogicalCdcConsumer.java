@@ -2188,7 +2188,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     continue;
                 }
                 consecutiveHalfPeeks = 0;
-                if (rowsThisCall == 0 && batchSize > 0 && idleFlushLsn != null) {
+                if (rowsThisCall == 0 && idleFlushLsn != null) {
                     // No committed change was in the slot. Advance to the flush LSN captured
                     // before the peek; changes that arrive after it are decoded next cycle.
                     // PostgreSQL keeps the restart position of in-progress transactions, so
@@ -2200,7 +2200,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         idleFlushLsn = null;
                     }
                 }
-                if (rowsThisCall == 0 && batchSize > 0 && idleFlushLsn != null) {
+                if (rowsThisCall == 0 && idleFlushLsn != null) {
                     try {
                         // Same invariant as the commit path: a node that lost the lease mid-
                         // drain must not move the shared slot (or the stored position) — the
@@ -2831,7 +2831,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
                 if (message == null) {
-                    if (pendingLsn != null && !insideTransaction) {
+                    if (running && pendingLsn != null && !insideTransaction) {
                         flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                         pendingLsn = null;
                         rowsSinceFlush = 0;

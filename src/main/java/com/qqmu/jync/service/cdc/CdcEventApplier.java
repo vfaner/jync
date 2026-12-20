@@ -85,6 +85,9 @@ public final class CdcEventApplier {
 
     static final long DEFAULT_MATERIALIZED_BATCH_BYTES = 16L * 1024 * 1024;
 
+    /** Bound on cached statements per kind (upserts/updates/deletes) per applier. */
+    private static final int MAX_CACHED_STATEMENTS = 2048;
+
     /**
      * Run-scoped statements on the applier's current target connection. The sequential
      * scoped path reuses one applier across transactions and the parallel session keeps one
@@ -119,6 +122,9 @@ public final class CdcEventApplier {
             }
             cache.remove(plan);
             closeStatementQuietly(ps);
+        }
+        if (cache.size() >= MAX_CACHED_STATEMENTS) {
+            closeMap(cache);
         }
         ps = conn.prepareStatement(sql);
         try {

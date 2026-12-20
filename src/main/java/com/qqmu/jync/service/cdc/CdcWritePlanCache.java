@@ -129,7 +129,7 @@ final class CdcWritePlanCache {
         order.addAll(pkColumns);
         List<String> bindOrder = List.copyOf(order);
         CompactRow.RowSchema rowSchema = binding.rowSchema();
-        plan = new UpdatePlan(sql, bindOrder, types, rowSchema,
+        plan = new UpdatePlan(sql, bindOrder, rowSchema,
                 bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder));
         updatePlans.put(key, plan);
         return plan;
@@ -476,17 +476,15 @@ final class CdcWritePlanCache {
     static final class UpdatePlan {
         final String sql;
         final List<String> bindOrder;
-        final Map<String, Integer> types;
         final CompactRow.RowSchema rowSchema;
         final Integer[] bindTypes;
         final int[] bindIndexes;
 
-        private UpdatePlan(String sql, List<String> bindOrder, Map<String, Integer> types,
+        private UpdatePlan(String sql, List<String> bindOrder,
                            CompactRow.RowSchema rowSchema, Integer[] bindTypes,
                            int[] bindIndexes) {
             this.sql = sql;
             this.bindOrder = bindOrder;
-            this.types = types;
             this.rowSchema = rowSchema;
             this.bindTypes = bindTypes;
             this.bindIndexes = bindIndexes;
