@@ -129,12 +129,22 @@ public final class KafkaFanoutApplier implements EventApplier {
                 before = cleanser.isNoOp() ? event.oldRow()
                         : cleanser.apply(new java.util.LinkedHashMap<>(event.oldRow()));
             }
-            if (before != null && target.effectiveBeforeMaxBytes() > 0
-                    && CdcBeforeImages.utf8Exceeds(codec.encodeObject(binding, before),
-                            target.effectiveBeforeMaxBytes())) {
-                before = null;
-                CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
-                        + target.getName() + " UPDATE on " + event.table());
+            String beforeJson = null;
+            int beforeMaxBytes = target.effectiveBeforeMaxBytes();
+            if (before != null && beforeMaxBytes > 0) {
+                if (CdcBeforeImages.anyValueExceeds(before, beforeMaxBytes)) {
+                    before = null;
+                    CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
+                            + target.getName() + " UPDATE on " + event.table());
+                } else {
+                    beforeJson = codec.encodeObject(binding, before);
+                    if (CdcBeforeImages.utf8Exceeds(beforeJson, beforeMaxBytes)) {
+                        before = null;
+                        beforeJson = null;
+                        CdcBeforeImages.recordOversize(stats, "Kafka fan-out target "
+                                + target.getName() + " UPDATE on " + event.table());
+                    }
+                }
             }
             String key;
             String value;
@@ -155,8 +165,13 @@ public final class KafkaFanoutApplier implements EventApplier {
                             : (delete
                                     ? codec.encodeDelete(binding, row, target.getKeyMode(),
                                             projectId, null)
-                                    : codec.encodeUpsert(binding, row, target.getKeyMode(),
-                                            projectId, null, before));
+                                    : beforeJson != null
+                                            ? codec.encodeUpsertWithEncodedBefore(binding, row,
+                                                    target.getKeyMode(), projectId, null,
+                                                    before, beforeJson)
+                                            : codec.encodeUpsert(binding, row,
+                                                    target.getKeyMode(), projectId, null,
+                                                    before));
                     if (!delete && before != null && encoded != null
                             && CdcBeforeImages.requestExceeds(encoded.key(), encoded.value(),
                                     target.effectiveMaxRequestBytes(), binding.getTable(),

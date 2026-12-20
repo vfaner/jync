@@ -1708,4 +1708,25 @@ class CdcEventStreamHandlerTest {
         assertThat(tc.fullUpserts()).hasSize(1);
         assertThat(tc.fullUpserts().get(0)).containsEntry("note", "full");
     }
+
+    @Test
+    void xaPrepareControlEventRecordsBranchIdentityForTheLaterCommit() {
+        tableMap(11L, "app", "orders");
+        query("XA START 'gtrid-x'");
+        write(11L, row(1L, "a"));
+        query("XA END 'gtrid-x'");
+        XAPrepareEventData prepare = new XAPrepareEventData();
+        prepare.setOnePhase(false);
+        prepare.setFormatID(1);
+        prepare.setGtridLength("gtrid-x".length());
+        prepare.setBqualLength(0);
+        prepare.setData("gtrid-x".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        handler.onEvent(event(EventType.XA_PREPARE, prepare, 340L));
+
+        assertThatThrownBy(() -> query("XA COMMIT 'other-branch'"))
+                .hasMessageContaining("Unsupported XA transaction ordering");
+        query("XA COMMIT 'gtrid-x'");
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts().get(0)).containsEntry("id", 1L);
+    }
 }

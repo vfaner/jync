@@ -141,6 +141,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return beforeImages.get(CdcPrimaryKey.of(row, binding));
         }
 
+        /** Before image looked up by the canonical key the folded map already owns. */
+        Map<String, Object> beforeForKey(List<Object> key) {
+            if (!trackBefore || beforeImages == null || key == null) {
+                return null;
+            }
+            return beforeImages.get(key);
+        }
+
         void copyBeforeFrom(TableChange source) {
             if (source.trackBefore && source.beforeImages != null) {
                 this.beforeImages = new HashMap<>(source.beforeImages);
@@ -539,6 +547,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private boolean xaPrepared;
     /** Branch identifier captured at XA PREPARE; {@code null} when the SQL carried none. */
     private String xaPreparedXid;
+    /** Branch identity from an XA_PREPARE control event (raw gtrid/bqual bytes). */
+    private XaPreparedControl xaPreparedControl;
     /** A tracked row was buffered after PREPARE: its branch can no longer be determined. */
     private boolean trackedRowsWhilePrepared;
 
@@ -761,7 +771,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     // point (no XID/COMMIT query follows). Flush and clear the branch here.
                     commitOnePhaseXa(header);
                 } else if (prepare != null) {
-                    prepareXaBranch();
+                    prepareXaBranch(prepare);
                 }
                 break;
             }
@@ -1066,15 +1076,15 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                         }
                     }
                     if (includeBefore) {
-                        String context = "MySQL UPDATE on " + binding.getDatabase() + "."
-                                + binding.getTable();
                         if (fullBefore != null && beforeImageMaxBytes > 0
                                 && CdcBeforeImages.anyValueExceeds(fullBefore,
                                         beforeImageMaxBytes)) {
                             fullBefore = null;
-                            CdcBeforeImages.recordOversize(stats, context);
+                            CdcBeforeImages.recordOversize(stats,
+                                    "MySQL UPDATE on " + binding.qualifiedName());
                         } else {
-                            CdcBeforeImages.record(stats, true, fullBefore, context);
+                            CdcBeforeImages.record(stats, true, fullBefore,
+                                    "MySQL UPDATE", binding);
                         }
                     }
                     change.noteLob(spilled);
@@ -1084,9 +1094,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     }
                 } else {
                     if (includeBefore) {
-                        CdcBeforeImages.record(stats, true, null,
-                                "MySQL UPDATE on " + binding.getDatabase() + "."
-                                        + binding.getTable());
+                        CdcBeforeImages.record(stats, true, null, "MySQL UPDATE", binding);
                     }
                     Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
                             afterImage, binding, stats, spiller());
@@ -1200,17 +1208,17 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             advancePastAutonomousDdl(header);
             return;
         }
-        String upper = control.toUpperCase(Locale.ROOT);
         if (CdcDdlStatements.isTruncateTable(control)) {
             handleTruncateStatement(header, data, control);
             return;
         }
-        if ("BEGIN".equals(upper) || upper.startsWith("BEGIN WORK")
-                || upper.startsWith("START TRANSACTION")) {
+        if (equalsIgnoreCase(control, "BEGIN") || startsWithIgnoreCase(control, "BEGIN WORK")
+                || startsWithIgnoreCase(control, "START TRANSACTION")) {
             return; // transaction control, not DDL: the buffer stays
         }
-        if ("COMMIT".equals(upper) || upper.startsWith("COMMIT WORK")
-                || upper.startsWith("COMMIT AND") || upper.startsWith("COMMIT NO")) {
+        if (equalsIgnoreCase(control, "COMMIT") || startsWithIgnoreCase(control, "COMMIT WORK")
+                || startsWithIgnoreCase(control, "COMMIT AND")
+                || startsWithIgnoreCase(control, "COMMIT NO")) {
             // Non-transactional tables (MyISAM/MEMORY) write row events and close the
             // transaction with a Query("COMMIT"), not an XID (measured on MySQL 8.0.46:
             // GTID, BEGIN, TABLE_MAP, WRITE_ROWS, COMMIT). Ignoring it left those rows
@@ -1220,41 +1228,42 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             onCommitQuery(header);
             return;
         }
-        if ("ROLLBACK".equals(upper)) {
-            handleRollbackQuery();
+        if (equalsIgnoreCase(control, "ROLLBACK")) {
+            handleRollbackQuery(header);
             return;
         }
-        if (upper.startsWith("XA ROLLBACK")) {
+        if (startsWithIgnoreCase(control, "XA ROLLBACK")) {
             // 事务已被源端回滚:它的行事件在 XA PREPARE 时刻已写入 binlog 并进了
             // buffer,而回滚后永远不会再来该事务的提交事件。不清空的话,这些已回滚的
             // 行会搭上「下一个正常事务」的提交边界泄漏到目标端(源端没有的行凭空出现)。
-            rollbackXaBranch(control);
+            rollbackXaBranch(control, header);
             return;
         }
-        if (upper.startsWith("XA COMMIT")) {
+        if (startsWithIgnoreCase(control, "XA COMMIT")) {
             // 实测 MySQL 8 ROW binlog:两阶段 XA 在 XA COMMIT Query 事件处提交,
             // 其后没有 XID 事件。这就是提交边界,立刻 flush;PREPARE 已落 buffer
             // 的行此刻才在源库可见,此刻才允许进入目标库。
             commitXaBranch(header, control);
             return;
         }
-        if (upper.startsWith("XA PREPARE")) {
+        if (startsWithIgnoreCase(control, "XA PREPARE")) {
             prepareXaBranch(control);
             return;
         }
-        if (upper.startsWith("XA START")) {
+        if (startsWithIgnoreCase(control, "XA START")) {
             startXaBranch();
             return;
         }
-        if (upper.startsWith("XA ") || upper.startsWith("XASTART") || "XASTATE".equals(upper)) {
+        if (startsWithIgnoreCase(control, "XA ") || startsWithIgnoreCase(control, "XASTART")
+                || equalsIgnoreCase(control, "XASTATE")) {
             // XA END / SUSPEND / RECOVER — branch control, not DDL; rows stay buffered.
             return;
         }
-        if (upper.startsWith("SAVEPOINT ")) {
+        if (startsWithIgnoreCase(control, "SAVEPOINT ")) {
             saveSqlSavepoint(savepointName(control.substring("SAVEPOINT ".length())));
             return;
         }
-        if (upper.startsWith("RELEASE SAVEPOINT ")) {
+        if (startsWithIgnoreCase(control, "RELEASE SAVEPOINT ")) {
             // Slice from the comment-stripped control text: slicing `normalized` by the
             // keyword length shifts into the original text when a leading comment was
             // stripped, leaving a different savepoint name (the snapshot then never
@@ -1265,7 +1274,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         String rollbackToName = null;
         for (String prefix : ROLLBACK_SAVEPOINT_PREFIXES) {
-            if (upper.startsWith(prefix)) {
+            if (startsWithIgnoreCase(control, prefix)) {
                 rollbackToName = savepointName(control.substring(prefix.length()));
                 break;
             }
@@ -1274,18 +1283,19 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             rollbackToSqlSavepoint(rollbackToName);
             return;
         }
-        if (upper.startsWith("ROLLBACK WORK") || upper.startsWith("ROLLBACK AND")
-                || upper.startsWith("ROLLBACK NO")) {
-            handleRollbackQuery();
+        if (startsWithIgnoreCase(control, "ROLLBACK WORK")
+                || startsWithIgnoreCase(control, "ROLLBACK AND")
+                || startsWithIgnoreCase(control, "ROLLBACK NO")) {
+            handleRollbackQuery(header);
             return;
         }
-        if (upper.startsWith("SET") && (upper.length() == 3
-                || Character.isWhitespace(upper.charAt(3)) || upper.charAt(3) == '@')) {
+        if (startsWithIgnoreCase(control, "SET") && (control.length() == 3
+                || Character.isWhitespace(control.charAt(3)) || control.charAt(3) == '@')) {
             return; // session variable change: no DDL, no buffer impact
         }
-        if (upper.startsWith("CREATE TEMPORARY TABLE")
-                || upper.startsWith("CREATE/*TEMP*/TABLE")
-                || upper.startsWith("DROP TEMPORARY TABLE")) {
+        if (startsWithIgnoreCase(control, "CREATE TEMPORARY TABLE")
+                || startsWithIgnoreCase(control, "CREATE/*TEMP*/TABLE")
+                || startsWithIgnoreCase(control, "DROP TEMPORARY TABLE")) {
             return; // TEMPORARY tables are not tracked by CDC
         }
         if (!CdcDdlStatements.changesTableStructure(normalized)) {
@@ -1324,13 +1334,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             // targetize/retarget would rewrite foreign-schema qualifiers to the target
             // schema and could drop/rename an unrelated target table. Surface it loudly
             // for manual handling instead of filing a dangerous task.
-            if (xaPrepared) {
-                // clearBuffer() below would drop the prepared branch's rows: its XA COMMIT
-                // would then flush nothing and the source's committed rows would never reach
-                // the target.
-                throw xaOrderingFailure("DDL was executed while branch " + describeBranch()
-                        + " was prepared; clearing the buffer would discard its rows");
-            }
+            // clearBuffer() below would drop an in-flight branch's rows: its XA COMMIT
+            // would then flush nothing and the source's committed rows would never reach
+            // the target.
+            rejectXaBranchDuringDdl("DDL", "clearing the buffer would discard its rows");
             log.error("Skipping mixed-schema DDL in the CDC stream of {} (touches {} and"
                     + " another schema); apply the statement for {} manually on the target:"
                     + " {}", sourceSchema, owningSchema, sourceSchema, normalized);
@@ -1403,14 +1410,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             log.debug("Ignoring DDL for unsynced tables {}: {}", namedTables, normalized);
             return;
         }
-        if (xaPrepared) {
-            // clearBuffer() below would drop the prepared branch's rows: its XA COMMIT
-            // would then flush nothing and the source's committed rows would never reach
-            // the target. DDL cannot be attributed to a table from the Query event, so
-            // this is fatal rather than a guess.
-            throw xaOrderingFailure("DDL was executed while branch " + describeBranch()
-                    + " was prepared; clearing the buffer would discard its rows");
-        }
+        // clearBuffer() below would drop an in-flight branch's rows: its XA COMMIT would
+        // then flush nothing and the source's committed rows would never reach the
+        // target. DDL cannot be attributed to a table from the Query event, so this is
+        // fatal rather than a guess.
+        rejectXaBranchDuringDdl("DDL", "clearing the buffer would discard its rows");
         stats.addSkippedDdl(1);
         // ERROR, not WARN: the target is now one or more columns behind and the next row
         // carrying a new column will fail the whole stream. Log the whole statement — a
@@ -1457,10 +1461,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             advancePastAutonomousDdl(header);
             return;
         }
-        if (xaPrepared) {
-            throw xaOrderingFailure("TRUNCATE was executed while branch " + describeBranch()
-                    + " was prepared; clearing the buffer would discard its rows");
-        }
+        rejectXaBranchDuringDdl("TRUNCATE",
+                "clearing the buffer would discard its rows");
         String bindingDatabase = sourceSchema != null && !sourceSchema.isBlank()
                 ? sourceSchema
                 : (owningSchema != null ? owningSchema : data.getDatabase());
@@ -1508,7 +1510,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // Empty TableChange shells can linger in the map after an unmappable row or a
         // skipped partial key move; they hold nothing to apply, so they must not pin the
         // position behind an idle stream forever.
-        if (xaPrepared || xaBranchOpen || hasBufferedChanges()) {
+        if (hasPendingTransactionForAutonomousDdl()) {
             return;
         }
         long position = header.getNextPosition() > 0 ? header.getNextPosition() : lastNextPosition;
@@ -1530,7 +1532,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /** A standalone rollback query: drop the transaction buffer, keep XA safety. */
-    private void handleRollbackQuery() {
+    private void handleRollbackQuery(EventHeaderV4 header) {
         // MySQL does not log rolled-back InnoDB transactions; if a standalone ROLLBACK
         // query does appear, its rows are not committed and must not leak into the next
         // transaction's buffer. Never clear a prepared XA branch's rows.
@@ -1547,6 +1549,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             xaBranchOpen = false;
             trackedRowsWhilePrepared = false;
         }
+        // Nothing from the rolled-back transaction can ever be applied; advance past the
+        // rollback event so an otherwise idle stream does not pin an old binlog position.
+        advancePastAutonomousDdl(header);
     }
 
     /**
@@ -1632,20 +1637,23 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         xaPrepared = true;
         xaPreparedXid = xaBranchId(sql);
+        xaPreparedControl = null;
         xaBranchOpen = false;
         trackedRowsWhilePrepared = false;
     }
 
     /** XA PREPARE control event (MySQL 8.0.30+); the COMMIT may arrive as a Query. */
-    private void prepareXaBranch() {
+    private void prepareXaBranch(XAPrepareEventData prepare) {
         if (xaPrepared) {
             throw xaOrderingFailure("a second XA branch is prepared while branch "
                     + describeBranch() + " is still prepared");
         }
         xaPrepared = true;
-        // The later COMMIT is a Query whose literal list may include a format id; skip the
-        // identity comparison instead of mis-parking a legitimate serial branch.
+        // The later COMMIT is a Query spelling the same XID; record the control event's
+        // raw gtrid/bqual so a COMMIT/ROLLBACK for a different branch is rejected instead
+        // of being applied to the buffered rows. Empty/hand-built events skip the compare.
         xaPreparedXid = null;
+        xaPreparedControl = XaPreparedControl.from(prepare);
         xaBranchOpen = false;
         trackedRowsWhilePrepared = false;
     }
@@ -1671,10 +1679,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     /** XA ROLLBACK: discard exactly what this branch buffered; it will never commit. */
-    private void rollbackXaBranch(String sql) {
+    private void rollbackXaBranch(String sql, EventHeaderV4 header) {
         requirePreparedBranch("XA ROLLBACK", sql);
         clearBuffer();
         clearXaState();
+        advancePastAutonomousDdl(header);
     }
 
     /**
@@ -1687,22 +1696,56 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (!xaPrepared) {
             return;                       // nothing of ours is pending: no boundary to claim
         }
-        String xid = xaBranchId(sql);
-        if (xid != null && xaPreparedXid != null && !xid.equals(xaPreparedXid)) {
-            throw xaOrderingFailure(verb + " names branch " + xid + " while branch "
-                    + xaPreparedXid + " is the one prepared");
+        XaSqlBranch branch = parseXaBranch(sql);
+        if (branch == null) {
+            return;
+        }
+        if (xaPreparedXid != null) {
+            if (!branch.canonical.equals(xaPreparedXid)) {
+                throw xaOrderingFailure(verb + " names branch " + branch.canonical
+                        + " while branch " + xaPreparedXid + " is the one prepared");
+            }
+            return;
+        }
+        if (xaPreparedControl != null && branch.gtrid != null
+                && !xaPreparedControl.matches(branch.gtrid, branch.bqual)) {
+            throw xaOrderingFailure(verb + " names branch " + branch.canonical
+                    + " while branch " + xaPreparedControl.describe() + " is the one prepared");
         }
     }
 
     private void clearXaState() {
         xaPrepared = false;
         xaPreparedXid = null;
+        xaPreparedControl = null;
         xaBranchOpen = false;
         trackedRowsWhilePrepared = false;
     }
 
+    /**
+     * True while this connection holds a transaction whose rows are not yet committed to
+     * the target (an open/prepared XA branch, or buffered row events). An autonomous DDL
+     * or new-table auto-sync path must not advance the stored position past them: a crash
+     * or disconnect would skip rows the source committed before the DDL.
+     */
+    boolean hasPendingTransactionForAutonomousDdl() {
+        return xaPrepared || xaBranchOpen || hasBufferedChanges();
+    }
+
+    /** Fatal XA-ordering verdict when a DDL/TRUNCATE arrives with a branch in flight. */
+    private void rejectXaBranchDuringDdl(String verb, String consequence) {
+        if (!xaPrepared && !xaBranchOpen) {
+            return;
+        }
+        throw xaOrderingFailure(verb + " was executed while branch " + describeBranch()
+                + (xaPrepared ? " was prepared; " : " was open; ") + consequence);
+    }
+
     private String describeBranch() {
-        return xaPreparedXid == null ? "(unnamed)" : xaPreparedXid;
+        if (xaPreparedXid != null) {
+            return xaPreparedXid;
+        }
+        return xaPreparedControl == null ? "(unnamed)" : xaPreparedControl.describe();
     }
 
     /**
@@ -1714,6 +1757,22 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * callers then skip the identity check instead of guessing.
      */
     static String xaBranchId(String sql) {
+        XaSqlBranch parsed = parseXaBranch(sql);
+        return parsed == null ? null : parsed.canonical;
+    }
+
+    private record XaSqlBranch(String canonical, String gtrid, String bqual) {
+    }
+
+    /**
+     * Parses the XID literals after an XA verb: {@code 'gtrid'[, 'bqual'[, formatID]]}.
+     * The canonical text keeps existing quoting/case normalization; gtrid/bqual carry the
+     * unescaped values for comparison with an XA_PREPARE control event's raw bytes.
+     */
+    private static XaSqlBranch parseXaBranch(String sql) {
+        if (sql == null) {
+            return null;
+        }
         int n = sql.length();
         int i = 2;                                              // past "XA"
         while (i < n && Character.isWhitespace(sql.charAt(i))) {
@@ -1723,6 +1782,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             i++;                                                // past the verb
         }
         StringBuilder id = new StringBuilder();
+        String gtrid = null;
+        String bqual = null;
+        int quotedParts = 0;
         boolean empty = true;
         while (true) {
             while (i < n && (Character.isWhitespace(sql.charAt(i)) || sql.charAt(i) == ',')) {
@@ -1759,7 +1821,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 // parks the project as XA_ORDERING. Doubling an embedded quote keeps the
                 // joined form unambiguous: a gtrid containing ',' must not collide with a
                 // multi-part xid.
-                id.append('\'').append(part.toString().replace("'", "''")).append('\'');
+                String value = part.toString();
+                id.append('\'').append(value.replace("'", "''")).append('\'');
+                if (quotedParts == 0) {
+                    gtrid = value;
+                } else if (quotedParts == 1) {
+                    bqual = value;
+                }
+                quotedParts++;
                 empty = false;
             } else if (Character.isDigit(c)
                     || (c == '-' && i + 1 < n && Character.isDigit(sql.charAt(i + 1)))) {
@@ -1776,7 +1845,44 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 break;                                          // ONE PHASE / JOIN / RESUME
             }
         }
-        return empty ? null : id.toString();
+        return empty ? null : new XaSqlBranch(id.toString(), gtrid, bqual);
+    }
+
+    /** Branch identity captured from MySQL's XA_PREPARE control event. */
+    private record XaPreparedControl(byte[] gtrid, byte[] bqual, String describe) {
+
+        static XaPreparedControl from(XAPrepareEventData prepare) {
+            if (prepare == null) {
+                return null;
+            }
+            byte[] data = prepare.getData();
+            int gtridLength = prepare.getGtridLength();
+            int bqualLength = prepare.getBqualLength();
+            if (data == null || gtridLength <= 0 || bqualLength < 0
+                    || gtridLength > data.length - bqualLength) {
+                return null;
+            }
+            byte[] gtrid = java.util.Arrays.copyOfRange(data, 0, gtridLength);
+            byte[] bqual = java.util.Arrays.copyOfRange(data, gtridLength,
+                    gtridLength + bqualLength);
+            String text = new String(gtrid, java.nio.charset.StandardCharsets.UTF_8)
+                    + (bqual.length == 0 ? "" : ","
+                    + new String(bqual, java.nio.charset.StandardCharsets.UTF_8));
+            return new XaPreparedControl(gtrid, bqual, "XA_PREPARE branch " + text);
+        }
+
+        boolean matches(String sqlGtrid, String sqlBqual) {
+            if (sqlGtrid == null) {
+                return true;
+            }
+            if (!java.util.Arrays.equals(gtrid,
+                    sqlGtrid.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                return false;
+            }
+            String bqualText = sqlBqual == null ? "" : sqlBqual;
+            return java.util.Arrays.equals(bqual,
+                    bqualText.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
     }
 
     /** Fatal, classified {@code XA_ORDERING}: parks the project instead of retrying. */
@@ -1859,6 +1965,16 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         evictedTableIds.clear();
         budget.reset();
         releaseSpill();
+    }
+
+    private static boolean startsWithIgnoreCase(String text, String prefix) {
+        return text.length() >= prefix.length()
+                && text.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+
+    private static boolean equalsIgnoreCase(String text, String literal) {
+        return text.length() == literal.length()
+                && text.regionMatches(true, 0, literal, 0, literal.length());
     }
 
     /** Normalises a savepoint identifier from a binlog Query event. */
@@ -2040,6 +2156,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         clearBuffer();
         xaPrepared = false;
         xaPreparedXid = null;
+        xaPreparedControl = null;
         xaBranchOpen = false;
         trackedRowsWhilePrepared = false;
     }
@@ -2053,8 +2170,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     }
 
     private TableChange changeFor(CdcTableBinding binding) {
-        String key = binding.getDatabase() + "." + binding.getTable();
-        return buffered.computeIfAbsent(key, k -> new TableChange(binding, includeBefore));
+        return buffered.computeIfAbsent(binding.qualifiedName(),
+                k -> new TableChange(binding, includeBefore));
     }
 
     /**

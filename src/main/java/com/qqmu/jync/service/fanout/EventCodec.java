@@ -90,14 +90,67 @@ final class EventCodec {
     private EventCodec() {
     }
 
-    static byte[] serialize(ChangeEvent event) {
-        try {
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            try (ObjectOutputStream out = new ObjectOutputStream(buffer)) {
-                out.writeObject(event);
-            }
+    /**
+     * Per-thread reusable serializer: avoids allocating a fresh BAOS and ObjectOutputStream
+     * (stream header, handle table, 1 KiB block buffer) for every event. The buffer is
+     * dropped after unusually large events so a single huge row does not stay pinned on a
+     * long-lived worker/capture thread.
+     */
+    private static final int REUSE_MAX_BYTES = 64 * 1024;
+
+    private static final class ReusableBuffer extends ByteArrayOutputStream {
+        ReusableBuffer() {
+            super(256);
+        }
+
+        void resetTo(int prefixLength) {
+            count = prefixLength;
+        }
+    }
+
+    private static final class SerializeState {
+        final ReusableBuffer buffer = new ReusableBuffer();
+        final ObjectOutputStream out;
+        final int headerLength;
+
+        SerializeState() throws IOException {
+            out = new ObjectOutputStream(buffer);
+            headerLength = buffer.size();
+        }
+
+        byte[] write(ChangeEvent event) throws IOException {
+            // Keep the stream header, discard the previous payload, clear handles with
+            // reset() (writes TC_RESET, honoured by every standard ObjectInputStream).
+            buffer.resetTo(headerLength);
+            out.reset();
+            out.writeObject(event);
+            out.flush();
             return buffer.toByteArray();
-        } catch (IOException e) {
+        }
+    }
+
+    private static final ThreadLocal<SerializeState> SERIALIZER =
+            ThreadLocal.withInitial(() -> {
+                try {
+                    return new SerializeState();
+                } catch (IOException e) {
+                    throw new IllegalStateException("could not initialize fan-out serializer", e);
+                }
+            });
+
+    static byte[] serialize(ChangeEvent event) {
+        SerializeState state = SERIALIZER.get();
+        try {
+            byte[] bytes = state.write(event);
+            if (state.buffer.size() > REUSE_MAX_BYTES) {
+                SERIALIZER.remove();
+            }
+            return bytes;
+        } catch (IOException | RuntimeException e) {
+            SERIALIZER.remove();
+            if (e instanceof IllegalStateException ise) {
+                throw ise;
+            }
             throw new IllegalStateException("could not serialize a fan-out event", e);
         }
     }
@@ -105,9 +158,16 @@ final class EventCodec {
     static ChangeEvent deserialize(byte[] bytes) throws IOException {
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
             in.setObjectInputFilter(FILTER);
-            return (ChangeEvent) in.readObject();
+            Object value = in.readObject();
+            if (!(value instanceof ChangeEvent event)) {
+                throw new IOException("unexpected fan-out event type: "
+                        + (value == null ? "null" : value.getClass().getName()));
+            }
+            return event;
         } catch (ClassNotFoundException e) {
             throw new IOException("unknown fan-out event class", e);
+        } catch (RuntimeException e) {
+            throw new IOException("malformed fan-out event payload: " + e, e);
         }
     }
 }

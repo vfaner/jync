@@ -95,10 +95,16 @@ public final class LobBinder {
         if (targetType == null) {
             return false;
         }
+        if (!isTextLob(targetType) && !isBinaryLob(targetType)) {
+            return false;
+        }
         if (value instanceof CharSequence && isTextLob(targetType)) {
             CharSequence text = (CharSequence) value;
             boolean emptyNeedsLob = text.length() == 0 && dialect.bindsEmptyStringAsLob();
-            boolean aboveCeiling = utf8ByteLength(text) > dialect.maxInlineBindBytes();
+            int maxInline = dialect.maxInlineBindBytes();
+            // UTF-8 is at most 3 bytes per UTF-16 code unit: short values skip the full scan.
+            boolean aboveCeiling = (long) text.length() * 3L > maxInline
+                    && utf8ByteLength(text) > maxInline;
             if (!emptyNeedsLob && !aboveCeiling) {
                 return false;
             }

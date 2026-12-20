@@ -19,8 +19,7 @@ public final class CdcLayoutSignatures {
         for (CdcEventStreamHandler.TableChange change : changes) {
             String signature = change.binding.getLayoutSignature();
             if (signature != null) {
-                layouts.put(change.binding.getDatabase() + "." + change.binding.getTable(),
-                        signature);
+                layouts.put(change.binding.qualifiedName(), signature);
             }
         }
         return layouts;

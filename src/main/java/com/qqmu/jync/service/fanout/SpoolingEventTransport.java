@@ -2,6 +2,8 @@ package com.qqmu.jync.service.fanout;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -62,7 +64,13 @@ public final class SpoolingEventTransport implements BatchEventTransport {
             throw new IllegalStateException("transport is closed");
         }
         byte[] bytes = EventCodec.serialize(event);
-        publishFrames(List.of(bytes));
+        byte[] frame = new byte[4 + bytes.length];
+        frame[0] = (byte) (bytes.length >>> 24);
+        frame[1] = (byte) (bytes.length >>> 16);
+        frame[2] = (byte) (bytes.length >>> 8);
+        frame[3] = (byte) bytes.length;
+        System.arraycopy(bytes, 0, frame, 4, bytes.length);
+        publishFrame(frame, frame.length);
     }
 
     /** Serializes the batch once, then appends it per target under one lock and one write. */
@@ -84,35 +92,81 @@ public final class SpoolingEventTransport implements BatchEventTransport {
         int start = 0;
         while (start < frames.size()) {
             int end = start;
-            long bytes = 0L;
+            long chunkBytes = 0L;
             while (end < frames.size() && end - start < 512) {
                 long add = 4L + frames.get(end).length;
-                if (end > start && bytes + add > maxChunkBytes) {
+                if (end > start && chunkBytes + add > maxChunkBytes) {
                     break;
                 }
-                bytes += add;
+                chunkBytes += add;
                 end++;
             }
-            publishFrames(frames.subList(start, end));
+            // Build the frame once and hand the same bytes to every target: building a
+            // contiguous copy per subscription multiplied memory/copy cost by target count.
+            long add = 0L;
+            for (int i = start; i < end; i++) {
+                add += 4L + frames.get(i).length;
+            }
+            if (add > Integer.MAX_VALUE - 8L) {
+                throw new IllegalStateException("fan-out spool batch is too large");
+            }
+            byte[] frame = new byte[(int) add];
+            int pos = 0;
+            for (int i = start; i < end; i++) {
+                byte[] payload = frames.get(i);
+                int length = payload.length;
+                frame[pos++] = (byte) (length >>> 24);
+                frame[pos++] = (byte) (length >>> 16);
+                frame[pos++] = (byte) (length >>> 8);
+                frame[pos++] = (byte) length;
+                System.arraycopy(payload, 0, frame, pos, length);
+                pos += length;
+            }
+            publishFrame(frame, pos);
             start = end;
         }
     }
 
-    private void publishFrames(List<byte[]> frames) {
+    private void publishFrame(byte[] frame, int length) {
+        RuntimeException failure = null;
         for (SpoolSubscription sub : subscriptions) {
-            if (sub.closed || sub.failure != null) {
+            if (sub.closed) {
+                continue;
+            }
+            if (sub.failure != null) {
+                if (failure == null) {
+                    failure = sub.failure;
+                }
                 continue;
             }
             try {
-                sub.appendBatch(frames);
+                sub.appendFrame(frame, length);
             } catch (RuntimeException e) {
-                // One target at its cap must not abort the capture for every other target —
+                // One target at its cap must not abort the write for every other target —
                 // that is the isolation this transport exists for. The failed subscription
                 // stops accepting events and makes its worker fail visibly; the healthy
-                // targets keep receiving this same event.
+                // targets still receive this same event. After all targets were offered
+                // the batch, throw so the capture does NOT advance the shared anchor past
+                // an event this target never received.
                 sub.markFailed(e);
+                if (failure == null) {
+                    failure = e;
+                }
             }
         }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** True while any subscription has stopped accepting events. */
+    public boolean hasFailedSubscription() {
+        for (SpoolSubscription sub : subscriptions) {
+            if (!sub.closed && sub.failure != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -147,6 +201,15 @@ public final class SpoolingEventTransport implements BatchEventTransport {
             sub.close();
         }
         subscriptions.clear();
+    }
+
+    private static void forceDirectory(Path dir) {
+        try (FileChannel channel = FileChannel.open(dir,
+                java.nio.file.StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | RuntimeException ignored) {
+            // Best effort: some platforms/filesystems cannot fsync a directory handle.
+        }
     }
 
     private final class SpoolSubscription implements Subscription {
@@ -219,17 +282,37 @@ public final class SpoolingEventTransport implements BatchEventTransport {
         private void truncateIncompleteTail() throws IOException {
             long length = spool.length();
             long pos = ackPosition;
-            while (pos + 4L <= length) {
+            final long bufferedLimit = 16L * 1024 * 1024;
+            long scanLength = length - pos;
+            if (scanLength > 0 && scanLength <= bufferedLimit) {
+                // One sequential read for typical spool sizes instead of two seek/read
+                // syscalls per record (the old loop took seconds on millions of tiny rows).
+                byte[] data = new byte[(int) scanLength];
                 spool.seek(pos);
-                int size = spool.readInt();
-                if (size <= 0 || size > 64 * 1024 * 1024) {
-                    break;
+                spool.readFully(data);
+                int at = 0;
+                while (at + 4 <= data.length) {
+                    int size = ((data[at] & 0xFF) << 24) | ((data[at + 1] & 0xFF) << 16)
+                            | ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
+                    if (size <= 0 || size > 64 * 1024 * 1024 || at + 4L + size > data.length) {
+                        break;
+                    }
+                    at += 4 + size;
                 }
-                long end = pos + 4L + size;
-                if (end > length) {
-                    break;
+                pos += at;
+            } else {
+                while (pos + 4L <= length) {
+                    spool.seek(pos);
+                    int size = spool.readInt();
+                    if (size <= 0 || size > 64 * 1024 * 1024) {
+                        break;
+                    }
+                    long end = pos + 4L + size;
+                    if (end > length) {
+                        break;
+                    }
+                    pos = end;
                 }
-                pos = end;
             }
             if (pos < length) {
                 log.warn("Truncating {} byte(s) of an incomplete fan-out record at the tail"
@@ -251,50 +334,14 @@ public final class SpoolingEventTransport implements BatchEventTransport {
             }
         }
 
-        synchronized void append(byte[] bytes) {
+        /** Appends one already-framed batch with a single seek, write and fsync. */
+        synchronized void appendFrame(byte[] frame, int frameLength) {
             if (closed) {
                 throw new IllegalStateException("subscription '" + group + "' is closed");
             }
             try {
                 long current = size;
-                if (current + 4L + bytes.length > maxBytesPerTarget) {
-                    throw new IllegalStateException("fan-out spool for target '" + group
-                            + "' reached its " + maxBytesPerTarget + "-byte cap; the target is"
-                            + " too far behind (or dead) — fix it, then restart the group");
-                }
-                // Headroom warning: the cap failure arrives with no notice otherwise, and
-                // by then the target's spool must be reset and re-baselined.
-                if (!capWarned && current > maxBytesPerTarget * 4 / 5) {
-                    capWarned = true;
-                    log.warn("Fan-out spool for target '{}' passed 80% of its {}-byte cap"
-                            + " ({} byte(s)); the target is falling behind", group,
-                            maxBytesPerTarget, current);
-                }
-                spool.seek(current);
-                spool.writeInt(bytes.length);
-                spool.write(bytes);
-                size = current + 4L + bytes.length;
-                // Wake a poller parked on the end of the file; without this every target
-                // worker would busy-spin at EOF instead of sleeping between records.
-                notifyAll();
-            } catch (IOException e) {
-                throw new IllegalStateException("could not append to the fan-out spool for '"
-                        + group, e);
-            }
-        }
-
-        /** Appends one batch of serialized records with a single seek and write. */
-        synchronized void appendBatch(List<byte[]> frames) {
-            if (closed) {
-                throw new IllegalStateException("subscription '" + group + "' is closed");
-            }
-            long add = 0L;
-            for (byte[] bytes : frames) {
-                add += 4L + bytes.length;
-            }
-            try {
-                long current = size;
-                if (current + add > maxBytesPerTarget) {
+                if (current + frameLength > maxBytesPerTarget) {
                     throw new IllegalStateException("fan-out spool for target '" + group
                             + "' reached its " + maxBytesPerTarget + "-byte cap; the target is"
                             + " too far behind (or dead) — fix it, then restart the group");
@@ -305,24 +352,12 @@ public final class SpoolingEventTransport implements BatchEventTransport {
                             + " ({} byte(s)); the target is falling behind", group,
                             maxBytesPerTarget, current);
                 }
-                if (add > Integer.MAX_VALUE - 8L) {
-                    throw new IllegalStateException("fan-out spool batch is too large for '"
-                            + group + "'");
-                }
-                byte[] frame = new byte[(int) add];
-                int pos = 0;
-                for (byte[] bytes : frames) {
-                    int length = bytes.length;
-                    frame[pos++] = (byte) (length >>> 24);
-                    frame[pos++] = (byte) (length >>> 16);
-                    frame[pos++] = (byte) (length >>> 8);
-                    frame[pos++] = (byte) length;
-                    System.arraycopy(bytes, 0, frame, pos, length);
-                    pos += length;
-                }
                 spool.seek(current);
-                spool.write(frame);
-                size = current + pos;
+                spool.write(frame, 0, frameLength);
+                // Durable before the capture advances its persisted anchor: a crash after
+                // the position write must not leave a torn/missing spool record.
+                spool.getFD().sync();
+                size = current + frameLength;
                 // Wake a poller parked on the end of the file; without this every target
                 // worker would busy-spin at EOF instead of sleeping between records.
                 notifyAll();
@@ -335,6 +370,11 @@ public final class SpoolingEventTransport implements BatchEventTransport {
         @Override
         public String group() {
             return group;
+        }
+
+        @Override
+        public boolean failed() {
+            return failure != null;
         }
 
         void markFailed(RuntimeException e) {
@@ -421,13 +461,22 @@ public final class SpoolingEventTransport implements BatchEventTransport {
                 // it and rename atomically, falling back to a plain replace where the file
                 // system refuses atomic moves.
                 Path tmp = offsetPath.resolveSibling(offsetPath.getFileName() + ".tmp");
-                Files.writeString(tmp, Long.toString(ackPosition));
+                byte[] offsetBytes = Long.toString(ackPosition)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                try (FileChannel channel = FileChannel.open(tmp,
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.WRITE,
+                        java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                    channel.write(ByteBuffer.wrap(offsetBytes));
+                    channel.force(true);
+                }
                 try {
                     Files.move(tmp, offsetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                             java.nio.file.StandardCopyOption.ATOMIC_MOVE);
                 } catch (java.nio.file.AtomicMoveNotSupportedException noAtomic) {
                     Files.move(tmp, offsetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
+                forceDirectory(directory);
                 // Caught up: the whole file is acknowledged, so truncating it cannot drop
                 // unread events and keeps a long-running spool from growing forever.
                 if (ackPosition == size && ackPosition > 0) {

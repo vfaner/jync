@@ -262,7 +262,7 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
                 current.add(name);
             }
         }
-        String qualified = binding.getDatabase() + "." + binding.getTable();
+        String qualified = binding.qualifiedName();
         Set<String> previous = hashColumnsByTable.get(qualified);
         if (previous != null) {
             Set<String> vanished = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);

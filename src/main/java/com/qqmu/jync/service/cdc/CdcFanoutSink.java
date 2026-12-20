@@ -70,15 +70,32 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
                 // the UPSERT event contract (workers bind every target column, so an omitted
                 // column would be overwritten with NULL). Skip and count like PG fan-out.
                 boolean trackBefore = change.tracksBefore();
-                for (Map<String, Object> row : change.fullUpserts()) {
-                    Map<String, Object> before = trackBefore ? change.beforeFor(row) : null;
-                    batch.add(ChangeEvent.row(position, transactionId,
-                            binding.getDatabase(), binding.getTable(),
-                            ChangeEvent.ChangeOperation.UPSERT, wireRow(row),
-                            before == null ? null : wireRow(before), now));
-                    if (batch.size() >= 500) {
-                        EventTransport.publishAll(transport, batch);
-                        batch.clear();
+                if (trackBefore) {
+                    // The folded map already owns each row's canonical PK key; read the
+                    // matching before image through it instead of rebuilding the key per row.
+                    for (Map.Entry<List<Object>, Map<String, Object>> entry
+                            : change.fullUpsertEntries().entrySet()) {
+                        Map<String, Object> row = entry.getValue();
+                        Map<String, Object> before = change.beforeForKey(entry.getKey());
+                        batch.add(ChangeEvent.row(position, transactionId,
+                                binding.getDatabase(), binding.getTable(),
+                                ChangeEvent.ChangeOperation.UPSERT, wireRow(row),
+                                before == null ? null : wireRow(before), now));
+                        if (batch.size() >= 500) {
+                            EventTransport.publishAll(transport, batch);
+                            batch.clear();
+                        }
+                    }
+                } else {
+                    for (Map<String, Object> row : change.fullUpserts()) {
+                        batch.add(ChangeEvent.row(position, transactionId,
+                                binding.getDatabase(), binding.getTable(),
+                                ChangeEvent.ChangeOperation.UPSERT, wireRow(row),
+                                null, now));
+                        if (batch.size() >= 500) {
+                            EventTransport.publishAll(transport, batch);
+                            batch.clear();
+                        }
                     }
                 }
                 List<Map<String, Object>> partial = change.partialUpserts();
@@ -128,6 +145,32 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
         if (row == null || row.isEmpty()) {
             return row;
         }
+        if (row instanceof CompactRow compact) {
+            // The fan-out transports use Java serialization with a strict class allow-list;
+            // CompactRow is an internal buffer representation, not a wire type. Build the
+            // wire map in one direct array pass instead of two entrySet passes allocating a
+            // RowEntry per column.
+            Map<String, Object> copy = new LinkedHashMap<>(
+                    Math.max(4, compact.size() + 2));
+            String[] names = compact.schema.names;
+            for (int i = 0; i < compact.values.length; i++) {
+                Object value = compact.values[i];
+                if (value == CompactRow.ABSENT) {
+                    continue;
+                }
+                copy.put(names[i], value instanceof LobValue lob
+                        ? materialize(names[i], lob) : value);
+            }
+            Map<String, Object> overflow = compact.overflowEntries();
+            if (overflow != null) {
+                for (Map.Entry<String, Object> entry : overflow.entrySet()) {
+                    Object value = entry.getValue();
+                    copy.put(entry.getKey(), value instanceof LobValue lob
+                            ? materialize(entry.getKey(), lob) : value);
+                }
+            }
+            return copy;
+        }
         Map<String, Object> copy = null;
         for (Map.Entry<String, Object> entry : row.entrySet()) {
             if (!(entry.getValue() instanceof LobValue lob)) {
@@ -137,11 +180,6 @@ public final class CdcFanoutSink implements CdcEventStreamHandler.TransactionSin
                 copy = new LinkedHashMap<>(row);
             }
             copy.put(entry.getKey(), materialize(entry.getKey(), lob));
-        }
-        if (copy == null && row instanceof CompactRow) {
-            // The fan-out transports use Java serialization with a strict class allow-list;
-            // CompactRow is an internal buffer representation, not a wire type.
-            copy = new LinkedHashMap<>(row);
         }
         return copy == null ? row : copy;
     }

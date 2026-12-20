@@ -47,7 +47,8 @@ public final class CdcRowMapper {
      */
     public record ColumnPlan(ColumnMeta column, String charset, Charset resolvedCharset,
                              CdcEnumDefinition enumDefinition, boolean json, boolean charLike,
-                             boolean mysqlYear, boolean mysqlDatetime, boolean mysqlUnsigned) {
+                             boolean mysqlYear, boolean mysqlDatetime, boolean mysqlUnsigned,
+                             int unsignedKind) {
 
         String name() {
             return column == null ? null : column.getName();
@@ -71,7 +72,7 @@ public final class CdcRowMapper {
         // Shared-schema array row: a buffered transaction holds thousands of these, and
         // the dense array avoids a per-column map entry. The schema order is the binding's
         // source-column order, so fill it by position instead of hashing every column name.
-        CompactRow row = binding.rowSchema().newRow();
+        CompactRow row = binding.rowSchema().newDenseRow();
         for (int i = 0; i < binlogRow.length; i++) {
             ColumnPlan plan = plans.get(i);
             row.putDirect(i, mapValue(binlogRow[i], plan, stats));
@@ -92,10 +93,17 @@ public final class CdcRowMapper {
                     "binlog row has " + binlogRow.length + " cells but metadata has "
                             + plans.size() + " columns (stale binding after DDL?)");
         }
-        Map<String, Object> row = binding.keyRowSchema().newRow();
+        CompactRow row = binding.keyRowSchema().newRow();
+        int[] slots = binding.keySlotByColumn();
         for (int index : binding.pkColumnIndexes()) {
             ColumnPlan plan = plans.get(index);
-            row.put(plan.name(), mapValue(binlogRow[index], plan, stats));
+            Object value = mapValue(binlogRow[index], plan, stats);
+            int slot = slots[index];
+            if (slot >= 0) {
+                row.putDirect(slot, value);
+            } else {
+                row.put(plan.name(), value);
+            }
         }
         return row;
     }
@@ -142,8 +150,9 @@ public final class CdcRowMapper {
             return mapKeyRow(binlogRow, binding, stats);
         }
         requireCompactLength(binlogRow, included, plans.size(), binding);
-        Map<String, Object> row = binding.keyRowSchema().newRow();
+        CompactRow row = binding.keyRowSchema().newRow();
         boolean[] pkFlags = binding.pkColumnFlags();
+        int[] slots = binding.keySlotByColumn();
         int cell = 0;
         int mappedKeys = 0;
         for (int col = included.nextSetBit(0); col >= 0; col = included.nextSetBit(col + 1)) {
@@ -154,7 +163,13 @@ public final class CdcRowMapper {
             }
             if (pkFlags[col]) {
                 ColumnPlan plan = plans.get(col);
-                row.put(plan.name(), mapValue(binlogRow[cell], plan, stats));
+                Object value = mapValue(binlogRow[cell], plan, stats);
+                int slot = slots[col];
+                if (slot >= 0) {
+                    row.putDirect(slot, value);
+                } else {
+                    row.put(plan.name(), value);
+                }
                 mappedKeys++;
             }
             cell++;
@@ -186,7 +201,7 @@ public final class CdcRowMapper {
             throws CdcUnmappableValueException {
         return mapValue(raw, plan.column(), plan.resolvedCharset(), stats, plan.enumDefinition(),
                 plan.json(), plan.charLike(), plan.mysqlYear(), plan.mysqlDatetime(),
-                plan.mysqlUnsigned());
+                plan.mysqlUnsigned(), plan.unsignedKind());
     }
 
     static Object mapValue(Serializable raw, ColumnMeta column, String charsetName,
@@ -202,15 +217,17 @@ public final class CdcRowMapper {
         // rather than inside the per-cell worker.
         Charset charset = raw instanceof byte[] ? resolveCharset(charsetName, column) : null;
         String typeName = column.getTypeName();
+        boolean unsigned = isMysqlUnsignedInteger(column);
         return mapValue(raw, column, charset, stats, enumDefinition, null, null,
                 isMysqlYear(typeName), isMysqlDatetime(typeName),
-                isMysqlUnsignedInteger(column));
+                unsigned, unsigned ? unsignedKind(typeName) : 0);
     }
 
     private static Object mapValue(Serializable raw, ColumnMeta column, Charset charset,
                                    CdcRuntimeStats stats, CdcEnumDefinition enumDefinition,
                                    Boolean json, Boolean charLike, boolean mysqlYear,
-                                   boolean mysqlDatetime, boolean mysqlUnsigned)
+                                   boolean mysqlDatetime, boolean mysqlUnsigned,
+                                   int unsignedKind)
             throws CdcUnmappableValueException {
         if (raw == null) {
             return null;
@@ -334,7 +351,7 @@ public final class CdcRowMapper {
         // is widened for unsigned sources, but a negative primitive would be stored as-is
         // (or move a primary key to a negative value). Reinterpret by the declared width.
         if (raw instanceof Number number && mysqlUnsigned) {
-            return unsignedIntegerValue(number, column.getTypeName());
+            return unsignedIntegerValue(number, unsignedKind);
         }
 
         if (raw instanceof Integer || raw instanceof Long || raw instanceof java.math.BigDecimal
@@ -365,28 +382,50 @@ public final class CdcRowMapper {
 
     /** Reinterprets the connector's signed two's-complement primitive as unsigned. */
     static Object unsignedIntegerValue(Number number, String typeName) {
+        return unsignedIntegerValue(number, unsignedKind(typeName));
+    }
+
+    /** Unsigned width code resolved once per column plan: 0 unknown/not unsigned. */
+    static int unsignedKind(String typeName) {
         String name = typeName == null
                 ? "" : typeName.trim().toUpperCase(java.util.Locale.ROOT);
         // Connector/J reports TINYINT(1) as BIT/typeName "BIT"; the 8-bit unsigned
         // reinterpretation still applies when COLUMN_TYPE marked the column unsigned.
         if (name.startsWith("TINYINT") || name.startsWith("BIT")) {
-            return number.byteValue() & 0xFF;
+            return 1;
         }
         if (name.startsWith("SMALLINT")) {
-            return number.shortValue() & 0xFFFF;
+            return 2;
         }
         if (name.startsWith("MEDIUMINT")) {
-            return number.intValue() & 0xFFFFFF;
+            return 3;
         }
         if (name.startsWith("INT")) {
-            return Integer.toUnsignedLong(number.intValue());
+            return 4;
         }
         if (name.startsWith("BIGINT")) {
-            long value = number.longValue();
-            return value >= 0 ? java.math.BigInteger.valueOf(value)
-                    : new java.math.BigInteger(Long.toUnsignedString(value));
+            return 5;
         }
-        return number;
+        return 0;
+    }
+
+    private static Object unsignedIntegerValue(Number number, int kind) {
+        switch (kind) {
+            case 1:
+                return number.byteValue() & 0xFF;
+            case 2:
+                return number.shortValue() & 0xFFFF;
+            case 3:
+                return number.intValue() & 0xFFFFFF;
+            case 4:
+                return Integer.toUnsignedLong(number.intValue());
+            case 5:
+                long value = number.longValue();
+                return value >= 0 ? java.math.BigInteger.valueOf(value)
+                        : new java.math.BigInteger(Long.toUnsignedString(value));
+            default:
+                return number;
+        }
     }
 
     private static boolean isTemporal(int jdbcType) {

@@ -167,22 +167,36 @@ public final class KafkaEventCodec {
     public Encoded encodeUpsert(CdcTableBinding binding, Map<String, Object> row,
                                 KafkaKeyMode mode, Long projectId, String position,
                                 Map<String, Object> before) {
-        return encode(OP_UPSERT, binding, row, mode, projectId, position, true, before);
+        return encode(OP_UPSERT, binding, row, mode, projectId, position, true, before, null);
+    }
+
+    /**
+     * As the six-argument overload with the before image already encoded by the caller
+     * (it measured the image against the target's before-size cap before deciding to keep
+     * it). Produces exactly the same bytes as encoding the same before map inline.
+     */
+    public Encoded encodeUpsertWithEncodedBefore(CdcTableBinding binding,
+                                                 Map<String, Object> row, KafkaKeyMode mode,
+                                                 Long projectId, String position,
+                                                 Map<String, Object> before, String beforeJson) {
+        return encode(OP_UPSERT, binding, row, mode, projectId, position, true, before,
+                beforeJson);
     }
 
     public Encoded encodeSnapshot(CdcTableBinding binding, Map<String, Object> row,
                                   KafkaKeyMode mode, Long projectId) {
-        return encode(OP_SNAPSHOT, binding, row, mode, projectId, null, true, null);
+        return encode(OP_SNAPSHOT, binding, row, mode, projectId, null, true, null, null);
     }
 
     public Encoded encodeDelete(CdcTableBinding binding, Map<String, Object> row,
                                 KafkaKeyMode mode, Long projectId, String position) {
-        return encode(OP_DELETE, binding, row, mode, projectId, position, false, null);
+        return encode(OP_DELETE, binding, row, mode, projectId, position, false, null, null);
     }
 
     private Encoded encode(String op, CdcTableBinding binding, Map<String, Object> row,
                            KafkaKeyMode mode, Long projectId, String position,
-                           boolean includeAfter, Map<String, Object> before) {
+                           boolean includeAfter, Map<String, Object> before,
+                           String beforeJson) {
         Map<String, Object> pk = primaryKey(binding, row);
         if (pk == null) {
             return null;
@@ -190,7 +204,7 @@ public final class KafkaEventCodec {
         BindingPlan plan = plan(binding);
         return new Encoded(keyJson(binding, pk, mode, plan),
                 eventJson(op, binding, row, pk, projectId, position, includeAfter, before,
-                        plan));
+                        beforeJson, plan));
     }
 
     public String upsert(CdcTableBinding binding, Map<String, Object> row, Long projectId,
@@ -214,13 +228,13 @@ public final class KafkaEventCodec {
             return null;
         }
         return eventJson(op, binding, row, pk, projectId, position, includeAfter, null,
-                plan(binding));
+                null, plan(binding));
     }
 
     private static String eventJson(String op, CdcTableBinding binding, Map<String, Object> row,
                                     Map<String, Object> pk, Long projectId, String position,
                                     boolean includeAfter, Map<String, Object> before,
-                                    BindingPlan plan) {
+                                    String beforeJson, BindingPlan plan) {
         StringBuilder json = new StringBuilder(128 + row.size() * 16
                 + (before == null ? 0 : before.size() * 16));
         json.append('{');
@@ -233,7 +247,11 @@ public final class KafkaEventCodec {
         appendObject(json, pk, plan);
         if (before != null) {
             json.append(",\"before\":");
-            appendObject(json, before, plan);
+            if (beforeJson != null) {
+                json.append(beforeJson);
+            } else {
+                appendObject(json, before, plan);
+            }
         }
         if (includeAfter) {
             json.append(",\"after\":");

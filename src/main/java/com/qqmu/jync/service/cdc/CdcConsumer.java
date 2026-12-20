@@ -523,6 +523,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         } finally {
             stopGroupTimer();
             flushGroupOnStop();
+            flushPosition(projectId);
             disconnectQuietly(this.client);                      // 覆盖 stop 落在建流窗口的边界
             windowLogger.close();                                // 先断流再兜底刷聚合日志,顺序在 stop 标记之前
             lock.close();                                        // 释放租约:他节点可立即接管
@@ -785,6 +786,29 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     if (!ctx.getConfig().isAutoSyncNewTables()) {
                         return;
                     }
+                    CdcEventStreamHandler h = handlerRef[0];
+                    if (!ctx.renewLease()) {
+                        // The lease was lost/taken over; never advance the shared position
+                        // from this node after ownership changed.
+                        log.info("CDC project {}: lease lost before advancing past new table"
+                                + " {}.{}", project.getId(), db, table);
+                        if (h != null) {
+                            h.suppressNextPositionAdvance();
+                        }
+                        disconnectQuietly(client);
+                        return;
+                    }
+                    if (h != null && h.hasPendingTransactionForAutonomousDdl()) {
+                        // A tracked transaction/ XA branch is still buffered. Advancing past
+                        // this CREATE would skip its rows on a crash or forced disconnect;
+                        // drop the stream without moving the anchor and replay first.
+                        log.info("CDC project {}: new table {}.{} arrived while a tracked"
+                                + " transaction is still pending; reconnecting to flush it"
+                                + " before auto-sync", project.getId(), db, table);
+                        h.suppressNextPositionAdvance();
+                        disconnectQuietly(client);
+                        return;
+                    }
                     Boolean eligible = autoSyncEligible(db, table);
                     if (eligible == null) {
                         // Metadata temporarily unreadable: reconnect and let the outer loop
@@ -794,8 +818,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                         log.info("CDC project {}: cannot check new table {}.{} for auto-sync;"
                                 + " reconnecting to retry", project.getId(), db, table);
                         lastAutoSyncCheckMs = 0L;
-                        if (handlerRef[0] != null) {
-                            handlerRef[0].suppressNextPositionAdvance();
+                        if (h != null) {
+                            h.suppressNextPositionAdvance();
                         }
                         disconnectQuietly(client);
                         return;
@@ -918,7 +942,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                             flushGroupLocked();
                         } catch (SQLException | RuntimeException e) {
                             // flushGroupLocked has already rolled back and classified the
-                            // failure; disconnect so the next connection replays the group.
+                            // failure; record it so the run loop can repair a missing target
+                            // table and report the real cause, then disconnect for replay.
+                            lastFailure.compareAndSet(null, e);
                             disconnectQuietly(client);
                             return;
                         }
@@ -992,8 +1018,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     }
 
     /** The LOB spill store, or {@code null} when streaming is switched off. */
+    private volatile LobSpillStore resolvedSpillStore;
+    private volatile boolean spillStoreResolved;
+
     private LobSpillStore spillStore() {
-        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+        if (!spillStoreResolved) {
+            resolvedSpillStore = lobSpillStore.get(properties,
+                    LazyLobSpillStore.spillSafe(project, ctx));
+            spillStoreResolved = true;
+        }
+        return resolvedSpillStore;
     }
 
     /**
@@ -1533,7 +1567,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
                 MetadataReader reader = ctx.getSourceReader();
                 TableMeta meta = reader.readTable(conn, database, actual);
-                ColumnDetails details = readColumnDetails(conn, database, actual);
+                CdcMysqlColumnDetails details = CdcMysqlColumnDetails.read(conn, database,
+                        actual, properties.getMetadataQueryTimeoutSeconds());
                 CdcTableBinding binding = CdcTableBinding.of(database, actual, meta,
                         ctx.getConfig().targetTableName(actual), details.charsets,
                         details.enums, details.unsigned);
@@ -1601,48 +1636,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
         }
 
-        /**
-         * Per-column details the binlog itself does not carry, keyed by upper-case name:
-         * the charset (binlog ships raw bytes for char columns) and the ENUM/SET label
-         * list (the stream only ships the ordinal / bitmask).
-         */
-        private ColumnDetails readColumnDetails(Connection conn, String database,
-                                                String table) throws SQLException {
-            ColumnDetails details = new ColumnDetails();
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLUMN_TYPE"
-                            + " FROM information_schema.COLUMNS"
-                            + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
-                JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
-                ps.setString(1, database);
-                ps.setString(2, table);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        String name = rs.getString(1);
-                        String charset = rs.getString(2);
-                        if (charset != null && !charset.isBlank()) {
-                            details.charsets.put(name.toUpperCase(Locale.ROOT), charset);
-                        }
-                        String columnType = rs.getString(3);
-                        CdcEnumDefinition definition = CdcEnumDefinition.parse(columnType);
-                        if (definition != null) {
-                            details.enums.put(name.toUpperCase(Locale.ROOT), definition);
-                        }
-                        if (columnType != null
-                                && columnType.toLowerCase(Locale.ROOT).contains("unsigned")) {
-                            details.unsigned.add(name.toUpperCase(Locale.ROOT));
-                        }
-                    }
-                }
-            }
-            return details;
-        }
-
-        private static final class ColumnDetails {
-            private final Map<String, String> charsets = new LinkedHashMap<>();
-            private final Map<String, CdcEnumDefinition> enums = new LinkedHashMap<>();
-            private final java.util.Set<String> unsigned = new java.util.HashSet<>();
-        }
     }
 
 }

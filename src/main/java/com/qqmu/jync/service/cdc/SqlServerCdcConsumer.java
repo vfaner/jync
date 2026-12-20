@@ -1247,18 +1247,22 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         budget.consume();
                         continue;
                     }
+                    boolean imageCarriesPayload = op == 2 || op == 4
+                            || (op == 3 && includeBefore);
+                    CdcLobSpiller rowSpiller = imageCarriesPayload
+                            ? spiller() : CdcLobSpiller.disabled();
                     Map<String, Object> row = readerFor(op, reader, keysOnlyReader,
-                            includeBefore).read(rs, spiller());
-                    if (op == 2 || op == 4 || (op == 3 && includeBefore)) {
+                            includeBefore).read(rs, rowSpiller);
+                    if (imageCarriesPayload) {
                         // Insert / update-after images reach the target whole; update-before
                         // only needs its payload when the target requested before. Delete (1)
                         // and disabled update-before still bind primary keys only.
-                        row = spiller().spill(binding, row);
+                        row = rowSpiller.spill(binding, row);
                     }
                     if (op == 3 && includeBefore) {
                         boolean complete = CdcBeforeImages.containsAllColumns(row, binding);
                         CdcBeforeImages.record(stats, true, complete ? row : null,
-                                "SQL Server UPDATE on " + ci.schema + "." + ci.table);
+                                "SQL Server UPDATE", binding);
                     }
                     boolean accepted = fold.accept(startLsn, binding, op, row,
                             partialImage && op == 4);
@@ -1423,8 +1427,16 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     }
 
     /** The LOB spill store, or {@code null} when streaming is switched off. */
+    private volatile LobSpillStore resolvedSpillStore;
+    private volatile boolean spillStoreResolved;
+
     private LobSpillStore spillStore() {
-        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+        if (!spillStoreResolved) {
+            resolvedSpillStore = lobSpillStore.get(properties,
+                    LazyLobSpillStore.spillSafe(project, ctx));
+            spillStoreResolved = true;
+        }
+        return resolvedSpillStore;
     }
 
     /**
@@ -1468,25 +1480,27 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // Upserts before deletes: with the fold's same-PK collapsing this order is
                 // what makes PK chains (1→2→3 in one tx) land on the source's final state.
                 for (Map.Entry<CdcTableBinding, SqlServerTxFold.Buffer> e : buffers.entrySet()) {
-                    List<Map<String, Object>> full = e.getValue().fullUpserts();
-                    if (!full.isEmpty()) {
-                        if (e.getValue().tracksBefore()) {
-                            List<Map<String, Object>> befores =
-                                    new ArrayList<>(full.size());
-                            boolean any = false;
-                            for (Map<String, Object> row : full) {
+                    Map<List<Object>, Map<String, Object>> fullEntries =
+                            e.getValue().fullUpsertEntries();
+                    if (!fullEntries.isEmpty()) {
+                        List<Map<String, Object>> full = new ArrayList<>(fullEntries.size());
+                        List<Map<String, Object>> befores = e.getValue().tracksBefore()
+                                ? new ArrayList<>(fullEntries.size()) : null;
+                        boolean any = false;
+                        for (Map.Entry<List<Object>, Map<String, Object>> row
+                                : fullEntries.entrySet()) {
+                            full.add(row.getValue());
+                            if (befores != null) {
                                 Map<String, Object> before =
-                                        e.getValue().beforeFor(e.getKey(), row);
+                                        e.getValue().beforeForKey(row.getKey());
                                 befores.add(before);
                                 if (before != null) {
                                     any = true;
                                 }
                             }
-                            if (any) {
-                                target.applyUpsertsWithBefore(e.getKey(), full, befores);
-                            } else {
-                                target.applyUpserts(e.getKey(), full);
-                            }
+                        }
+                        if (any) {
+                            target.applyUpsertsWithBefore(e.getKey(), full, befores);
                         } else {
                             target.applyUpserts(e.getKey(), full);
                         }
@@ -2042,7 +2056,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
 
         Map<String, Object> read(ResultSet rs, CdcLobSpiller lobSpiller) throws SQLException {
-            CompactRow row = schema.newRow();
+            CompactRow row = schema.newDenseRow();
             for (int i = 0; i < names.size(); i++) {
                 int index = indexes[i];
                 ColumnMeta column = metas[i];

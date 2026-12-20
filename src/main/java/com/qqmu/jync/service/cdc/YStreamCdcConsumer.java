@@ -884,18 +884,18 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     beforeImage = binding.rowSchema().newRow(before);
                 }
                 if (includeBefore) {
-                    String context = "YStream UPDATE on " + binding.getDatabase() + "."
-                            + binding.getTable();
                     if (beforeImage != null && beforeImageMaxBytes > 0
                             && CdcBeforeImages.anyValueExceeds(beforeImage,
                                     beforeImageMaxBytes)) {
                         beforeImage = null;
-                        CdcBeforeImages.recordOversize(stats, context);
+                        CdcBeforeImages.recordOversize(stats,
+                                "YStream UPDATE on " + binding.qualifiedName());
                     } else {
-                        CdcBeforeImages.record(stats, true, beforeImage, context);
+                        CdcBeforeImages.record(stats, true, beforeImage,
+                                "YStream UPDATE", binding);
                     }
                 }
-                buffer(binding, image, operation, beforeImage);
+                buffer(binding, image, operation, beforeImage, true);
                 return;
             }
             case DELETE:
@@ -957,7 +957,12 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
     private void buffer(CdcTableBinding binding, Map<String, Object> row,
                         Operation operation, Map<String, Object> before) {
-        if (row == null || !hasKey(row, binding)) {
+        buffer(binding, row, operation, before, false);
+    }
+
+    private void buffer(CdcTableBinding binding, Map<String, Object> row,
+                        Operation operation, Map<String, Object> before, boolean keyChecked) {
+        if (row == null || (!keyChecked && !hasKey(row, binding))) {
             skipWithoutKey(binding, operation);
             return;
         }
@@ -1022,8 +1027,16 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         return spiller().spilledBytes() >= cap - cap / 4L;
     }
 
+    private volatile LobSpillStore resolvedSpillStore;
+    private volatile boolean spillStoreResolved;
+
     private LobSpillStore spillStore() {
-        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+        if (!spillStoreResolved) {
+            resolvedSpillStore = lobSpillStore.get(properties,
+                    LazyLobSpillStore.spillSafe(project, ctx));
+            spillStoreResolved = true;
+        }
+        return resolvedSpillStore;
     }
 
     /** Writes the throttled position; a failure here must never fail the cycle. */

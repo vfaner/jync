@@ -80,6 +80,13 @@ class PgLogicalCdcConsumerLobTest {
         when(peekPs.executeQuery()).thenAnswer(inv -> script.poll());
         ResultSet advanceRs = mock(ResultSet.class);
         when(advanceRs.next()).thenReturn(true);
+        String[] requestedLsn = new String[1];
+        org.mockito.Mockito.doAnswer(inv -> {
+            requestedLsn[0] = inv.getArgument(1);
+            return null;
+        }).when(advancePs).setString(org.mockito.ArgumentMatchers.eq(2),
+                org.mockito.ArgumentMatchers.anyString());
+        when(advanceRs.getString(1)).thenAnswer(inv -> requestedLsn[0]);
         when(advancePs.executeQuery()).thenReturn(advanceRs);
 
         properties = new SyncProperties();

@@ -618,6 +618,7 @@ class PgLogicalCdcConsumerTest {
         PreparedStatement advance = mock(PreparedStatement.class);
         ResultSet advanced = mock(ResultSet.class);
         when(advanced.next()).thenReturn(true);
+        when(advanced.getString(1)).thenReturn("0/16BC000");
         when(advance.executeQuery()).thenReturn(advanced);
         when(conn.prepareStatement(contains("pg_replication_slot_advance")))
                 .thenReturn(advance);

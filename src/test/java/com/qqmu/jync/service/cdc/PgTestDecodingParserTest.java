@@ -747,4 +747,13 @@ class PgTestDecodingParserTest {
                 "BEGIN 123 (at 2026-01-01 00:00:00+00)")).isNull();
         assertThat(PgTestDecodingParser.quickQualifiedTable("COMMIT 123")).isNull();
     }
+
+    @Test
+    void oidValuesAboveSignedIntRangeCoerceToLongInsteadOfRawText() {
+        assertThat(PgTestDecodingParser.coerceByType("4294967295", "oid"))
+                .isEqualTo(4294967295L);
+        assertThat(PgTestDecodingParser.coerceByType("2147483648", "oid"))
+                .isEqualTo(2147483648L);
+        assertThat(PgTestDecodingParser.coerceByType("42", "oid")).isEqualTo(42L);
+    }
 }

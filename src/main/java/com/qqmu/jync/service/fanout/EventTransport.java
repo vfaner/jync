@@ -71,5 +71,10 @@ public interface EventTransport extends AutoCloseable {
          */
         default void rewindToAck() {
         }
+
+        /** True when this subscription can no longer accept events (spool cap/io error). */
+        default boolean failed() {
+            return false;
+        }
     }
 }

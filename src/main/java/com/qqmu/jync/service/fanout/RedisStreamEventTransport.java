@@ -145,7 +145,12 @@ public final class RedisStreamEventTransport implements BatchEventTransport {
         synchronized (publishLock) {
             // Trim only when every active target has acknowledged every event published so
             // far; otherwise MAXLEN could remove an event a slow target has not read yet.
-            boolean safeToTrim = allGroupsCaughtUp();
+            // Safe only if every group had acknowledged the previous batch AND the new
+            // batch itself fits inside the retained window. XTRIM removes the oldest
+            // entries: with payloads.size() <= maxLen, every entry it can remove belongs
+            // to the already-acknowledged prefix, never to the batch just published.
+            boolean safeToTrim = allGroupsCaughtUp()
+                    && (maxLen <= 0L || payloads.size() <= maxLen);
             List<RedisFuture<String>> futures = new ArrayList<>(payloads.size());
             publisher.setAutoFlushCommands(false);
             try {

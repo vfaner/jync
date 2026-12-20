@@ -1211,6 +1211,12 @@ public class CdcBaselineService {
                 // shipped as a complete baseline.
                 java.util.List<com.qqmu.jync.service.fanout.FanoutBaselineService.TableLoad>
                         loads = runFanoutBaseline(fanout);
+                if (fanout.baselineFailed() || fanout.hasFailedSubscription()) {
+                    // Never mark a baseline complete or delete failed-target markers while a
+                    // target could not consume the snapshot; the next start must retry it.
+                    throw new IllegalStateException("fan-out baseline incomplete: a target"
+                            + " transport failed during the baseline; retrying");
+                }
                 if (logMinerAnchorScn != null) {
                     assertArchiveStillCovers(ctx.getSourceConfig(), logMinerAnchorScn);
                 }

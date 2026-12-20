@@ -106,6 +106,12 @@ final class CdcWritePlanCache {
      */
     UpdatePlan updatePlan(CdcTableBinding binding, List<String> present,
                           List<String> pkColumns, Map<String, Integer> types) {
+        return updatePlan(binding, present, pkColumns, types, Set.of());
+    }
+
+    UpdatePlan updatePlan(CdcTableBinding binding, List<String> present,
+                          List<String> pkColumns, Map<String, Integer> types,
+                          Set<String> blobColumns) {
         UpsertKey key = new UpsertKey(binding, present);
         UpdatePlan plan = updatePlans.get(key);
         if (plan != null) {
@@ -130,7 +136,8 @@ final class CdcWritePlanCache {
         List<String> bindOrder = List.copyOf(order);
         CompactRow.RowSchema rowSchema = binding.rowSchema();
         plan = new UpdatePlan(sql, bindOrder, rowSchema,
-                bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder));
+                bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder),
+                blobTargets(bindOrder, blobColumns));
         updatePlans.put(key, plan);
         return plan;
     }
@@ -390,11 +397,25 @@ final class CdcWritePlanCache {
         upgradeUnicodeBinds(types, binding, targetConn);
         String sql = dialect.getDeleteByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), pkColumns);
-        return new DeletePlan(binding, pkColumns, types, blobColumns(binding, targetConn), sql);
+        return new DeletePlan(binding.getTargetTable(), binding, pkColumns, types,
+                blobColumns(binding, targetConn), sql);
     }
 
     private static <V> Map<String, V> immutable(Map<String, V> source) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(source));
+    }
+
+    /** Per-bind-position blob-target flags, resolved once per cached plan. */
+    static boolean[] blobTargets(List<String> bindOrder, Set<String> blobColumns) {
+        boolean[] out = new boolean[bindOrder.size()];
+        if (blobColumns == null || blobColumns.isEmpty()) {
+            return out;
+        }
+        for (int i = 0; i < out.length; i++) {
+            String column = bindOrder.get(i);
+            out[i] = column != null && blobColumns.contains(column);
+        }
+        return out;
     }
 
     /** Bind JDBC types aligned with bindOrder, resolved once per cached plan. */
@@ -448,6 +469,10 @@ final class CdcWritePlanCache {
         final CompactRow.RowSchema rowSchema;
         final Integer[] bindTypes;
         final int[] bindIndexes;
+        /** Per-bind-position flag: catalog declared this target column A-compat blob. */
+        final boolean[] blobTargets;
+        /** Positions of {@link #columns} in {@link #rowSchema}, for dense partial-row checks. */
+        final int[] columnIndexes;
 
         private UpsertPlan(CdcTableBinding binding, String targetTable,
                            List<String> columns, List<String> pkColumns,
@@ -469,6 +494,8 @@ final class CdcWritePlanCache {
             this.rowSchema = binding.rowSchema();
             this.bindTypes = bindTypes(bindOrder, types);
             this.bindIndexes = bindIndexes(rowSchema, bindOrder);
+            this.blobTargets = blobTargets(bindOrder, blobColumns);
+            this.columnIndexes = bindIndexes(rowSchema, columns);
         }
     }
 
@@ -479,21 +506,24 @@ final class CdcWritePlanCache {
         final CompactRow.RowSchema rowSchema;
         final Integer[] bindTypes;
         final int[] bindIndexes;
+        final boolean[] blobTargets;
 
         private UpdatePlan(String sql, List<String> bindOrder,
                            CompactRow.RowSchema rowSchema, Integer[] bindTypes,
-                           int[] bindIndexes) {
+                           int[] bindIndexes, boolean[] blobTargets) {
             this.sql = sql;
             this.bindOrder = bindOrder;
             this.rowSchema = rowSchema;
             this.bindTypes = bindTypes;
             this.bindIndexes = bindIndexes;
+            this.blobTargets = blobTargets;
         }
     }
 
     /** The statement and bind types the delete-by-PK path needs. */
     static final class DeletePlan {
 
+        final String targetTable;
         final List<String> pkColumns;
         final Map<String, Integer> types;
         /** Target columns the catalog declared as A-compatibility {@code blob}. */
@@ -504,10 +534,12 @@ final class CdcWritePlanCache {
         final Integer[] bindTypes;
         final int[] bindIndexes;
         final int[] keyBindIndexes;
+        final boolean[] blobTargets;
 
-        private DeletePlan(CdcTableBinding binding, List<String> pkColumns,
+        private DeletePlan(String targetTable, CdcTableBinding binding, List<String> pkColumns,
                            Map<String, Integer> types,
                            Set<String> blobColumns, String sql) {
+            this.targetTable = targetTable;
             this.pkColumns = pkColumns;
             this.types = types;
             this.blobColumns = blobColumns;
@@ -517,6 +549,7 @@ final class CdcWritePlanCache {
             this.bindTypes = bindTypes(pkColumns, types);
             this.bindIndexes = bindIndexes(rowSchema, pkColumns);
             this.keyBindIndexes = bindIndexes(keyRowSchema, pkColumns);
+            this.blobTargets = blobTargets(pkColumns, blobColumns);
         }
     }
 

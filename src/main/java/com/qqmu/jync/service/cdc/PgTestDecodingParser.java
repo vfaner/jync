@@ -82,6 +82,9 @@ public final class PgTestDecodingParser {
      * global cache on every row. A parser instance belongs to one consumer thread.
      */
     private CompactRow.RowSchema lastParsedSchema;
+    /** Reused per-row scratch collections (parser instance is single-threaded). */
+    private final List<String> scratchNames = new ArrayList<>();
+    private Object[] scratchValues = new Object[16];
 
     /** "new-tuple:" starts the new image of an UPDATE that logged the old tuple. */
     private static final String NEW_TUPLE_MARKER = "new-tuple:";
@@ -765,10 +768,11 @@ public final class PgTestDecodingParser {
 
     private Map<String, Object> parseColumns(String payload) {
         String body = payload;
-        List<String> names = new ArrayList<>();
-        // Dense value array instead of ArrayList: one fewer per-row container allocation
-        // and no entry boxing on the text-decoding fallback hot path.
-        Object[] values = new Object[8];
+        List<String> names = scratchNames;
+        names.clear();
+        // Dense reusable value array: no per-row ArrayList/array allocation on the
+        // text-decoding fallback hot path.
+        Object[] values = scratchValues;
         int valueCount = 0;
         int i = 0;
         int n = body.length();
@@ -917,12 +921,14 @@ public final class PgTestDecodingParser {
             names.add(name);
             if (valueCount == values.length) {
                 values = java.util.Arrays.copyOf(values, values.length * 2);
+                scratchValues = values;
             }
             values[valueCount++] = value;
         }
-        CompactRow row = parsedSchema(names).newRow();
+        CompactRow row = parsedSchema(names).newDenseRow();
         for (int j = 0; j < valueCount; j++) {
             row.putDirect(j, values[j]);
+            values[j] = null;   // do not retain row payloads in the long-lived scratch array
         }
         return row;
     }
@@ -1245,8 +1251,11 @@ public final class PgTestDecodingParser {
                 case "smallint":
                 case "int4":
                 case "integer":
-                case "oid":
                     return Integer.valueOf(raw);
+                case "oid":
+                    // OID is unsigned 32-bit (0..4294967295); Integer.valueOf used to throw
+                    // above 2^31-1 and silently fall back to raw String on every row.
+                    return Long.valueOf(raw);
                 case "int8":
                 case "bigint":
                     return Long.valueOf(raw);

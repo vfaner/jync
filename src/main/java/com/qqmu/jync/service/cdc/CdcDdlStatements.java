@@ -307,25 +307,32 @@ final class CdcDdlStatements {
         while (statement.endsWith(";")) {
             statement = statement.substring(0, statement.length() - 1).trim();
         }
-        if (statement.length() <= "TRUNCATE".length()) {
+        if (statement.length() <= "TRUNCATE".length()
+                || !statement.regionMatches(true, 0, "TRUNCATE", 0, 8)) {
             return false;
         }
-        String head = statement.substring(0, "TRUNCATE".length());
-        if (!"TRUNCATE".equalsIgnoreCase(head)) {
+        if (!Character.isWhitespace(statement.charAt(8))) {
             return false;
         }
-        char next = statement.charAt("TRUNCATE".length());
-        if (!Character.isWhitespace(next)) {
+        int pos = 9;
+        while (pos < statement.length() && Character.isWhitespace(statement.charAt(pos))) {
+            pos++;
+        }
+        if (pos >= statement.length()) {
             return false;
         }
-        String rest = statement.substring("TRUNCATE".length()).trim();
-        if (rest.equalsIgnoreCase("TABLE")) {
+        if (statement.length() - pos == 5
+                && statement.regionMatches(true, pos, "TABLE", 0, 5)) {
             return false;
         }
-        if (rest.length() > 5 && rest.regionMatches(true, 0, "TABLE", 0, 5)
-                && Character.isWhitespace(rest.charAt(5))) {
-            rest = rest.substring(5).trim();
-            if (rest.isEmpty()) {
+        if (statement.length() - pos > 5
+                && statement.regionMatches(true, pos, "TABLE", 0, 5)
+                && Character.isWhitespace(statement.charAt(pos + 5))) {
+            pos += 5;
+            while (pos < statement.length() && Character.isWhitespace(statement.charAt(pos))) {
+                pos++;
+            }
+            if (pos >= statement.length()) {
                 return false;
             }
         }

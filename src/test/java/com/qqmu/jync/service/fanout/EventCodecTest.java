@@ -78,4 +78,22 @@ class EventCodecTest {
         assertThat(decoded.kind()).isEqualTo(ChangeEvent.EventKind.COMMIT);
         assertThat(decoded.position()).isEqualTo("lsn:0/16B3748");
     }
+
+    @Test
+    void repeatedSerializationIsIndependentAndReadableByStandardStreams() throws Exception {
+        ChangeEvent first = ChangeEvent.row("0/1", "tx-1", "app", "orders",
+                ChangeEvent.ChangeOperation.UPSERT,
+                Map.of("id", 1L, "name", "first"), null, 1L);
+        ChangeEvent second = ChangeEvent.commit("0/2", "tx-2", 2L);
+
+        byte[] firstBytes = EventCodec.serialize(first);
+        byte[] secondBytes = EventCodec.serialize(second);
+        byte[] firstAgain = EventCodec.serialize(first);
+
+        assertThat(firstBytes).isEqualTo(firstAgain);
+        assertThat(EventCodec.deserialize(firstBytes).transactionId()).isEqualTo("tx-1");
+        assertThat(EventCodec.deserialize(secondBytes).kind())
+                .isEqualTo(ChangeEvent.EventKind.COMMIT);
+        assertThat(EventCodec.deserialize(firstAgain).row()).containsEntry("name", "first");
+    }
 }

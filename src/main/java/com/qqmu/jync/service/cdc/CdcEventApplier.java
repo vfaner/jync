@@ -82,6 +82,8 @@ public final class CdcEventApplier {
      * ({@code sync.lob.batch-max-bytes}); the consumer does not carry SyncProperties here.
      */
     private final long materializedBatchBytes;
+    /** Resolved once per applier: the target dialect either needs typed temporal binds or not. */
+    private final boolean typedTemporalBinds;
 
     static final long DEFAULT_MATERIALIZED_BATCH_BYTES = 16L * 1024 * 1024;
 
@@ -199,6 +201,8 @@ public final class CdcEventApplier {
         this.countTableMetrics = countTableMetrics;
         this.batchSize = batchSize == null ? ctx::getBatchSize : batchSize;
         this.materializedBatchBytes = materializedBatchBytes;
+        this.typedTemporalBinds = ctx.getTargetDialect() != null
+                && ctx.getTargetDialect().requiresTypedTemporalBind();
     }
 
     /** The live batch budget; a non-positive supplier value falls back to the run context. */
@@ -359,11 +363,22 @@ public final class CdcEventApplier {
         // fail with the very error the filter exists to avoid.
         List<String> writableColumns = base.columns;
         Map<List<String>, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+        int[] columnIndexes = base.columnIndexes;
         for (Map<String, Object> row : rows) {
             List<String> present = new ArrayList<>(writableColumns.size());
-            for (String column : writableColumns) {
-                if (row.containsKey(column)) {
-                    present.add(column);
+            if (columnIndexes != null && row instanceof CompactRow compact
+                    && (compact.schema == base.rowSchema
+                            || compact.schema.sameColumns(base.rowSchema))) {
+                for (int i = 0; i < columnIndexes.length; i++) {
+                    if (compact.values[columnIndexes[i]] != CompactRow.ABSENT) {
+                        present.add(writableColumns.get(i));
+                    }
+                }
+            } else {
+                for (String column : writableColumns) {
+                    if (row.containsKey(column)) {
+                        present.add(column);
+                    }
                 }
             }
             groups.computeIfAbsent(present, k -> new ArrayList<>()).add(row);
@@ -379,7 +394,8 @@ public final class CdcEventApplier {
             for (Map.Entry<List<String>, List<Map<String, Object>>> group : groups.entrySet()) {
                 List<String> present = group.getKey();
                 CdcWritePlanCache.UpdatePlan update =
-                        plans.updatePlan(binding, present, pkColumns, base.types);
+                        plans.updatePlan(binding, present, pkColumns, base.types,
+                                base.blobColumns);
                 if (update == null) {
                     continue;   // only key columns survived: the UPDATE changed nothing usable
                 }
@@ -441,11 +457,9 @@ public final class CdcEventApplier {
                         || compact.schema.sameColumns(update.rowSchema))) {
             int[] indexes = update.bindIndexes;
             for (int i = 0; i < indexes.length; i++) {
-                String column = update.bindOrder.get(i);
-                boolean blobTarget = !base.blobColumns.isEmpty() && column != null
-                        && base.blobColumns.contains(column);
                 JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
-                        update.bindTypes[i], ctx.getTargetDialect(), lobTracker, blobTarget);
+                        update.bindTypes[i], typedTemporalBinds, ctx.getTargetDialect(),
+                        lobTracker, update.blobTargets[i]);
             }
             return;
         }
@@ -568,6 +582,12 @@ public final class CdcEventApplier {
         int missed = 0;
         for (int i = 0; i < counts.length; i++) {
             int count = counts[i];
+            if (count == Statement.EXECUTE_FAILED) {
+                // Some drivers report per-command failure in the count array instead of
+                // throwing; advancing the position here would silently drop this row.
+                throw new SQLException("CDC partial update batch command failed for target"
+                        + " table " + base.targetTable);
+            }
             if ((count == 0 || count == Statement.SUCCESS_NO_INFO)
                     && !rowExists(exists.get(), batch.get(i), pkColumns, base)) {
                 // 0 is ambiguous (MySQL reports changed rows); only a missing key counts as
@@ -881,11 +901,9 @@ public final class CdcEventApplier {
             }
             if (indexes != null) {
                 for (int i = 0; i < indexes.length; i++) {
-                    String column = plan.pkColumns.get(i);
-                    boolean blobTarget = !plan.blobColumns.isEmpty() && column != null
-                            && plan.blobColumns.contains(column);
                     JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
-                            plan.bindTypes[i], ctx.getTargetDialect(), null, blobTarget);
+                            plan.bindTypes[i], typedTemporalBinds, ctx.getTargetDialect(),
+                            null, plan.blobTargets[i]);
                 }
                 return;
             }
@@ -952,7 +970,11 @@ public final class CdcEventApplier {
     private void executeDeleteBatch(PreparedStatement ps, CdcWritePlanCache.DeletePlan plan,
                                     List<Map<String, Object>> batch) throws SQLException {
         try {
-            ps.executeBatch();
+            int[] counts = ps.executeBatch();
+            if (containsExecuteFailed(counts)) {
+                throw new SQLException("CDC delete batch command failed for target table "
+                        + plan.targetTable);
+            }
         } catch (SQLException e) {
             if (!com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
                 throw e;
@@ -969,6 +991,18 @@ public final class CdcEventApplier {
             rebindAndExecuteDeletes(ps, plan, batch.subList(0, mid));
             rebindAndExecuteDeletes(ps, plan, batch.subList(mid, batch.size()));
         }
+    }
+
+    private static boolean containsExecuteFailed(int[] counts) {
+        if (counts == null) {
+            return false;
+        }
+        for (int count : counts) {
+            if (count == Statement.EXECUTE_FAILED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void rebindAndExecuteDeletes(PreparedStatement ps,
@@ -1025,11 +1059,9 @@ public final class CdcEventApplier {
                         || compact.schema.sameColumns(plan.rowSchema))) {
             int[] indexes = plan.bindIndexes;
             for (int i = 0; i < indexes.length; i++) {
-                String column = plan.bindOrder.get(i);
-                boolean blobTarget = !plan.blobColumns.isEmpty() && column != null
-                        && plan.blobColumns.contains(column);
                 JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
-                        plan.bindTypes[i], ctx.getTargetDialect(), lobTracker, blobTarget);
+                        plan.bindTypes[i], typedTemporalBinds, ctx.getTargetDialect(),
+                        lobTracker, plan.blobTargets[i]);
             }
             return;
         }
@@ -1093,7 +1125,11 @@ public final class CdcEventApplier {
                                     List<Map<String, Object>> batch,
                                     LobBinder.Tracker tracker) throws SQLException {
         try {
-            ps.executeBatch();
+            int[] counts = ps.executeBatch();
+            if (containsExecuteFailed(counts)) {
+                throw new SQLException("CDC upsert batch command failed for target table "
+                        + plan.targetTable);
+            }
         } catch (SQLException e) {
             if (!com.qqmu.jync.service.sync.DataSyncService.isPacketTooLarge(e)) {
                 throw e;

@@ -71,6 +71,8 @@ public final class CdcTableBinding {
     private volatile int[] pkColumnIndexes;
     /** PK positions in {@link #rowSchema()} order (same order as {@link #pkNames()}). */
     private volatile int[] pkRowSchemaIndexes;
+    /** Column index -> slot in {@link #keyRowSchema()}, or -1 for a non-key column. */
+    private volatile int[] keySlotByColumn;
     /** Case-insensitive column lookup, cached: the MQ codec canonicalizes every cell. */
     private volatile Map<String, ColumnMeta> columnByUpperName;
     /** Exact column names cache; the common MQ source path is case-exact per cell. */
@@ -78,6 +80,8 @@ public final class CdcTableBinding {
     /** Shared deterministic row layout for compact buffered rows. */
     private volatile CompactRow.RowSchema rowSchema;
     private volatile CompactRow.RowSchema keyRowSchema;
+    /** Cached {@code database.table} label for per-event/per-transaction map keys. */
+    private volatile String qualifiedName;
 
     private CdcTableBinding(String database, String table, TableMeta meta, String targetTable,
                             Map<String, String> charsetByUpperColumn,
@@ -140,6 +144,16 @@ public final class CdcTableBinding {
 
     public List<String> pkNames() {
         return meta.getPrimaryKeys();
+    }
+
+    /** {@code database.table}, built once per binding instead of on every row event. */
+    public String qualifiedName() {
+        String name = qualifiedName;
+        if (name == null) {
+            name = database + "." + table;
+            qualifiedName = name;
+        }
+        return name;
     }
 
     /** Column-order schema shared by every row of this binding. */
@@ -231,6 +245,33 @@ public final class CdcTableBinding {
         return indexes;
     }
 
+    /**
+     * Column-plan position -> key-row schema slot (-1 when the column is not a primary
+     * key): lets the key decoder write directly into a {@link CompactRow}'s dense array
+     * instead of hashing every PK column name.
+     */
+    int[] keySlotByColumn() {
+        int[] slots = keySlotByColumn;
+        if (slots == null) {
+            List<CdcRowMapper.ColumnPlan> plans = columnPlans();
+            slots = new int[plans.size()];
+            java.util.Arrays.fill(slots, -1);
+            Map<String, Integer> keyIndex = keyRowSchema().index;
+            for (int column : pkColumnIndexes()) {
+                CdcRowMapper.ColumnPlan plan = plans.get(column);
+                if (plan == null || plan.name() == null) {
+                    continue;
+                }
+                Integer slot = keyIndex.get(plan.name());
+                if (slot != null) {
+                    slots[column] = slot;
+                }
+            }
+            keySlotByColumn = slots;
+        }
+        return slots;
+    }
+
     /** Source JDBC type per column; immutable and cached. */
     public Map<String, Integer> typeByColumn() {
         Map<String, Integer> types = typeByColumn;
@@ -320,6 +361,8 @@ public final class CdcTableBinding {
                 String name = column.getName();
                 String upper = name == null ? "" : name.toUpperCase(Locale.ROOT);
                 String charsetName = charsetByUpperColumn.get(upper);
+                boolean unsigned = unsignedByUpperColumn.contains(upper)
+                        || CdcRowMapper.isMysqlUnsignedInteger(column);
                 built.add(new CdcRowMapper.ColumnPlan(column, charsetName,
                         CdcRowMapper.resolveCharset(charsetName, column),
                         enumByUpperColumn.get(upper),
@@ -327,8 +370,8 @@ public final class CdcTableBinding {
                         CdcRowMapper.isCharLikeType(column.getJdbcType(), column.getTypeName()),
                         CdcRowMapper.isMysqlYear(column.getTypeName()),
                         CdcRowMapper.isMysqlDatetime(column.getTypeName()),
-                        unsignedByUpperColumn.contains(upper)
-                                || CdcRowMapper.isMysqlUnsignedInteger(column)));
+                        unsigned,
+                        unsigned ? CdcRowMapper.unsignedKind(column.getTypeName()) : 0));
             }
             plans = List.copyOf(built);
             columnPlans = plans;

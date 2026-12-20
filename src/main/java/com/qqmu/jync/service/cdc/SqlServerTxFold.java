@@ -138,6 +138,25 @@ final class SqlServerTxFold {
             return partialKeys.contains(key);
         }
 
+        /** Keyed view of full upserts, so callers keep the already-computed PK tuple. */
+        Map<List<Object>, Map<String, Object>> fullUpsertEntries() {
+            if (partialKeys.isEmpty()) {
+                return upserts;
+            }
+            Map<List<Object>, Map<String, Object>> out = new LinkedHashMap<>();
+            for (Map.Entry<List<Object>, Map<String, Object>> e : upserts.entrySet()) {
+                if (!partialKeys.contains(e.getKey())) {
+                    out.put(e.getKey(), e.getValue());
+                }
+            }
+            return out;
+        }
+
+        Map<String, Object> beforeForKey(List<Object> key) {
+            return trackBefore && beforeImages != null && key != null
+                    ? beforeImages.get(key) : null;
+        }
+
         /** Net deletes in the order of each key's last occurrence; a fresh list per call. */
         List<Map<String, Object>> deletes() {
             return new ArrayList<>(deletes.values());
@@ -194,10 +213,22 @@ final class SqlServerTxFold {
 
     /** txLsn (ascending) -> binding -> folded buffer. */
     private final TreeMap<String, Map<CdcTableBinding, Buffer>> byTx = new TreeMap<>();
-    /** binding -> FIFO queue of op=3 before-images awaiting their paired op=4. A set-based
-     *  UPDATE emits several op=3 rows before their op=4 counterparts; a single slot overwrote
-     *  all but the last, mis-pairing moved-PK updates and leaving ghost rows on the target. */
-    private final Map<CdcTableBinding, PendingBefore> pendingBefore = new LinkedHashMap<>();
+    /**
+     * txLsn -> binding -> FIFO queue of op=3 before-images awaiting their paired op=4. Tagged
+     * by transaction so interleaved capture instances can never pair across transactions. A
+     * set-based UPDATE emits several op=3 rows before their op=4 counterparts; a single slot
+     * overwrote all but the last, mis-pairing moved-PK updates and leaving ghost rows.
+     */
+    private final Map<String, Map<CdcTableBinding, PendingBefore>> pendingBefore =
+            new LinkedHashMap<>();
+    /**
+     * Full op=4 rows whose key did not match a pending before-image. They are held until the
+     * end of the transaction so an unchanged-key op=4 arriving later (same set-based UPDATE,
+     * arbitrary order within one __$seqval) can claim its own before-image first; only the
+     * remaining before-images are paired FIFO with these moved-key after-images.
+     */
+    private final Map<String, Map<CdcTableBinding, ArrayDeque<Map<String, Object>>>>
+            deferredUpdates = new LinkedHashMap<>();
 
     /**
      * Queued op=3 images, indexed both in FIFO order and by normalized PK so an op=4
@@ -288,59 +319,53 @@ final class SqlServerTxFold {
                 // the old PK needs a delete. Index by PK when possible and keep FIFO for
                 // moved-key updates. Charge both byte and row caps now so an all-op3
                 // emission cannot buffer a huge before-image set before the first op4.
-                pendingBefore.computeIfAbsent(binding, k -> new PendingBefore())
+                pendingBefore.computeIfAbsent(txLsn, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(binding, k -> new PendingBefore())
                         .add(CdcPrimaryKey.of(row, binding), row);
                 budget(txLsn).addAuxiliaryBytes(row);
                 budget(txLsn).addAuxiliaryRows(1);
                 return true;
             case 4: {
-                PendingBefore befores = pendingBefore.get(binding);
-                Map<String, Object> before = befores == null ? null
-                        : befores.pollMatching(CdcPrimaryKey.of(row, binding));
-                if (before == null && befores != null) {
-                    before = befores.pollFirst();
-                }
-                if (befores != null && befores.isEmpty()) {
-                    pendingBefore.remove(binding);
-                }
+                List<Object> key = CdcPrimaryKey.of(row, binding);
+                Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
+                PendingBefore befores = txPending == null ? null : txPending.get(binding);
+                Map<String, Object> before = befores == null
+                        ? null : befores.pollMatching(key);
                 if (before != null) {
-                    // The op3 enqueue charge is released here; if the image is retained as
-                    // a before-image, appendUpsert charges it again in the buffer budget.
-                    budget(txLsn).releaseAuxiliaryBytes(
-                            CdcTransactionBudget.estimateBytes(before));
-                    budget(txLsn).releaseAuxiliaryRows(1);
+                    releaseBeforeCharge(txLsn, before);
+                    cleanupPending(txLsn, binding, befores);
+                    return applyAfterImage(txLsn, binding, row, partial, before, key);
                 }
-                if (befores != null && befores.isEmpty()) {
-                    pendingBefore.remove(binding);
-                }
-                boolean keyChanged = before != null
-                        && CdcPrimaryKey.changed(before, row, binding);
-                if (partial) {
-                    if (keyChanged) {
-                        // The new key has no target row yet; update-only cannot create it
-                        // without the omitted columns. Skip the pair (old row stays on target).
+                if (befores != null && !befores.isEmpty()) {
+                    if (partial) {
+                        // A partial image cannot be applied update-only under a moved key;
+                        // consume one pending before-image (preserving pair count) and skip.
+                        Map<String, Object> movedBefore = befores.pollFirst();
+                        if (movedBefore != null) {
+                            releaseBeforeCharge(txLsn, movedBefore);
+                            cleanupPending(txLsn, binding, befores);
+                        }
                         return false;
                     }
-                    appendPartialUpsert(txLsn, buffer(txLsn, binding), binding, row);
+                    // Unresolved moved-key update: defer pairing until all unchanged-key
+                    // op=4 rows of this transaction have matched their exact before-images.
+                    deferredUpdates.computeIfAbsent(txLsn, k -> new LinkedHashMap<>())
+                            .computeIfAbsent(binding, k -> new ArrayDeque<>())
+                            .addLast(row);
                     return true;
                 }
-                Buffer buf = buffer(txLsn, binding);
-                Map<String, Object> fullBefore = trackBefore && before != null
-                        && CdcBeforeImages.containsAllColumns(before, binding) ? before : null;
-                appendUpsert(txLsn, buf, binding, row, fullBefore);
-                if (keyChanged) {
-                    appendDelete(txLsn, buf, binding, keyRow(binding, before));
-                }
-                return true;
+                return applyAfterImage(txLsn, binding, row, partial, null, key);
             }
             case 1:
-                appendDelete(txLsn, buffer(txLsn, binding), binding, row);
+                appendDelete(txLsn, buffer(txLsn, binding), binding, row,
+                        CdcPrimaryKey.of(row, binding));
                 return true;
             case 2:
                 if (partial) {
                     return false;   // no full row to insert; never overwrite with NULLs
                 }
-                appendUpsert(txLsn, buffer(txLsn, binding), binding, row, null);
+                appendUpsert(txLsn, buffer(txLsn, binding), binding, row, null,
+                        CdcPrimaryKey.of(row, binding));
                 return true;
             default:
                 log.warn("Ignoring SQL Server CDC row with unknown __$operation {}"
@@ -349,8 +374,85 @@ final class SqlServerTxFold {
         }
     }
 
+    private boolean applyAfterImage(String txLsn, CdcTableBinding binding,
+                                    Map<String, Object> row, boolean partial,
+                                    Map<String, Object> before, List<Object> key) {
+        boolean keyChanged = before != null
+                && CdcPrimaryKey.changed(before, row, binding);
+        if (partial) {
+            if (keyChanged) {
+                // The new key has no target row yet; update-only cannot create it without
+                // the omitted columns. Skip the pair (old row stays on target).
+                return false;
+            }
+            appendPartialUpsert(txLsn, buffer(txLsn, binding), binding, row, key);
+            return true;
+        }
+        Buffer buf = buffer(txLsn, binding);
+        Map<String, Object> fullBefore = trackBefore && before != null
+                && CdcBeforeImages.containsAllColumns(before, binding) ? before : null;
+        appendUpsert(txLsn, buf, binding, row, fullBefore, key);
+        if (keyChanged) {
+            Map<String, Object> oldKeyRow = keyRow(binding, before);
+            appendDelete(txLsn, buf, binding, oldKeyRow,
+                    CdcPrimaryKey.of(oldKeyRow, binding));
+        }
+        return true;
+    }
+
+    private void releaseBeforeCharge(String txLsn, Map<String, Object> before) {
+        // The op3 enqueue charge is released here; if the image is retained as a
+        // before-image, appendUpsert charges it again in the buffer budget.
+        budget(txLsn).releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(before));
+        budget(txLsn).releaseAuxiliaryRows(1);
+    }
+
+    private void cleanupPending(String txLsn, CdcTableBinding binding, PendingBefore befores) {
+        if (befores != null && befores.isEmpty()) {
+            Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
+            if (txPending != null) {
+                txPending.remove(binding);
+                if (txPending.isEmpty()) {
+                    pendingBefore.remove(txLsn);
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves moved-key op=4 rows left pending until the end of their transaction: every
+     * exact-key pair was handled as it arrived, so the remaining before-images pair FIFO
+     * with the remaining after-images (the order the source logged both sets).
+     */
+    private void resolveDeferred() {
+        if (deferredUpdates.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Map<CdcTableBinding, ArrayDeque<Map<String, Object>>>> txEntry
+                : deferredUpdates.entrySet()) {
+            String txLsn = txEntry.getKey();
+            for (Map.Entry<CdcTableBinding, ArrayDeque<Map<String, Object>>> entry
+                    : txEntry.getValue().entrySet()) {
+                CdcTableBinding binding = entry.getKey();
+                Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
+                PendingBefore befores = txPending == null ? null : txPending.get(binding);
+                for (Map<String, Object> row : entry.getValue()) {
+                    Map<String, Object> before = befores == null ? null : befores.pollFirst();
+                    if (before != null) {
+                        releaseBeforeCharge(txLsn, before);
+                    }
+                    applyAfterImage(txLsn, binding, row, false, before,
+                            CdcPrimaryKey.of(row, binding));
+                }
+                cleanupPending(txLsn, binding, befores);
+            }
+        }
+        deferredUpdates.clear();
+    }
+
     /** Transactions in txLsn ascending order; values are the per-binding buffers. */
     Map<String, Map<CdcTableBinding, Buffer>> ordered() {
+        resolveDeferred();
         return byTx;
     }
 
@@ -365,8 +467,8 @@ final class SqlServerTxFold {
     }
 
     private void appendUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
-                              Map<String, Object> row, Map<String, Object> before) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+                              Map<String, Object> row, Map<String, Object> before,
+                              List<Object> key) {
         if (buf.rememberBefore(key, before)) {
             budget(txLsn).addAuxiliaryBytes(before);
         }
@@ -380,8 +482,7 @@ final class SqlServerTxFold {
     }
 
     private void appendPartialUpsert(String txLsn, Buffer buf, CdcTableBinding binding,
-                                     Map<String, Object> row) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+                                     Map<String, Object> row, List<Object> key) {
         buf.rememberBefore(key, null);
         buf.deletes.remove(key);
         Map<String, Object> existing = buf.upserts.remove(key);
@@ -418,8 +519,7 @@ final class SqlServerTxFold {
     }
 
     private void appendDelete(String txLsn, Buffer buf, CdcTableBinding binding,
-                              Map<String, Object> row) {
-        List<Object> key = CdcPrimaryKey.of(row, binding);
+                              Map<String, Object> row, List<Object> key) {
         Map<String, Object> previousBefore = buf.rememberDelete(key);
         if (previousBefore != null) {
             budget(txLsn).releaseAuxiliaryBytes(

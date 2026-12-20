@@ -35,6 +35,28 @@ public final class CdcBeforeImages {
         }
     }
 
+    /**
+     * As the four-argument form, with the context built only when a warning is actually
+     * emitted: UPDATE-heavy streams call this for every row, so concatenating the table
+     * label on the happy path was pure per-row allocation.
+     */
+    public static void record(CdcRuntimeStats stats, boolean requested, Map<String, Object> before,
+                              String operation, CdcTableBinding binding) {
+        if (!requested || stats == null) {
+            return;
+        }
+        if (before != null) {
+            stats.addBeforeEmitted(1);
+            return;
+        }
+        if (stats.recordBeforeOmitted()) {
+            String table = binding == null ? "(unknown table)" : binding.qualifiedName();
+            log.warn("{} on {}: includeBefore is enabled but the source provided no complete old"
+                    + " row; omitting before (check binlog_row_image / REPLICA IDENTITY FULL"
+                    + " / supplemental logging / capture columns)", operation, table);
+        }
+    }
+
     /** Records a target-side size guard omitting before; logs at most once per minute. */
     public static void recordOversize(CdcRuntimeStats stats, String context) {
         if (stats != null && stats.recordBeforeOversize()) {

@@ -44,7 +44,7 @@ public final class CdcTargetCapabilities {
             return "(unknown table)";
         }
         return binding.getDatabase() == null || binding.getDatabase().isBlank()
-                ? binding.getTable() : binding.getDatabase() + "." + binding.getTable();
+                ? binding.getTable() : binding.qualifiedName();
     }
 
     /**

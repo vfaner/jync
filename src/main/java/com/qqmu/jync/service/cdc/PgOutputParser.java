@@ -42,15 +42,20 @@ public final class PgOutputParser {
      * avoids boxing every column's int OID for a {@code Map<Integer, String>} lookup on the
      * per-cell hot path; unknown OIDs are user-defined types and stay raw text.
      */
+    /** Sentinel for a known built-in text-like OID: keep the raw text, no coercion. */
+    private static final String RAW_TEXT = "\u0000raw";
+
     private static String builtinTypeName(int oid) {
         return switch (oid) {
             case 16 -> "bool";
             case 17 -> "bytea";
-            // Text-like built-ins need no coercion; null is the raw-text fast path.
-            case 18, 19, 25, 114, 1042, 1043, 1186, 2950, 3802 -> null;
+            // Text-like built-ins need no coercion; distinct from null (unknown user OID,
+            // which may be PostGIS geometry and needs the user-type lookup).
+            case 18, 19, 25, 114, 1042, 1043, 1186, 2950, 3802 -> RAW_TEXT;
             case 20 -> "int8";
             case 21 -> "int2";
-            case 23, 26 -> "int4";       // int4 / oid
+            case 23 -> "int4";
+            case 26 -> "oid";
             case 700 -> "float4";
             case 701 -> "float8";
             case 790 -> "money";
@@ -297,10 +302,15 @@ public final class PgOutputParser {
                     int options = buf.get() & 0xFF;
                     Set<String> names = new LinkedHashSet<>();
                     for (int i = 0; i < count; i++) {
-                        Relation relation = relation(buf.getInt());
-                        if (relation != null) {
-                            names.add(relation.qualified());
+                        int relationId = buf.getInt();
+                        Relation relation = relation(relationId);
+                        if (relation == null) {
+                            // Dropping an unknown relation would silently turn a TRUNCATE
+                            // into a no-op (or a partial one) and advance the slot past it.
+                            return row(PgTestDecodingParser.ParsedChange.decodeFailure(
+                                    "pgoutput TRUNCATE for unknown relation id " + relationId));
                         }
+                        names.add(relation.qualified());
                     }
                     // pgoutput Truncate options: bit 0 = CASCADE, bit 1 = RESTART IDENTITY.
                     return row(PgTestDecodingParser.ParsedChange.truncate(
@@ -384,13 +394,16 @@ public final class PgOutputParser {
                     // names from the Type ('Y') message and decode them like test_decoding
                     // does (EWKB bytes), instead of storing raw hex text as a string.
                     String typeName = column.builtinType();
-                    if (typeName == null) {
-                        String userType = userTypeNames.get(column.typeOid());
+                    if (typeName == null && !userTypeNames.isEmpty()) {
+                        // Only an unknown user-defined OID reaches here; known text-like
+                        // built-ins carry RAW_TEXT so they never box the OID for a map lookup.
+                        Integer oid = column.typeOid();
+                        String userType = userTypeNames.get(oid);
                         if ("geometry".equals(userType) || "geography".equals(userType)) {
                             typeName = userType;
                         }
                     }
-                    values.putDirect(i, typeName == null ? raw
+                    values.putDirect(i, typeName == null || typeName == RAW_TEXT ? raw
                             : PgTestDecodingParser.coerceNormalized(raw, typeName));
                     break;
                 }

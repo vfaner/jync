@@ -1,5 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -203,26 +205,35 @@ public final class PgReplicationBridge {
          */
         public ByteBuffer readPendingBuffer() throws SQLException {
             try {
-                return (ByteBuffer) methods.readPending.invoke(delegate);
+                return methods.readPendingHandle != null
+                        ? (ByteBuffer) methods.readPendingHandle.invoke(delegate)
+                        : (ByteBuffer) methods.readPending.invoke(delegate);
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                throw new SQLException("Logical replication read failed: " + e.getMessage(), e);
+            } catch (Throwable e) {
+                if (e instanceof RuntimeException re && methods.readPendingHandle == null) {
+                    throw new SQLException("Logical replication read failed: " + re.getMessage(), re);
+                }
+                throw asSqlException(e);
             }
         }
 
         /** LSN the driver received last; the slot feedback position after a commit. */
         public String lastReceiveLsn() {
             try {
-                Object lsn = methods.getLastReceiveLsn.invoke(delegate);
+                Object lsn = methods.getLastReceiveLsnHandle != null
+                        ? methods.getLastReceiveLsnHandle.invoke(delegate)
+                        : methods.getLastReceiveLsn.invoke(delegate);
                 if (lsn == null) {
                     return null;
                 }
-                String text = (String) methods.asString.invoke(lsn);
+                String text = methods.asStringHandle != null
+                        ? (String) methods.asStringHandle.invoke(lsn)
+                        : (String) methods.asString.invoke(lsn);
                 lastLsnObject = lsn;
                 lastLsnText = text;
                 return text;
-            } catch (ReflectiveOperationException | RuntimeException e) {
+            } catch (Throwable e) {
                 return null;
             }
         }
@@ -242,12 +253,22 @@ public final class PgReplicationBridge {
                 // keeping the driver's LSN object avoids parsing that text back every group.
                 Object value = lsn.equals(lastLsnText) && lastLsnObject != null
                         ? lastLsnObject
-                        : methods.lsnValueOf.invoke(null, lsn);
-                methods.setAppliedLsn.invoke(delegate, value);
-                methods.setFlushedLsn.invoke(delegate, value);
+                        : methods.lsnValueOfHandle != null
+                                ? methods.lsnValueOfHandle.invoke(lsn)
+                                : methods.lsnValueOf.invoke(null, lsn);
+                if (methods.setAppliedLsnHandle != null) {
+                    methods.setAppliedLsnHandle.invoke(delegate, value);
+                } else {
+                    methods.setAppliedLsn.invoke(delegate, value);
+                }
+                if (methods.setFlushedLsnHandle != null) {
+                    methods.setFlushedLsnHandle.invoke(delegate, value);
+                } else {
+                    methods.setFlushedLsn.invoke(delegate, value);
+                }
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
-            } catch (ReflectiveOperationException | RuntimeException e) {
+            } catch (Throwable e) {
                 throw new SQLException("Could not acknowledge LSN " + lsn + ": "
                         + e.getMessage(), e);
             }
@@ -256,10 +277,14 @@ public final class PgReplicationBridge {
         /** Sends the standby status update now instead of waiting for the interval. */
         public void forceStatus() throws SQLException {
             try {
-                methods.forceUpdateStatus.invoke(delegate);
+                if (methods.forceUpdateStatusHandle != null) {
+                    methods.forceUpdateStatusHandle.invoke(delegate);
+                } else {
+                    methods.forceUpdateStatus.invoke(delegate);
+                }
             } catch (InvocationTargetException e) {
                 throw asSqlException(e.getCause());
-            } catch (ReflectiveOperationException | RuntimeException e) {
+            } catch (Throwable e) {
                 throw new SQLException("Could not send replication feedback: "
                         + e.getMessage(), e);
             }
@@ -268,8 +293,12 @@ public final class PgReplicationBridge {
         @Override
         public void close() {
             try {
-                methods.close.invoke(delegate);
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                if (methods.closeHandle != null) {
+                    methods.closeHandle.invoke(delegate);
+                } else {
+                    methods.close.invoke(delegate);
+                }
+            } catch (Throwable ignored) {
                 // Closing is best-effort: the caller is tearing the connection down anyway.
             }
         }
@@ -342,19 +371,40 @@ public final class PgReplicationBridge {
     private record StreamMethods(Method read, Method readPending, Method getLastReceiveLsn,
                                  Method setAppliedLsn, Method setFlushedLsn,
                                  Method forceUpdateStatus, Method close,
-                                 Method lsnValueOf, Method asString) {
+                                 Method lsnValueOf, Method asString,
+                                 MethodHandle readPendingHandle,
+                                 MethodHandle getLastReceiveLsnHandle,
+                                 MethodHandle setAppliedLsnHandle,
+                                 MethodHandle setFlushedLsnHandle,
+                                 MethodHandle forceUpdateStatusHandle,
+                                 MethodHandle closeHandle,
+                                 MethodHandle lsnValueOfHandle,
+                                 MethodHandle asStringHandle) {
         static StreamMethods of(Class<?> streamType, Class<?> lsnType)
                 throws ReflectiveOperationException {
-            return new StreamMethods(
-                    streamType.getMethod("read"),
-                    streamType.getMethod("readPending"),
-                    streamType.getMethod("getLastReceiveLSN"),
-                    streamType.getMethod("setAppliedLSN", lsnType),
-                    streamType.getMethod("setFlushedLSN", lsnType),
-                    streamType.getMethod("forceUpdateStatus"),
-                    streamType.getMethod("close"),
-                    lsnType.getMethod("valueOf", String.class),
-                    lsnType.getMethod("asString"));
+            Method read = streamType.getMethod("read");
+            Method readPending = streamType.getMethod("readPending");
+            Method getLastReceiveLsn = streamType.getMethod("getLastReceiveLSN");
+            Method setAppliedLsn = streamType.getMethod("setAppliedLSN", lsnType);
+            Method setFlushedLsn = streamType.getMethod("setFlushedLSN", lsnType);
+            Method forceUpdateStatus = streamType.getMethod("forceUpdateStatus");
+            Method close = streamType.getMethod("close");
+            Method lsnValueOf = lsnType.getMethod("valueOf", String.class);
+            Method asString = lsnType.getMethod("asString");
+            return new StreamMethods(read, readPending, getLastReceiveLsn, setAppliedLsn,
+                    setFlushedLsn, forceUpdateStatus, close, lsnValueOf, asString,
+                    handle(readPending), handle(getLastReceiveLsn), handle(setAppliedLsn),
+                    handle(setFlushedLsn), handle(forceUpdateStatus), handle(close),
+                    handle(lsnValueOf), handle(asString));
+        }
+
+        private static MethodHandle handle(Method method) {
+            try {
+                return MethodHandles.publicLookup().unreflect(method);
+            } catch (IllegalAccessException | RuntimeException e) {
+                // Fall back to Method.invoke when the driver class is not publicly reachable.
+                return null;
+            }
         }
     }
 

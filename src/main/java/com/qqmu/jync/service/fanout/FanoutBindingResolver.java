@@ -4,8 +4,10 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.qqmu.jync.dto.meta.TableMeta;
+import com.qqmu.jync.service.cdc.CdcMysqlColumnDetails;
 import com.qqmu.jync.service.cdc.CdcTableBinding;
 import com.qqmu.jync.service.sync.SyncContext;
 
@@ -33,6 +35,8 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
     private final Object readLock = new Object();
     /** When a negative ("no PK / missing") resolution was cached; rechecked after a minute. */
     private final Map<String, Long> negativeCachedAt = new ConcurrentHashMap<>();
+    /** Bumped by invalidateAll(); a resolve that started earlier must not repopulate the cache. */
+    private final AtomicLong invalidationGeneration = new AtomicLong();
     private static final long NEGATIVE_TTL_MS = 60_000L;
     /**
      * Last WARN per table for a failed catalog read. One high-volume table whose metadata
@@ -66,8 +70,11 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
             negativeCachedAt.remove(key);
         }
         try {
+            long generation = invalidationGeneration.get();
             TableMeta meta;
             String actualTable = table;
+            CdcMysqlColumnDetails details = null;
+            boolean mysql = isMysqlFamily();
             synchronized (readLock) {
                 // A connection per (cache-miss) read: the runtime holds no long-lived
                 // binding connection, so a source restart or an idle timeout cannot leave
@@ -77,7 +84,7 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
                     String sourceSchema = sourceCtx.getSourceSchema();
                     meta = sourceCtx.getSourceReader().readTable(conn, sourceSchema, table);
                     if ((meta == null || !meta.hasPrimaryKey())
-                            && conn != null && isMysqlFamily()) {
+                            && conn != null && mysql) {
                         // MySQL TABLE_MAP spelling can differ in case from the catalog name
                         // and MetadataReader matches exact case; resolve the on-disk name.
                         String resolved = resolveActualTableName(conn, sourceSchema, table);
@@ -91,17 +98,35 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
                             }
                         }
                     }
+                    if (mysql && meta != null && meta.hasPrimaryKey()) {
+                        details = CdcMysqlColumnDetails.read(conn,
+                                sourceSchema == null || sourceSchema.isBlank()
+                                        ? schema : sourceSchema,
+                                actualTable, 0);
+                    }
                 }
             }
             if (meta == null || !meta.hasPrimaryKey()) {
-                cache.put(key, NULL_BINDING);
-                negativeCachedAt.put(key, System.currentTimeMillis());
+                // Do not let a read that raced a DDL invalidate repopulate the negative cache.
+                if (invalidationGeneration.get() == generation) {
+                    cache.put(key, NULL_BINDING);
+                    negativeCachedAt.put(key, System.currentTimeMillis());
+                }
                 return null;
             }
-            CdcTableBinding binding = CdcTableBinding.of(schema, actualTable, meta,
-                    sourceCtx.getConfig().targetTableName(actualTable), null);
-            cache.put(key, binding);
-            negativeCachedAt.remove(key);
+            CdcTableBinding binding = details == null
+                    ? CdcTableBinding.of(schema, actualTable, meta,
+                            sourceCtx.getConfig().targetTableName(actualTable), null)
+                    : CdcTableBinding.of(schema, actualTable, meta,
+                            sourceCtx.getConfig().targetTableName(actualTable),
+                            details.charsets, details.enums, details.unsigned);
+            // A concurrent invalidateAll() must win: caching this pre-DDL binding would keep
+            // stale column lists/types for the rest of the run. The caller still gets the
+            // freshly read binding (or the next event re-resolves if that fails).
+            if (invalidationGeneration.get() == generation) {
+                cache.put(key, binding);
+                negativeCachedAt.remove(key);
+            }
             return binding;
         } catch (SQLException | RuntimeException e) {
             // NOT cached, and NOT reported as null: null means "this table is not synced",
@@ -123,6 +148,7 @@ public final class FanoutBindingResolver implements CdcBindingResolver {
 
     /** A DDL invalidates every cached layout; the next TABLE_MAP re-reads it. */
     public void invalidateAll() {
+        invalidationGeneration.incrementAndGet();
         cache.clear();
         negativeCachedAt.clear();
     }

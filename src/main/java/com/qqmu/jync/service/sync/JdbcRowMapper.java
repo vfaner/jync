@@ -674,12 +674,25 @@ public final class JdbcRowMapper {
                                 com.qqmu.jync.service.converter.SqlDialect targetDialect,
                                 com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
                                 boolean blobTarget) throws SQLException {
+        bindCell(ps, idx, value, targetType,
+                targetDialect != null && targetDialect.requiresTypedTemporalBind(),
+                targetDialect, lobTracker, blobTarget);
+    }
+
+    /**
+     * As above with {@code typedTemporal} resolved once by a caller binding a whole row or
+     * batch: avoids a dialect method call on every cell.
+     */
+    public static void bindCell(PreparedStatement ps, int idx, Object value,
+                                Integer targetType, boolean typedTemporal,
+                                com.qqmu.jync.service.converter.SqlDialect targetDialect,
+                                com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
+                                boolean blobTarget) throws SQLException {
         if (value == null) {
             bindNull(ps, idx, targetType, targetDialect, blobTarget);
             return;
         }
-        bindValue(ps, idx, value, targetType,
-                targetDialect != null && targetDialect.requiresTypedTemporalBind(),
+        bindValue(ps, idx, value, targetType, typedTemporal,
                 targetDialect, lobTracker, blobTarget);
     }
 

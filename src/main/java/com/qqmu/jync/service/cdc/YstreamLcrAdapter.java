@@ -197,9 +197,23 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
             return new YStreamEvent(Kind.DML, operation, schema, name, null, null,
                     dml.hasChunkData(), position, 0L);
         }
+        Map<String, Object> newValues = null;
+        Map<String, Object> oldValues = null;
+        switch (dmlType) {
+            case INSERT -> newValues = values(dml.getNewValues());
+            case DELETE -> oldValues = values(dml.getOldValues());
+            case UPDATE -> {
+                newValues = values(dml.getNewValues());
+                oldValues = values(dml.getOldValues());
+            }
+            default -> {
+                newValues = values(dml.getNewValues());
+                oldValues = values(dml.getOldValues());
+            }
+        }
         return new YStreamEvent(Kind.DML, operation, schema, name,
-                values(dml.getNewValues()), values(dml.getOldValues()),
-                dml.hasChunkData(), position, sourceTimeMillis(dml));
+                newValues, oldValues, dml.hasChunkData(), position,
+                sourceTimeMillis(dml));
     }
 
     /**
@@ -241,11 +255,11 @@ final class YstreamLcrAdapter implements YStreamClientAdapter {
     private static Map<String, Object> values(YstreamColumns columns)
             throws YstreamSqlException {
         if (columns == null) {
-            return new LinkedHashMap<>();
+            return Map.of();
         }
         List<YstreamColumn> present = columns.getColumnsWithoutDeleted();
         if (present == null || present.isEmpty()) {
-            return new LinkedHashMap<>();
+            return Map.of();
         }
         Map<String, Object> values = new LinkedHashMap<>();
         for (YstreamColumn column : present) {

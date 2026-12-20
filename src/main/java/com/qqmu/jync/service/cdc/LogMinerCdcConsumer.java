@@ -1003,9 +1003,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     }
                     parseFailures.set(0);
                     if (includeBefore) {
-                        CdcBeforeImages.record(stats, true, null,
-                                "LogMiner UPDATE on " + binding.getDatabase() + "."
-                                        + binding.getTable());
+                        CdcBeforeImages.record(stats, true, null, "LogMiner UPDATE", binding);
                     }
                     Map<String, Object> buffered = spiller().spill(binding, parsed.row);
                     tx.partialUpsert(binding, buffered);
@@ -1040,15 +1038,15 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     Map<String, Object> buffered = spiller().spill(binding, parsed.row);
                     Map<String, Object> beforeImage = includeBefore ? parsed.beforeImage : null;
                     if (includeBefore && op == SqlRedoParser.Op.UPDATE) {
-                        String context = "LogMiner UPDATE on " + binding.getDatabase() + "."
-                                + binding.getTable();
                         if (beforeImage != null && beforeImageMaxBytes > 0
                                 && CdcBeforeImages.anyValueExceeds(beforeImage,
                                         beforeImageMaxBytes)) {
                             beforeImage = null;
-                            CdcBeforeImages.recordOversize(stats, context);
+                            CdcBeforeImages.recordOversize(stats,
+                                    "LogMiner UPDATE on " + binding.qualifiedName());
                         } else {
-                            CdcBeforeImages.record(stats, true, beforeImage, context);
+                            CdcBeforeImages.record(stats, true, beforeImage,
+                                    "LogMiner UPDATE", binding);
                         }
                     }
                     tx.upsert(binding, buffered, beforeImage);
@@ -1078,6 +1076,12 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         applyFailedThisCycle = true;    // 写目标端失败才计入熔断
                     }
                     throw e;
+                }
+                if (CdcBudgetEscalation.installed() != null) {
+                    // A landed transaction clears the retry allowance, exactly like the
+                    // other commit paths; otherwise a later large transaction parks without
+                    // its one-time escalation chance.
+                    CdcBudgetEscalation.installed().committed(projectId);
                 }
             }
         }
@@ -1254,9 +1258,21 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
         spillers.reset();
     }
 
-    /** The LOB spill store, or {@code null} when streaming is switched off. */
+    /**
+     * The LOB spill store, or {@code null} when streaming is switched off. Resolved once per
+     * consumer run: the target kind/config do not change while the consumer lives, and the
+     * previous per-row check ran for every buffered row.
+     */
+    private volatile LobSpillStore resolvedSpillStore;
+    private volatile boolean spillStoreResolved;
+
     private LobSpillStore spillStore() {
-        return lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx));
+        if (!spillStoreResolved) {
+            resolvedSpillStore = lobSpillStore.get(properties,
+                    LazyLobSpillStore.spillSafe(project, ctx));
+            spillStoreResolved = true;
+        }
+        return resolvedSpillStore;
     }
 
     /**
@@ -1406,6 +1422,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     + " Applying it would NULL those target columns; run a full sync of "
                     + tableKey + " and set the policy back to skip to continue.");
         }
+        // The row was recognised and deliberately skipped (not a parse failure): break the
+        // consecutive-poison run exactly like a clean row does.
+        parseFailures.set(0);
         stats.addSkippedUnsupported(1);
         log.debug("Skipping {} row on {}.{}: {}", row.operation, row.segOwner,
                 row.tableName, parsed.unsupportedReason);

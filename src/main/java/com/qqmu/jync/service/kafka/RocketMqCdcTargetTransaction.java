@@ -171,17 +171,30 @@ public final class RocketMqCdcTargetTransaction implements CdcTargetTransaction 
                             : cleanser.apply(new LinkedHashMap<>(rawBefore));
                 }
             }
-            if (before != null && target.effectiveBeforeMaxBytes() > 0
-                    && CdcBeforeImages.utf8Exceeds(codec.encodeObject(binding, before),
-                            target.effectiveBeforeMaxBytes())) {
-                before = null;
-                CdcBeforeImages.recordOversize(stats, "RocketMQ target " + target.getName()
-                        + " UPDATE on " + binding.getTable());
+            String beforeJson = null;
+            int beforeMaxBytes = target.effectiveBeforeMaxBytes();
+            if (before != null && beforeMaxBytes > 0) {
+                if (CdcBeforeImages.anyValueExceeds(before, beforeMaxBytes)) {
+                    before = null;
+                    CdcBeforeImages.recordOversize(stats, "RocketMQ target " + target.getName()
+                            + " UPDATE on " + binding.getTable());
+                } else {
+                    beforeJson = codec.encodeObject(binding, before);
+                    if (CdcBeforeImages.utf8Exceeds(beforeJson, beforeMaxBytes)) {
+                        before = null;
+                        beforeJson = null;
+                        CdcBeforeImages.recordOversize(stats, "RocketMQ target " + target.getName()
+                                + " UPDATE on " + binding.getTable());
+                    }
+                }
             }
             KafkaEventCodec.Encoded encoded = delete
                     ? codec.encodeDelete(binding, row, target.getKeyMode(), projectId, null)
-                    : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId, null,
-                            before);
+                    : beforeJson != null
+                            ? codec.encodeUpsertWithEncodedBefore(binding, row,
+                                    target.getKeyMode(), projectId, null, before, beforeJson)
+                            : codec.encodeUpsert(binding, row, target.getKeyMode(), projectId,
+                                    null, before);
             if (encoded == null || encoded.value() == null) {
                 skipped++;
                 continue;

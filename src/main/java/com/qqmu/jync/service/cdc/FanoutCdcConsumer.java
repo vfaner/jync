@@ -102,7 +102,7 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             boolean baselinePending = positionStore.find(projectId)
                     .map(position -> !Boolean.TRUE.equals(position.isBaselineDone()))
                     .orElse(true);
-            if (runtime.needsRebaseline()) {
+            if (runtime.needsRebaseline() || runtime.hasFailedSubscription()) {
                 // A target's queue overflowed in an earlier run: the rows it missed are no
                 // longer in any spool. Forget the shared anchor and reload every target.
                 log.warn("Fan-out project {} dropped events for a target earlier;"
@@ -118,6 +118,11 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             // column layouts.
             registry.register(projectId, runtime);
             while (running && !Thread.currentThread().isInterrupted()) {
+                if (!lock.renew()) {
+                    log.warn("Fan-out consumer for project {} stopping: lease lost",
+                            projectId);
+                    break;
+                }
                 boolean reconciled = reconcileAutoSync(projectId);
                 if (rebaselinePending && !reconciled) {
                     // The CREATE already moved the anchor forward; resuming the stream
@@ -191,6 +196,13 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
         positionStore.recordBaselineStart(projectId, mark.getFile(), mark.getPos(),
                 mark.getGtidSet(), clientFactory.serverIdFor(projectId));
         runtime.baseline();
+        if (runtime.baselineFailed() || runtime.hasFailedSubscription()) {
+            // A target transport/spool failed while the snapshot was being published; do
+            // not mark the baseline complete or clear the failed marker. The supervisor
+            // retries this consumer, which resets the spool and runs a fresh baseline.
+            throw new IllegalStateException("fan-out baseline incomplete: a target"
+                    + " transport failed during the baseline; retrying");
+        }
         // Same post-load check as the single-target MySQL baseline: if the full load
         // outlasted the source's local binlog retention, the anchor was purged and the
         // first stream connect would park with a generic PURGED error. Fail here with the
@@ -306,7 +318,10 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
             CdcEventStreamHandler handler = new CdcEventStreamHandler(
                     ctx.getConfig(), ctx.getSourceSchema(), supplier, new CdcRowMapper(), stats,
                     new CdcGtidSetCache(current::getGtidSet), sink,
-                    lobSpillStore.get(properties, LazyLobSpillStore.spillSafe(project, ctx)),
+                    // This capture sink materializes spilled handles in wireRow() before
+                    // publishing, unlike the wrapped-engine fan-out transaction; spilling
+                    // therefore bounds the capture buffer for huge LOB transactions.
+                    lobSpillStore.get(properties, true),
                     properties.getLob().getCdcSpillThresholdBytes(),
                     CdcBudgetEscalation.budgetFor(projectId, properties),
                     (db, sql, file, position) -> stateWriter.recordSkippedDdl(
@@ -318,6 +333,26 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                         if (!ctx.getConfig().isAutoSyncNewTables()) {
                             return;
                         }
+                        CdcEventStreamHandler h = handlerRef[0];
+                        if (!ctx.renewLease()) {
+                            log.info("Fan-out capture lost its lease before advancing past"
+                                    + " new table {}.{}", db, table);
+                            if (h != null) {
+                                h.suppressNextPositionAdvance();
+                            }
+                            disconnect(current);
+                            return;
+                        }
+                        if (h != null && h.hasPendingTransactionForAutonomousDdl()) {
+                            // Never move the shared anchor past a CREATE while a tracked
+                            // transaction/XA branch is still buffered in this handler.
+                            log.info("Fan-out capture: new table {}.{} arrived while a tracked"
+                                    + " transaction is still pending; reconnecting to replay"
+                                    + " it before auto-sync", db, table);
+                            h.suppressNextPositionAdvance();
+                            disconnect(current);
+                            return;
+                        }
                         Boolean eligible = autoSyncEligible(db, table);
                         if (eligible == null) {
                             // Metadata temporarily unreadable: reconnect and replay this
@@ -325,7 +360,6 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                             // new table from auto-sync.
                             log.info("Fan-out capture: cannot check new table {}.{} for"
                                     + " auto-sync; reconnecting to retry", db, table);
-                            CdcEventStreamHandler h = handlerRef[0];
                             if (h != null) {
                                 h.suppressNextPositionAdvance();
                             }
@@ -427,14 +461,24 @@ public final class FanoutCdcConsumer implements ManagedCdcConsumer {
                         e.toString());
                 stats.setConnected(false);
             } finally {
+                // Stop the reader/keepalive first so no event can race spill release or
+                // the position flush, matching the single-target consumer ordering.
+                disconnect(current);
                 handler.releaseSpill();
                 positionStore.flush(projectId);
-                disconnect(current);
                 stats.setConnected(false);
                 this.client = null;
             }
             if (!running || rebaselineRequested) {
                 break;
+            }
+            if (runtime.needsRebaseline()) {
+                // A target spool/transport failed mid-stream. The shared anchor was not
+                // advanced past the failed publish; abort this runtime so the supervisor
+                // restarts us and the startup path re-baselines every target.
+                throw new IllegalStateException("fan-out capture for project " + projectId
+                        + " requires a re-baseline after a target transport failure",
+                        handler.takeFailure());
             }
             // The handler stores the real cause and disconnects itself; without reading it
             // here a schema-drift / poison-event / publish failure looked like a clean drop

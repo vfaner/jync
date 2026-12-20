@@ -81,8 +81,16 @@ public final class FanoutTargetWorker implements AutoCloseable {
                         break;
                     case COMMIT:
                         if (transactionId != null && !transactionId.equals(event.transactionId())) {
-                            throw new IllegalStateException("COMMIT for " + event.transactionId()
-                                    + " while " + transactionId + " is open");
+                            // Same rule as a mismatched ROW: the open partial transaction
+                            // never got its COMMIT (capture crashed mid-transaction). Drop
+                            // it and still acknowledge this COMMIT (e.g. a baseline barrier
+                            // marker), instead of wedging the target in a restart loop.
+                            log.warn("Fan-out target '{}': discarding {} uncommitted row(s)"
+                                    + " of transaction {} before COMMIT {}",
+                                    thread.getName(), buffer.size(), transactionId,
+                                    event.transactionId());
+                            buffer = new ArrayList<>();
+                            transactionId = null;
                         }
                         applier.applyTransaction(event.transactionId(), event.position(), buffer);
                         // Persist the target offset BEFORE acknowledging: if the offset

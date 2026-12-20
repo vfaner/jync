@@ -11,6 +11,7 @@ import java.util.function.IntSupplier;
 import com.qqmu.jync.service.fanout.CdcBindingResolver;
 import com.qqmu.jync.service.fanout.ChangeEvent;
 import com.qqmu.jync.service.fanout.EventApplier;
+import com.qqmu.jync.service.sync.ColumnCleanser;
 import com.qqmu.jync.service.sync.SyncContext;
 
 import lombok.extern.slf4j.Slf4j;
@@ -28,8 +29,14 @@ public final class JdbcFanoutApplier implements EventApplier {
 
     private final SyncContext targetCtx;
     private final CdcBindingResolver bindings;
+    private final CdcWritePlanCache plans;
     private final CdcEventApplier applier;
     private final CdcRuntimeStats stats;
+    /** One long-lived connection per worker thread so prepared statements survive commits. */
+    private Connection connection;
+    private boolean originalAutoCommit = true;
+    /** Compiled column rules by binding identity; most tables have no rules. */
+    private final Map<CdcTableBinding, ColumnCleanser> cleansers = new java.util.HashMap<>();
 
     public JdbcFanoutApplier(SyncContext targetCtx, CdcRuntimeStats stats,
                              CdcBindingResolver bindings) {
@@ -50,8 +57,9 @@ public final class JdbcFanoutApplier implements EventApplier {
         // Same knob as the single-target path: a locked target row must fail the transaction
         // instead of parking this target's worker (and its backlog) indefinitely. Table
         // counters are claimed once after commit: every target applies the same transaction.
+        this.plans = new CdcWritePlanCache(targetCtx);
         this.applier = new CdcEventApplier(targetCtx, stats, queryTimeoutSeconds,
-                new CdcWritePlanCache(targetCtx), false, batchSize);
+                this.plans, false, batchSize);
     }
 
     @Override
@@ -96,24 +104,28 @@ public final class JdbcFanoutApplier implements EventApplier {
             if (row == null) {
                 continue;
             }
-            // Copy: CdcEventApplier cleanses values IN PLACE, and RepairingEventApplier
-            // replays the same events after a successful repair. Handing it the event's own
-            // map would apply a non-idempotent rule (STRIP_PREFIX, masks) twice.
-            Map<String, Object> copy = new LinkedHashMap<>(row);
+            // Copy only when the table has column rules: CdcEventApplier cleanses values IN
+            // PLACE and RepairingEventApplier replays the same events after a successful
+            // repair, so a non-idempotent rule must operate on a private copy. A no-op
+            // cleanser leaves the event's own map untouched and avoids per-row copying.
+            ColumnCleanser cleanser = cleansers.computeIfAbsent(binding,
+                    b -> plans.cleanser(b.getTable()));
+            Map<String, Object> target = cleanser.isNoOp() ? row : new LinkedHashMap<>(row);
             if (event.operation() == ChangeEvent.ChangeOperation.DELETE) {
-                deletes.computeIfAbsent(binding, b -> new ArrayList<>()).add(copy);
+                deletes.computeIfAbsent(binding, b -> new ArrayList<>()).add(target);
             } else {
-                upserts.computeIfAbsent(binding, b -> new ArrayList<>()).add(copy);
+                upserts.computeIfAbsent(binding, b -> new ArrayList<>()).add(target);
             }
         }
         if (upserts.isEmpty() && deletes.isEmpty() && truncates.isEmpty()) {
             return;
         }
-        Connection conn = targetCtx.getConnectionProvider().open(targetCtx.getTargetConfig());
-        boolean originalAutoCommit = true;
+        Connection conn = connection;
         try {
-            originalAutoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
+            if (conn == null || conn.isClosed()) {
+                closeConnectionQuietly();
+                conn = openConnection();
+            }
             for (Map.Entry<CdcTableBinding, Boolean> e : truncates.entrySet()) {
                 applier.applyTruncate(conn, e.getKey(), Boolean.TRUE.equals(e.getValue()));
             }
@@ -126,16 +138,55 @@ public final class JdbcFanoutApplier implements EventApplier {
             conn.commit();
             countOnce(transactionId == null ? commitPosition : transactionId, upserts, deletes);
         } catch (SQLException | RuntimeException e) {
-            rollback(conn);
-            throw e;
-        } finally {
-            try {
-                conn.setAutoCommit(originalAutoCommit);
-            } catch (SQLException e) {
-                log.debug("Fan-out target autocommit restore failed: {}", e.toString());
+            if (conn != null) {
+                rollback(conn);
             }
-            close(conn);
+            // A failed connection is suspect: discard it so the retry/replacement worker
+            // opens a fresh one rather than reusing a broken auto-commit-false session.
+            closeConnectionQuietly();
+            throw e;
         }
+    }
+
+    private Connection openConnection() throws SQLException {
+        Connection opened = targetCtx.getConnectionProvider().open(targetCtx.getTargetConfig());
+        boolean original = true;
+        try {
+            original = opened.getAutoCommit();
+            opened.setAutoCommit(false);
+        } catch (SQLException | RuntimeException e) {
+            try {
+                opened.close();
+            } catch (SQLException ignored) {
+                // Discard the half-configured connection.
+            }
+            throw e;
+        }
+        this.originalAutoCommit = original;
+        this.connection = opened;
+        return opened;
+    }
+
+    private void closeConnectionQuietly() {
+        Connection current = connection;
+        connection = null;
+        if (current == null) {
+            return;
+        }
+        applier.closeCachedStatements();
+        try {
+            if (originalAutoCommit) {
+                current.setAutoCommit(true);
+            }
+        } catch (SQLException ignored) {
+            // Broken or already closed; closing below releases it.
+        }
+        close(current);
+    }
+
+    @Override
+    public void close() {
+        closeConnectionQuietly();
     }
 
     @Override

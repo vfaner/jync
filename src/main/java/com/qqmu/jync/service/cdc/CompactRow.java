@@ -48,10 +48,25 @@ final class CompactRow extends AbstractMap<String, Object> {
         }
 
         CompactRow newRow() {
-            return new CompactRow(this);
+            return new CompactRow(this, false);
+        }
+
+        /**
+         * A row whose caller is about to fill every schema slot through
+         * {@link #putDirect(int, Object)} (a complete INSERT/UPDATE image): skips the
+         * per-row {@code Arrays.fill} of the absent sentinel so decoding a wide table does
+         * not write the array twice. Never call {@link #putAll(Map)} or leave slots
+         * unwritten on the returned row.
+         */
+        CompactRow newDenseRow() {
+            return new CompactRow(this, true);
         }
 
         CompactRow newRow(Map<String, Object> source) {
+            if (source instanceof CompactRow other
+                    && (other.schema == this || other.schema.sameColumns(this))) {
+                return other.copy();
+            }
             CompactRow row = newRow();
             row.putAll(source);
             return row;
@@ -68,10 +83,25 @@ final class CompactRow extends AbstractMap<String, Object> {
     private LinkedHashMap<String, Object> overflow;
     private int present;
 
-    CompactRow(RowSchema schema) {
+    CompactRow(RowSchema schema, boolean dense) {
         this.schema = schema;
         this.values = new Object[schema.names.length];
-        Arrays.fill(this.values, ABSENT);
+        if (dense) {
+            this.present = schema.names.length;
+        } else {
+            Arrays.fill(this.values, ABSENT);
+        }
+    }
+
+    /** Exact copy of this row without name lookups or per-slot map iteration. */
+    CompactRow copy() {
+        CompactRow copy = new CompactRow(schema, present == schema.names.length);
+        System.arraycopy(values, 0, copy.values, 0, values.length);
+        copy.present = present;
+        if (overflow != null) {
+            copy.overflow = new LinkedHashMap<>(overflow);
+        }
+        return copy;
     }
 
     private int schemaIndex(Object key) {
@@ -118,6 +148,50 @@ final class CompactRow extends AbstractMap<String, Object> {
             present++;
         }
         values[index] = value;
+    }
+
+    @Override
+    public void putAll(Map<? extends String, ?> source) {
+        if (source == null) {
+            throw new NullPointerException();
+        }
+        if (source.isEmpty() || source == this) {
+            return;
+        }
+        if (source instanceof CompactRow other) {
+            if (other.schema == schema || other.schema.sameColumns(schema)) {
+                for (int i = 0; i < other.values.length; i++) {
+                    Object value = other.values[i];
+                    if (value != ABSENT) {
+                        putDirect(i, value);
+                    }
+                }
+            } else {
+                String[] otherNames = other.schema.names;
+                for (int i = 0; i < other.values.length; i++) {
+                    Object value = other.values[i];
+                    if (value == ABSENT) {
+                        continue;
+                    }
+                    String name = otherNames[i];
+                    int idx = schemaIndex(name);
+                    if (idx >= 0) {
+                        putDirect(idx, value);
+                    } else {
+                        put(name, value);
+                    }
+                }
+            }
+            if (other.overflow != null) {
+                for (Map.Entry<String, Object> entry : other.overflow.entrySet()) {
+                    put(entry.getKey(), entry.getValue());
+                }
+            }
+            return;
+        }
+        for (Map.Entry<? extends String, ?> entry : source.entrySet()) {
+            put(entry.getKey(), entry.getValue());
+        }
     }
 
     @Override

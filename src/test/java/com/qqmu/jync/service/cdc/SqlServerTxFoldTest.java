@@ -398,4 +398,20 @@ class SqlServerTxFoldTest {
 
         assertThat(fold.ordered()).isEmpty();
     }
+
+    @Test
+    void aMixedSetBasedUpdateDoesNotMisPairAMovedAfterImageWithAnUnchangedRowsBefore() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        // Update id=1 unchanged and id=2 -> 102 in one set-based statement; the op=4 rows
+        // arrive moved-key first, so eagerly taking FIFO would delete live key 1.
+        fold.accept(TX_A, b, 3, row(1L, "before-1"));
+        fold.accept(TX_A, b, 3, row(2L, "before-2"));
+        fold.accept(TX_A, b, 4, row(102L, "after-102"));
+        fold.accept(TX_A, b, 4, row(1L, "after-1"));
+
+        SqlServerTxFold.Buffer buf = buffer(fold, TX_A, b);
+        assertThat(ids(buf.upserts())).containsExactly(1L, 102L);
+        assertThat(ids(buf.deletes())).containsExactly(2L);
+    }
 }

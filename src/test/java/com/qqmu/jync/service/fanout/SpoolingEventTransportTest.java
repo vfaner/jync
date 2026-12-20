@@ -87,7 +87,8 @@ class SpoolingEventTransportTest {
     void aCappedTargetsDroppedWindowIsMarkedForRebaseline(@TempDir Path dir) throws Exception {
         SpoolingEventTransport transport = new SpoolingEventTransport(dir, 64, mapper);
         transport.subscribe("capped");
-        transport.publish(row("tx-1", 1L));
+        assertThatThrownBy(() -> transport.publish(row("tx-1", 1L)))
+                .isInstanceOf(IllegalStateException.class);
 
         assertThat(transport.needsRebaseline()).isTrue();
         transport.clearRebaselineMarks();
@@ -100,7 +101,8 @@ class SpoolingEventTransportTest {
     void aFailedSpoolIsResetBeforeThePendingRebaseline(@TempDir Path dir) throws Exception {
         SpoolingEventTransport failing = new SpoolingEventTransport(dir, 64, mapper);
         failing.subscribe("target");
-        failing.publish(row("tx-1", 1L));
+        assertThatThrownBy(() -> failing.publish(row("tx-1", 1L)))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(failing.needsRebaseline()).isTrue();
         failing.close();
 
@@ -148,9 +150,10 @@ class SpoolingEventTransportTest {
         SpoolingEventTransport transport = new SpoolingEventTransport(dir, 64, mapper);
         EventTransport.Subscription slow = transport.subscribe("slow");
 
-        // The capture keeps running: a dead target must not stop the healthy ones.
-        transport.publish(row("tx-1", 1L));
-        transport.publish(row("tx-2", 2L));
+        // The capture is told the batch was not fully published so it does not advance
+        // its shared anchor past an event this target never received.
+        assertThatThrownBy(() -> transport.publish(row("tx-1", 1L)))
+                .isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> slow.poll(Duration.ofSeconds(1)))
                 .isInstanceOf(FanoutFatalTargetException.class)

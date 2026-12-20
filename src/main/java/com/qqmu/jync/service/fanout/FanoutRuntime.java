@@ -69,6 +69,8 @@ public final class FanoutRuntime implements AutoCloseable {
     }
 
     private volatile BaselineBarrier barrier;
+    /** True when a baseline barrier ended while a target subscription was failed/incomplete. */
+    private volatile boolean baselineFailed;
     /** Set by close(): a supervisor tick that is already running must not start workers. */
     private volatile boolean closed;
     private ScheduledExecutorService supervisor;
@@ -316,6 +318,7 @@ public final class FanoutRuntime implements AutoCloseable {
 
     /** Runs the shared baseline; returns the per-table loads (empty when nothing to load). */
     public List<FanoutBaselineService.TableLoad> baseline() throws Exception {
+        baselineFailed = false;
         // Its own connection: workers are already resolving bindings on the runtime's
         // connection from other threads, and a JDBC connection is not thread-safe (SQL
         // Server corrupts its TDS stream outright; others close the open ResultSet).
@@ -342,7 +345,14 @@ public final class FanoutRuntime implements AutoCloseable {
         while (!barrierAcked.containsAll(wanted)
                 && System.currentTimeMillis() < deadline
                 && !Thread.currentThread().isInterrupted()) {
+            if (hasFailedSubscription()) {
+                break;
+            }
             Thread.sleep(50L);
+        }
+        boolean failedSubscription = hasFailedSubscription();
+        if (failedSubscription) {
+            baselineFailed = true;
         }
         if (!barrierAcked.containsAll(wanted)) {
             // A dead or very slow extra target used to fail the whole baseline, which made
@@ -371,6 +381,24 @@ public final class FanoutRuntime implements AutoCloseable {
     /** See {@link EventTransport#needsRebaseline()}. */
     public boolean needsRebaseline() {
         return transport.needsRebaseline();
+    }
+
+    /** True when the most recent baseline ended with a failed/incomplete target. */
+    public boolean baselineFailed() {
+        return baselineFailed;
+    }
+
+    /** True while a target subscription can no longer accept published events. */
+    public boolean hasFailedSubscription() {
+        if (transport instanceof SpoolingEventTransport spool) {
+            return spool.hasFailedSubscription();
+        }
+        for (FanoutTargetWorker worker : workers) {
+            if (worker.subscription().failed()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void clearRebaselineMarks() {

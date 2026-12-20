@@ -49,7 +49,7 @@ public final class CdcPositionLayoutGuard {
             return;
         }
         String expected = persistedLayouts.get(
-                binding.getDatabase() + "." + binding.getTable());
+                binding.qualifiedName());
         if (expected != null && !expected.equals(binding.getLayoutSignature())) {
             throw CdcSchemaDrift.failure(binding.getDatabase(), binding.getTable(),
                     "no longer matches the column layout recorded with the resume"

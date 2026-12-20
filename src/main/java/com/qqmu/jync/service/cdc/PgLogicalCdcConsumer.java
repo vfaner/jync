@@ -2,6 +2,9 @@ package com.qqmu.jync.service.cdc;
 
 import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -317,6 +320,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * cannot flap one another's single throttle slot (same shape as SqlServerCdcConsumer).
      */
     private final Map<String, String> absentColumnWarnings = new ConcurrentHashMap<>();
+    /** Reused receive buffer for binary polling messages (single consumer thread). */
+    private byte[] binaryPeekBuffer = new byte[8192];
     /**
      * Whether an UPDATE whose stream omitted unchanged TOASTed columns is applied as an
      * update-only statement (direct JDBC target and the switch on) instead of being skipped.
@@ -1119,6 +1124,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " or kingbasees jdbc driver")
                         || lower.contains("unsupported startup parameter")
                         || lower.contains("no pg_hba.conf entry")
+                        || lower.contains("start walsender")
+                        || lower.contains("replication privilege")
+                        || lower.contains("replication role")
+                        || lower.contains("must be superuser")
+                        || lower.contains("does not have replication")
                         || (lower.contains("replication")
                                 && (lower.contains("not supported")
                                         || lower.contains("unsupported")
@@ -1274,7 +1284,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * probe publication with the project's real table selection, so both CREATE-on-database
      * and table-ownership grants are exercised. Any failure falls back to test_decoding.
      */
-    private boolean probePgOutput(Connection conn) {
+    private boolean probePgOutput(Connection conn) throws SQLException {
         return probeBinaryPlugin(conn, PLUGIN_PGOUTPUT, "jync_probe_pgslot_",
                 "jync_probe_pgpub_", false);
     }
@@ -1287,7 +1297,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * slot creation should report the actionable error instead of silently falling back.
      */
     private boolean probeBinaryPlugin(Connection conn, String plugin, String slotPrefix,
-                                      String pubPrefix, boolean keepOnSlotFailure) {
+                                      String pubPrefix, boolean keepOnSlotFailure)
+            throws SQLException {
         String suffix = Long.toHexString(System.nanoTime());
         String slotName = slotPrefix + suffix;
         if (!isSafeSlotName(slotName)) {
@@ -1307,6 +1318,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     restoreAutoCommit = true;
                 }
             } catch (SQLException | RuntimeException e) {
+                if (isTransientProbeFailure(e)) {
+                    throw new SQLException("PG decoding plugin probe for project "
+                            + project.getId() + " failed transiently: " + e.getMessage(), e);
+                }
                 log.debug("{} probe for project {} could not prepare autocommit: {}",
                         plugin, project.getId(), e.getMessage());
                 return false;
@@ -1317,6 +1332,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         + " FOR " + target);
                 pubCreated = true;
             } catch (SQLException | RuntimeException e) {
+                if (isTransientProbeFailure(e)) {
+                    throw new SQLException("PG decoding plugin probe publication for project "
+                            + project.getId() + " failed transiently: " + e.getMessage(), e);
+                }
                 log.debug("{} probe publication for project {} failed ({}); will fall back"
                         + " to test_decoding", plugin, project.getId(), e.getMessage());
                 return false;
@@ -1326,6 +1345,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         + "', '" + plugin + "')");
                 slotCreated = true;
             } catch (SQLException | RuntimeException e) {
+                if (isTransientProbeFailure(e)) {
+                    throw new SQLException("PG decoding plugin probe slot for project "
+                            + project.getId() + " failed transiently: " + e.getMessage(), e);
+                }
                 log.debug("{} probe slot for project {} failed: {}",
                         plugin, project.getId(), e.getMessage());
                 return keepOnSlotFailure ? !isMissingPluginError(e) : false;
@@ -1340,6 +1363,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
             } catch (SQLException | RuntimeException e) {
+                if (isTransientProbeFailure(e)) {
+                    throw new SQLException("PG decoding plugin probe peek for project "
+                            + project.getId() + " failed transiently: " + e.getMessage(), e);
+                }
                 log.debug("{} probe binary peek for project {} failed: {}",
                         plugin, project.getId(), e.getMessage());
                 return false;
@@ -1378,6 +1405,42 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
             }
         }
+    }
+
+    /**
+     * Connectivity/outage failures during plug-in probing must propagate instead of caching
+     * test_decoding for the whole run; only a definite configuration/permission verdict
+     * falls back. Checks SQLState class 08/57/53, lock/serialization retries and socket wording.
+     */
+    private static boolean isTransientProbeFailure(Throwable failure) {
+        if (CdcFailureClassifier.isTargetConnectivity(failure)) {
+            return true;
+        }
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null && (state.startsWith("08") || state.startsWith("57")
+                        || state.equals("53300") || state.equals("55P03")
+                        || state.equals("40001") || state.equals("40P01"))) {
+                    return true;
+                }
+            }
+            String message = c.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("timeout") || lower.contains("timed out")
+                        || lower.contains("canceling statement")
+                        || lower.contains("terminating connection")
+                        || lower.contains("server closed")
+                        || lower.contains("connection reset")
+                        || lower.contains("connection refused")
+                        || lower.contains("could not connect")
+                        || lower.contains("too many connections")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     String decodingPlugin() {
@@ -1466,7 +1529,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    private boolean probeSyslogicalOutputOn(Connection conn) {
+    private boolean probeSyslogicalOutputOn(Connection conn) throws SQLException {
         return probeBinaryPlugin(conn, PLUGIN_SYSLOGICAL_OUTPUT, "jync_probe_sys_",
                 "jync_probe_syspub_", true);
     }
@@ -1667,27 +1730,36 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             lastParseFailureReason = reason == null ? "unknown decode failure" : reason;
             lastParseFailureSample = truncate(sample, 200);
             parseFailures.incrementAndGet();
+            if (reason != null && (reason.contains("TRUNCATE for unknown relation")
+                    || reason.contains("TRUNCATE carries no table name"))) {
+                // A TRUNCATE that cannot be resolved to a table must not be skipped while
+                // the slot advances: that would leave every old row on the target forever.
+                throw new IllegalStateException("PG TRUNCATE could not be mapped to its"
+                        + " table; refusing to advance past it: " + reason);
+            }
             log.warn("跳过无法解析的 PG 逻辑解码行：{}（样本：{}）",
                     truncate(reason, 200), truncate(sample, 120));
             return;
-        }
-        // H3 analog (LogMinerCdcConsumer): a row that decoded proves the
-        // stream shape is understood, so it breaks the run of consecutive
-        // poison rows even before the transaction flushes. Read-before-write skips the
-        // volatile store on the common healthy path.
-        if (parseFailures.get() != 0) {
-            parseFailures.set(0);
-        }
-        if (lastParseFailureReason != null || lastParseFailureSample != null) {
-            lastParseFailureReason = null;
-            lastParseFailureSample = null;
         }
         if (change.op == PgTestDecodingParser.Op.TRUNCATE) {
             handleTruncate(change, tx);
             return;
         }
         if (!matchesProjectTable(change.qualifiedTable)) {
+            // A decoded row from an unrelated table proves nothing about the selected
+            // tables' decoder health; it must not clear a persistent parse defect's run.
             return;
+        }
+        // H3 analog (LogMinerCdcConsumer): a selected-table row that decoded proves the
+        // stream shape is understood, so it breaks the run of consecutive poison rows even
+        // before the transaction flushes. Read-before-write skips the volatile store on the
+        // common healthy path.
+        if (parseFailures.get() != 0) {
+            parseFailures.set(0);
+        }
+        if (lastParseFailureReason != null || lastParseFailureSample != null) {
+            lastParseFailureReason = null;
+            lastParseFailureSample = null;
         }
         String tableKey = canonicalTable(change.qualifiedTable);
         Resolution resolved =
@@ -1805,8 +1877,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 return;
             }
             if (includeBefore) {
-                CdcBeforeImages.record(stats, true, null,
-                        "PostgreSQL UPDATE on " + tableKey);
+                CdcBeforeImages.record(stats, true, null, "PostgreSQL UPDATE", binding);
             }
             tx.partialUpsert(binding, spiller().spill(binding, change.row));
             budget.add(change.row);
@@ -1817,15 +1888,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             budget.add(change.row);
         } else {
             if (includeBefore && change.op == PgTestDecodingParser.Op.UPDATE) {
-                String context = "PostgreSQL UPDATE on " + tableKey;
                 int beforeLimit = targetTransactions == null ? 0
                         : targetTransactions.beforeImageMaxBytes(project);
                 if (beforeImage != null && beforeLimit > 0
                         && CdcBeforeImages.anyValueExceeds(beforeImage, beforeLimit)) {
                     beforeImage = null;
-                    CdcBeforeImages.recordOversize(stats, context);
+                    CdcBeforeImages.recordOversize(stats,
+                            "PostgreSQL UPDATE on " + tableKey);
                 } else {
-                    CdcBeforeImages.record(stats, true, beforeImage, context);
+                    CdcBeforeImages.record(stats, true, beforeImage,
+                            "PostgreSQL UPDATE", binding);
                 }
             }
             // Only upserts can carry large payloads to the target; a
@@ -1859,6 +1931,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 continue;
             }
             String tableKey = canonicalTable(qualified);
+            if (!tableKey.equals(qualified)) {
+                // A source TRUNCATE of one leaf partition cannot be represented by
+                // truncating the selected parent's target table: that would delete rows
+                // belonging to its sibling partitions, which still exist on the source.
+                throw new IllegalStateException("cdc truncate not supported: source"
+                        + " TRUNCATE names leaf partition " + qualified + " of selected"
+                        + " parent " + tableKey + "; selecting the parent maps rows through"
+                        + " the parent target, so truncating it would also erase sibling"
+                        + " partitions. Truncate the parent explicitly on the source/target"
+                        + " or select leaf tables individually.");
+            }
             Resolution resolved = supplier.resolve(tableKey);
             CdcTableBinding binding = resolved.binding != null
                     ? resolved.binding : resolved.targetBinding;
@@ -2024,15 +2107,24 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             String data;
                             PgTestDecodingParser.SlotLine line;
                             if (binaryOutput) {
-                                line = pgOutputParser.parse(rs.getBytes(2));
+                                line = pgOutputParser.parse(readBinaryMessage(rs, 2));
                                 data = "(pgoutput message)";
                             } else {
                                 data = rs.getString(2);
                                 String quickTable = PgTestDecodingParser.quickQualifiedTable(data);
                                 if (quickTable != null && !matchesProjectTable(quickTable)) {
-                                    rowsThisCall++;
-                                    total++;
-                                    continue;
+                                    // A row for an unknown table can be a leaf partition
+                                    // attached after the last 60s hierarchy refresh; refresh
+                                    // on demand before deciding to skip it, or the slot
+                                    // would advance past a row we never applied.
+                                    boolean changed =
+                                            refreshPartitionMapForUnknownTable(quickTable);
+                                    if (!changed || !matchesProjectTable(quickTable)) {
+                                        rememberUnknownTable(quickTable);
+                                        rowsThisCall++;
+                                        total++;
+                                        continue;
+                                    }
                                 }
                                 line = quickTable == null ? parser.parse(data)
                                         : parser.parse(data, quickTable);
@@ -2479,6 +2571,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     throw new SQLException("pg_replication_slot_advance returned no row for"
                             + " slot '" + slotName + "' at " + commitLsn
                             + " — the slot did not advance");
+                }
+                String actual = rs.getString(1);
+                if (actual == null || actual.isBlank()
+                        || CdcPositionStore.compareLsn(actual, commitLsn) < 0) {
+                    // The API may cap advancement below the requested LSN. Continuing after
+                    // recording commitLsn locally would put the durable position ahead of
+                    // confirmed_flush_lsn; fail the cycle and replay from the real position.
+                    throw new SQLException("pg_replication_slot_advance for slot '" + slotName
+                            + "' only reached " + actual + " instead of " + commitLsn
+                            + " — refusing to advance the local position past the slot");
                 }
             }
         }
@@ -2927,7 +3029,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         messagesSinceFlush = 0;
                     }
                     now = System.nanoTime();
-                    if (now - lastData >= idleNanos) {
+                    // Never cut a transaction that is already buffered: there is no resume
+                    // point inside it, so breaking here discards and replays the same prefix
+                    // forever on a slowly-delivered large transaction.
+                    if (!insideTransaction && now - lastData >= idleNanos) {
                         break;
                     }
                     try {
@@ -3198,6 +3303,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * parent.
      */
     private Map<String, String> partitionParents = Map.of();
+    /** Unknown-table names already checked against the current partition-map version. */
+    private final Map<String, Integer> unknownTableCheckedVersion = new ConcurrentHashMap<>();
     private volatile boolean partitionPreAckCheck;
     private volatile int partitionMapVersion;
     private volatile boolean partitionMapLoaded;
@@ -3225,6 +3332,54 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             cachedMatchSelectionSize = size;
             cachedMatchExplicit = explicit;
             cachedMatchPartitionVersion = partitionMapVersion;
+        }
+    }
+
+    /**
+     * Reads a binary pgoutput message into the consumer's reusable buffer (zero per-message
+     * byte[] allocation when the driver exposes a binary stream); falls back to getBytes
+     * for hand-built ResultSets and drivers without getBinaryStream.
+     */
+    private ByteBuffer readBinaryMessage(ResultSet rs, int column) throws SQLException {
+        InputStream stream = null;
+        try {
+            stream = rs.getBinaryStream(column);
+        } catch (SQLException ignored) {
+            // Fall back to getBytes below.
+        }
+        if (stream == null) {
+            byte[] bytes = rs.getBytes(column);
+            return bytes == null || bytes.length == 0 ? null : ByteBuffer.wrap(bytes);
+        }
+        try (InputStream in = stream) {
+            byte[] buffer = binaryPeekBuffer;
+            int length = 0;
+            while (true) {
+                if (length == buffer.length) {
+                    long capacity = (long) buffer.length * 2L;
+                    if (capacity > Integer.MAX_VALUE - 8L) {
+                        throw new SQLException("PG logical decoding message exceeds 2 GB");
+                    }
+                    buffer = java.util.Arrays.copyOf(buffer, (int) capacity);
+                    binaryPeekBuffer = buffer;
+                }
+                int read = in.read(buffer, length, buffer.length - length);
+                if (read < 0) {
+                    break;
+                }
+                if (read == 0) {
+                    int one = in.read();
+                    if (one < 0) {
+                        break;
+                    }
+                    buffer[length++] = (byte) one;
+                    continue;
+                }
+                length += read;
+            }
+            return length == 0 ? null : ByteBuffer.wrap(buffer, 0, length);
+        } catch (IOException e) {
+            throw new SQLException("Failed to read a PG logical decoding message", e);
         }
     }
 
@@ -3267,6 +3422,48 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         } catch (SQLException | RuntimeException e) {
             return false;
         }
+    }
+
+    /**
+     * Loads the partition hierarchy because a text-decoding row named a table outside the
+     * current selection. Returns true when the map changed; a catalog failure propagates so
+     * the cycle retries from the same slot instead of skipping the row. Results are cached
+     * per partition-map version so unrelated tables do not query the catalog on every row.
+     */
+    private boolean refreshPartitionMapForUnknownTable(String qualified) throws SQLException {
+        Integer checked = unknownTableCheckedVersion.get(qualified);
+        if (checked != null && checked == partitionMapVersion) {
+            return false;
+        }
+        Connection meta = partitionCheckConnection();
+        if (meta == null || !hasCatalogMetadata(meta)) {
+            return false;
+        }
+        Map<String, String> loaded;
+        try {
+            loaded = loadPartitionHierarchy(partitionHierarchyStatement(meta));
+        } catch (SQLException e) {
+            closePartitionCheckSource();
+            throw e;
+        }
+        boolean changed = !loaded.equals(partitionParents);
+        if (changed) {
+            partitionParents = loaded;
+            partitionMapVersion++;
+            publishedSignature = null;
+            unknownTableCheckedVersion.clear();
+        }
+        partitionPreAckCheck = computePartitionPreAckCheck(meta, loaded);
+        partitionMapLoaded = true;
+        lastPartitionRefreshNs = System.nanoTime();
+        return changed;
+    }
+
+    private void rememberUnknownTable(String qualified) {
+        if (unknownTableCheckedVersion.size() >= 4096) {
+            unknownTableCheckedVersion.clear();
+        }
+        unknownTableCheckedVersion.put(qualified, partitionMapVersion);
     }
 
     /**
@@ -5395,10 +5592,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             if (change.op == PgTestDecodingParser.Op.UPDATE
                     && !change.unchangedColumns.isEmpty()) {
                 // The stream cannot print unchanged TOASTed values, so they are absent from
-                // the row by design. Their names still have to match the binding.
-                java.util.Set<String> seen = new java.util.HashSet<>(change.row.keySet());
-                seen.addAll(change.unchangedColumns);
-                return columns.equals(seen);
+                // the row by design. Their names still have to match the binding. Check in
+                // place: a per-row HashSet allocated on every partial-TOAST update was the
+                // hot-path cost of this guard.
+                Set<String> unchanged = change.unchangedColumns;
+                if (change.row.size() + unchanged.size() < columns.size()) {
+                    return false;
+                }
+                for (String column : binding.columnNames()) {
+                    if (!change.row.containsKey(column) && !unchanged.contains(column)) {
+                        return false;
+                    }
+                }
+                if (change.row instanceof CompactRow compact) {
+                    return compact.hasOnlyKeysIn(columns);
+                }
+                for (String key : change.row.keySet()) {
+                    if (key == null || !columns.contains(key)) {
+                        return false;
+                    }
+                }
+                return true;
             }
             if (change.row instanceof CompactRow compact) {
                 // Parser rows share one RowSchema per column order, binding another; when

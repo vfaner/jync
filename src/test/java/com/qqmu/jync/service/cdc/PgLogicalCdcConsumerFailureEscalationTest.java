@@ -98,7 +98,20 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         source = mock(Connection.class);
         when(source.getAutoCommit()).thenReturn(true);
         PreparedStatement changesPs = mock(PreparedStatement.class);
-        when(source.prepareStatement(anyString())).thenReturn(changesPs);
+        PreparedStatement advancePs = mock(PreparedStatement.class);
+        ResultSet advanceRs = mock(ResultSet.class);
+        when(advanceRs.next()).thenReturn(true);
+        String[] requestedLsn = new String[1];
+        org.mockito.Mockito.doAnswer(inv -> {
+            requestedLsn[0] = inv.getArgument(1);
+            return null;
+        }).when(advancePs).setString(eq(2), anyString());
+        when(advanceRs.getString(1)).thenAnswer(inv -> requestedLsn[0]);
+        when(advancePs.executeQuery()).thenReturn(advanceRs);
+        when(source.prepareStatement(anyString())).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            return sql != null && sql.contains("slot_advance") ? advancePs : changesPs;
+        });
         // 每个 drain 周期都拉到一个全新的 BEGIN/INSERT/COMMIT 事务(模拟失败后 slot
         // 回卷,同一毒事务下周期再来;成功周期的行则带新 id 真正落库)。
         when(changesPs.executeQuery()).thenAnswer(inv -> oneTransactionResultSet());
@@ -289,7 +302,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         PreparedStatement failingPeek = mock(PreparedStatement.class);
         when(failingPeek.executeQuery())
                 .thenThrow(new SQLException("source stream reset"));
-        when(source.prepareStatement(anyString())).thenReturn(failingPeek);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(failingPeek);
 
         PgLogicalCdcConsumer consumer = newConsumer(
                 stagedTargetContext(true), boundedLock(20));
@@ -323,7 +336,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         AtomicInteger peeks = new AtomicInteger();
         when(ps.executeQuery()).thenAnswer(inv -> peeks.getAndIncrement() == 5
                 ? emptyPeekResultSet() : oneTransactionResultSet());
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
 
         PgLogicalCdcConsumer consumer = newConsumer(stagedTargetContext(false, false,
                 false, false, false, false, false, false, false, false), boundedLock(11));
@@ -342,7 +355,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         // 日志降到 DEBUG;只有失败周期才写 lastError 并 WARN。
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> emptyPeekResultSet());
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
 
         CdcRuntimeStats stats = new CdcRuntimeStats();
         PgLogicalCdcConsumer consumer = newConsumer(
@@ -387,7 +400,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         // 项目 park 成 PARSE_STRIKE_OUT,之后不再同步任何数据。
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> messageOnlyResultSet());
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
 
         PgLogicalCdcConsumer consumer = newConsumer(stagedTargetContext(true), boundedLock(8));
 
@@ -430,7 +443,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         properties.getCdc().getPg().setPartialLobUpdate(false);
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> toastOnlyResultSet(6));
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
 
         CdcRuntimeStats stats = new CdcRuntimeStats();
         PgLogicalCdcConsumer consumer = newConsumer(
@@ -469,7 +482,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
         // 不能计入解析失败。
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> noTupleDataResultSet(6));
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
 
         CdcRuntimeStats stats = new CdcRuntimeStats();
         PgLogicalCdcConsumer consumer = newConsumer(
@@ -521,7 +534,7 @@ class PgLogicalCdcConsumerFailureEscalationTest {
     void idleCyclesReuseTheSourceConnectionAndThrottleSlotValidation() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenAnswer(inv -> emptyPeekResultSet());
-        when(source.prepareStatement(anyString())).thenReturn(ps);
+        when(source.prepareStatement(contains("peek_changes"))).thenReturn(ps);
         Statement slotStmt = source.createStatement();
 
         PgLogicalCdcConsumer consumer = newConsumer(
