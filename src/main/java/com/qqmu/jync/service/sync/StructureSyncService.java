@@ -176,14 +176,17 @@ public class StructureSyncService {
      * @return number of indexes actually created by this call
      */
     public int createDeferredIndexes(Connection targetConn, SyncContext ctx, TableMeta sourceTable) {
-        if (!ctx.isDeferSecondaryIndexes() || !ctx.getConfig().isSyncIndexes()) {
+        if ((!ctx.isDeferSecondaryIndexes() && !ctx.isDeferUniqueIndexesBaseline())
+                || !ctx.getConfig().isSyncIndexes()) {
             return 0;
         }
         String targetTable = ctx.getConfig().targetTableName(sourceTable.getName());
         DdlExecutor executor = new DdlExecutor(targetConn);
         int created = 0;
         for (IndexMeta index : sourceTable.secondaryIndexes()) {
-            if (index.getColumns().isEmpty() || index.isUnique()) {
+            if (index.getColumns().isEmpty()
+                    || (!index.isUnique() && !ctx.isDeferSecondaryIndexes())
+                    || (index.isUnique() && !ctx.isDeferUniqueIndexesBaseline())) {
                 continue;
             }
             String skipReason = indexSkipReason(index, ctx.getTargetDialect(),
@@ -543,12 +546,15 @@ public class StructureSyncService {
             // hold them back until the load has committed (see createDeferredIndexes).
             boolean deferSecondary = ctx.isDeferSecondaryIndexes() && created
                     && ctx.getConfig().isSyncData();
+            boolean deferUnique = ctx.isDeferUniqueIndexesBaseline() && created
+                    && ctx.getConfig().isSyncData();
             boolean anyQueued = false;
             for (IndexMeta index : table.secondaryIndexes()) {
                 if (index.getColumns().isEmpty()) {
                     continue;
                 }
-                if (deferSecondary && !index.isUnique()) {
+                if ((deferSecondary && !index.isUnique())
+                        || (deferUnique && index.isUnique())) {
                     deferred++;
                     continue;
                 }

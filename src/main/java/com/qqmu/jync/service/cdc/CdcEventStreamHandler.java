@@ -287,30 +287,44 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             if (!lobStateKnown) {
                 lobStateKnown = true;
                 for (Map<String, Object> row : upserts.values()) {
-                    if (row instanceof CompactRow compact) {
-                        for (Object value : compact.values) {
-                            if (value instanceof com.qqmu.jync.service.lob.LobValue) {
-                                hasLob = true;
-                                return true;
-                            }
-                        }
-                        Map<String, Object> overflow = compact.overflowEntries();
-                        if (overflow != null && overflow.values().stream()
-                                .anyMatch(v -> v instanceof com.qqmu.jync.service.lob.LobValue)) {
-                            hasLob = true;
-                            return true;
-                        }
-                    } else {
-                        for (Object value : row.values()) {
-                            if (value instanceof com.qqmu.jync.service.lob.LobValue) {
-                                hasLob = true;
-                                return true;
-                            }
-                        }
+                    if (containsLobValue(row)) {
+                        hasLob = true;
+                        return true;
+                    }
+                }
+                for (Map<String, Object> before : beforeImageValues()) {
+                    if (containsLobValue(before)) {
+                        hasLob = true;
+                        return true;
                     }
                 }
             }
             return hasLob;
+        }
+
+        private static boolean containsLobValue(Map<String, Object> row) {
+            if (row instanceof CompactRow compact) {
+                for (Object value : compact.values) {
+                    if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                        return true;
+                    }
+                }
+                Map<String, Object> overflow = compact.overflowEntries();
+                if (overflow != null) {
+                    for (Object value : overflow.values()) {
+                        if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            for (Object value : row.values()) {
+                if (value instanceof com.qqmu.jync.service.lob.LobValue) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -1018,10 +1032,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             return;
         }
         TableChange change = changeFor(binding);
+        CdcLobSpiller spill = spiller();
         for (Serializable[] row : data.getRows()) {
             try {
-                Map<String, Object> mapped = mapper.mapRow(row, binding, stats, spiller());
-                change.noteLob(spiller().lastSpillReplaced());
+                Map<String, Object> mapped = mapper.mapRow(row, binding, stats, spill);
+                change.noteLob(spill.lastSpillReplaced());
                 appendUpsert(change, mapped);
                 noteTrackedRowsBuffered();
             } catch (CdcUnmappableValueException e) {
@@ -1050,6 +1065,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         }
         boolean beforeFull = isFullImage(beforeImage, binding);
         TableChange change = changeFor(binding);
+        CdcLobSpiller spill = spiller();
         int skippedKeyMoves = 0;
         for (Map.Entry<Serializable[], Serializable[]> entry : data.getRows()) {
             try {
@@ -1060,13 +1076,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                         : mapper.mapKeyRow(entry.getKey(), beforeImage, binding, stats);
                 if (afterFull) {
                     Map<String, Object> after = mapper.mapRow(entry.getValue(), binding,
-                            stats, spiller());
-                    boolean spilled = spiller().lastSpillReplaced();
+                            stats, spill);
+                    boolean spilled = spill.lastSpillReplaced();
                     Map<String, Object> fullBefore = null;
                     if (includeBefore && beforeFull) {
                         try {
-                            fullBefore = mapper.mapRow(entry.getKey(), binding, stats, spiller());
-                            spilled |= spiller().lastSpillReplaced();
+                            fullBefore = mapper.mapRow(entry.getKey(), binding, stats, spill);
+                            spilled |= spill.lastSpillReplaced();
                         } catch (CdcUnmappableValueException e) {
                             // before is optional: an unmappable old value must not drop the
                             // valid after-image; omit before and report it via the counters.
@@ -1097,8 +1113,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                         CdcBeforeImages.record(stats, true, null, "MySQL UPDATE", binding);
                     }
                     Map<String, Object> after = mapper.mapPartialRow(entry.getValue(),
-                            afterImage, binding, stats, spiller());
-                    change.noteLob(spiller().lastSpillReplaced());
+                            afterImage, binding, stats, spill);
+                    change.noteLob(spill.lastSpillReplaced());
                     // binlog_row_image=MINIMAL marks only the SET columns in the after
                     // image; the PK is carried by the before image. Copy the missing PK
                     // values so key folding/update-only SQL has the row identity (a
@@ -1208,7 +1224,13 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             advancePastAutonomousDdl(header);
             return;
         }
-        if (CdcDdlStatements.isTruncateTable(control)) {
+        // Cheap first-character guard: the overwhelming majority of Query events are
+        // BEGIN/COMMIT/SET/XA/savepoint and never start with TRUNCATE, so avoid the parser
+        // (and its regex table-name scan) on the per-transaction hot path.
+        if (control.length() > 8 && (control.charAt(0) == 'T' || control.charAt(0) == 't')
+                && Character.isWhitespace(control.charAt(8))
+                && startsWithIgnoreCase(control, "TRUNCATE")
+                && CdcDdlStatements.isTruncateTable(control)) {
             handleTruncateStatement(header, data, control);
             return;
         }

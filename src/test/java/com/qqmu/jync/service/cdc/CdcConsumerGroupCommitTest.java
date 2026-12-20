@@ -181,6 +181,38 @@ class CdcConsumerGroupCommitTest {
     }
 
     @Test
+    void anUntrackedEmptyTransactionAfterGroupedRowsAdvancesTheCommittedMark()
+            throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        CdcPositionStore positions = mock(CdcPositionStore.class);
+        SyncProperties properties = new SyncProperties();
+        CdcConsumer consumer = consumer(true, properties, factory, positions);
+
+        consumer.sinkForTest().apply(List.of(change(1L)),
+                new CdcPositionMark("mysql-bin.000007", 100L, null));
+        verify(target, never()).commit();
+
+        // An untracked transaction after grouped rows is folded into the group's final
+        // mark; no separate position write happens while the target transaction is open.
+        consumer.emptyTransactionSinkForTest().accept(
+                new CdcPositionMark("mysql-bin.000007", 150L, null));
+        verify(positions, never()).advance(anyLong(), anyString(), anyLong(), any(),
+                any(), anyBoolean());
+        verify(target, never()).commit();
+
+        consumer.flushGroupOnStopForTest();
+
+        org.mockito.ArgumentCaptor<Long> position = org.mockito.ArgumentCaptor.forClass(
+                Long.class);
+        verify(positions, times(1)).advance(anyLong(), anyString(), position.capture(),
+                any(), any(), anyBoolean());
+        assertThat(position.getValue()).isEqualTo(150L);
+        verify(target, times(1)).commit();
+    }
+
+    @Test
     void aPartialUpdateIsAppliedThroughTheUpdateOnlyPath() throws Exception {
         CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
         CdcTargetTransaction target = mock(CdcTargetTransaction.class);

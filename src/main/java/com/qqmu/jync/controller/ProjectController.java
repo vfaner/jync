@@ -1125,7 +1125,7 @@ public class ProjectController {
         int fullLoadParallelismCap = FullLoadCapacity.effectiveCap(properties, source, target);
         if (metadataSharedEndpoint != null) {
             fullLoadParallelismCap = Math.min(fullLoadParallelismCap,
-                    MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
+                    properties.getMetadataSharedInstanceParallelismCap());
         }
         model.addAttribute("fullLoadParallelismCap", fullLoadParallelismCap);
         // Only Oracle-family dialects fold bare identifiers, and only they can honour the
@@ -1359,7 +1359,7 @@ public class ProjectController {
         if (liveSourceAllowed && initialFullLoadPending && metadataSharedEndpoint != null) {
             model.addAttribute("metadataSharedEndpoint", metadataSharedEndpoint);
             model.addAttribute("metadataSharedParallelismCap",
-                    MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
+                    properties.getMetadataSharedInstanceParallelismCap());
         }
         addCdcAdvisories(model, project, current, target);
         // Mirrors CdcOperationsService.baselineInProgress: a position row without an anchor

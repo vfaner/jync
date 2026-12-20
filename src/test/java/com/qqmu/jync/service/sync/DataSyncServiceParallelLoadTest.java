@@ -9,8 +9,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -41,6 +44,7 @@ import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.ChunkCheckpoint;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChunkCheckpointRepository;
@@ -109,6 +113,237 @@ class DataSyncServiceParallelLoadTest {
         source.close();
         target.close();
         target2.close();
+    }
+
+    /**
+     * A large text/UUID primary key cannot be split cheaply when NTILE boundary sampling
+     * fails or times out. Falling back to keyset pages would walk the whole table in random
+     * key order; an empty-target full load must switch to one sequential scan instead (the
+     * COPY fast path still applies on a real PostgreSQL/Kingbase target).
+     */
+    @Test
+    void aLargeTextKeyFallsBackToSequentialScanWhenBoundarySamplingFails() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection sourceProxy = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args != null
+                            && args.length > 0 && args[0] instanceof String sql) {
+                        if (sql.contains("NTILE")) {
+                            throw new SQLException(
+                                    "ERROR: canceling statement due to user request");
+                        }
+                        sourceSql.add(sql);
+                    }
+                    try {
+                        return method.invoke(source, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext custom = ctx.toBuilder()
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(4, 2).syncTable(sourceProxy, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), custom);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getRowsWritten()).isEqualTo(5);
+        assertThat(result.getResumableLoad()).isFalse();
+        assertThat(sourceSql).noneMatch(sql -> sql.toUpperCase(java.util.Locale.ROOT)
+                .contains("ORDER BY"));
+        assertThat(LogCapture.messagesAt(Level.WARN, logs))
+                .anyMatch(message -> message.contains("one sequential scan"));
+    }
+
+    @Test
+    void aLargeTextKeyWithNonEmptyTargetAlsoUsesOneSequentialScan() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        exec(target, "INSERT INTO ITEMS VALUES ('k01','stale'), ('k02','v2')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection sourceProxy = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args != null
+                            && args.length > 0 && args[0] instanceof String sql) {
+                        if (sql.contains("NTILE")) {
+                            throw new SQLException(
+                                    "ERROR: canceling statement due to user request");
+                        }
+                        sourceSql.add(sql);
+                    }
+                    return invoke(source, method, args);
+                });
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext custom = ctx.toBuilder()
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(4, 2).syncTable(sourceProxy, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), custom);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(queryString(target, "SELECT NAME FROM ITEMS WHERE ID = 'k01'"))
+                .isEqualTo("v1");
+        assertThat(sourceSql).noneMatch(sql -> sql.toUpperCase(java.util.Locale.ROOT)
+                .contains("ORDER BY"));
+        assertThat(LogCapture.messagesAt(Level.WARN, logs))
+                .anyMatch(message -> message.contains("one sequential scan"));
+    }
+
+    @Test
+    void physicalRangeResumeSkipsDoneBlockRangesAndCheckpointsTheRest() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        exec(target, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2')");
+        List<String> sourceSql = java.util.Collections.synchronizedList(new ArrayList<>());
+        Connection wrappedSource = wrapPostgresProbe(source, sourceSql, 0.02d);
+        SyncContext pgCtx = ctx.toBuilder()
+                .sourceType(DatabaseType.POSTGRESQL)
+                .connectionProvider(cfg -> {
+                    Connection real = DriverManager.getConnection(
+                            cfg == sourceCfg ? SRC_URL : TGT_URL, "sa", "");
+                    return cfg == sourceCfg ? wrapPostgresProbe(real, sourceSql, 0.02d) : real;
+                })
+                .build();
+        when(checkpoints.findByProjectIdAndTableName(7L, "ITEMS")).thenReturn(List.of(
+                new ChunkCheckpoint(7L, "ITEMS", 0, 0, "PHYSICAL_CTID", 2,
+                        ChunkCheckpoint.STATUS_RANGE_DONE, 0L, 1L)));
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(2, 2).syncTable(wrappedSource, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), pgCtx);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getResumableLoad()).isTrue();
+        assertThat(logs.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.contains("1 pending, 1 resumed")))
+                .hasSize(1);
+        ArgumentCaptor<ChunkCheckpoint> saved = ArgumentCaptor.forClass(ChunkCheckpoint.class);
+        verify(checkpoints).save(saved.capture());
+        assertThat(saved.getValue().getLastPkJson()).isEqualTo("PHYSICAL_CTID");
+        assertThat(saved.getValue().getRangeLower()).isEqualTo(1L);
+        assertThat(saved.getValue().getRangeUpper()).isEqualTo(2L);
+        verify(checkpoints).deleteByProjectIdAndTableName(7L, "ITEMS");
+    }
+
+    @Test
+    void aSingleWorkerStreamsALargeLowCorrelationTextKey() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection wrappedSource = wrapPostgresProbe(source, sourceSql, 0.02d);
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext pgCtx = ctx.toBuilder()
+                .sourceType(DatabaseType.POSTGRESQL)
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(1, 2).syncTable(wrappedSource, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), pgCtx);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getResumableLoad()).isFalse();
+        assertThat(sourceSql).noneMatch(sql -> sql.toUpperCase(java.util.Locale.ROOT)
+                .contains("ORDER BY"));
+        assertThat(LogCapture.messagesAt(Level.WARN, logs))
+                .anyMatch(message -> message.contains("one sequential scan"));
+    }
+
+    @Test
+    void pgStatsHistogramBoundsSplitATextKeyWithoutNtileSampling() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection wrappedSource = wrapPostgresProbe(source, sourceSql, 0.9d);
+        SyncContext pgCtx = ctx.toBuilder()
+                .sourceType(DatabaseType.POSTGRESQL)
+                .build();
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(2, 2).syncTable(wrappedSource, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), pgCtx);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getRowsWritten()).isEqualTo(5);
+        assertThat(sourceSql).noneMatch(sql -> sql.contains("NTILE"));
+        assertThat(logs.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.contains("pg_stats histogram (1 cuts)")))
+                .hasSize(1);
     }
 
     @Test
@@ -939,5 +1174,139 @@ class DataSyncServiceParallelLoadTest {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);
         }
+    }
+
+    private String queryString(Connection conn, String sql) throws SQLException {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args)
+            throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    /**
+     * Wraps an H2 connection so the PostgreSQL metadata probes used by the physical-scan
+     * decision can be exercised without a PostgreSQL server. The ctid predicate itself is
+     * rewritten to a plain SELECT so the worker write path runs on H2.
+     */
+    private static Connection wrapPostgresProbe(Connection real, List<String> sqlLog,
+                                                double correlation) {
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args != null
+                            && args.length > 0 && args[0] instanceof String sql) {
+                        if (sql.contains("FROM pg_stats")) {
+                            Object[][] rows = new Object[5][2];
+                            for (int i = 0; i < 5; i++) {
+                                rows[i][0] = String.format("k%02d", i + 1);
+                                rows[i][1] = correlation;
+                            }
+                            return fakePreparedStatement(rows);
+                        }
+                        if (sql.contains("pg_relation_size")) {
+                            return fakePreparedStatement(new Object[][]{{2L}});
+                        }
+                        if (sql.contains("ctid >=")) {
+                            sqlLog.add(sql);
+                            return invoke(real, method, new Object[]{"SELECT * FROM ITEMS"});
+                        }
+                    }
+                    if ("createStatement".equals(method.getName())
+                            && (args == null || args.length == 0)) {
+                        Statement delegate = real.createStatement();
+                        return Proxy.newProxyInstance(Statement.class.getClassLoader(),
+                                new Class<?>[]{Statement.class}, (sp, sm, sa) -> {
+                                    if ("executeQuery".equals(sm.getName()) && sa != null
+                                            && sa.length > 0 && sa[0] instanceof String sql
+                                            && sql.contains("EXPLAIN")) {
+                                        return fakeResultSet(new Object[][]{{"Tid Range Scan"}});
+                                    }
+                                    return invoke(delegate, sm, sa);
+                                });
+                    }
+                    return invoke(real, method, args);
+                });
+    }
+
+    private static PreparedStatement fakePreparedStatement(Object[][] rows) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[]{PreparedStatement.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "executeQuery":
+                            return fakeResultSet(rows);
+                        case "close":
+                        case "setString":
+                        case "setInt":
+                        case "setLong":
+                        case "setNull":
+                        case "setQueryTimeout":
+                        case "setFetchSize":
+                            return null;
+                        default:
+                            return defaultValue(method.getReturnType());
+                    }
+                });
+    }
+
+    private static ResultSet fakeResultSet(Object[][] rows) {
+        int[] index = {-1};
+        return (ResultSet) Proxy.newProxyInstance(
+                ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "next":
+                            index[0]++;
+                            return index[0] < rows.length;
+                        case "getString":
+                            Object s = rows[index[0]][(Integer) args[0] - 1];
+                            return s == null ? null : String.valueOf(s);
+                        case "getDouble": {
+                            Object d = rows[index[0]][(Integer) args[0] - 1];
+                            return d == null ? 0d : ((Number) d).doubleValue();
+                        }
+                        case "getLong": {
+                            Object l = rows[index[0]][(Integer) args[0] - 1];
+                            return l == null ? 0L : ((Number) l).longValue();
+                        }
+                        case "wasNull":
+                            return false;
+                        case "close":
+                            return null;
+                        default:
+                            return defaultValue(method.getReturnType());
+                    }
+                });
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        if (type == double.class) {
+            return 0d;
+        }
+        if (type == float.class) {
+            return 0f;
+        }
+        if (type == char.class) {
+            return '\0';
+        }
+        return 0;
     }
 }

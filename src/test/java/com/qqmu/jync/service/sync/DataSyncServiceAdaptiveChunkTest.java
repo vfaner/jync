@@ -63,6 +63,48 @@ class DataSyncServiceAdaptiveChunkTest {
     }
 
     @Test
+    void wideTablesAreNotSmallTablesAndUseASmallerFetchBuffer() {
+        SyncProperties properties = new SyncProperties();
+        properties.setSmallTableFastPathMaxBytes(1L * 1024 * 1024);
+        properties.setFullLoadFetchSize(2000);
+        DataSyncService service = new DataSyncService(properties);
+        TableMeta narrow = table(column("ID", Types.BIGINT, null),
+                column("NAME", Types.VARCHAR, 64));
+        TableMeta wide = table(column("ID", Types.BIGINT, null),
+                column("BODY", Types.CLOB, null));
+
+        SyncContext ctx = SyncContext.builder().fullLoadFetchSize(2000).build();
+        assertThat(service.smallTableFitsFastPathBytes(narrow, null, ctx, 100)).isTrue();
+        assertThat(service.smallTableFitsFastPathBytes(wide, null, ctx, 100)).isFalse();
+        assertThat(service.fullLoadFetchSize(SyncContext.builder().fullLoadFetchSize(2000).build(),
+                wide, null)).isLessThan(2000).isGreaterThanOrEqualTo(1);
+        assertThat(service.fullLoadFetchSize(SyncContext.builder().fullLoadFetchSize(2000).build(),
+                narrow, null)).isEqualTo(2000);
+    }
+
+    @Test
+    void histogramCutsAndPhysicalBlockRangesAreDisjointAndBalanced() {
+        java.util.List<String> bounds = new java.util.ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            bounds.add(String.format("k%03d", i));
+        }
+        java.util.List<java.util.List<Object>> cuts =
+                DataSyncService.histogramCuts(bounds, 4);
+        assertThat(cuts).hasSize(3);
+        assertThat(cuts).allSatisfy(cut -> assertThat(cut).hasSize(1));
+        assertThat(DataSyncService.histogramCuts(bounds, 1)).isEmpty();
+        assertThat(DataSyncService.histogramCuts(bounds.subList(0, 2), 4)).isEmpty();
+
+        java.util.List<long[]> ranges = DataSyncService.physicalBlockRanges(1000, 4);
+        assertThat(ranges).hasSize(4);
+        assertThat(ranges.get(0)[0]).isZero();
+        assertThat(ranges.get(ranges.size() - 1)[1]).isEqualTo(1000);
+        for (int i = 1; i < ranges.size(); i++) {
+            assertThat(ranges.get(i)[0]).isEqualTo(ranges.get(i - 1)[1]);
+        }
+    }
+
+    @Test
     void onlyConnectionShapedFailuresAreRetryable() {
         assertThat(DataSyncService.isRetryableCopyFailure(
                 new SQLException("broken", "08006"))).isTrue();

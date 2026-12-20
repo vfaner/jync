@@ -35,6 +35,8 @@ public final class JdbcFanoutApplier implements EventApplier {
     /** One long-lived connection per worker thread so prepared statements survive commits. */
     private Connection connection;
     private boolean originalAutoCommit = true;
+    /** nanoTime of the last commit/open; an idle handle is probed before reuse. */
+    private long lastUsedNanos;
     /** Compiled column rules by binding identity; most tables have no rules. */
     private final Map<CdcTableBinding, ColumnCleanser> cleansers = new java.util.HashMap<>();
 
@@ -122,7 +124,8 @@ public final class JdbcFanoutApplier implements EventApplier {
         }
         Connection conn = connection;
         try {
-            if (conn == null || conn.isClosed()) {
+            long now = System.nanoTime();
+            if (conn == null || !CdcConnectionLiveness.isUsable(conn, lastUsedNanos, now)) {
                 closeConnectionQuietly();
                 conn = openConnection();
             }
@@ -136,6 +139,7 @@ public final class JdbcFanoutApplier implements EventApplier {
                 applier.applyDeletes(conn, e.getKey(), e.getValue());
             }
             conn.commit();
+            lastUsedNanos = System.nanoTime();
             countOnce(transactionId == null ? commitPosition : transactionId, upserts, deletes);
         } catch (SQLException | RuntimeException e) {
             if (conn != null) {
@@ -164,12 +168,14 @@ public final class JdbcFanoutApplier implements EventApplier {
         }
         this.originalAutoCommit = original;
         this.connection = opened;
+        this.lastUsedNanos = System.nanoTime();
         return opened;
     }
 
     private void closeConnectionQuietly() {
         Connection current = connection;
         connection = null;
+        lastUsedNanos = 0L;
         if (current == null) {
             return;
         }

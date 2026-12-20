@@ -130,6 +130,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      * group, permanently skipping those rows.
      */
     private volatile boolean groupPoisoned;
+    /** First failure that poisoned the open group; preserved as the cause of later throws. */
+    private volatile Throwable groupPoisonedCause;
     private final BindingSupplier supplier;
 
     /** Cross-thread stop flag: requestStop is called from manager/scheduler threads. */
@@ -585,6 +587,11 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         flushGroupOnStop();
     }
 
+    /** Exercises the empty-transaction position hook; package-private for tests. */
+    CdcEventStreamHandler.EmptyTransactionSink emptyTransactionSinkForTest() {
+        return emptyTransactionSink();
+    }
+
     /**
      * Blocks until the stream ends. {@code connect(timeoutMs)} in the Debezium fork only
      * bounds the handshake: it returns once the connection is up and the event loop keeps
@@ -851,7 +858,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                 try {
                                     flushGroupLocked();
                                 } catch (SQLException | RuntimeException e) {
-                                    groupPoisoned = true;
+                                    poisonGroup(e);
                                     log.warn("CDC project {}: new table {}.{} arrived before"
                                             + " the folded transactions could be committed"
                                             + " ({}); keeping the stored position so they are"
@@ -900,73 +907,13 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         // forward. Advancing the stored position with it is loss-free (nothing was applied
         // because nothing was selected) and keeps an idle project's position from falling
         // behind the binlog until the source purges it.
-        handler.onEmptyTransaction(mark -> {
-            if (!ctx.renewLease()) {
-                // The takeover node owns the position. An idle stream would otherwise sit
-                // on the same server_id until the next transaction arrives, keeping the new
-                // owner from connecting. Drop the replication connection and let the run
-                // loop exit on its lease check.
-                try {
-                    client.disconnect();
-                } catch (IOException | RuntimeException e) {
-                    log.debug("Could not disconnect the idle stream after losing its lease:"
-                            + " {}", e.getMessage());
-                }
-                return;
-            }
-            if (mysqlGroupCommit) {
-                synchronized (groupLock) {
-                    if (groupPoisoned) {
-                        // The open group was rolled back; this empty transaction's mark is
-                        // ahead of rows that still need replaying. Never persist it.
-                        disconnectQuietly(client);
-                        return;
-                    }
-                    if (groupTarget != null) {
-                        if (!supplier.peekDdlSeen()) {
-                            // The binlog is server-wide: an untracked transaction
-                            // interleaved with tracked ones used to force a target commit
-                            // here, so a source with other schemas/tables writing never
-                            // accumulated a group at all. Keep folding instead: the group's
-                            // own timer and row/txn caps still commit it, and skipping this
-                            // empty mark cannot skip rows — the group's final mark covers
-                            // exactly what it commits, so a crash replays from a position
-                            // at or before those rows.
-                            return;
-                        }
-                        // A DDL arrived after the group's pre-DDL transactions (and MySQL
-                        // logged it without an XID). Commit those rows first: the DDL's
-                        // position is about to be persisted, and advancing past rows still
-                        // sitting in an uncommitted group would lose them on a crash.
-                        try {
-                            flushGroupLocked();
-                        } catch (SQLException | RuntimeException e) {
-                            // flushGroupLocked has already rolled back and classified the
-                            // failure; record it so the run loop can repair a missing target
-                            // table and report the real cause, then disconnect for replay.
-                            lastFailure.compareAndSet(null, e);
-                            disconnectQuietly(client);
-                            return;
-                        }
-                    }
-                }
-            }
-            String file = mark.getFile() != null ? mark.getFile() : lastFile;
-            if (file == null) {
-                return;                                          // NULL-FILE 守卫
-            }
-            positionStore.advance(project.getId(), file, mark.getPos(), mark.getGtidSet(),
-                    null, supplier.consumeDdlSeen());
-            stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
-            stats.touchActivity();
-            lastFile = file;
-        });
+        handler.onEmptyTransaction(emptyTransactionSink());
         client.registerEventListener(handler);
         client.registerLifecycleListener(new BinaryLogClient.AbstractLifecycleListener() {
             @Override
             public void onConnect(BinaryLogClient client) {
                 handler.resetForReconnect();                     // keep-alive may reconnect the same client mid-tx
-                groupPoisoned = false;                           // a replay starts from the last persisted position
+                clearGroupPoison();                              // a replay starts from the last persisted position
                 stats.setConnected(true);
                 // C3:吞吐窗口从真实建流时刻起算;连上即宣告上一次失败已成历史——
                 // 面板上的 lastError 随之清空(null,模板据此隐藏整行),瞬态故障
@@ -1054,9 +1001,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             synchronized (groupLock) {
                 if (containsTruncate(changes)) {
                     if (groupPoisoned) {
-                        throw new SQLException("CDC group commit failed; waiting for the"
-                                + " stream to reconnect and replay from the last persisted"
-                                + " position");
+                        throw groupPoisonedFailure();
                     }
                     if (groupTarget != null) {
                         flushGroupLocked();
@@ -1071,6 +1016,102 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 }
             }
         };
+    }
+
+    /**
+     * Persists the mark of a transaction that touched no tracked table. Kept as a method so
+     * tests can drive the exact closure wired to the handler.
+     */
+    CdcEventStreamHandler.EmptyTransactionSink emptyTransactionSink() {
+        return mark -> {
+            if (!ctx.renewLease()) {
+                // The takeover node owns the position. An idle stream would otherwise sit
+                // on the same server_id until the next transaction arrives, keeping the new
+                // owner from connecting. Drop the replication connection and let the run
+                // loop exit on its lease check.
+                try {
+                    client.disconnect();
+                } catch (IOException | RuntimeException e) {
+                    log.debug("Could not disconnect the idle stream after losing its lease:"
+                            + " {}", e.getMessage());
+                }
+                return;
+            }
+            if (mysqlGroupCommit) {
+                synchronized (groupLock) {
+                    if (groupPoisoned) {
+                        // The open group was rolled back; this empty transaction's mark is
+                        // ahead of rows that still need replaying. Never persist it.
+                        disconnectQuietly(client);
+                        return;
+                    }
+                    if (groupTarget != null) {
+                        if (!supplier.peekDdlSeen()) {
+                            // The binlog is server-wide: an untracked transaction
+                            // interleaved with tracked ones used to force a target commit
+                            // here, so a source with other schemas/tables writing never
+                            // accumulated a group at all. Keep folding instead; the group's
+                            // own timer and row/txn caps still commit it. Carry this mark
+                            // as the group's final mark so a timer flush after the idle
+                            // gap still advances past these untracked transactions instead
+                            // of leaving the stored position behind a purgeable binlog.
+                            if (mark.getPos() > 0) {
+                                groupMark = mark;
+                            }
+                            return;
+                        }
+                        // A DDL arrived after the group's pre-DDL transactions (and MySQL
+                        // logged it without an XID). Commit those rows first: the DDL's
+                        // position is about to be persisted, and advancing past rows still
+                        // sitting in an uncommitted group would lose them on a crash.
+                        try {
+                            flushGroupLocked();
+                        } catch (SQLException | RuntimeException e) {
+                            // flushGroupLocked has already rolled back and classified the
+                            // failure; record it so the run loop can repair a missing target
+                            // table and report the real cause, then disconnect for replay.
+                            lastFailure.compareAndSet(null, e);
+                            disconnectQuietly(client);
+                            return;
+                        }
+                    }
+                }
+            }
+            String file = mark.getFile() != null ? mark.getFile() : lastFile;
+            if (file == null) {
+                return;                                          // NULL-FILE 守卫
+            }
+            positionStore.advance(project.getId(), file, mark.getPos(), mark.getGtidSet(),
+                    null, supplier.consumeDdlSeen());
+            stats.recordPosition(file, mark.getPos(), mark.getGtidSet());
+            stats.touchActivity();
+            lastFile = file;
+        };
+    }
+
+    /** Marks the open group unusable and keeps the cause for later poison rejections. */
+    private void poisonGroup(Throwable cause) {
+        if (groupPoisonedCause == null && cause != null) {
+            groupPoisonedCause = cause;
+        }
+        groupPoisoned = true;
+    }
+
+    private void clearGroupPoison() {
+        groupPoisoned = false;
+        groupPoisonedCause = null;
+    }
+
+    private SQLException groupPoisonedFailure() {
+        // This rejection is a consequence of the earlier target apply/commit failure, not a
+        // binlog decode failure; keep it out of the deserialization strike budget and carry
+        // the real cause so target repair/classification still sees it.
+        targetFailure.set(true);
+        String message = "CDC group commit failed; waiting for the stream to reconnect and"
+                + " replay from the last persisted position";
+        Throwable cause = groupPoisonedCause;
+        return cause == null ? new SQLException(message)
+                : new SQLException(message, cause);
     }
 
     private static boolean containsTruncate(
@@ -1101,8 +1142,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private void applyToGroup(List<CdcEventStreamHandler.TableChange> changes,
                               CdcPositionMark mark) throws SQLException {
         if (groupPoisoned) {
-            throw new SQLException("CDC group commit failed; waiting for the stream to"
-                    + " reconnect and replay from the last persisted position");
+            throw groupPoisonedFailure();
         }
         long projectId = project.getId();
         if (groupTarget == null) {
@@ -1131,7 +1171,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             }
         } catch (SQLException | RuntimeException e) {
             rollbackGroupQuietly();
-            groupPoisoned = true;
+            poisonGroup(e);
             classifyFailure(projectId, e);
             throw e;
         }
@@ -1170,7 +1210,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // The transaction is already unusable; the failure below is the one to report.
             }
             resetGroup();
-            groupPoisoned = true;
+            poisonGroup(e);
             classifyFailure(project.getId(), e);
             throw e;
         }
@@ -1180,7 +1220,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         } catch (RuntimeException e) {
             // The target committed but the position/bookkeeping did not: the group state is
             // stale either way. Force a reconnect/replay instead of accumulating on top.
-            groupPoisoned = true;
+            poisonGroup(e);
             throw e;
         } finally {
             resetGroup();
@@ -1228,7 +1268,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 lastFailure.compareAndSet(null, e);
                 rollbackGroupQuietly();
             } finally {
-                groupPoisoned = false;
+                clearGroupPoison();
                 resetGroup();
             }
         }
@@ -1284,12 +1324,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
      * transaction returns, because the handler releases its spill file right afterwards.
      */
     private boolean containsLobValue(List<CdcEventStreamHandler.TableChange> changes) {
-        if (properties.getLob().getCdcSpillThresholdBytes() <= 0
-                || !properties.getLob().isStreamingEnabled()
-                || !LazyLobSpillStore.spillSafe(project, ctx)) {
-            return false;          // no value can have been spilled to a LobValue
-        }
         for (CdcEventStreamHandler.TableChange change : changes) {
+            // The flag is recorded while the handler maps each row, so it reflects the
+            // spiller that actually ran, not a live settings read that may have changed
+            // after the handler was created.
             if (change.hasLob()) {
                 return true;
             }

@@ -269,6 +269,10 @@ sync:
   # the upsert needs the PK, and a unique index must catch duplicate source rows as they
   # arrive. Structure-only projects (no data load) still create every index up front.
   defer-secondary-indexes: true
+  # Opt-in: also defer UNIQUE secondary indexes of newly created tables until the initial load
+  # commits. Default false; duplicate source data then fails the post-load index build (logged
+  # and queued for retry) instead of failing the load itself.
+  defer-unique-indexes-baseline: false
   # 完整结构元数据（索引/注释/视图/例程）的重读间隔；间隔内复用快照，行估算仍每轮刷新。
   # DDL 最迟在下一次结构读取时发现；0 恢复每轮读取。
   structure-interval-ms: 60000
@@ -314,10 +318,16 @@ sync:
   # Tables at or below this approximate row count skip keyset chunking and load as one
   # streamed read (sampling + per-chunk checkpoints cost more than they save). 0 disables.
   small-table-fast-path-rows: 50000
+  # Second guard for the small-table fast path: estimated table bytes above this are chunked/
+  # parallelized even when their row count is under the row limit (wide/LOB tables). 0 disables.
+  small-table-fast-path-max-bytes: 268435456
   # Maximum connections in each per-database pool; a cycle borrows one connection per side.
   # 多个任务共用同一连接配置时, 需满足: max-pool-size ≥ 1 + Σ 各任务并行度 + 1~2 余量。
   # 若小于实际需求, 争抢的轮次会排队(pool-wait-ms)后退让, 不再直接报错。
   max-pool-size: 5
+  # Parallelism ceiling when source/target shares the metadata database instance. Default 2
+  # protects metadata availability; raise only deliberately on a large co-located instance.
+  metadata-shared-instance-parallelism-cap: 2
   # 同一连接配置被两个任务共用时, 池被一个并行满载的加载占满, 另一个任务等这么久再退让:
   # 本轮不记失败也不记结果, 到下一个调度周期重试。0 = 池一满就退让。
   pool-wait-ms: 10000

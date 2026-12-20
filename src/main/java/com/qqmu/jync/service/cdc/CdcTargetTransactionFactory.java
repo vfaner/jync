@@ -59,6 +59,8 @@ public class CdcTargetTransactionFactory {
     private boolean scopedConnection;
     private volatile java.sql.Connection scopedTarget;
     private volatile boolean scopedBroken;
+    /** nanoTime of the last borrow; an idle handle is probed before reuse. */
+    private volatile long scopedLastUsedNanos;
     /** Applier reused by the sequential scoped path so prepared statements survive commits. */
     private CdcEventApplier scopedApplier;
     /**
@@ -93,18 +95,25 @@ public class CdcTargetTransactionFactory {
     }
 
     private java.sql.Connection scopedConnection(SyncContext ctx) throws SQLException {
+        long now = System.nanoTime();
         java.sql.Connection current = scopedTarget;
-        if (current != null && !scopedBroken && !current.isClosed()) {
+        if (current != null && !scopedBroken
+                && CdcConnectionLiveness.isUsable(current, scopedLastUsedNanos, now)) {
+            scopedLastUsedNanos = now;
             return current;
         }
         CdcEventApplier applier = scopedApplier;
         if (applier != null) {
             applier.closeCachedStatements();
         }
+        scopedTarget = null;
+        scopedLastUsedNanos = 0L;
         closeQuietly(current);
-        scopedTarget = ctx.getConnectionProvider().open(ctx.getTargetConfig());
+        java.sql.Connection opened = ctx.getConnectionProvider().open(ctx.getTargetConfig());
+        scopedTarget = opened;
         scopedBroken = false;
-        return scopedTarget;
+        scopedLastUsedNanos = System.nanoTime();
+        return opened;
     }
 
     /** Releases the run-scoped connections and apply workers; called on stop. */
@@ -116,6 +125,7 @@ public class CdcTargetTransactionFactory {
         }
         java.sql.Connection current = scopedTarget;
         scopedTarget = null;
+        scopedLastUsedNanos = 0L;
         closeQuietly(current);
         ParallelJdbcApplySession session = parallelSession;
         parallelSession = null;

@@ -2,8 +2,13 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -60,6 +65,72 @@ class CdcTargetTransactionFactoryScopedTest {
             factory.closeScoped();
         }
         assertThat(opened[0].isClosed()).isTrue();
+    }
+
+    @Test
+    void anIdleDeadScopedConnectionIsReplacedBeforeTheNextTransaction() throws Exception {
+        CdcConnectionLiveness.setIdleProbeMsForTest(0L);
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean dead = new AtomicBoolean();
+        List<Connection> opened = new ArrayList<>();
+        SyncContext ctx = context(() -> {
+            opens.incrementAndGet();
+            try {
+                Connection real = DriverManager.getConnection(
+                        "jdbc:h2:mem:cdc_scoped_idle;DB_CLOSE_DELAY=-1", "sa", "");
+                opened.add(real);
+                return opened.size() == 1 ? staleProxy(real, dead) : real;
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        CdcTargetTransactionFactory factory =
+                new CdcTargetTransactionFactory(new CdcRuntimeStats(), 30);
+        factory.setScopedConnection(true);
+        try {
+            try (CdcTargetTransaction tx = factory.open(project(), ctx)) {
+                tx.commit();
+            }
+            dead.set(true);
+            opened.get(0).close();
+            try (CdcTargetTransaction tx = factory.open(project(), ctx)) {
+                tx.commit();
+            }
+            assertThat(opens).hasValue(2);
+            assertThat(opened.get(1).isClosed()).isFalse();
+        } finally {
+            factory.closeScoped();
+            CdcConnectionLiveness.clearIdleProbeForTest();
+        }
+        assertThat(opened.get(1).isClosed()).isTrue();
+    }
+
+    /** Looks open to isClosed(), but its validation reports the server already closed it. */
+    private static Connection staleProxy(Connection real, AtomicBoolean dead) {
+        return (Connection) Proxy.newProxyInstance(
+                CdcTargetTransactionFactoryScopedTest.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isValid":
+                            return !dead.get();
+                        case "isClosed":
+                            return false;
+                        case "equals":
+                            return proxy == args[0];
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "toString":
+                            return "stale-connection";
+                        default:
+                            break;
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     @Test

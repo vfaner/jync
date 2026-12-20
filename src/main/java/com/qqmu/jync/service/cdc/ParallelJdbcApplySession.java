@@ -56,6 +56,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
     private final boolean scoped;
     private final Connection[] scopedConnections;
     private final boolean[] scopedBroken;
+    private final long[] scopedLastUsedNanos;
     private final AtomicBoolean fallbackWarned = new AtomicBoolean();
     private final ParallelFallbackCooldown cooldown;
     /** target schema/table -> whether it participates in a cross-table foreign key. */
@@ -87,6 +88,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         }
         this.scopedConnections = new Connection[this.workerCount];
         this.scopedBroken = new boolean[this.workerCount];
+        this.scopedLastUsedNanos = new long[this.workerCount];
         stats.recordParallelApplyWorkers(this.workerCount);
     }
 
@@ -269,12 +271,17 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             if (closed) {
                 throw new SQLException("CDC parallel apply session is closed");
             }
+            long now = System.nanoTime();
             Connection current = scopedConnections[index];
-            if (current != null && (scopedBroken[index] || isClosed(current))) {
+            if (current != null && (scopedBroken[index]
+                    || !CdcConnectionLiveness.isUsable(current,
+                            scopedLastUsedNanos[index], now))) {
+                appliers[index].closeCachedStatements();
                 closeQuietly(current);
                 current = null;
                 scopedConnections[index] = null;
                 scopedBroken[index] = false;
+                scopedLastUsedNanos[index] = 0L;
             }
             if (current == null) {
                 Connection opened = ctx.getConnectionProvider().open(ctx.getTargetConfig());
@@ -285,7 +292,10 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                     throw e;
                 }
                 scopedConnections[index] = opened;
+                scopedLastUsedNanos[index] = System.nanoTime();
                 current = opened;
+            } else {
+                scopedLastUsedNanos[index] = now;
             }
             return current;
         }
@@ -296,6 +306,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             appliers[index].closeCachedStatements();
             if (scopedConnections[index] == connection) {
                 scopedConnections[index] = null;
+                scopedLastUsedNanos[index] = 0L;
             }
             scopedBroken[index] = false;
             closeQuietly(connection);
@@ -334,6 +345,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 closeQuietly(scopedConnections[i]);
                 scopedConnections[i] = null;
                 scopedBroken[i] = false;
+                scopedLastUsedNanos[i] = 0L;
             }
         }
         if (current != null) {

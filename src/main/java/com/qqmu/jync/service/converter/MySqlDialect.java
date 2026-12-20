@@ -677,9 +677,73 @@ public class MySqlDialect extends AbstractSqlDialect {
         return sb.toString();
     }
 
+    /**
+     * Charsets and collations in common use long before MySQL 8. Used by the old-target
+     * fallback so a column's explicit {@code _bin}/{@code _cs} override survives when the
+     * table-level default collation (for example {@code utf8mb4_0900_ai_ci}) is unknown on
+     * the target. Dropping a binary override silently changes unique-index equality and
+     * makes {@code ON DUPLICATE KEY UPDATE} merge distinct source keys.
+     */
+    private static final Set<String> LEGACY_FALLBACK_CHARSETS = Set.of(
+            "utf8mb4", "utf8", "latin1", "ascii", "gbk", "big5", "gb2312", "gb18030",
+            "sjis", "ujis", "euckr", "cp932", "ucs2", "utf16", "utf16le", "utf32");
+
+    private static final Set<String> LEGACY_FALLBACK_COLLATIONS = Set.of(
+            "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci",
+            "utf8_bin", "utf8_general_ci", "utf8_unicode_ci",
+            "latin1_bin", "latin1_swedish_ci", "latin1_general_ci", "latin1_general_cs",
+            "ascii_bin", "ascii_general_ci",
+            "gbk_bin", "gbk_chinese_ci",
+            "big5_bin", "big5_chinese_ci",
+            "gb2312_bin", "gb2312_chinese_ci",
+            "gb18030_bin", "gb18030_chinese_ci",
+            "sjis_bin", "sjis_japanese_ci",
+            "ujis_bin", "ujis_japanese_ci",
+            "euckr_bin", "euckr_korean_ci",
+            "cp932_bin", "cp932_japanese_ci",
+            "ucs2_bin", "ucs2_general_ci", "ucs2_unicode_ci",
+            "utf16_bin", "utf16_general_ci", "utf16_unicode_ci",
+            "utf32_bin", "utf32_general_ci", "utf32_unicode_ci");
+
+    @Override
+    protected String columnCharsetClauseWithoutCharset(ColumnMeta col,
+                                                       DatabaseType sourceType) {
+        if (col == null || sourceType == null
+                || sourceType.getFamily() != DatabaseType.DialectFamily.MYSQL
+                || !col.isCharacterType()) {
+            return null;
+        }
+        String charset = col.getCharset();
+        String collation = col.getCollation();
+        if (charset == null || !CHARSET_NAME.matcher(charset).matches()
+                || !LEGACY_FALLBACK_CHARSETS.contains(charset.toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        if (collation == null || collation.isBlank()) {
+            return " CHARACTER SET " + charset;
+        }
+        String normalized = collation.toLowerCase(Locale.ROOT);
+        String charsetPrefix = charset.toLowerCase(Locale.ROOT) + "_";
+        if (!CHARSET_NAME.matcher(collation).matches()
+                || !normalized.startsWith(charsetPrefix)
+                || !LEGACY_FALLBACK_COLLATIONS.contains(normalized)) {
+            // The collation itself may be the name the target rejected. Keep the legacy
+            // charset so a column that differs from the table default keeps its encoding,
+            // and let the target's default collation for that charset take over.
+            return " CHARACTER SET " + charset;
+        }
+        return " CHARACTER SET " + charset + " COLLATE " + collation;
+    }
+
     @Override
     protected String createTableSuffixWithoutCharset(TableMeta table) {
-        StringBuilder sb = new StringBuilder(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        String charset = table == null ? null : table.getCharset();
+        String fallbackCharset = charset != null
+                && CHARSET_NAME.matcher(charset).matches()
+                && LEGACY_FALLBACK_CHARSETS.contains(charset.toLowerCase(Locale.ROOT))
+                ? charset : "utf8mb4";
+        StringBuilder sb = new StringBuilder(" ENGINE=InnoDB DEFAULT CHARSET=")
+                .append(fallbackCharset);
         appendComment(sb, table);
         return sb.toString();
     }

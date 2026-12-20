@@ -722,6 +722,15 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return null;
     }
 
+    /**
+     * Charset/collation clause for the old-target fallback DDL. A dialect may keep the
+     * subset of the source override that its older target is known to understand; the
+     * default drops the clause entirely.
+     */
+    protected String columnCharsetClauseWithoutCharset(ColumnMeta col, DatabaseType sourceType) {
+        return null;
+    }
+
     /** One column's definition inside CREATE TABLE. */
     protected String columnDefinition(ColumnMeta col, DatabaseType sourceType) {
         return columnDefinition(col, sourceType, null);
@@ -748,8 +757,8 @@ public abstract class AbstractSqlDialect implements SqlDialect {
 
     /**
      * Full-form column definition; {@code includeColumnCharset} is false only on the
-     * old-target CREATE TABLE fallback, which strips every source charset/collation clause
-     * the target may not know.
+     * old-target CREATE TABLE/ALTER fallback, which may keep only a target-safe subset of
+     * the source charset/collation clause.
      */
     protected String columnDefinition(ColumnMeta col, DatabaseType sourceType,
                                       String typeOverride, boolean allowAutoIncrement,
@@ -767,11 +776,11 @@ public abstract class AbstractSqlDialect implements SqlDialect {
             type = mapType(col, sourceType);
         }
         sb.append(type);
-        if (includeColumnCharset) {
-            String charsetClause = columnCharsetClause(col, sourceType);
-            if (charsetClause != null && !charsetClause.isEmpty()) {
-                sb.append(charsetClause);
-            }
+        String charsetClause = includeColumnCharset
+                ? columnCharsetClause(col, sourceType)
+                : columnCharsetClauseWithoutCharset(col, sourceType);
+        if (charsetClause != null && !charsetClause.isEmpty()) {
+            sb.append(charsetClause);
         }
 
         // The auto-increment clause must follow the type IMMEDIATELY. T-SQL rejected the

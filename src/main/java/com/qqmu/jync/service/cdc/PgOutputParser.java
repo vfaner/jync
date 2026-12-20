@@ -188,6 +188,18 @@ public final class PgOutputParser {
                         columns.add(new Column(column, typeOid, (flags & 1) != 0,
                                 builtinTypeName(typeOid)));
                     }
+                    Relation existing = relations.get(id);
+                    if (existing != null
+                            && existing.schema().equals(namespace)
+                            && existing.name().equals(name)
+                            && existing.columns().equals(columns)) {
+                        // PostgreSQL/KES resend Relation messages at the start of every
+                        // polling peek batch; reuse the cached RowSchema instead of
+                        // rebuilding two key lists and hashing the column names each time.
+                        lastRelationId = id;
+                        lastRelation = existing;
+                        return null;
+                    }
                     Relation rel = new Relation(namespace, name, columns);
                     relations.put(id, rel);
                     lastRelationId = id;

@@ -301,7 +301,7 @@ class MySqlTableDdlTest {
     }
 
     @Test
-    void theTargetFallbackAlsoDropsColumnCollationClauses() {
+    void theTargetFallbackKeepsALegacyColumnCollationThatOlderTargetsKnow() {
         TableMeta table = table(column("ID", Types.BIGINT, 0, null));
         ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
         code.setCharset("utf8mb4");
@@ -313,8 +313,28 @@ class MySqlTableDdlTest {
         String sql = dialect.getCreateTableSqlWithoutCharset(table, "db", "t",
                 DatabaseType.MYSQL);
 
+        assertThat(sql).contains("`CODE` VARCHAR(50) CHARACTER SET utf8mb4"
+                + " COLLATE utf8mb4_bin");
+        assertThat(sql).contains("DEFAULT CHARSET=utf8mb4");
+        assertThat(sql).doesNotContain("0900");
+    }
+
+    @Test
+    void theTargetFallbackDropsANewColumnCollationButKeepsALegacyCharset() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
+        code.setCharset("utf8mb4");
+        code.setCollation("utf8mb4_0900_as_cs");
+        table.getColumns().add(code);
+        table.setCharset("utf8mb4");
+        table.setCollation("utf8mb4_0900_ai_ci");
+
+        String sql = dialect.getCreateTableSqlWithoutCharset(table, "db", "t",
+                DatabaseType.MYSQL);
+
+        assertThat(sql).contains("`CODE` VARCHAR(50) CHARACTER SET utf8mb4");
         assertThat(sql).doesNotContain("COLLATE");
-        assertThat(sql).doesNotContain("CHARACTER SET");
+        assertThat(sql).doesNotContain("0900");
     }
 
     @Test
@@ -356,6 +376,20 @@ class MySqlTableDdlTest {
     }
 
     @Test
+    void theTargetFallbackKeepsALegacyTableCharset() {
+        TableMeta table = table(column("ID", Types.BIGINT, 0, null));
+        table.setCharset("gb18030");
+        table.setCollation("gb18030_2022_bin");
+
+        String sql = dialect.getCreateTableSqlWithoutCharset(table, "db", "t",
+                DatabaseType.MYSQL);
+
+        assertThat(sql).contains("ENGINE=InnoDB DEFAULT CHARSET=gb18030");
+        assertThat(sql).doesNotContain("COLLATE=");
+        assertThat(sql).doesNotContain("2022");
+    }
+
+    @Test
     void addAndModifyColumnFallbacksDropColumnCharsetClauses() {
         ColumnMeta code = column("CODE", Types.VARCHAR, 50, null);
         code.setCharset("utf8mb4");
@@ -367,13 +401,13 @@ class MySqlTableDdlTest {
         String addPlain = dialect.getAddColumnSqlWithoutCharset("db", "t", code,
                 DatabaseType.MYSQL, table);
         assertThat(add).contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
-        assertThat(addPlain).doesNotContain("CHARACTER SET").doesNotContain("COLLATE");
+        assertThat(addPlain).contains("CHARACTER SET utf8mb4").doesNotContain("COLLATE");
 
         String modify = dialect.getModifyColumnSql("db", "t", code, DatabaseType.MYSQL, table);
         String modifyPlain = dialect.getModifyColumnSqlWithoutCharset("db", "t", code,
                 DatabaseType.MYSQL, table);
         assertThat(modify).contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
-        assertThat(modifyPlain).doesNotContain("CHARACTER SET").doesNotContain("COLLATE");
+        assertThat(modifyPlain).contains("CHARACTER SET utf8mb4").doesNotContain("COLLATE");
     }
 
     private static int count(String haystack, String needle) {

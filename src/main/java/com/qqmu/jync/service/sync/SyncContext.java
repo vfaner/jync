@@ -81,6 +81,13 @@ public class SyncContext {
      */
     private final boolean deferSecondaryIndexes;
 
+    /**
+     * Opt-in: also hold back unique secondary indexes of a newly created table until the
+     * initial load has committed. Defaults to false; resolved from
+     * {@code sync.defer-unique-indexes-baseline}.
+     */
+    private final boolean deferUniqueIndexesBaseline;
+
     /** Identifies the node/thread holding the sync lock, for logging and lock renewal. */
     private final String lockOwner;
 

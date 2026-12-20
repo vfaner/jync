@@ -3,6 +3,8 @@ package com.qqmu.jync.service.cdc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -198,6 +201,93 @@ class ParallelJdbcApplySessionTest {
         } finally {
             factory.closeScoped();
         }
+    }
+
+    @Test
+    void idleDeadScopedWorkerConnectionsAreReplacedBeforeReuse() throws Exception {
+        CdcConnectionLiveness.setIdleProbeMsForTest(0L);
+        String url = url();
+        String[] names = namesOnDifferentWorkers();
+        execute(url, "CREATE TABLE " + names[0] + " (id BIGINT PRIMARY KEY, name VARCHAR(64))",
+                "CREATE TABLE " + names[1] + " (id BIGINT PRIMARY KEY, name VARCHAR(64))");
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean dead = new AtomicBoolean();
+        List<Connection> reals = new ArrayList<>();
+        DatabaseConfig target = new DatabaseConfig();
+        target.setType(DatabaseType.H2);
+        SyncContext ctx = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetDialect(new GenericSqlDialect())
+                .targetConfig(target)
+                .targetType(DatabaseType.H2)
+                .batchSize(500)
+                .connectionProvider(config -> {
+                    opens.incrementAndGet();
+                    try {
+                        Connection real = DriverManager.getConnection(url, "sa", "");
+                        reals.add(real);
+                        return reals.size() <= 2 ? staleProxy(real, dead) : real;
+                    } catch (SQLException e) {
+                        throw new RuntimeException(e);
+                    }
+                })
+                .build();
+        CdcTableBinding a = binding(names[0], names[0]);
+        CdcTableBinding b = binding(names[1], names[1]);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        CdcTargetTransactionFactory factory = new CdcTargetTransactionFactory(stats, 30);
+        factory.setScopedConnection(true);
+        factory.setParallelApply(true, 2);
+        try {
+            try (CdcTargetTransaction tx = factory.open(project(), ctx)) {
+                tx.applyUpserts(a, rows(40, 0));
+                tx.applyUpserts(b, rows(40, 100));
+                tx.commit();
+            }
+            dead.set(true);
+            for (Connection real : reals) {
+                real.close();
+            }
+            try (CdcTargetTransaction tx = factory.open(project(), ctx)) {
+                tx.applyUpserts(a, rows(40, 200));
+                tx.applyUpserts(b, rows(40, 300));
+                tx.commit();
+            }
+            assertThat(opens).hasValue(4);
+            assertThat(stats.getParallelApplyFallbacks()).isZero();
+            assertThat(count(url, names[0])).isEqualTo(80);
+            assertThat(count(url, names[1])).isEqualTo(80);
+        } finally {
+            factory.closeScoped();
+            CdcConnectionLiveness.clearIdleProbeForTest();
+        }
+    }
+
+    private static Connection staleProxy(Connection real, AtomicBoolean dead) {
+        return (Connection) Proxy.newProxyInstance(
+                ParallelJdbcApplySessionTest.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isValid":
+                            return !dead.get();
+                        case "isClosed":
+                            return false;
+                        case "equals":
+                            return proxy == args[0];
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "toString":
+                            return "stale-connection";
+                        default:
+                            break;
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     @Test

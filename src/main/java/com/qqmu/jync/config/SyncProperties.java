@@ -29,6 +29,9 @@ public class SyncProperties {
         chunkSize = Math.max(0, chunkSize);
         fullLoadParallelism = clamp(fullLoadParallelism, 1, 8);
         maxPoolSize = clamp(maxPoolSize, 1, 100);
+        metadataSharedInstanceParallelismCap = clamp(
+                metadataSharedInstanceParallelismCap, 1, 8);
+        smallTableFastPathMaxBytes = Math.max(0L, smallTableFastPathMaxBytes);
         misfireCatchupHours = Math.max(0, Math.min(168, misfireCatchupHours));
         etlPoolSize = clamp(etlPoolSize, 1, 32);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
@@ -269,6 +272,13 @@ public class SyncProperties {
     private volatile long smallTableFastPathRows = 50_000L;
 
     /**
+     * Second small-table-fast-path guard: estimated table bytes at or below this still take
+     * the single-stream path; a wide-row/LOB table above it is chunked/parallelized even when
+     * its row count is under {@link #smallTableFastPathRows}. 0 disables the byte check.
+     */
+    private volatile long smallTableFastPathMaxBytes = 256L * 1024 * 1024;
+
+    /**
      * Whether a newly created table's non-unique secondary indexes wait until its initial
      * full load has committed before they are built.
      *
@@ -281,6 +291,16 @@ public class SyncProperties {
      * creating every index up front.
      */
     private boolean deferSecondaryIndexes = true;
+
+    /**
+     * Opt-in extension of {@link #deferSecondaryIndexes}: also defer UNIQUE secondary indexes
+     * until the initial full load has committed. Default false: uniqueness must normally hold
+     * from the first row, so a duplicate source row is caught during the load instead of
+     * after it. Enable only when the source is known unique and the target table is empty
+     * (for example a dropped baseline target); if source duplicates exist, the post-load
+     * index build fails, is logged and queued for retry, and the unique index is not created.
+     */
+    private boolean deferUniqueIndexesBaseline = false;
 
     /**
      * Slack subtracted from the timestamp high-watermark before it is persisted.
@@ -344,6 +364,14 @@ public class SyncProperties {
      * database server's connection limit, hence the externalized, smaller default.
      */
     private int maxPoolSize = 5;
+
+    /**
+     * Parallelism ceiling when the source or target shares the metadata database instance.
+     * Default 2 protects the metadata store from a full-load saturation storm; operators who
+     * deliberately co-locate on a large instance may raise it, trading metadata availability
+     * for faster baselines. Clamped to 1..8.
+     */
+    private int metadataSharedInstanceParallelismCap = 2;
 
     /**
      * How long a cycle waits for a shared pool to free a seat before deferring to its next

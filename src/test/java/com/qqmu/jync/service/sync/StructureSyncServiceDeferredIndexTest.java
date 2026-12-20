@@ -90,6 +90,21 @@ class StructureSyncServiceDeferredIndexTest {
     }
 
     @Test
+    void uniqueIndexesCanBeDeferredOnlyWhenExplicitlyOptedIn() throws SQLException {
+        SyncContext optedIn = ctx.toBuilder().deferUniqueIndexesBaseline(true).build();
+        TableMeta table = sourceTable();
+
+        structure.apply(target, createEvent(table), optedIn);
+
+        assertThat(indexExists("UK_CODE")).isFalse();
+        assertThat(indexExists("IDX_NAME")).isFalse();
+
+        assertThat(structure.createDeferredIndexes(target, optedIn, table)).isEqualTo(2);
+        assertThat(indexExists("UK_CODE")).isTrue();
+        assertThat(indexExists("IDX_NAME")).isTrue();
+    }
+
+    @Test
     void structureOnlyProjectsKeepCreatingEveryIndexUpFront() throws SQLException {
         // No data load follows, so deferring would leave the target without its indexes.
         ctx.getConfig().setSyncData(false);

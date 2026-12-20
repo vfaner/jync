@@ -434,7 +434,15 @@ public final class CdcRowMapper {
 
     /** MySQL's zone-less DATETIME, as opposed to its zone-aware TIMESTAMP. */
     static boolean isMysqlDatetime(String typeName) {
-        return typeName != null && "DATETIME".equalsIgnoreCase(typeName.trim());
+        if (typeName == null) {
+            return false;
+        }
+        String normalized = typeName.trim();
+        if (normalized.length() < 8
+                || !normalized.regionMatches(true, 0, "DATETIME", 0, 8)) {
+            return false;
+        }
+        return normalized.length() == 8 || normalized.charAt(8) == '(';
     }
 
     static boolean isMysqlYear(String typeName) {

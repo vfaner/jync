@@ -12,7 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -26,6 +28,7 @@ import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
+import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.XidEventData;
 import com.qqmu.jync.dto.SyncConfig;
@@ -114,6 +117,26 @@ class CdcEventStreamHandlerLobSpillTest {
     }
 
     @Test
+    void aRestoredSavepointStillReportsABeforeImageLob() throws Exception {
+        boolean[] lobSeen = new boolean[1];
+        CdcEventStreamHandler handler = handler((changes, mark) ->
+                lobSeen[0] = changes.get(0).hasLob());
+        handler.setIncludeBefore(true);
+        tableMap(handler);
+
+        // Full-image UPDATE whose old value spills while its new value stays inline.
+        update(handler, "o".repeat(300), "small", 200L);
+        query(handler, "SAVEPOINT sp");
+        // A second update inside the savepoint is rolled back; the restored snapshot clone
+        // carries the spilled before-image of the first update.
+        update(handler, "small", "small2", 250L);
+        query(handler, "ROLLBACK TO SAVEPOINT sp");
+        xid(handler);
+
+        assertThat(lobSeen[0]).isTrue();
+    }
+
+    @Test
     void releaseSpillIsIdempotentAndSafeWithoutAnySpill() {
         CdcEventStreamHandler handler = handler((changes, mark) -> applied.addAll(changes));
 
@@ -150,6 +173,23 @@ class CdcEventStreamHandlerLobSpillTest {
         data.setRows(List.<Serializable[]>of(new Serializable[] {
                 1L, body.getBytes(StandardCharsets.UTF_8), new byte[] {1, 2, 3}}));
         handler.onEvent(event(EventType.EXT_WRITE_ROWS, data, 200L));
+    }
+
+    private static void update(CdcEventStreamHandler handler, String beforeBody,
+                               String afterBody, long position) {
+        tableMap(handler);
+        UpdateRowsEventData data = new UpdateRowsEventData();
+        data.setTableId(7L);
+        BitSet all = new BitSet();
+        all.set(0, 3);
+        data.setIncludedColumns(all);
+        data.setIncludedColumnsBeforeUpdate(all);
+        Serializable[] before = {1L, beforeBody.getBytes(StandardCharsets.UTF_8),
+                new byte[] {1, 2, 3}};
+        Serializable[] after = {1L, afterBody.getBytes(StandardCharsets.UTF_8),
+                new byte[] {1, 2, 3}};
+        data.setRows(List.of(new AbstractMap.SimpleEntry<>(before, after)));
+        handler.onEvent(event(EventType.EXT_UPDATE_ROWS, data, position));
     }
 
     private static void xid(CdcEventStreamHandler handler) {

@@ -2,8 +2,6 @@ package com.qqmu.jync.service.cdc;
 
 import static com.qqmu.jync.util.CollectionUtil.containsIgnoreCase;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -320,8 +318,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * cannot flap one another's single throttle slot (same shape as SqlServerCdcConsumer).
      */
     private final Map<String, String> absentColumnWarnings = new ConcurrentHashMap<>();
-    /** Reused receive buffer for binary polling messages (single consumer thread). */
-    private byte[] binaryPeekBuffer = new byte[8192];
     /**
      * Whether an UPDATE whose stream omitted unchanged TOASTed columns is applied as an
      * update-only statement (direct JDBC target and the switch on) instead of being skipped.
@@ -2107,7 +2103,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             String data;
                             PgTestDecodingParser.SlotLine line;
                             if (binaryOutput) {
-                                line = pgOutputParser.parse(readBinaryMessage(rs, 2));
+                                // pgjdbc/KBResultSet getBinaryStream(bytea) delegates to
+                                // getBytes and wraps it in a ByteArrayInputStream; calling
+                                // getBytes directly avoids the wrapper and the extra copy
+                                // through a reusable buffer on every protocol message.
+                                line = pgOutputParser.parse(rs.getBytes(2));
                                 data = "(pgoutput message)";
                             } else {
                                 data = rs.getString(2);
@@ -3332,54 +3332,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             cachedMatchSelectionSize = size;
             cachedMatchExplicit = explicit;
             cachedMatchPartitionVersion = partitionMapVersion;
-        }
-    }
-
-    /**
-     * Reads a binary pgoutput message into the consumer's reusable buffer (zero per-message
-     * byte[] allocation when the driver exposes a binary stream); falls back to getBytes
-     * for hand-built ResultSets and drivers without getBinaryStream.
-     */
-    private ByteBuffer readBinaryMessage(ResultSet rs, int column) throws SQLException {
-        InputStream stream = null;
-        try {
-            stream = rs.getBinaryStream(column);
-        } catch (SQLException ignored) {
-            // Fall back to getBytes below.
-        }
-        if (stream == null) {
-            byte[] bytes = rs.getBytes(column);
-            return bytes == null || bytes.length == 0 ? null : ByteBuffer.wrap(bytes);
-        }
-        try (InputStream in = stream) {
-            byte[] buffer = binaryPeekBuffer;
-            int length = 0;
-            while (true) {
-                if (length == buffer.length) {
-                    long capacity = (long) buffer.length * 2L;
-                    if (capacity > Integer.MAX_VALUE - 8L) {
-                        throw new SQLException("PG logical decoding message exceeds 2 GB");
-                    }
-                    buffer = java.util.Arrays.copyOf(buffer, (int) capacity);
-                    binaryPeekBuffer = buffer;
-                }
-                int read = in.read(buffer, length, buffer.length - length);
-                if (read < 0) {
-                    break;
-                }
-                if (read == 0) {
-                    int one = in.read();
-                    if (one < 0) {
-                        break;
-                    }
-                    buffer[length++] = (byte) one;
-                    continue;
-                }
-                length += read;
-            }
-            return length == 0 ? null : ByteBuffer.wrap(buffer, 0, length);
-        } catch (IOException e) {
-            throw new SQLException("Failed to read a PG logical decoding message", e);
         }
     }
 

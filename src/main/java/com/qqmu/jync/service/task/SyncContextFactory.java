@@ -159,6 +159,7 @@ public class SyncContextFactory {
                 .fullLoadFetchSize(fullLoadFetchSize)
                 .fullLoadParallelism(fullLoadParallelism)
                 .deferSecondaryIndexes(properties.isDeferSecondaryIndexes())
+                .deferUniqueIndexesBaseline(properties.isDeferUniqueIndexesBaseline())
                 .lockOwner(lockOwner)
                 .lockRenewer(lockRenewer)
                 .stopRequested(stopRequested)
@@ -373,13 +374,14 @@ public class SyncContextFactory {
                     requested, effective, Math.max(2, properties.getMaxPoolSize()),
                     sourceSeats, targetSeats);
         }
-        if (effective > MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP
+        int sharedCap = properties.getMetadataSharedInstanceParallelismCap();
+        if (effective > sharedCap
                 && (MetadataStoreEndpoint.sharesInstance(metadataDatasourceUrl, source)
                         || MetadataStoreEndpoint.sharesInstance(metadataDatasourceUrl, target))) {
             log.info("Full-load parallelism {} capped to {} because a source/target connection"
                             + " shares the metadata database instance",
-                    effective, MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
-            effective = MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP;
+                    effective, sharedCap);
+            effective = sharedCap;
         }
         return effective;
     }

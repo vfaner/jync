@@ -91,6 +91,9 @@ class CdcRowMapperTest {
         assertThat(map(Instant.parse("2026-10-10T12:34:56Z").getEpochSecond() * 1_000_000L,
                 column("c_dt0", Types.TIMESTAMP, "datetime", null), null))
                 .isEqualTo("2026-10-10 12:34:56");
+        // 元数据可能带精度后缀;它仍是同一个无时区 DATETIME,不能被当成 TIMESTAMP。
+        assertThat(map(micros, column("c_dt6", Types.TIMESTAMP, "DATETIME(6)", null), null))
+                .isEqualTo("2026-10-10 12:34:56.789012");
     }
 
     @Test
