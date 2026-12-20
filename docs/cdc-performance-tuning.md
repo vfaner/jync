@@ -55,23 +55,20 @@ SHOW BINARY LOGS;
 
 大表基线可能需要数小时；如果保留期只有几分钟，基线刚做完日志又会被清掉。
 
-### 2. 调 `sync.batch-size`
+### 2. 调 CDC 回放批量 `sync.cdc.apply-batch-size`
 
-这是增量轮询和 CDC 回放共用的**目标端 JDBC 批量**，默认 500，范围 1–20000。
+CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`（`application.yml` / 启动参数，默认 2000；设为 0 时才回落到 `sync.batch-size`）。它不在系统配置页的热调白名单里，也**不由 AI 助手修改**，需要改配置文件/启动参数并重启消费者后生效；`sync.batch-size`（默认 500）只影响增量轮询，以及 `apply-batch-size=0` 时的回退值。项目级 `batchSize` 只影响全量/轮询，不影响 CDC。
 
-- 系统管理 → 系统配置，或让 AI 助手调用 `update_system_params` 设置 `sync.batch-size`；
-- **本节点保存后，运行中的 CDC 消费者下一批立即读取新值**；
-- 其他节点约 30 秒刷新后生效；轮询任务下一轮生效；
-- 项目级 `batchSize` 只影响全量加载，不影响 CDC。
-
-建议从 500 → 1000 → 2000 小步调整，每次观察：
+建议从 500 → 1000 → 2000 小步调整（压测或低峰期），每次观察：
 
 - 目标批量耗时是否下降；
 - 目标 CPU、IO、redo/undo、锁等待是否上升；
 - 事件延迟是否持续下降；
 - 是否出现新的写入超时或死锁。
 
-不要一次调到 20000。批量越大，目标单笔事务越大，失败重放和锁持有时间也越长。目标已经接近 IO/CPU 上限时，调大 batch 可能更慢。
+不要一次调到 20000。批量越大，目标单笔事务越大，失败重放和锁持有时间也越长；CDC 仍按源事务分批提交，事务缓冲和每批字节预算继续限制内存。目标已经接近 IO/CPU 上限时，调大 batch 可能更慢。
+
+如果在管理员可用的热调参数里调 `sync.batch-size`（系统管理 → 系统配置或 AI 助手 `update_system_params`），只会改变轮询/全量相关批量与 `apply-batch-size=0` 时的回退，不会改变默认配置下正在运行的 CDC 消费者批量。
 
 ### 3. 目标端检查
 
@@ -90,7 +87,7 @@ SHOW BINARY LOGS;
 
 ### 5. 只同步部分表时是否已被过滤
 
-- **MySQL binlog**：binlog 是实例级的，未勾选表事件仍会发送；Jync 在行事件反序列化阶段直接丢弃，不解码行值、不分配行对象。无法减少源端网络发送量，可开启 MySQL 8.0.20+ 的 `binlog_transaction_compression=ON`（`SET PERSIST binlog_transaction_compression=ON`）或使用独立实例。MySQL 源默认开启组提交（`sync.cdc.mysql.group-commit=true`，每 16 个源事务 / 2 万行 / 200ms 合并提交，跨事务按主键折叠）。RDS / Aurora 等强制 TLS 的实例在连接的 `extraParams` 或自定义 URL 中设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），binlog 连接会跟随；跨故障切换建议开启 GTID。
+- **MySQL binlog**：binlog 是实例级的，未勾选表事件仍会发送；Jync 在行事件反序列化阶段直接丢弃，不解码行值、不分配行对象。无法减少源端网络发送量，可开启 MySQL 8.0.20+ 的 `binlog_transaction_compression=ON`（`SET PERSIST binlog_transaction_compression=ON`）或使用独立实例。MySQL 源默认开启组提交（`sync.cdc.mysql-group-commit=true`，默认每 16 个源事务 / 2 万行 / 200ms 合并提交，跨事务按主键折叠）。RDS / Aurora 等强制 TLS 的实例在连接的 `extraParams` 或自定义 URL 中设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），binlog 连接会跟随；跨故障切换建议开启 GTID。
 - **PostgreSQL / 金仓**：`pgoutput` / `syslogical_output` 通过 publication 只发布勾选表，由服务端过滤；补齐复制账号的 publication / 表所有权权限收益最大。回退 `test_decoding` 时服务端仍解码整库，Jync 在解析列值前跳过未勾选表。
 - **Oracle / 达梦 LogMiner**：显式选表 ≤ 7200 张时按每 900 张一块（`OR` 连接的多个 `IN`）下推至 `V$LOGMNR_CONTENTS`；超过 7200 张时 SQL 仅保留 schema 过滤，会话在读取 `SQL_REDO` 和合并续片前跳过未选表。schema 内的引擎内部表（Oracle 的 `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`，达梦的 `##` 临时表）也在 SQL 层直接排除。
 - **SQL Server CDC**：只读取勾选表的 capture instance，不扫描其他表的捕获实例。
@@ -106,10 +103,10 @@ SHOW BINARY LOGS;
 
 ### 7. 仍追不上时
 
-Jync 当前是**每个 CDC 项目单消费者线程**，默认一个源事务对应一次目标提交。目标提交延迟高、源端事务很碎时，单线程可能达到上限。可以考虑：
+Jync 默认**每个 CDC 项目单消费者线程**，但已内置多种跨事务合并提交与直连 JDBC 目标并行回放。目标提交延迟高、源端事务很碎时，单线程可能达到上限。可以考虑：
 
-- **MySQL 源**默认已开启 `sync.cdc.mysql.group-commit`：多个源事务按主键折叠后合并为一次目标提交。
-- **PostgreSQL 源**打开 `sync.cdc.pg.group-commit`：把一个 peek 批次内的多个源事务合并成一次目标提交（opt-in）。本地基准（2 万行、单行事务、PostgreSQL 目标）从每行一提交 2805 ms 降到每 16 行一提交 287 ms、每 200 行 79 ms；目标读者看到的是批次最终状态，失败整批幂等重放。
+- **组提交默认已开启**（按源引擎）：MySQL `sync.cdc.mysql-group-commit`、PostgreSQL `sync.cdc.pg.group-commit`、Oracle/达梦 `sync.cdc.logminer.group-commit`、SQL Server `sync.cdc.mssql.group-commit`、崖山 `sync.cdc.ystream.group-commit`，默认把多个源事务按主键折叠后合并为一次目标提交（MySQL 默认 16 事务 / 2 万行 / 200ms，PostgreSQL 与 LogMiner 每 16 事务 / 2 万行，YStream 每 16 事务 / 2 万行 / 1s）；本地基准（PG 2 万行、单行事务、PostgreSQL 目标）从每行一提交 2805 ms 降到每 16 行一提交 287 ms、每 200 行 79 ms；目标读者看到批次最终状态，失败整批幂等重放。
+- **直连 JDBC 目标的并行回放默认已开启**：`sync.cdc.jdbc-parallel-apply=true`、`sync.cdc.jdbc-parallel-apply-workers=2`（1–8），按表并行回放同一源槽的事件，目标连接池容量足够时可把 workers 调到 4；一源多目标、Redis 目标、MQ 业务出口和事务内跨表依赖场景按既有规则回退顺序回放。连接池需满足 `pool >= 1 + workers + 余量`。
 - **PostgreSQL 源**流式已默认开启（`sync.cdc.pg.streaming=true`，仅 **pgoutput + 原生 PostgreSQL** 生效；金仓 `syslogical_output`、openGauss 及回退的 `test_decoding` 自动使用拉取，代理/驱动不支持 replication 协议时运行时自动降级为拉取）。默认 `plugin: auto` 在原生 PostgreSQL 权限允许时会自动优先 pgoutput，也可显式设为 `plugin: pgoutput`。流式用 `START_REPLICATION` 接收服务端主动推送的已解码变更，代替每 `idle-poll-ms` 一次的 peek 查询；低延迟场景不再受轮询间隔影响，源库也不再承担重复 peek 的解码开销。槽位点由目标提交后的 standby 反馈推进；空闲等待上限由 `streaming-idle-ms` 控制（默认 5 分钟，兼容超大事务提交前解码期间无消息推送）。本地基准（真实 PG 源 + H2 目标、长驻传输线程）：单事务延迟轮询约 480–510 ms → 流式约 11 ms；积压吞吐约 4.3k–5.8k → 6.7k–8.0k tx/s。
 - 拆分项目/按业务表拆成多个任务；
 - 把目标库 IO、索引维护、触发器移出回放高峰；
@@ -145,16 +142,16 @@ Jync 当前是**每个 CDC 项目单消费者线程**，默认一个源事务对
 管理员可以直接对助手说：
 
 ```text
-把 MySQL→Oracle 任务的 CDC batch 调到 2000，观察下一轮批量耗时
+把这个任务的轮询批量调到 2000，观察下一轮耗时
 ```
 
-助手会调用 `update_system_params` 生成确认卡。确认后：
+助手会调用 `update_system_params` 生成确认卡（仅限 15 项热调系统性能参数，包括 `sync.batch-size`、`sync.full-load-batch-size`、`sync.fetch-size`、`sync.full-load-fetch-size`、`sync.chunk-size`、`sync.chunk-target-bytes`、`sync.adaptive-chunk-size`、`sync.min-adaptive-chunk-size`、`sync.max-retries`、`sync.full-load-parallelism`、`sync.max-concurrent-tables`、`sync.max-pool-size`、`sync.fanout.max-targets`、`sync.cdc.jdbc-parallel-apply`、`sync.cdc.jdbc-parallel-apply-workers`）。确认后：
 
-- 本节点正在运行的 CDC 消费者下一批即使用新值；
+- 本节点保存后，轮询/全量相关参数在下一轮/后续同步轮次生效；
 - 其他节点约 30 秒收敛；
-- 轮询任务下一轮使用新值。
+- `sync.cdc.jdbc-parallel-apply*` 只对之后启动/重启的 CDC 消费者生效。
 
-助手不会自动反复调参；每次只建议一项改动，并要求观察批量耗时、事件延迟和目标错误后再决定下一步。
+CDC 回放批量 `sync.cdc.apply-batch-size` 不在助手的可修改范围内，助手只能建议属性名、取值与需要重启。助手不会自动反复调参；每次只建议一项改动，并要求观察批量耗时、事件延迟和目标错误后再决定下一步。
 
 ## PURGED 处置清单
 
@@ -163,4 +160,4 @@ Jync 当前是**每个 CDC 项目单消费者线程**，默认一个源事务对
 3. 调大日志保留期并确认空间；
 4. 重建基线；
 5. 启动后确认位点年龄和事件延迟下降；
-6. 如仍落后，按上面的顺序调 `sync.batch-size` 和目标端。
+6. 如仍落后，按上面的顺序调 `sync.cdc.apply-batch-size` 和目标端。

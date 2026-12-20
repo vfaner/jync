@@ -49,8 +49,10 @@ public class DraftProjectTool implements SupportTool {
 
     public String description() {
         return "Draft a new sync project from a description. Saves nothing: returns a token the "
-                + "user opens to get a prefilled form they must review and save. sourceDbId and "
-                + "targetDbId come from list_connections.";
+                + "user opens to get a prefilled form they must review and save. sourceDbId, "
+                + "targetDbId and targetRedisId come from list_connections / the Redis target "
+                + "list; there is no Redis target listing tool, so ask the user for the Redis "
+                + "target id when it is not already known.";
     }
 
     public Map<String, Object> parameters() {

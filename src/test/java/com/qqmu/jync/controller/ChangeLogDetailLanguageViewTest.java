@@ -114,7 +114,7 @@ class ChangeLogDetailLanguageViewTest {
 
         String html = render(Locale.SIMPLIFIED_CHINESE);
 
-        assertThat(html).contains("CDC 消费器已启动")
+        assertThat(html).contains("CDC 消费者已启动")
                 .doesNotContain("CDC consumer started");
     }
 
@@ -124,7 +124,7 @@ class ChangeLogDetailLanguageViewTest {
 
         String html = render(Locale.ENGLISH);
 
-        assertThat(html).contains("CDC consumer started").doesNotContain("消费器");
+        assertThat(html).contains("CDC consumer started").doesNotContain("消费者");
     }
 
     @Test

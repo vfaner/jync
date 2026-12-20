@@ -522,7 +522,7 @@
                 var reason = null;
                 if (kind === 'JDBC' && !jdbcSelect.value) {
                     reason = jdbcSelect.getAttribute('data-required-message')
-                        || '请选择目标';
+                        || 'Select a target.';
                     var targetBox = document.querySelector('[data-role="target-chips"]');
                     if (targetBox && targetBox.focus) { targetBox.focus(); }
                 } else if (fanoutField && !fanoutField.classList.contains('is-hidden')

@@ -303,7 +303,7 @@ public final class PgTestDecodingParser {
             // ignorable so normal nextval() activity neither parks a project nor floods the
             // WARN log once per minute per sequence.
             return SlotLine.row(ParsedChange.ignorable(
-                    "序列/系统对象非数据行（缺少表名分隔符）: " + trimmed));
+                    "sequence/system object is not a data row (missing table separator): " + trimmed));
         }
         String qualified = precomputedQualifiedTable == null
                 ? trimmed.substring(6, colonIdx).trim() : null;
@@ -312,7 +312,7 @@ public final class PgTestDecodingParser {
             // Observed on KingbaseES test_decoding: nextval() emits
             // "table public.<name>_id_seq:" with no operation or payload.
             return SlotLine.row(ParsedChange.ignorable(
-                    "序列/系统对象非数据行（缺少操作类型）: " + trimmed));
+                    "sequence/system object is not a data row (missing operation): " + trimmed));
         }
         String opToken = trimmed.substring(colonIdx + 1, opIdx).trim().toUpperCase(Locale.ROOT);
         String payload = trimmed.substring(opIdx + 1).trim();
@@ -322,7 +322,7 @@ public final class PgTestDecodingParser {
             case "UPDATE": op = Op.UPDATE; break;
             case "DELETE": op = Op.DELETE; break;
             default: return SlotLine.row(ParsedChange.unsupportedEvent(
-                    "不支持的操作类型 " + opToken + "（可能是 TRUNCATE 或序列/系统对象）: " + trimmed));
+                    "unsupported operation " + opToken + " (possibly TRUNCATE or a sequence/system object): " + trimmed));
         }
         String qualifiedTable = precomputedQualifiedTable != null
                 ? precomputedQualifiedTable : unquoteQualified(qualified);
@@ -354,7 +354,7 @@ public final class PgTestDecodingParser {
             row = parseColumns(newPart);
             if ((!oldNoTuple && oldImage == null) || row == null) {
                 return SlotLine.row(ParsedChange.decodeFailure(
-                        "test_decoding UPDATE 旧/新行数据格式异常：" + payload));
+                        "test_decoding UPDATE has malformed old/new tuple: " + payload));
             }
         } else if (payload.startsWith(OLD_KEY_MARKER)) {
             // Old image without a new image: the segment we would parse as the new one
@@ -364,7 +364,7 @@ public final class PgTestDecodingParser {
             row = parseColumns(payload);
         }
         if (row == null) {
-            return SlotLine.row(ParsedChange.decodeFailure("test_decoding 列数据格式异常：" + payload));
+            return SlotLine.row(ParsedChange.decodeFailure("test_decoding column data is malformed: " + payload));
         }
         // The old image needs no branch of its own: test_decoding prints the marker for a
         // column it did not modify, so a marker in the old image means the same column is a
@@ -631,9 +631,9 @@ public final class PgTestDecodingParser {
 
     private static String noTupleDataReason(Op op) {
         if (op == Op.DELETE) {
-            return "no-tuple-data: DELETE 缺少旧行影像（源表可能没有主键或 REPLICA IDENTITY 为 NOTHING）";
+            return "no-tuple-data: DELETE has no old tuple (the source table may lack a primary key or use REPLICA IDENTITY NOTHING)";
         }
-        return "no-tuple-data: test_decoding 未输出该 " + op + " 的行数据";
+        return "no-tuple-data: test_decoding produced no tuple for this " + op + " 的行数据";
     }
 
     /**

@@ -60,7 +60,7 @@ class PgTestDecodingParserTest {
                 parser.parse("table public.trans_process_id_seq:");
         assertThat(seq.change.isSkipped()).isTrue();
         assertThat(seq.change.skip).isEqualTo(PgTestDecodingParser.Skip.IGNORABLE);
-        assertThat(seq.change.unsupportedReason).contains("序列");
+        assertThat(seq.change.unsupportedReason).containsIgnoringCase("sequence");
 
         PgTestDecodingParser.SlotLine noColon =
                 parser.parse("table public.trans_process_id_seq");

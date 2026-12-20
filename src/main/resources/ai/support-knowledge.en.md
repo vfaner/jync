@@ -189,7 +189,7 @@ above that it is skipped.
 - Source DDL does not alter the target schema; use schema sync. CDC trims missing columns
   and records a TODO instead of stopping.
 - An expired position or cursor (purged binlog, archive or WAL) forces a baseline rebuild.
-- A transaction is buffered up to 1,000,000 rows / 512MiB; beyond that the task parks.
+- A transaction is buffered up to the default 1,000,000 rows / 512MiB; on a trip the limit is auto-raised by default (up to min(4x configured, 25% of max heap), at most 2 raises with a free-heap check) and the task parks only when the hard cap or heap cannot accommodate it.
 - High Java memory in Task Manager is not necessarily a leak: without `-Xmx` the JVM heap
   ceiling defaults to a quarter of physical memory, and committed heap is not returned to
   the OS immediately when a task ends. On Windows expand the "Windows Command Processor"
@@ -296,15 +296,15 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Incremental and CDC batching
 
-- sync.batch-size: default 500, JDBC batch rows for incremental polling and CDC replay. A
+- sync.batch-size: default 500, JDBC batch rows for incremental polling. CDC apply uses `sync.cdc.apply-batch-size` (default 2000; 0 falls back to sync.batch-size), configured in application.yml and requiring a restart (not one of the 15 hot-tunable system/AI parameters). A
   running CDC consumer on the node where the setting is saved reads the new value for its next
   batch; other nodes converge within about 30 seconds, and polling uses it on the next round.
 - sync.fetch-size: default 1000, result-set batch for incremental reads.
 - sync.cdc.logminer.batch-size: default 10000, rows per LogMiner batch.
 - Slow Oracle/Dameng LogMiner: the V$LOGMNR_CONTENTS query now pushes the project schema
-  and explicit table selection (up to 900 tables) down as `SEG_OWNER`/`TABLE_NAME`
+  and explicit table selection (up to 7200 tables, 900 per SQL chunk) down as `SEG_OWNER`/`TABLE_NAME`
   filters instead of fetching every change in the database/CDB and discarding it in Java;
-  when the selection exceeds 900 tables, the session drops unselected rows before reading or
+  when the selection exceeds 7200 tables, the session drops unselected rows before reading or
   merging SQL_REDO. A poll whose CURRENT_SCN has not advanced past the anchor skips starting a LogMiner
   session entirely (only the light checks run). If still slow, check unrelated tables/PDBs
   on a shared source (select tables explicitly or connect directly to that PDB service),
@@ -337,9 +337,9 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Connection pool and parallelism
 - SQL Server baseline BulkCopy fast path (sync.mssql-bulk-baseline, on by default) and PG COPY for ETL APPEND writes (non-resumable, no streaming LOBs, native PG target): same gates and fallback semantics as the PG baseline COPY; resumable/UPSERT/OVERWRITE stay on batches.
-- PG baseline COPY fast path (sync.pg-copy-baseline, on by default): baselines into native PostgreSQL and KingbaseES targets stream over the COPY protocol instead of batched INSERTs (Kingbase was verified on a live instance for NULL vs empty string, quotes, embedded newlines and DECIMAL; openGauss turned a quoted empty string into NULL, and HighGo/Vastbase are unverified, so those three stay on batches). Only the first-attempt INSERT shortcut on keyed tables without streaming LOB columns qualifies (keyless tables stay on batches), a failed segment falls back to the batched upsert (per-row errors preserved), and after two consecutive failures the rest of the pass uses batches; chunk retries use the native upsert to absorb replays.
-- Per-family driver-level optimizations already on: native PostgreSQL prefers pgoutput with streaming on by default (KingbaseES/openGauss/test_decoding keep pull, unsupported transports fall back automatically); Oracle implicit statement cache 50; SQL Server sendStringParametersAsUnicode=false (varchar cursor/key columns keep index seeks); MySQL-family batch rewrite + statement cache; Kafka lz4. For even higher PG baseline throughput a COPY channel could be evaluated (writes still use batched INSERT today, which keeps per-row error granularity).
-- MySQL-family preset URLs carry rewriteBatchedStatements=true (batch writes folded into multi-row VALUES) and cachePrepStmts=true&prepStmtCacheSize=64 (client-side statement cache); Kafka targets default to lz4 compression, linger 5 ms, idempotence and acks=all, all overridable per target. For MySQL sources across a WAN, add compressionAlgorithms=zstd,deflate to the connection extraParams to enable wire compression (negotiated, falls back silently); on a LAN it only costs CPU.
+- PG baseline COPY fast path (sync.pg-copy-baseline, on by default): baselines into native PostgreSQL and KingbaseES targets stream over the COPY protocol instead of batched INSERTs (Kingbase was verified on a live instance for NULL vs empty string, quotes, embedded newlines and DECIMAL; openGauss turned a quoted empty string into NULL, and HighGo/Vastbase are unverified, so those three stay on batches). Only the first-attempt INSERT shortcut on keyed tables qualifies (keyless tables stay on batches); streaming LOBs are materialized up to `sync.pg-copy-stream-lob-max-bytes` (default 8 MiB) for COPY, larger values spill and fall back to batches for that segment, while ETL APPEND PG COPY still excludes streaming LOBs, a failed segment falls back to the batched upsert (per-row errors preserved), and after two consecutive failures the rest of the pass uses batches; chunk retries use the native upsert to absorb replays.
+- Per-family driver-level optimizations already on: native PostgreSQL prefers pgoutput with streaming on by default (KingbaseES/openGauss/test_decoding keep pull, unsupported transports fall back automatically); Oracle implicit statement cache 200; SQL Server sendStringParametersAsUnicode=false (varchar cursor/key columns keep index seeks); MySQL-family batch rewrite + statement cache; Kafka lz4.
+- MySQL-family preset URLs carry rewriteBatchedStatements=true (batch writes folded into multi-row VALUES) and cachePrepStmts=true&prepStmtCacheSize=1024 (client-side statement cache); Kafka targets default to lz4 compression, linger 5 ms, idempotence and acks=all, all overridable per target. For MySQL sources across a WAN, add compressionAlgorithms=zstd,deflate to the connection extraParams to enable wire compression (negotiated, falls back silently); on a LAN it only costs CPU.
 
 - sync.max-pool-size defaults to 5 per database connection pool.
 - Full-load workers, incremental polling and CDC replay share one pool; keep the total parallelism
@@ -477,7 +477,7 @@ multi-instance startups are deduplicated by the execution lease).
   different setting. Raise local binlog retention to outlast the full baseline.
 - Each task uses server_id = sync.cdc.server-id-offset (default 612000) + project id; never let two
   instances consume the same project id against one source, or they will disconnect each other.
-- MySQL sources group-commit by default (`sync.cdc.mysql.group-commit=true`: 16 transactions / 20k rows /
+- MySQL sources group-commit by default (`sync.cdc.mysql-group-commit=true`: 16 transactions / 20k rows /
   200ms per commit), folding rows by primary key into one target commit; unselected tables are dropped
   during row-event deserialization.
 
@@ -495,15 +495,16 @@ multi-instance startups are deduplicated by the execution lease).
   of blaming archiving.
 - When the high-water lags, enable "switch the archive log on demand" in the DM-only "DM log
   archiving" card (`SyncConfig.dmSwitchArchiveOnDemand`; not the CDC idle-poll card). Each
-  mining cycle checks whether `FILE_LSN` is above the high-water and only then runs
-  `ALTER SYSTEM SWITCH LOGFILE` (at most once every 5 s). The mining account needs ALTER SYSTEM;
+  mining cycle switches only when the archived backlog is caught up (`MAX(NEXT_CHANGE#) <= applied SCN`)
+  and `FILE_LSN` is above the archive high-water, running `ALTER SYSTEM SWITCH LOGFILE`
+  (at most once every 5 s). The mining account needs ALTER SYSTEM;
   without it Jync warns once and keeps waiting for the source's own switches.
 - Right after archiving is enabled with no archive file yet: older builds failed the baseline
   with "no archived redo yet"; the baseline now anchors at the current online
   `MAX(V$RLOG.FILE_LSN)` and runs the full load, then CDC waits for the archive file (or
   switches it on the first cycle when on-demand switching is enabled). It only fails when
   `V$RLOG.FILE_LSN` itself cannot be read.
-- The position is the SCN from MAX(NEXT_CHANGE#).
+- The baseline anchor / mining high-water is the archive high-water MAX(NEXT_CHANGE#); the DM applied position stores commit CSCN+1 (inclusive `CSCN >=` cursor covers the file boundary without replaying the boundary transaction).
 
 ## PostgreSQL logical decoding prerequisites
 
@@ -513,9 +514,10 @@ multi-instance startups are deduplicated by the execution lease).
 - wal_level=logical; the account needs REPLICATION (openGauss does not require it); openGauss
   should set enable_slot_log=on.
 - Every table's REPLICA IDENTITY must not be NOTHING.
+- Orphan slot cleanup runs hourly on SOURCE PG-family connections only and filters `database = current_database()`, matching only `<slotPrefix><numeric project id>`. Active slots are skipped; slots of projects still using PG logical CDC (on any source config) or with unreadable config are never auto-dropped. Grace period `sync.cdc.pg.orphan-slot-grace-hours` defaults to 24 hours (0 = immediate); at most `sync.cdc.pg.orphan-slot-max-drops-per-sweep` (default 5) slots per source may be auto-dropped per sweep — exceeding it refuses the whole batch with an ERROR (<=0 disables auto cleanup). `sync.cdc.pg.release-disabled-slot-hours` defaults to 0; stopped projects can release their slot via API, and the project list offers batch PG baseline rebuild for slot-purge projects.
 - The position is the LSN; a replication slot retaining more than 4GiB of WAL raises a panel alert.
 - PostgreSQL can invalidate a slot (`wal_status=lost`, `restart_lsn` NULL) when the consumer is down too long, `max_slot_wal_keep_size` or disk pressure discards its WAL, or a standby promotion/restore loses it. `can no longer get changes from replication slot ... has been invalidated` means the WAL is unrecoverable and the slot cannot resume: drop it and rebuild the baseline. New builds drop the invalid slot during the rebuild; older builds need `pg_drop_replication_slot('<name>')` first.
-- By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
+- By default every `sync.cdc.pg.idle-flush-ms` (30 s, 0 disables) an empty peek advances the slot to the flush LSN captured just before it; a fully idle streaming cycle (no messages) also closes, confirms the inactive slot with a non-consuming one-row peek, checks prepared transactions and advances the slot, so a low-write source does not retain WAL forever; an invalidated slot still needs a fresh baseline.
 - Native PostgreSQL decoding uses `sync.cdc.pg.plugin=auto` by default: an existing slot keeps its plugin (upgrade never switches it); a fresh baseline probes and prefers built-in `pgoutput` (temporary publication + pgoutput slot + binary peek, checking CREATE and table ownership) and falls back to `test_decoding` when unavailable; switching the plugin requires rebuilding the baseline.
 - Partial table selection: `pgoutput` and KingbaseES `syslogical_output` publish only selected tables through a publication (server-side filtering); the `test_decoding` fallback still decodes the whole database, but Jync skips unselected tables by name before parsing column values. Grant the replication account publication permissions to use server-side filtering.
 - `sync.cdc.pg.streaming` is on by default: only pgoutput + native PostgreSQL uses START_REPLICATION push; KingbaseES syslogical_output, openGauss and test_decoding fallbacks stay on pull polling automatically. When the driver/proxy cannot carry the replication protocol (for example PgBouncer rejecting the replication startup parameter, pg_hba refusal, or max_wal_senders exhaustion), the run degrades to pull polling and shows a note on the status panel. `sync.cdc.pg.streaming-idle-ms` (default 5 minutes) bounds an idle stream so a large transaction still being decoded at commit is not mistaken for an idle stream; column auto-add and auto-sync new-table checks run periodically inside the streaming loop.
@@ -529,7 +531,7 @@ multi-instance startups are deduplicated by the execution lease).
   filled, so it is tallied per table under "changes skipped for missing columns" and "tables with missing-column
   skips (count)" on the CDC panel (also included in "unsupported events skipped" — do not
   add the two counters). INSERTs reusing an existing TOAST value, key-moving UPDATEs, and
-  fan-out/Redis targets still skip the whole change and count it; switching the flag off restores
+  fan-out/Redis/direct Kafka/RocketMQ targets still skip the whole change and count it; switching the flag off restores
   that behaviour everywhere. The tally accumulates from this CDC consumer start; catch up with a
   single-table reload or a full load. If it recurs often, move the large column to a side table or
   switch that table to polling / a scheduled full load.
@@ -1638,7 +1640,7 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   separating "never saw a change" (read side) from "saw it and the write failed" (write side). For
   CDC it also returns performance.diagnosis (PURGED, CONSUMER_ELSEWHERE, BASELINE_RUNNING,
   POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY); when TARGET_WRITE_SLOW carries a
-  suggestedBatchSize, offer update_system_params to raise sync.batch-size as a confirmation card;
+  suggestedBatchSize, offer update_system_params to raise sync.batch-size (polling) as a confirmation card; CDC apply batch is sync.cdc.apply-batch-size (application.yml + restart);
   it applies to the next CDC batch on this node after confirmation.
 - It searches this installation's own application log (`search_logs`) by keyword, level and
   rolled file — use it to explain an error stack or a failure.

@@ -75,10 +75,10 @@ public class RuntimeInfoTool implements ReadOnlyTool {
                 ? "Pull the new image (vfaner/jync:<tag> or latest), then recreate the container; "
                         + "the volume behind /app/data keeps the metadata database and certificates. "
                         + "The assistant cannot pull images or restart containers."
-                : "Use 系统信息 → 一键升级, or back up the data directory and replace jync.jar, then "
+                : "Use the System info page one-click upgrade, or back up the data directory and replace jync.jar, then "
                         + "restart. The assistant cannot download files or restart the process.");
         out.put("note", "updateState=DISABLED means the update check is switched off in "
-                + "系统配置 → 更新检查; UNKNOWN means the release feed could not be reached.");
+                + "the System settings update check; UNKNOWN means the release feed could not be reached.");
         return out;
     }
 }

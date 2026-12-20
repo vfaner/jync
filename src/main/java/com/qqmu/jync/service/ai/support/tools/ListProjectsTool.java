@@ -36,9 +36,9 @@ public class ListProjectsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "List sync projects with id and state, optionally filtered by a name substring. "
-                + "Call it first to resolve the projectId used by project_status and "
-                + "project_row_count.";
+        return "List up to 50 sync projects with id and state, optionally filtered by a name "
+                + "substring. Call it first to resolve the projectId used by project_status "
+                + "and project_row_count.";
     }
 
     public Map<String, Object> parameters() {

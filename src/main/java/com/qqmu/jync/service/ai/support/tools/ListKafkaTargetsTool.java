@@ -37,11 +37,13 @@ public class ListKafkaTargetsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "List Kafka/RocketMQ message endpoints (usable as a CDC/ETL target or as a "
-                + "project source) with id, name, MQ type, topic template, key mode, delete "
-                + "format, snapshot switch, security protocol and owner. Never returns broker "
-                + "hosts or credentials. project_status shows which one a project uses and "
-                + "whether an MQ source consumes it.";
+        return "List up to 50 Kafka/RocketMQ message endpoints (usable as a CDC/ETL target or "
+                + "as a project source) with id, name, MQ type, topic template, producer group, "
+                + "namespace/tags, key mode, delete format, snapshot switch, before-image "
+                + "switches (includeBefore, beforeMaxBytes), security protocol and owner. Pass "
+                + "query to narrow by name. Never returns broker hosts or credentials. "
+                + "project_status shows which one a project uses and whether an MQ source "
+                + "consumes it.";
     }
 
     public Map<String, Object> parameters() {
@@ -80,6 +82,8 @@ public class ListKafkaTargetsTool implements ReadOnlyTool {
                     == com.qqmu.jync.model.MqType.ROCKETMQ ? "JSON"
                     : (target.isTombstoneDeletes() ? "TOMBSTONE" : "JSON"));
             row.put("skipFullLoad", target.isSkipFullLoad());
+            row.put("includeBefore", target.isIncludeBefore());
+            row.put("beforeMaxBytes", target.effectiveBeforeMaxBytes());
             row.put("securityProtocol", target.getSecurityProtocol());
             row.put("owner", target.getOwnerUsername());
             out.add(row);

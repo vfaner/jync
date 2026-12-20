@@ -108,6 +108,8 @@ JYNC_FULL_MATRIX=1 bash scripts/run-verification-matrix.sh
 bash scripts/verify-before-image.sh
 ```
 
+> 说明：表中「最后验证」只记录该行实际跑过的版本/日期；标为「v1.11.0 及以前持续回归」「v1.11.0 及以前」的行属于历史容器回归记录，本版（v2.7.x）未重新跑真库容器，相关能力以当前单元测试与容器套件代码为准；有新真库结果时再更新该行。
+
 `scripts/verify-before-image.sh` 默认带 `-Dapi.version=1.44` 与 `-Dapp.tls.enabled=false`（避免本机 `data/tls` 影响容器测试上下文），需要本机 Docker；Oracle / 达梦 / 崖山 YStream 等无公开容器或未纳入脚本的引擎按脚本末尾提示配置真实源后手工验证。
 
 脚本会逐个打印 `RUN` / `SKIP` 与原因；门控测试没有环境变量时不会失败。脚本不引入 CI，也不在默认 `mvn test` 中执行 `*IT`。

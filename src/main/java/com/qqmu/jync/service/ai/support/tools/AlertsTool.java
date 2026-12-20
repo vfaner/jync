@@ -45,11 +45,13 @@ public class AlertsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "List the alert conditions active right now (sync failure, stuck polling, CDC "
-                + "stopped, data drift, unhealthy connection, PG slot backlog, skipped DDL) "
-                + "with the project name and when each started, plus which notify channels "
-                + "are configured (webhook / email) so 'nobody got notified' can be answered. "
-                + "No arguments. Cheap.";
+        return "List up to 20 newest alert conditions active right now (sync failure, stuck "
+                + "polling, project/ETL/migration/workflow not running, CDC stopped or lagging, "
+                + "data drift, unhealthy connection, disk pressure, PG slot backlog, skipped "
+                + "DDL, target table repaired, CDC prerequisite drift, ETL/migration/workflow "
+                + "failure, timeout or partial run) with the project name and when each "
+                + "started, plus which notify channels are configured (webhook / email) so "
+                + "'nobody got notified' can be answered. No arguments. Cheap.";
     }
 
     public Map<String, Object> parameters() {
@@ -62,9 +64,11 @@ public class AlertsTool implements ReadOnlyTool {
 
     public Object execute(JsonNode args, ToolContext ctx) {
         List<Map<String, Object>> rows = new ArrayList<>();
+        int total = 0;
         for (AlertState state : states.findByActiveTrueOrderByFirstSeenAtDesc()) {
+            total++;
             if (rows.size() >= MAX_ROWS) {
-                break;
+                continue;
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("category", state.getCategory() == null
@@ -96,6 +100,8 @@ public class AlertsTool implements ReadOnlyTool {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("channels", channels);
         out.put("active", rows);
+        out.put("matched", total);
+        out.put("truncated", total > rows.size());
         return out;
     }
 

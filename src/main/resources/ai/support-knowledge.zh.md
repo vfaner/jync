@@ -157,7 +157,7 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 - 删除：轮询看不到 DELETE；CDC 能回放，但目标行被手工删掉不会自动补回。
 - DDL：默认不会自动改目标表结构；可在任务详情开启「自动补齐新增可空列」（轮询与 CDC 项目都显示）：CDC 引擎在元数据刷新或 DDL 流里补列；轮询模式约每 10 分钟复核一次目标表形状，源端新增的可空列会自动补上（开启结构同步时每轮复核且不限可空列）；PG 逻辑解码 / SQL Server CDC / YStream 对**空闲表**也约每 10 分钟复核一次源元数据并补列，不再必须等行变更（系统属性 `jync.cdc.column-recheck-ms` 可调，默认 600000）。轮询的形状复核间隔用 `jync.sync.shape-reverify-ms` 调整（默认 600000）。真库验收覆盖 PG CDC（含空闲表）、PG 轮询（结构同步关）、MySQL binlog 仅 DDL 三种场景。仅自动补可空、非主键、非自增列；差异里含强制列时整表不补，留待办或人工。自动执行后仍会保留「补齐缺失数据」待办，等待人工回放，不会把缺口直接标成完成。其他 DDL 仍登记待办。缺列时 CDC 会裁剪该列并登记待办。一源多目标暂不自动执行。
 - 位点或游标过期（binlog、归档、WAL 被清理）只能重建基线，会重新全量。
-- 大事务在内存缓冲，上限 100 万行 / 512MiB，超限按非瞬态失败停车。
+- 大事务在内存缓冲，默认上限 100 万行 / 512MiB；超限时默认按堆余量自动提升上限（最多提升到配置值的 4 倍、不超过堆的 25%，同一事务最多 2 次），仍不足或达到硬上限才按非瞬态失败停车。
 - 任务管理器里 Java 内存长期偏高不一定是泄漏：不写 `-Xmx` 时 JVM 默认堆上限是物理内存的 1/4，任务结束后已提交堆不会马上还给系统；Windows 上展开「Windows 命令处理程序」组确认 `java` 进程和 `-Xmx`，建议 `-Xms512m -Xmx2g`，并用 `jcmd <pid> GC.heap_info` 看 `used`/`committed`。全量 COPY/BulkCopy/LOAD DATA 在堆使用超过上限约 87.5% 时会提前提交当前段释放缓冲，堆充足时切段行为不变。
 - 改同步策略、游标列或表清单会重新初始化对应表，先评估数据量再改。
 
@@ -224,7 +224,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 增量轮询与 CDC 批次参数
 
-- sync.batch-size：默认 500，增量轮询与 CDC 回放的 JDBC 批次行数。
+- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），该参数需在 application.yml 配置并重启，不在系统设置/AI 可热调的 15 项参数内。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
 - Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 7200 张，每 900 张一块）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，并在 SQL 层排除引擎内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##` 临时表），超过 7200 张时由会话在读取 `SQL_REDO`/合并续片前跳过未选表，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
@@ -235,9 +235,9 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 连接池与并行度
 - SQL Server 基线 BulkCopy 快路径（`sync.mssql-bulk-baseline`，默认开）与 ETL APPEND 的 PG COPY（不可续跑、无流式 LOB、原生 PG 目标）：门槛与回落语义同 PG 基线 COPY；续跑/UPSERT/OVERWRITE 保持批量。
-- PG 基线 COPY 快路径（`sync.pg-copy-baseline`，默认开）：原生 PostgreSQL 与 KingbaseES 目标的基线写入走 COPY 协议而非批量 INSERT（金仓已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL；openGauss 实测会把空串写成 NULL，HighGo/Vastbase 未验证，三者保持批量）。仅首趟 INSERT 捷径、有主键、无流式 LOB 列时启用（无主键表保持批量），段失败回落批量 upsert（逐行错误不丢），连续两次失败后其余段直接走批量，重试走原生 upsert 吸收重复。用户问"PG 基线慢/快"时先确认该开关与目标类型。
-- 逐族已启用的驱动级优化：原生 PostgreSQL pgoutput 默认优先且流式传输默认开启（金仓/openGauss/test_decoding 自动拉取，代理/驱动不支持时自动降级）；Oracle 隐式语句缓存 50；SQL Server `sendStringParametersAsUnicode=false`（varchar 游标列不被隐式 nvarchar 转换拖慢）；MySQL 系批写折行 + 语句缓存；Kafka lz4。其余 PG 兼容产品（openGauss / HighGo / Vastbase）暂不走 COPY，保持批量 INSERT。
-- MySQL 系预置 URL 自带 `rewriteBatchedStatements=true`（批写折多行 VALUES）与 `cachePrepStmts=true&prepStmtCacheSize=64`（客户端语句缓存）；Kafka 目标默认 lz4 压缩 + linger 5ms + 幂等 + acks=all，均可按目标覆盖。**跨广域网的 MySQL 源**可在连接 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（连接器与服务器自动协商，不支持则回退不压缩）；局域网不必开，CPU 换不到带宽。
+- PG 基线 COPY 快路径（`sync.pg-copy-baseline`，默认开）：原生 PostgreSQL 与 KingbaseES 目标的基线写入走 COPY 协议而非批量 INSERT（金仓已在真库验证 NULL/空串、引号、内嵌换行与 DECIMAL；openGauss 实测会把空串写成 NULL，HighGo/Vastbase 未验证，三者保持批量）。仅首趟 INSERT 捷径、有主键时启用（无主键表保持批量）；流式 LOB 会在 `sync.pg-copy-stream-lob-max-bytes`（默认 8 MiB）内物化后走 COPY，超限值落盘并回退该段批量写入，ETL APPEND 的 PG COPY 仍排除流式 LOB，段失败回落批量 upsert（逐行错误不丢），连续两次失败后其余段直接走批量，重试走原生 upsert 吸收重复。用户问"PG 基线慢/快"时先确认该开关与目标类型。
+- 逐族已启用的驱动级优化：原生 PostgreSQL pgoutput 默认优先且流式传输默认开启（金仓/openGauss/test_decoding 自动拉取，代理/驱动不支持时自动降级）；Oracle 隐式语句缓存 200；SQL Server `sendStringParametersAsUnicode=false`（varchar 游标列不被隐式 nvarchar 转换拖慢）；MySQL 系批写折行 + 语句缓存；Kafka lz4。其余 PG 兼容产品（openGauss / HighGo / Vastbase）暂不走 COPY，保持批量 INSERT。
+- MySQL 系预置 URL 自带 `rewriteBatchedStatements=true`（批写折多行 VALUES）与 `cachePrepStmts=true&prepStmtCacheSize=1024`（客户端语句缓存）；Kafka 目标默认 lz4 压缩 + linger 5ms + 幂等 + acks=all，均可按目标覆盖。**跨广域网的 MySQL 源**可在连接 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（连接器与服务器自动协商，不支持则回退不压缩）；局域网不必开，CPU 换不到带宽。
 
 - sync.max-pool-size 默认 5，是每个数据库连接池的上限。
 - 全量 worker、增量轮询与 CDC 回放共用同一个连接池；并行度总和不要超过池上限，否则互相排队。
@@ -341,7 +341,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - binlog 保留 ≥ 24 小时；位点是 binlog 文件 + 偏移（含 GTID）。云数据库（RDS/Aurora 等）强制 TLS 时，在连接的 extraParams 或自定义 URL 设置 `useSSL=true`（或 `sslMode=REQUIRED/VERIFY_CA/VERIFY_IDENTITY`），Jync 的 binlog 连接会跟随该设置；自定义 JDBC URL 的主机/端口也会被 binlog 连接沿用（不再固定用表单 host/port）；跨故障切换建议源库开启 GTID。RDS/Aurora 的本地 binlog 保留默认可能只有 3 小时或 60 个文件（先到者生效），与 OSS 日志备份保留 7 天不是同一设置，需要单独调大并保证大于全量基线耗时。
 - 每个任务用 server_id = sync.cdc.server-id-offset（默认 612000）+ 项目 ID；
   同一源库上不要让两个实例的同一项目 ID 同时消费，否则会互相踢下线。
-- MySQL 源默认开启组提交（`sync.cdc.mysql.group-commit=true`，每 16 个事务 / 2 万行 / 200ms 提交一次），多事务按主键折叠后一次写入；表过滤在行事件反序列化阶段完成。
+- MySQL 源默认开启组提交（`sync.cdc.mysql-group-commit=true`，每 16 个事务 / 2 万行 / 200ms 提交一次）；支持串行两阶段 XA（8.0.30+ 的单阶段 XA 提交也支持），跨分支交错/分支准备期间并发写跟踪表/DDL 会以 XA_ORDERING 停车，多事务按主键折叠后一次写入；表过滤在行事件反序列化阶段完成。
 
 ## 达梦 CDC 前提
 
@@ -349,9 +349,9 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 - 账号可读 V$ARCHIVED_LOG、V$RLOG、V$TRX 并可执行 DBMS_LOGMNR（V$RLOG 用于无归档时的基线起点和按需切换，V$TRX 用于检测开放事务）。
 - 只能挖已归档文件（在线 redo 加入 `DBMS_LOGMNR` 报 -4546）。DM8 8.1.2.128 实测归档进程会持续追赶 redo：空闲 20 秒 `V$RLOG.FILE_LSN` 与归档高水位同步前进，新增行无需切换归档即可被挖掘；不要盲目定时执行 SWITCH LOGFILE。
 - 症状「达梦源改了一个值，目标一直没更新」：先对比 `MAX(V$RLOG.FILE_LSN)` 与 `MAX(V$ARCHIVED_LOG.NEXT_CHANGE#)`。高水位落后时才考虑切换归档；两者基本相等仍不更新，继续查位点、消费者与权限，不要归因于归档。
-- 高水位落后时：在项目详情**只对达梦源显示**的「达梦日志归档」卡开启「有未归档变更时自动切换归档日志」（`SyncConfig.dmSwitchArchiveOnDemand`，不在「CDC 空闲轮询」卡）。Jync 每个挖掘周期检测 `FILE_LSN` 是否超过高水位，超过才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次）；挖掘账号需 `ALTER SYSTEM` 权限，缺权限只告警一次并继续等待归档。
+- 高水位落后时：在项目详情**只对达梦源显示**的「达梦日志归档」卡开启「有未归档变更时自动切换归档日志」（`SyncConfig.dmSwitchArchiveOnDemand`，不在「CDC 空闲轮询」卡）。Jync 每个挖掘周期仅在已归档积压已追平（`MAX(NEXT_CHANGE#) <= 已应用 SCN`）且 `FILE_LSN` 超过归档高水位时才执行 `ALTER SYSTEM SWITCH LOGFILE`（最多每 5 秒一次）；挖掘账号需 `ALTER SYSTEM` 权限，缺权限只告警一次并继续等待归档。
 - 刚开启归档、还没有任何归档文件时：旧版本基线会报「no archived redo yet」；现在基线改用当前在线 redo 的 `MAX(V$RLOG.FILE_LSN)` 作为起点继续全量，CDC 启动后等待归档文件出现（开启按需切换则首个挖掘周期自动切换）。只有连 `V$RLOG.FILE_LSN` 也读不到时才会报错。
-- 位点取 MAX(NEXT_CHANGE#) 的 SCN。
+- 基线锚点/本轮挖掘上界取归档高水位 MAX(NEXT_CHANGE#)；DM 已应用位点记录提交 CSCN+1（游标 `CSCN >=` 包含文件边界，同时避免重复回放边界事务）。
 
 ## PostgreSQL 逻辑解码前提
 
@@ -359,15 +359,16 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
   SeaBoxSQL 等 PG 系内核（声明为 POSTGRES 的自定义连接也走同一系列校验，连接测试会实测复制槽）。
 - wal_level=logical；账号需 REPLICATION（openGauss 不要求）；openGauss 建议 enable_slot_log=on。
 - 每张表 REPLICA IDENTITY 不能是 NOTHING。
+- 孤儿复制槽清理：每小时巡检一次，仅扫描 SOURCE 的 PG 系连接与 `database = current_database()`，只处理 `<slotPrefix><数字项目ID>`；活跃槽跳过，仍在使用 PG 逻辑 CDC 的项目（无论源连接配置）或配置不可读的项目绝不自动删槽。宽限期 `sync.cdc.pg.orphan-slot-grace-hours` 默认 24 小时（0=立即）；单次每源最多自动清理 `sync.cdc.pg.orphan-slot-max-drops-per-sweep` 默认 5 个，超限整批拒绝并记 ERROR（<=0 关闭自动清理）。`sync.cdc.pg.release-disabled-slot-hours` 默认 0（关闭）；停用项目可手动调用释放复制槽接口，项目列表可对槽丢失的 PG PURGED 项目批量重建基线。
 - 位点是 LSN；复制槽滞留 WAL 超过 4GiB 会在面板告警。
 - 复制槽可能被 PostgreSQL 失效（`wal_status=lost`、`restart_lsn` 为空）：常见于消费者长时间停摆、`max_slot_wal_keep_size` 或磁盘压力、备库提升/恢复。报错 `can no longer get changes from replication slot ... has been invalidated` 表示槽里需要的 WAL 已不可恢复，不能续传；删除旧槽并「重建基线」。新版会在重建时自动删除失效槽，旧版需先手工 `pg_drop_replication_slot('槽名')`。
-- 默认每 `sync.cdc.pg.idle-flush-ms`（30 秒，0 关闭）在空 peek 时把槽推进到捕获的 flush LSN，避免低写入源库的槽无限保留 WAL；槽失效后需重建基线。
+- 默认每 `sync.cdc.pg.idle-flush-ms`（30 秒，0 关闭）在空 peek 时把槽推进到捕获的 flush LSN；流式周期完全空闲（无消息）结束时也会在槽非活跃后做一次非消费 peek 确认、检查预备事务并推进槽，避免低写入源库的槽无限保留 WAL；槽失效后需重建基线。
 - 原生 PostgreSQL 解码插件默认 `sync.cdc.pg.plugin=auto`：已有复制槽保持原插件（升级不切槽），全新基线优先探测并使用内置 `pgoutput`（临时 publication + pgoutput 槽 + 二进制 peek，校验 CREATE 权限和表所有权），不满足时回退 `test_decoding`；切换插件必须重建基线。
 - 只同步部分表：`pgoutput` 与金仓 `syslogical_output` 通过 publication 只发布勾选表，由服务端过滤；回退 `test_decoding` 时服务端会解码整库，Jync 在解析列值前按表名跳过未选表。优先给复制账号 publication 权限以使用服务端过滤。
 - `sync.cdc.pg.streaming` 默认开启：仅 pgoutput + 原生 PostgreSQL 走 `START_REPLICATION` 推送，金仓 syslogical_output、openGauss 与 test_decoding 回退自动保持拉取；代理/驱动不支持 replication 协议（如 PgBouncer 启动参数拒绝、pg_hba 拒绝、max_wal_senders 满）时本次运行自动降级为拉取并在状态面板提示。流式空闲上限由 `sync.cdc.pg.streaming-idle-ms`（默认 5 分钟）控制，兼容超大事务提交前源端解码期间无消息推送；自动补列/自动同步新表检查在流式循环内周期执行。
 - 各产品的数据库内置对象（系统 schema/数据库内的表、视图、存储过程/函数，以及扩展对象、Oracle 回收站/物化视图日志内部表、DM `##` 内部临时表和系统生成过程、MySQL 系内部库、ClickHouse/Doris/Impala/Kingbase/openGauss/DB2/HANA/SQL Server 系统对象等）在对象列表中自动过滤；PG 系扩展对象通过 `pg_depend` 归属识别；旧配置里若已勾选这些对象，也会在读取与同步阶段被跳过并标记为不可读，不会进入结构同步/基线，也不会触发 DROP。
 - 人大金仓 KingbaseES 自带二进制输出插件 `syslogical_output`（协议等价 pgoutput v1，支持 publication 与 `pg_logical_slot_peek_binary_changes`）。源库为金仓时捕获策略卡显示为「人大金仓逻辑 CDC」，但底层仍复用 PG 逻辑解码引擎；解码插件可选 test_decoding 或 syslogical_output，跟随默认时首次建槽优先探测 syslogical_output，不支持/旧版本回退 test_decoding，已有复制槽保持原插件不会自动切换（切换需重建基线）。金仓目前为拉取读取，不使用 START_REPLICATION 流式；CDC 自检也会按金仓自己的插件验证。金仓 syslogical_output 存在内核缺陷：同一后端连接重复调用 peek 约 9 次会报 `out of relcacheCallbackList slots`；Jync 对金仓 syslogical 使用独立非池化源连接，每 6 次 peek 自动换新后端，避免周期性断开。
-- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「缺列跳过的变更」和「缺列跳过的表（次数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
+- 大字段（TOAST，通常 >2KB 的 text/bytea/json）在 UPDATE 未变化时，test_decoding 只输出 `unchanged-toast-datum` 占位，逻辑流里没有真实值。Jync 默认（`sync.cdc.pg.partial-lob-update=true`）对直连 JDBC 目标执行「部分列更新」：只写流里有值的列，未变化的大字段保留目标原值；目标没有这一行（UPDATE 影响 0 行）时无法补值，按表计入面板「缺列跳过的变更」和「缺列跳过的表（次数）」，也计入「跳过不支持事件」总数（两个数字不要相加）。INSERT 复用已有 TOAST 值、主键发生变更、fan-out / Redis / 直连 Kafka / RocketMQ 目标仍整行跳过并计数；关闭该开关可回到整行跳过。计数从本次 CDC 消费启动开始累计；缺口用单表重载或全量补齐，经常出现可把大字段拆到附表，或该表改用轮询 / 定时全量。
 
 - `APPLY_STRIKE_OUT` 伴随 `duplicate key value violates unique constraint`：Jync 按主键 upsert，主键之外的唯一约束/唯一索引冲突不会被吸收；先核对源/目标唯一索引定义（PostgreSQL/金仓重点看部分唯一索引的 `WHERE` 谓词是否一致），再查目标是否有主键不同的重复行或源端发生过主键更新（key-move 可能先 upsert 新键再删旧键）。对齐索引或清理冲突行后重试/重建基线；这不是逻辑解码插件问题。
 
@@ -778,7 +779,7 @@ Elasticsearch、MongoDB 外，驱动随包内置。这些厂商需要自备 JDBC
 - **国密 TLS（TLCP）不内置**：由国密网关 / 国密 nginx 在前端终止（双证书在网关侧），
   向后转发时 Jync 侧配置与反向代理方式完全相同（trusted-proxies / require-https /
   Secure Cookie 不变，网关要传 X-Forwarded-Proto: https）。应用内 TLS 只支持标准 TLS。
-  连接密码等存储加密仍是 AES-256-GCM，未内置 SM4——密评要求存储国密算法时需单独评估。
+  连接密码等存储加密默认 AES-256-GCM，可在「系统配置 → 安全加固」切换为 SM4-GCM / SM3 国密套件。
 
 ## HTTPS 方式二：应用内证书
 

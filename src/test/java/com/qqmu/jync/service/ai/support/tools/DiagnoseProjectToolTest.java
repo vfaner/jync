@@ -154,9 +154,9 @@ class DiagnoseProjectToolTest {
         assertThat(out.path("performance").path("diagnosis").asString())
                 .isEqualTo("TARGET_WRITE_SLOW");
         assertThat(out.path("performance").path("suggestedBatchSize").asInt())
-                .isEqualTo(2000);
+                .isEqualTo(4000);
         assertThat(out.path("performance").path("suggestedParameter").asString())
-                .isEqualTo("sync.batch-size");
+                .isEqualTo("sync.cdc.apply-batch-size");
     }
 
     private static ChangeLog change(String table, ChangeType type, boolean success, Instant at) {

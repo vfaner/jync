@@ -44,7 +44,8 @@ public class EtlWorkflowStatusTool implements ReadOnlyTool {
     public String description() {
         return "List ETL workflows (task DAGs) with id, name, cron (manual when empty), enabled, "
                 + "whether a run is active now, node count and the latest run's status/start/finish. "
-                + "Pass query to match names. For per-node status of one run use the workflow "
+                + "Pass query to match names; returns at most 50. For per-node status of one "
+                + "run use the workflow "
                 + "monitor page; for single ETL tasks use etl_status / etl_batch_status. Cheap.";
     }
 

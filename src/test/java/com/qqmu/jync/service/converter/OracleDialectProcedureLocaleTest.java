@@ -29,8 +29,8 @@ class OracleDialectProcedureLocaleTest {
         Locale.setDefault(Locale.forLanguageTag("tr-TR"));
         try {
             assertThat(new OracleDialect().getCreateProcedureSql(p, "HR", null))
-                    .containsExactly("CREATE OR REPLACE function calc_tax return number is "
-                            + "begin return 1; end;");
+                    .containsExactly("CREATE OR REPLACE function \"HR\".\"CALC_TAX\" return "
+                            + "number is begin return 1; end;");
         } finally {
             Locale.setDefault(previous);
         }

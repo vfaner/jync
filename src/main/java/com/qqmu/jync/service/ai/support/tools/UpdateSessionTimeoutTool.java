@@ -35,6 +35,11 @@ public class UpdateSessionTimeoutTool implements SupportTool {
         this.actions = actions;
     }
 
+    @Override
+    public boolean adminOnly() {
+        return true;
+    }
+
     public String name() {
         return "update_session_timeout";
     }

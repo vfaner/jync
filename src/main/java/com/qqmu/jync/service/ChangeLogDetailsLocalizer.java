@@ -75,6 +75,18 @@ public class ChangeLogDetailsLocalizer {
                     + "|TRANSACTION_TOO_LARGE|YSTREAM_BLOCKED|TARGET_TABLE_MISSING"
                     + "|SCHEMA_MISMATCH_STRIKE_OUT|DESERIALIZATION_STRIKE_OUT|APPLY_STRIKE_OUT"
                     + "|PARSE_STRIKE_OUT): (.+)$", Pattern.DOTALL);
+    /** The optional suffix appended by CdcFailureClassifier.withPurgeHint to a PURGED cause. */
+    private static final Pattern PURGE_HINT_SUFFIX = Pattern.compile(
+            "^(.*?) \\[resume SCN (unknown|\\d+)(?:; oldest still-available redo starts at"
+                    + " SCN (\\d+))?(?:; a log file needed between the resume point and now"
+                    + " is missing \\(archive gap, a deleted file, another thread, or a"
+                    + " resetlogs incarnation\\).*?\\]|; the logs covering the resume point"
+                    + " are gone, so retrying cannot work — rebuild the baseline from a fresh"
+                    + " snapshot, and raise the source's archive retention first if the full"
+                    + " load outlasted it\\])$", Pattern.DOTALL);
+    private static final Pattern SEQUENCE_ALIGN_SUMMARY = Pattern.compile(
+            "^序列对齐：检查 (\\d+) 张表，对齐 (\\d+) 个序列，已一致 (\\d+) 个，跳过 (\\d+) 个，"
+                    + "失败 (\\d+) 个(?:；(.*))?$", Pattern.DOTALL);
     private static final Pattern CDC_TARGETED_REPAIR = Pattern.compile(
             "^targeted repair (REPAIRED|FAILED|CAP_REACHED|DISABLED|NOT_APPLICABLE): (.+)$",
             Pattern.DOTALL);
@@ -567,6 +579,15 @@ public class ChangeLogDetailsLocalizer {
         }
         if ((text = notices(details, locale)) != null) {
             return text;
+        }
+        Matcher sm = SEQUENCE_ALIGN_SUMMARY.matcher(details);
+        if (sm.matches()) {
+            String summary = get(locale, "log.detail.sequenceAlign.summary",
+                    sm.group(1), sm.group(2), sm.group(3), sm.group(4), sm.group(5));
+            if (summary != null) {
+                return sm.group(6) == null ? summary
+                        : summary + "; " + sm.group(6);
+            }
         }
         if ((text = iotdbError(details, locale)) != null) {
             return text;
@@ -1314,6 +1335,27 @@ public class ChangeLogDetailsLocalizer {
     }
 
     private String parkedCause(String cause, Locale locale) {
+        Matcher pm = PURGE_HINT_SUFFIX.matcher(cause);
+        if (pm.matches()) {
+            String anchor = pm.group(2);
+            String oldest = pm.group(3);
+            String key; Object[] args;
+            if (oldest != null && !anchor.equals("unknown")
+                    && Long.parseLong(oldest) <= Long.parseLong(anchor)) {
+                key = "log.detail.cdc.purgeHintGap";
+                args = new Object[]{anchor, oldest};
+            } else if (oldest != null) {
+                key = "log.detail.cdc.purgeHint";
+                args = new Object[]{anchor, oldest};
+            } else {
+                key = "log.detail.cdc.purgeHintNoFloor";
+                args = new Object[]{anchor};
+            }
+            String hint = get(locale, key, args);
+            if (hint != null) {
+                cause = pm.group(1) + hint;
+            }
+        }
         if (cause.startsWith("repeated PG failures: ")) {
             String detail = cause.substring("repeated PG failures: ".length());
             String sentence = get(locale, "log.detail.cdc.sentence.repeatedPg");

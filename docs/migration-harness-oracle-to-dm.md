@@ -27,7 +27,7 @@ mvn test -Dtest=OracleMigrationHarnessIT
 |---|---|
 | 源库 | Oracle 11g+;本机验证可用容器:`docker run -d -p 1521:1521 -e ORACLE_PASSWORD=oracle gvenzl/oracle-free:23`(Apple Silicon 原生;Intel 机器也可用 `gvenzl/oracle-xe:21`) |
 | 目标库 | 达梦 DM8,已建好业务用户(下文以 `JYNC_TEST` 为例),驱动已内置无需另装 |
-| Jync | `jync.jar`(v1.4.0+),`java -jar jync.jar` 启动,浏览器访问 8081 端口 |
+| Jync | `jync.jar`(v1.4.0+),`java -jar jync.jar` 启动,浏览器访问 8080 端口（默认，或按 `server.port` 配置） |
 
 ### 1.1 Oracle 源库造数
 

@@ -187,6 +187,10 @@ no outbound request, and `sync.ai.enabled=false` removes the feature entirely.
 - **Knowledge ships with the jar, any model plugs in**: parameters, prerequisites and known
   limits come from the bundled documentation, never from the internet; OpenAI-compatible
   (including self-hosted), Anthropic and Ollama keys are encrypted at rest and never echoed.
+- **Digest and chat robots**: an optional daily ops digest can be pushed to the alert webhook
+  or email, and DingTalk / Feishu application robots answer read-only questions (signature
+  check, conversation whitelist, rate limit, read-only tools only). See
+  [AI ops digest and DingTalk/Feishu robots](docs/ai-ops.md).
 
 ## Supported databases
 
@@ -214,13 +218,16 @@ and the separate dedicated-migration chains.
 
 ### CDC prerequisites (checked by the task-page self-check)
 
-- **MySQL binlog**: `binlog_format=ROW`, `binlog_row_image=FULL`, and the account needs
-  `REPLICATION SLAVE` and `REPLICATION CLIENT`.
+- **MySQL binlog**: `binlog_format=ROW`, `binlog_row_image=FULL` recommended (with MINIMAL/NOBLOB
+  only direct single-JDBC-target UPDATEs use partial updates; fan-out / Redis / Kafka / RocketMQ
+  paths skip and count missing-column UPDATEs), and the account needs `REPLICATION SLAVE` and
+  `REPLICATION CLIENT`.
 - **Oracle LogMiner / DM LogMiner**: `ARCHIVELOG` enabled plus database- or table-level
   `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`. DM can only mine archived files (adding the online
   redo fails with `-4546`); its archiver normally keeps up with redo, and when the archive
   high-water lags the project detail offers an optional on-demand switch (requires
-  `ALTER SYSTEM`).
+  `ALTER SYSTEM`; switches only when the archived backlog is caught up and the online redo is
+  above the archive high-water, at most once every 5 seconds).
 - **PostgreSQL family**: `wal_level=logical`; SQL Server needs database-level CDC; YashanDB
   YStream needs supplemental logging per table.
 - The default polling mode never reads the source's binlog and installs no triggers, so a
@@ -358,7 +365,7 @@ com.qqmu.jync
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs the full unit suite (8000+ cases) covering dialect and SQL rewriting, full
+`mvn test` runs the full unit suite (8,900+ cases) covering dialect and SQL rewriting, full
 loads and resume, the six CDC engines, Redis projection, Kafka / RocketMQ event targets and
 sources, ETL and workflows, open integration, dedicated migration, alerts, ownership, the AI
 assistant and security.

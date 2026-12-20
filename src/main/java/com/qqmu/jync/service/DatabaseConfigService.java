@@ -588,7 +588,7 @@ public class DatabaseConfigService {
             for (com.qqmu.jync.model.EtlTask task : etlTaskRepository.findUsingConnection(
                     connectionId, com.qqmu.jync.model.EtlTargetKind.KAFKA)) {
                 if (task != null) {
-                    names.add("ETL任务:" + (task.getName() == null
+                    names.add("ETL task: " + (task.getName() == null
                             ? String.valueOf(task.getId()) : task.getName()));
                 }
             }
@@ -597,7 +597,7 @@ public class DatabaseConfigService {
             for (com.qqmu.jync.model.EtlBatch batch : etlBatchRepository.findUsingConnection(
                     connectionId, com.qqmu.jync.model.EtlTargetKind.KAFKA)) {
                 if (batch != null) {
-                    names.add("ETL批次:" + (batch.getName() == null
+                    names.add("ETL batch: " + (batch.getName() == null
                             ? String.valueOf(batch.getId()) : batch.getName()));
                 }
             }
@@ -613,7 +613,7 @@ public class DatabaseConfigService {
                     workflowName = etlWorkflowRepository.findById(node.getWorkflowId())
                             .map(com.qqmu.jync.model.EtlWorkflow::getName).orElse(null);
                 }
-                names.add("工作流脚本:" + (workflowName == null
+                names.add("Workflow script: " + (workflowName == null
                         ? String.valueOf(node.getWorkflowId()) : workflowName));
             }
         }

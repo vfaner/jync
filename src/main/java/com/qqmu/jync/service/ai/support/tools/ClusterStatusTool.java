@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
 /**
  * Read-only view of this deployment's cluster registry and execution leases.
  *
- * <p>The 集群 page is administrator-only, so the tool is too: an operator who cannot see the
+ * <p>The cluster page is administrator-only, so the tool is too: an operator who cannot see the
  * page should not learn other nodes' host names through the assistant. Host names and ports are
  * also on the documented AI data boundary (docs/security-data-boundary.md), so results carry
  * opaque aliases ({@code node-1}, {@code node-2}, …) instead of the registry key or lease owner.
@@ -74,8 +74,8 @@ public class ClusterStatusTool implements ReadOnlyTool {
                 + "(object, owning alias, expiry, live). Use for 'which instances are running', "
                 + "'who is running this project', 'is this node draining', or a rolling-upgrade "
                 + "check. Host names and ports are never returned. Read-only: the assistant cannot "
-                + "enable the registry, drain a node or release a lease; those stay on 系统管理 → "
-                + "集群 or the drain endpoint.";
+                + "enable the registry, drain a node or release a lease; those stay on the "
+                + "System -> Cluster management page or the drain endpoint.";
     }
 
     public Map<String, Object> parameters() {

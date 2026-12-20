@@ -75,8 +75,9 @@ public class DiagnoseProjectTool implements ReadOnlyTool {
                 + "the last N hours (default 24, max 168), CDC position and the settings that "
                 + "explain a mismatch (syncDeletes, truncateBeforeInitialLoad, compare limits). "
                 + "For CDC it also returns performance.diagnosis (PURGED, CONSUMER_ELSEWHERE, "
-                + "POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY) and a suggested "
-                + "sync.batch-size when target batches are the bottleneck. Prefer this over "
+                + "BASELINE_RUNNING, POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY, "
+                + "UNKNOWN) and a suggested sync.cdc.apply-batch-size when target batches are "
+                + "the bottleneck (a config change with restart, not hot-tunable). Prefer this over "
                 + "calling project_status, cdc_status, alerts and recent_failures one by one. "
                 + "projectId comes from list_projects. Cheap.";
     }
@@ -194,7 +195,8 @@ public class DiagnoseProjectTool implements ReadOnlyTool {
         } else if (lag != null && lag > 60 && averageBatch != null && averageBatch > 200) {
             diagnosis = "TARGET_WRITE_SLOW";
             advice = "Events are behind and target batches are slow. Consider a larger"
-                    + " sync.batch-size, then check target IO/indexes/triggers.";
+                    + " sync.cdc.apply-batch-size (config change + restart), then check"
+                    + " target IO/indexes/triggers.";
         } else if (lag != null && lag > 60) {
             diagnosis = "CATCHING_UP";
             advice = "The stream is behind but target batches are fast; inspect source"
@@ -216,11 +218,13 @@ public class DiagnoseProjectTool implements ReadOnlyTool {
         out.put("averageBatchMillis", averageBatch);
         out.put("maxBatchMillis", maxBatch);
         out.put("batchRowsPerSecond", batchRowsPerSecond);
-        out.put("currentBatchSize", properties.getBatchSize());
-        if ("TARGET_WRITE_SLOW".equals(diagnosis)
-                && properties.getBatchSize() < 2000) {
-            out.put("suggestedBatchSize", 2000);
-            out.put("suggestedParameter", "sync.batch-size");
+        int currentApplyBatch = properties.cdcApplyBatchSize();
+        out.put("currentBatchSize", currentApplyBatch);
+        if ("TARGET_WRITE_SLOW".equals(diagnosis)) {
+            int suggested = currentApplyBatch > 0 && currentApplyBatch < 2000
+                    ? 2000 : Math.max(4000, currentApplyBatch * 2);
+            out.put("suggestedBatchSize", suggested);
+            out.put("suggestedParameter", "sync.cdc.apply-batch-size");
         }
         return out;
     }

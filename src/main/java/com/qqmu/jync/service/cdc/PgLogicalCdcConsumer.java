@@ -3698,10 +3698,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             try {
                 String sourceFinding = inspectSourceLongTransaction(sourceConn);
                 String targetFinding = inspectTargetSlowQuery();
-                String diagnosis = "源库：" + sourceFinding + "\n"
-                        + "目标库：" + targetFinding + "\n"
-                        + "排查入口：任务详情页 CDC 状态面板（解码延迟、滞留 WAL、已应用行、目标批量耗时）；"
-                        + "若与重建基线有关，停止任务 → 释放复制槽 → 重建基线。";
+                String diagnosis = "Source: " + sourceFinding + "\n"
+                        + "Target: " + targetFinding + "\n"
+                        + "Where to look: the task's CDC status panel (decode lag, retained WAL, "
+                        + "applied rows, target batch time); if a rebuild is involved: stop the "
+                        + "task, release the replication slot, then rebuild the baseline.";
                 stats.recordLagDiagnosis(diagnosis);
                 log.warn("PG CDC 卡点诊断（项目 {}，槽 {}，{}）：\n{}",
                         project.getId(), slotName,
@@ -3730,7 +3731,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     /** Oldest uncommitted transaction in the current source database (>=30s), in Chinese. */
     private String inspectSourceLongTransaction(Connection conn) {
         String finding = readSourceLongTransaction(conn);
-        return finding != null ? finding : "未发现持续 30 秒以上的未提交事务";
+        return finding != null ? finding : "no uncommitted transaction older than 30s";
     }
 
     static String readSourceLongTransaction(Connection conn) {
@@ -3750,11 +3751,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             if (!rs.next()) {
                 return null;
             }
-            return "发现长事务 pid=" + rs.getLong(1) + " 状态=" + rs.getString(2)
-                    + " 已持续 " + rs.getLong(3) + " 秒，SQL: " + rs.getString(4)
-                    + "（逻辑解码需等它提交后才能越过）";
+            return "long transaction pid=" + rs.getLong(1) + " state=" + rs.getString(2)
+                    + " age=" + rs.getLong(3) + "s, SQL: " + rs.getString(4)
+                    + " (logical decoding cannot pass until it commits)";
         } catch (SQLException e) {
-            return "查询源库 pg_stat_activity 失败：" + e.getMessage();
+            return "could not query source pg_stat_activity: " + e.getMessage();
         }
     }
 
@@ -3762,7 +3763,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private String inspectTargetSlowQuery() {
         DatabaseConfig target = ctx == null ? null : ctx.getTargetConfig();
         if (target == null) {
-            return "目标不是数据库连接，跳过会话检查";
+            return "target is not a database connection; session check skipped";
         }
         DatabaseType.DialectFamily family;
         try {
@@ -3771,17 +3772,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             family = null;
         }
         if (family != DatabaseType.DialectFamily.POSTGRES) {
-            return "目标类型 " + target.effectiveType()
-                    + " 暂不支持自动检查慢 SQL/锁等待，请结合面板「目标批量耗时」判断";
+            return "automatic slow SQL / lock wait inspection is not available for target type "
+                    + target.effectiveType() + "; use the target batch time on the panel";
         }
         if (dataSourceManager.isPoolSaturated(target)) {
-            return "目标连接池已满（所有连接都被占用），任务/查询在等待可用连接";
+            return "target connection pool is full (all connections in use); tasks/queries wait for a connection";
         }
         try (Connection conn = dataSourceManager.getConnection(target)) {
             String finding = readTargetSlowQuery(conn);
-            return finding != null ? finding : "未发现运行超过 5 秒的 SQL 或等锁会话";
+            return finding != null ? finding : "no SQL running over 5s and no lock wait found";
         } catch (SQLException | RuntimeException e) {
-            return "查询目标库 pg_stat_activity 失败：" + e.getMessage();
+            return "could not query target pg_stat_activity: " + e.getMessage();
         }
     }
 
@@ -3804,12 +3805,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             String waitType = rs.getString(3);
             String waitEvent = rs.getString(4);
             String waiting = waitType == null || waitType.isBlank() ? ""
-                    : " 等待=" + waitType + (waitEvent == null || waitEvent.isBlank()
+                    : " wait=" + waitType + (waitEvent == null || waitEvent.isBlank()
                             ? "" : ":" + waitEvent);
-            return "发现慢 SQL/等锁 pid=" + rs.getLong(1) + " 状态=" + rs.getString(2)
-                    + waiting + " 已运行 " + rs.getLong(5) + " 秒，SQL: " + rs.getString(6);
+            return "slow SQL / lock wait pid=" + rs.getLong(1) + " state=" + rs.getString(2)
+                    + waiting + " running=" + rs.getLong(5) + "s, SQL: " + rs.getString(6);
         } catch (SQLException e) {
-            return "查询目标库 pg_stat_activity 失败：" + e.getMessage();
+            return "could not query target pg_stat_activity: " + e.getMessage();
         }
     }
 

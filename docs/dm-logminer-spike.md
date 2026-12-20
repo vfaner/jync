@@ -1,5 +1,7 @@
 # 达梦 DBMS_LOGMNR 实测记录
 
+> **历史验证记录（非当前功能文档）**：本文记录 2026-10 的可行性验证过程，部分结论和参数随后已变化（如按需切换归档的触发条件、达梦 CDC 的位点与事务处理、崖山 YStream 的后续演进）。当前能力、限制与配置以 [configuration.md](configuration.md) 和 [known-limitations.md](known-limitations.md) 为准。
+
 这份记录是一次**可行性验证**，不是功能文档：用于判断 DM / 崖山要不要走独立的日志 CDC 引擎，以及如果走，适配层要补什么。第 1–6 节的结论来自一次真实 DM8 实例（Docker `xuxuclassmate/dameng:latest`，`DB Version: 0x7000c`）；第 7 节是 2026-10-29 对崖山 YashanDB 23.4.7.100 的独立复测。
 
 > **2026-10-28 更正。** 本记录第一版的核心结论（「`SQL_REDO` 不能当 SQL 用，列名被改写成 `COL n`，只能走 `MINE_VALUE`」）**是错的**。原因是挖掘时没有带 `DICT_FROM_ONLINE_CATALOG`，DM 拿不到字典，只能把列名降级成 `COL n` 渲染。带上该选项后 DM 输出标准 SQL，与 Oracle 的 `SQL_REDO` 几乎同形。下面全部是重测后的结果；第一版的错误结论已删除，不是并存。

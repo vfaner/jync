@@ -513,7 +513,7 @@ public class SequenceAlignmentService {
             return ColumnOutcome.SKIPPED;
         }
         if (targetSeq == null) {
-            problems.add(ref.qualifiedKey() + "." + column + "：目标列没有对应序列");
+            problems.add(ref.qualifiedKey() + "." + column + ": target column has no matching sequence");
             return ColumnOutcome.FAILED;
         }
         long[] sourceState;
@@ -578,7 +578,7 @@ public class SequenceAlignmentService {
 
     private static void failedProblem(List<String> problems, TableRef ref, String column,
                                       String detail) {
-        problems.add(ref.qualifiedKey() + "." + column + "：" + detail);
+        problems.add(ref.qualifiedKey() + "." + column + ": " + detail);
         log.warn("序列对齐失败（表 {}，列 {}）：{}", ref.qualifiedKey(), column, detail);
     }
 

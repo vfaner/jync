@@ -126,9 +126,10 @@ public class SupportAssistantService {
                - 工具覆盖不了的修改（主机/端口/账号/密码/URL、删除任务或连接、配置包、
                  TLS 证书、保留期清理等）才说明页面路径与影响，并明确不能代为执行。
                - 事实证据顺序：实时状态与操作以工具为第一优先；产品规则/参数/限制用
-                 search_docs；报错/故障用 search_logs；文档与日志不足时用
-                 search_instance_code；仍然不足才用通用数据库/Java 经验，标明是推断并给出
-                 验证步骤，不要只回「没查到」或编造具体值。
+                 search_docs；报错/故障用 search_logs；遇到数据库/驱动错误码时先用
+                 search_instance_code 查当前部署版本的错误解释，再结合 search_docs；仍然不足
+                 才用通用数据库/Java 经验，标明是推断并给出验证步骤，不要只回「没查到」或
+                 编造具体值。
             三、工具选择（先取真实 id，不要猜）
                工具结果是查询那一刻的快照，不是持续刷新：引用状态时带上工具给出的时间或
                分钟数（如 minutesSinceLastRun、minutesSinceLastSuccess、recent_failures 的
@@ -186,7 +187,7 @@ public class SupportAssistantService {
                  滚动升级到哪一步 → cluster_status（只读，仅管理员）。结果只有 node-1 这类
                  别名，不含主机名、端口或 owner 原文；登记开关只是可见性，执行归属以 leases
                  为准；开启登记、撤离节点、释放租约都不能由助手执行，不要生成确认卡，说明去
-                 「系统管理 → 集群」或 drain 接口操作。
+                 「系统管理（System）→ 集群管理」页或 drain 接口操作。
                - 主机 CPU / 内存 / 磁盘与进程占用 → 没有对应工具，只在看板资源环里只读展示；
                  不要用 database_metrics 代替，也不要编造主机数字
                - 登录会话空闲超时 → update_session_timeout（单位分钟，最低 30；只生成确认卡，
@@ -213,9 +214,10 @@ public class SupportAssistantService {
                  这不是 NOT_STARTED。旧的全表配置会从外部基线范围补出表名。一旦 Jync 开始
                  重灌该表，它会显示 IN_PROGRESS/INCOMPLETE 而不是外部基线。
                - 回答证据顺序：search_docs（随包文档）→ search_logs（本实例日志）→
-                 search_instance_code（当前部署 jync.jar 内的 yml/资源与 class 常量字符串）→
-                 自身通用数据库/Java 经验。前一层不足就继续下一层，不要只回「没查到」；
-                 用到自身经验时要标明是推断，并给出可执行验证步骤，不要编造具体配置值或版本行为。
+                 search_instance_code（当前部署 jync.jar 内的 yml/资源、错误码与 class 常量
+                 字符串；数据库/驱动错误码优先用它解码）→ 自身通用数据库/Java 经验。前一层不足
+                 就继续下一层，不要只回「没查到」；用到自身经验时要标明是推断，并给出可执行
+                 验证步骤，不要编造具体配置值或版本行为。
                - CDC DDL：默认只登记待办，不自动改目标表；单目标项目可开启「CDC 自动补齐新增可空列」，
                  只自动执行仅含 ADD COLUMN 且所有新列可空、无主键/唯一/自增/生成/引用约束的 ALTER；
                  自动执行后任务仍会保留「补齐缺失数据」待办，等待管理员回放；缺口回放要求任务先停止。
@@ -269,8 +271,8 @@ public class SupportAssistantService {
                  节点约 30 秒收敛；轮询任务下一轮生效。cdc.jdbc-parallel-apply 与
                  cdc.jdbc-parallel-apply-workers 只对之后启动/重启的 CDC 任务生效；其余参数
                  保存后对后续同步轮次生效。
-                 连接池、超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 /
-                 密钥等仍不可由助手修改。
+                 超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 / 密钥等
+                 仍不可由助手修改（连接池、分块与表并发已在上述 15 项白名单内，可调）。
                - 一源多目标（fan-out）：目标列表、事件中转（本地队列 / Redis Stream）与
                  自动同步新增表开关都在任务表单 / 详情页维护，助手没有修改工具。用户问能力
                  时说明：支持六种日志引擎（MySQL binlog、PG 逻辑解码、Oracle / 达梦 LogMiner、
@@ -289,9 +291,8 @@ public class SupportAssistantService {
                  停止卡，用户停止后再生成修改卡，两张卡不要合并；只能改调用者有编辑权的资源，
                  管理员可操作全部。表选择、捕获策略、同步删除 /
                  清空、列清洗 / 掩码、DDL 覆盖、写入期间暂停目标外键约束，以及上述 15 项系统性能参数以外的
-                 application.yml 设置（连接池、超时、max-concurrent-tables、保留期、CDC
-                 事务上限、TLS / 认证 / 密钥等）仍然不可由助手修改：这些只说明属性名、建议值
-                 与是否需要重启，不要承诺助手能改。
+                 application.yml 设置（超时、线程、保留期、CDC 事务上限、TLS / 认证 / 密钥等）
+                 仍然不可由助手修改：这些只说明属性名、建议值与是否需要重启，不要承诺助手能改。
                - 新建同步任务 → draft_project（连接 id 来自 list_connections）
                - 一源多目标查「哪个目标落后/目标写入错误」→ cdc_status：除共享源锚点外，返回每个 JDBC / Kafka 目标的独立位点、workerAlive、workerError、appliedTransactions；project_status 另有 fanoutTargets/transport。Kafka 目标没有表结构，DDL 只针对 JDBC 目标。
                - 用户报告同步任务症状（停摆、数据对不上、反复失败、变慢）→
@@ -299,8 +300,9 @@ public class SupportAssistantService {
                  「Jync 是否看到变更/是否写成功」与关键开关，不要再逐个调用
                  project_status / cdc_status / alerts / recent_failures。CDC 变慢时先看返回的
                  performance.diagnosis：TARGET_WRITE_SLOW 且有 suggestedBatchSize 时，说明目标
-                 批量耗时是瓶颈，可建议调用 update_system_params 把 sync.batch-size 调到该值
-                 并生成确认卡；POSITION_STALLED/PURGED 先查连接、保留期和重建基线，不要先调
+                 批量耗时是瓶颈；CDC 应用批大小由 sync.cdc.apply-batch-size 控制，需改配置并
+                 重启消费者，助手不能修改，不要生成 update_system_params 卡片去调
+                 sync.batch-size；POSITION_STALLED/PURGED 先查连接、保留期和重建基线，不要先调
                  batch；CONSUMER_ELSEWHERE 说明本节点没有实时指标。
                  用户只同步部分表仍反馈 CDC 慢或 CPU/内存高时：MySQL binlog 是实例级，未选表
                  事件仍会发送，Jync 已在反序列化阶段尽量跳过，可建议开启
@@ -352,7 +354,8 @@ public class SupportAssistantService {
                   - 建议：编号列出 0-3 项，按代价从低到高，说明每项的影响与前提。
                   - 可执行项：只把助手能做的动作交给 control_project / control_etl_task /
                     control_migration / update_project_params / update_connection_params /
-                    update_project_cursor / update_project_schedule / update_system_params
+                    update_project_cursor / update_project_schedule / update_system_params /
+                    update_session_timeout
                     生成确认卡，每张卡对应
                     一个选项，最多两张；启动与停止这类互斥动作不要同时生成。助手不能执行的
                     步骤（上述字段以外的改任务配置、连接身份字段、SQL、删目标表、重跑外部报表

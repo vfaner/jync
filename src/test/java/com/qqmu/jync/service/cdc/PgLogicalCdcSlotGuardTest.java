@@ -302,7 +302,7 @@ class PgLogicalCdcSlotGuardTest {
         String finding = PgLogicalCdcConsumer.readSourceLongTransaction(conn);
 
         assertThat(finding).contains("pid=4242").contains("idle in transaction")
-                .contains("320 秒").contains("UPDATE orders");
+                .contains("age=320s").contains("UPDATE orders");
     }
 
     @Test
@@ -323,7 +323,7 @@ class PgLogicalCdcSlotGuardTest {
         String finding = PgLogicalCdcConsumer.readTargetSlowQuery(conn);
 
         assertThat(finding).contains("pid=77").contains("Lock:transactionid")
-                .contains("42 秒").contains("INSERT INTO dw.orders");
+                .contains("running=42s").contains("INSERT INTO dw.orders");
 
         Connection broken = mock(Connection.class);
         Statement brokenSt = mock(Statement.class);
@@ -331,7 +331,7 @@ class PgLogicalCdcSlotGuardTest {
         when(brokenSt.executeQuery(contains("pg_stat_activity")))
                 .thenThrow(new java.sql.SQLException("permission denied"));
         assertThat(PgLogicalCdcConsumer.readTargetSlowQuery(broken))
-                .contains("失败").contains("permission denied");
+                .contains("could not query").contains("permission denied");
     }
 
     /** The sentinel must classify as PURGED so the consumer parks instead of retrying. */

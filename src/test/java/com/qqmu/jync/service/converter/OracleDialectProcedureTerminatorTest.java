@@ -34,7 +34,11 @@ class OracleDialectProcedureTerminatorTest {
                 + "/* migrated from MySQL */";
 
         assertThat(dialect.getCreateProcedureSql(procedure(body), "HR", null))
-                .containsExactly(body);
+                .containsExactly("CREATE OR REPLACE PROCEDURE \"HR\".\"SYNC_ORDERS\" AS\n"
+                        + "BEGIN\n"
+                        + "  NULL;\n"
+                        + "END;\n"
+                        + "/* migrated from MySQL */");
     }
 
     @Test
@@ -46,7 +50,7 @@ class OracleDialectProcedureTerminatorTest {
                 + "/";
 
         assertThat(dialect.getCreateProcedureSql(procedure(sql), "HR", null))
-                .containsExactly("CREATE OR REPLACE PROCEDURE sync_orders AS\n"
+                .containsExactly("CREATE OR REPLACE PROCEDURE \"HR\".\"SYNC_ORDERS\" AS\n"
                         + "BEGIN\n"
                         + "  NULL;\n"
                         + "END;");

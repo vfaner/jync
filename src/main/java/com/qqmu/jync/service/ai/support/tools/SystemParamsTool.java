@@ -36,13 +36,16 @@ public class SystemParamsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "Administrator-only read of the editable system performance parameters: "
-                + "batch/fetch sizes, chunking, retry count, intra-table parallelism "
-                + "(sync.full-load-parallelism), table concurrency (sync.max-concurrent-tables), "
-                + "the per-database pool (sync.max-pool-size) and the fan-out cap "
-                + "(sync.fanout.max-targets, 2-100). Returns each key, effective "
-                + "value, application.yml base value, whether an override is active, and the "
-                + "allowed range. Call it before proposing a change. No write. Cheap.";
+        return "Administrator-only read of the editable system performance parameters "
+                + "(15 keys): sync.batch-size, sync.full-load-batch-size, sync.fetch-size, "
+                + "sync.full-load-fetch-size, sync.chunk-size, sync.chunk-target-bytes, "
+                + "sync.adaptive-chunk-size, sync.min-adaptive-chunk-size, sync.max-retries, "
+                + "sync.full-load-parallelism, sync.max-concurrent-tables, "
+                + "sync.max-pool-size, sync.fanout.max-targets, "
+                + "sync.cdc.jdbc-parallel-apply, sync.cdc.jdbc-parallel-apply-workers. "
+                + "Returns each key, effective value, application.yml base value, whether an "
+                + "override is active, and the allowed range. Call it before proposing a "
+                + "change. No write. Cheap.";
     }
 
     public Map<String, Object> parameters() {

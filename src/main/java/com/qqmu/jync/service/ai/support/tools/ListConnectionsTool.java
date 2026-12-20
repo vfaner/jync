@@ -32,9 +32,10 @@ public class ListConnectionsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "List connection names and ids; never returns host, user or URL. Call it first "
-                + "to resolve the databaseId used by database_metrics; draft_project takes the "
-                + "same id.";
+        return "List up to 50 database connection names and ids; never returns host, user or "
+                + "URL. Optional role (SOURCE/TARGET) and query (name substring). Call it first "
+                + "to resolve the databaseId used by database_metrics; draft_project takes "
+                + "sourceDbId/targetDbId from here.";
     }
 
     public Map<String, Object> parameters() {

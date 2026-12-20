@@ -37,19 +37,19 @@ class ChangeLogDetailsLocalizerTest {
 
     @Test
     void cdcLifecycleEntriesAreTranslated() {
-        assertThat(localizer.localize("CDC consumer started", ZH)).isEqualTo("CDC 消费器已启动");
+        assertThat(localizer.localize("CDC consumer started", ZH)).isEqualTo("CDC 消费者已启动");
         assertThat(localizer.localize("LogMiner consumer started", ZH))
-                .isEqualTo("LogMiner 消费器已启动");
-        assertThat(localizer.localize("PG consumer stopped", ZH)).isEqualTo("PG 消费器已停止");
+                .isEqualTo("LogMiner 消费者已启动");
+        assertThat(localizer.localize("PG consumer stopped", ZH)).isEqualTo("PG 消费者已停止");
         assertThat(localizer.localize("SQLServer CDC stopped: lease lost", ZH))
-                .isEqualTo("SQLServer 消费器已停止（租约丢失）");
+                .isEqualTo("SQLServer 消费者已停止（租约丢失）");
         assertThat(localizer.localize("YStream consumer stopped: lease lost", ZH))
-                .isEqualTo("YStream 消费器已停止（租约丢失）");
+                .isEqualTo("YStream 消费者已停止（租约丢失）");
         assertThat(localizer.localize("PG consumer failed: connection reset", ZH))
-                .isEqualTo("PG 消费器失败：connection reset");
+                .isEqualTo("PG 消费者失败：connection reset");
         assertThat(localizer.localize(
                         "CDC consumer failed to start: the source has no replication slot", ZH))
-                .isEqualTo("CDC 消费器启动失败：the source has no replication slot");
+                .isEqualTo("CDC 消费者启动失败：the source has no replication slot");
         assertThat(localizer.localize("baseline rebuilt", ZH)).isEqualTo("基线已重建");
         assertThat(localizer.localize("baseline reset (task disabled)", ZH))
                 .isEqualTo("基线已重置（任务已停用）");
@@ -66,10 +66,10 @@ class ChangeLogDetailsLocalizerTest {
                 + "\tat org.postgresql.core.v3.QueryExecutorImpl.execute";
 
         assertThat(localizer.localize("PG consumer failed: " + detail, ZH))
-                .isEqualTo("PG 消费器失败：" + detail);
+                .isEqualTo("PG 消费者失败：" + detail);
         // The start failure carries the same classifier output.
         assertThat(localizer.localize("CDC consumer failed to start: " + detail, ZH))
-                .isEqualTo("CDC 消费器启动失败：" + detail);
+                .isEqualTo("CDC 消费者启动失败：" + detail);
     }
 
     @Test
@@ -288,7 +288,7 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize("AUTH_FAILURE: Access denied for user 'jync'@'10.0.0.5'", ZH))
                 .isEqualTo("认证失败（AUTH_FAILURE）：Access denied for user 'jync'@'10.0.0.5'");
         assertThat(localizer.localize("PURGED: Could not find first log file name in binary log"
-                + " index file", ZH)).isEqualTo("日志已清除（PURGED）：Could not find first log"
+                + " index file", ZH)).isEqualTo("所需日志已清理（PURGED）：Could not find first log"
                 + " file name in binary log index file");
         assertThat(localizer.localize("SCHEMA_MISMATCH_STRIKE_OUT: the target kept rejecting rows"
                 + " for a column the source has", ZH)).isEqualTo(
@@ -299,10 +299,11 @@ class ChangeLogDetailsLocalizerTest {
         assertThat(localizer.localize("APPLY_STRIKE_OUT: the target kept refusing to apply"
                 + " transactions", ZH)).isEqualTo(
                 "写入连续失败（APPLY_STRIKE_OUT）：目标库持续拒绝写入事务");
-        assertThat(localizer.localize("PARSE_STRIKE_OUT: repeated PG failures: pgoutput 行列数"
-                + " 3 与表 public.t 的列数 4 不一致 (sample: abc)", ZH))
-                .isEqualTo("解析连续失败（PARSE_STRIKE_OUT）：PG 消费器连续失败："
-                        + "pgoutput 行列数 3 与表 public.t 的列数 4 不一致 (sample: abc)");
+        assertThat(localizer.localize("PARSE_STRIKE_OUT: repeated PG failures: pgoutput tuple has"
+                + " 3 column(s), table public.t has 4 column(s) (sample: abc)", ZH))
+                .isEqualTo("解析连续失败（PARSE_STRIKE_OUT）：PG 消费者连续失败："
+                        + "pgoutput tuple has 3 column(s), table public.t has 4 column(s)"
+                        + " (sample: abc)");
         // English keeps the stored wording byte-for-byte.
         assertThat(localizer.localize("AUTH_FAILURE: access denied", Locale.ENGLISH))
                 .isEqualTo("AUTH_FAILURE: access denied");
@@ -393,7 +394,7 @@ class ChangeLogDetailsLocalizerTest {
     @Test
     void aRebaselineRestartFailureIsTranslated() {
         assertThat(localizer.localize("baseline reset; consumer restart failed", ZH))
-                .isEqualTo("基线已重置，但消费器重启失败");
+                .isEqualTo("基线已重置，但消费者重启失败");
         assertThat(localizer.localize("baseline reset; consumer restart failed", Locale.ENGLISH))
                 .isEqualTo("baseline reset; consumer restart failed");
     }

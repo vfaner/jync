@@ -44,10 +44,11 @@ public class ListMigrationsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "List dedicated-migration tasks (Elasticsearch/OpenSearch, MongoDB, KingbaseES) "
-                + "with id, type, enabled, last run time and success. Pass query to match task "
-                + "names, type to match one migration type, or neither to list the newest 10. "
-                + "Call it first to resolve the taskId used by diagnose_migration and "
+        return "List up to 10 dedicated-migration tasks with id, type, enabled, last run time "
+                + "and success. Types: ES_TO_EASYSEARCH (Elasticsearch/OpenSearch to "
+                + "Easysearch), MONGODB_TO_MONGODB, MONGODB_TO_KINGBASE. Pass query to match "
+                + "task names, type to match one migration type, or neither to list the newest "
+                + "10. Call it first to resolve the taskId used by diagnose_migration and "
                 + "control_migration.";
     }
 

@@ -65,10 +65,11 @@ public class UpdateSystemParamsTool implements SupportTool {
                 + "target per-table parallel CDC replay on one source slot), "
                 + "sync.cdc.jdbc-parallel-apply-workers (1-8, worker connections; keep target "
                 + "pool >= 1 + workers + spare). "
-                + "sync.batch-size takes effect for the next batch of a running CDC consumer on "
-                + "this node and the next polling round; other nodes converge within about 30 "
-                + "seconds. Other keys apply to subsequent sync rounds; CDC parallel apply "
-                + "takes effect for CDC consumers started or restarted after the change. "
+                + "Most keys apply to the next sync round (sync.batch-size affects polling "
+                + "batches and some metadata reads, not the CDC apply batch size, which is "
+                + "sync.cdc.apply-batch-size in application.yml); CDC parallel apply takes "
+                + "effect for CDC consumers started or restarted after the change, and values "
+                + "saved on one node converge across nodes within about 30 seconds. "
                 + "Security, TLS, credentials, retention and comparison/delete semantics are "
                 + "not editable. Nothing is written until Confirm.";
     }

@@ -141,7 +141,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.full-load-drop-indexes` | `false` | 首次全量装载期间临时删除目标表（仅 **PostgreSQL / KingbaseES**）的**非唯一、非主键、非排他**二级索引，装载结束后按 `pg_get_indexdef` 返回的原文重建，省去大表基线逐行维护二级索引的开销。唯一索引（含 upsert 匹配的主键）与分区表始终不动，装载期间约束语义不变。需要目标账号是表的属主；删除或重建失败不会让装载失败，重建失败会在 ERROR 日志里给出可直接执行的 `CREATE INDEX` 原文，需要人工补建。只作用于首次全量，后续增量与 full-compare 轮次不触发 |
 | `sync.oracle-statement-cache-size` | `200` | Oracle 驱动的隐式 PreparedStatement 缓存条数（每条物理连接），减少轮询/CDC 每轮重新 prepare；表很多（几百张以上）时可调大，内存随条数增长，0 关闭。Oracle 预置连接同时注入 `defaultRowPrefetch=500`（短查询每次取 500 行；显式 setFetchSize 的流式读不受影响） |
 | SQL Server 预置 URL | 带 `sendStringParametersAsUnicode=false` | 字符串参数按 varchar 发送，varchar 游标/键列比较不走隐式 nvarchar 转换（避免索引扫描） |
-| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=16384` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
+| MySQL 系预置 URL | 带 `rewriteBatchedStatements=true` 与 `cachePrepStmts=true&prepStmtCacheSize=1024&prepStmtCacheSqlLimit=16384` | 批写折多行 VALUES + 客户端语句缓存；跨广域网的源可在 extraParams 加 `compressionAlgorithms=zstd,deflate` 启 wire 压缩（局域网不建议：CPU 换不到带宽） |
 | `sync.crypto-suite` | `default` | 存储加密与摘要套件的**默认值**：`default`（AES-256-GCM / SHA-256）或 `gm`（SM4-GCM / SM3）。实际以系统配置 → 安全加固 的「加密套件」为准（保存即生效，无需重启），此处只决定从未在页面切换过时的取值。只影响新写入，存量 `enc:` 值与旧 API 令牌两种套件下都可读，切换无需迁移。连接信息脱敏档位同样在系统配置 → 安全加固 |
 | `sync.ai.enabled` | `true` | 置 `false` 则 AI 菜单与接口一并下线；这是部署级硬关，「系统管理 → 系统配置 → AI 辅助」的页面开关置灰且无法覆盖。留空/`true` 时由页面开关决定（默认开） |
 | `sync.ai.digest-enabled` | `false` | 每日运维摘要：汇总 24h 项目 / 变更日志 / 告警 / ETL 情况，经 AI 写成摘要后推送到告警 Webhook 或邮件。需要已启用的 AI 提供方与至少一个告警通道；页面无开关 |
@@ -186,6 +186,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.reconnect-backoff-ms` | `1000` | 断线重连的初始退避 |
 | `sync.cdc.reconnect-backoff-max-ms` | `60000` | 断线重连的退避上限 |
 | `sync.cdc.jdbc-scoped-connection` | `true` | 直连 JDBC 目标的 CDC 消费者在整个运行期复用**一个**目标连接（每个源事务仍单独提交），不再每事务借还池连接；应用失败会把该连接标记为可疑并在下一事务重新打开，消费者停止时由管理器释放。默认开启：长连接会占用目标池一个席位，且目标端连接空闲超时/故障需由重开逻辑兜底。语句仍按事务准备（驱动缓存生效） |
+| `sync.cdc.jdbc-parallel-apply` | `true` | 直连 JDBC 目标的 CDC 按表并行回放（默认开启）：单个源事务/合并批次涉及多表且总行数达到阈值时分给多个目标连接并行写，同一个槽和一个位点不变；同一张表固定同一 worker 保序，小事务/单表事务走单连接，并行失败自动回退顺序重放并冷却。只对之后启动/重启的消费者生效；`update_system_params` 可调 |
+| `sync.cdc.jdbc-parallel-apply-workers` | `2` | 并行回放 worker 连接数（1–8）；目标连接池需满足 `pool >= 1 + workers + 余量`；`update_system_params` 可调 |
+| `sync.cdc.jdbc-parallel-apply-cooldown-ms` | `60000` | 连续 2 次并行回退后暂停并行回放、改顺序执行的冷却时间；`0` 关闭冷却 |
 | `sync.cdc.idle-backoff-max-ms` | `0` | 会话式轮询引擎（PostgreSQL 轮询、SQL Server CDC、YStream）的空闲退避上限：连续空闲轮询按 2× 递增到该值，任何捞到数据的轮次立即回到零等待，失败轮重置阶梯并走重连退避。`0` 关闭（每次空闲仍按项目/引擎的 `idle-poll-ms`）。LogMiner 始终使用同样的阶梯 |
 | `sync.cdc.mysql-group-commit` | `true` | MySQL binlog：把多个源事务合并成一次目标提交（默认开启；单目标，fan-out 项目除外）。事务按主键跨事务折叠（后到操作覆盖先到），达到事务数/行数上限或刷写间隔时一次应用并提交；带落盘/一次性 LOB 的事务会先落地已折叠行再立即应用（LOB 文件在事务结束后即释放），组内空事务先提交当前组再推进位点。失败整组回滚、位点不前进，从最后已提交位点重放 |
 | `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
@@ -213,7 +216,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.pg.streaming-idle-ms` | `300000` | 流式周期在没有任何解码消息时的最长等待（默认 5 分钟）：超大事务在提交前由源端完整解码，期间不会推送消息，需留足等待时间避免反复重连；`0` 回退 30 秒。调小只会让完全空闲的流更早结束本轮并重连；自动补列与新表发现由流式循环内周期维护执行，不依赖结束本轮；调大适合超大事务 |
 | `sync.cdc.pg.max-rows-per-cycle` | `100000` | 一个 drain 周期最多消费的变更行数，余额在下一周期继续；`0` 回退为 `batch-size` |
 | `sync.cdc.pg.idle-poll-ms` | `500` | PostgreSQL 逻辑解码真空闲休眠 |
-| `sync.cdc.pg.idle-flush-ms` | `30000` | 空闲时把槽推进到 peek 前捕获的 flush LSN，释放低写入源库的 WAL；`0` 关闭；仅 PostgreSQL |
+| `sync.cdc.pg.idle-flush-ms` | `30000` | 空闲时把槽推进到 peek 前捕获的 flush LSN，释放低写入源库的 WAL；流式周期完全空闲结束时也会在槽非活跃后做一次非消费 peek 确认、检查预备事务并推进槽（不推进消费位点）；`0` 关闭；仅 PostgreSQL |
 | `sync.cdc.pg.wal-retention-warn-bytes` | `4294967296` | 复制槽滞留 WAL 的面板告警阈值（4 GiB） |
 | `sync.cdc.pg.slot-lag-warn-bytes` | `10737418240` | 复制槽解码延迟（`pg_current_wal_lsn() - confirmed_flush_lsn`）的面板告警阈值（10 GiB）；`0` 关闭告警但仍显示数值 |
 | `sync.cdc.pg.release-disabled-slot-hours` | `0` | 停用的 PG 逻辑 CDC 任务持续多少小时后自动释放源库复制槽并重置基线（下次启动重建）；`0` 关闭自动释放，仍可在任务详情页手动「释放复制槽」 |
@@ -223,7 +226,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cluster.heartbeat-ms` | `10000` | 节点心跳间隔；超过三个间隔未更新在「集群」页显示为离线 |
 | `sync.cluster.shared-sessions` | `false` | 会话写入元数据库（Spring Session JDBC），多实例无需粘性会话；首次开启自动建表 |
 | `sync.cluster.drain-token` | 空 | 回环撤离接口 `POST /api/cluster/drain` 的共享密钥；空值关闭该接口 |
-| `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；`false` 整行跳过并按表计数（fan-out / Redis 目标始终整行跳过） |
+| `sync.cdc.pg.partial-lob-update` | `true` | UPDATE 因未变化的 TOAST 列缺值时：`true` 只更新流里有值的列（仅直连 JDBC 目标），大字段保留目标原值；目标缺行（影响 0 行）按表计入缺列跳过并提示单表重载/全量补齐；`false` 整行跳过并按表计数（INSERT 复用已有 TOAST 值；fan-out / Redis / 直连 Kafka / RocketMQ 目标始终整行跳过） |
 | `sync.cdc.mssql.group-commit` | `true` | 把一个 drain 窗口内的多个源事务合并成一次目标提交（默认开启）：按主键跨事务折叠（后到覆盖先到），窗口行数受 `max-rows-per-cycle` 限制；目标读者看到窗口最终状态，失败整窗从原水位重放 |
 | `sync.cdc.mssql.max-rows-per-cycle` | `100000` | SQL Server CDC 单周期折叠行数上限，在事务边界停下；`0` 不限 |
 | `sync.cdc.mssql.idle-poll-ms` | `1000` | SQL Server CDC 真空闲休眠 |
@@ -232,6 +235,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.position-stall-warn-seconds` | `300` | 最近仍有事件活动、但位点超过此时间未推进时触发告警；空闲源不会触发；`0` 关闭 |
 | `sync.cdc.target-table-repair-enabled` | `true` | 回放发现目标表被删时，只重建并重灌这张（这几张）表，位点不动 |
 | `sync.cdc.target-table-repair-max-attempts` | `3` | 连续修复仍缺表的上限，达到即停车；任何成功事务都会重置计数 |
+| `sync.fanout.transport` | `SPOOL` | 一源多目标默认事件中转：`SPOOL`（本地追加文件，无外部依赖）或 `REDIS`（Redis Stream；项目级可复用已配置的单机 Redis 目标） |
+| `sync.fanout.redis-uri` | `redis://127.0.0.1:6379/0` | 兼容旧配置的 Redis 中转回退地址；任务级已选 Redis 目标时优先复用该目标 |
+| `sync.fanout.redis-max-len` | `0` | Redis Stream 近似 MAXLEN 裁剪上限；`0` 不裁剪。裁剪按所有活跃目标确认位点推进，慢目标未确认时不裁剪 |
+| `sync.fanout.max-targets` | `20` | 一源多目标项目允许的目标总数（含主目标，2–100）；`update_system_params` 可调，对新保存/修改的目标列表生效 |
 
 > 连接密码、AI 密钥、告警 Webhook 地址与告警邮件的 SMTP 密码以 AES-256 加密存储，`enc:` 前缀防止重复加密；密钥留空时首启自动生成并写入 `data/<库名>.key`。
 
@@ -468,9 +475,9 @@ app:
 
 | 引擎 | 源库前提 | 位点 |
 |---|---|---|
-| MySQL binlog | 5.7+；`log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`；账号具备 `REPLICATION SLAVE` 与 `REPLICATION CLIENT`；binlog 保留 ≥ 24h | binlog 文件 + 偏移（含 GTID） |
+| MySQL binlog | 5.7+；`log_bin=ON`、`binlog_format=ROW`、推荐 `binlog_row_image=FULL`（MINIMAL/NOBLOB 仅直连 JDBC 单目标 UPDATE 走部分更新，其余路径缺列跳过）；账号具备 `REPLICATION SLAVE` 与 `REPLICATION CLIENT`；binlog 保留 ≥ 24h | binlog 文件 + 偏移（含 GTID） |
 | Oracle LogMiner | 11g+；`ARCHIVELOG` 模式；库级 `SUPPLEMENTAL LOG DATA`；表级 `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`；挖掘权限；归档保留 ≥ 24h | SCN |
-| 达梦 LogMiner | DM8；`ARCH_MODE=Y` 归档模式；优先 `RLOG_APPEND_LOGIC=2`（redo 含完整旧镜像）；只能为 1 时直连 JDBC 目标使用部分列更新，扇出/消息队列/Redis 目标仍需 2；如需 CDC 同步 LOB，另设 `LOGMNR_PARSE_LOB=1`、`LOB_MAX_INROW_LEN=8000`（只覆盖 8KB 以内的 LOB）；`V$ARCHIVED_LOG` 可读且 `DBMS_LOGMNR` 可执行；只能挖已归档文件，归档切换周期影响延迟；高水位落后时可在项目开启按需切换（需 `ALTER SYSTEM`） | SCN（`MAX(NEXT_CHANGE#)`） |
+| 达梦 LogMiner | DM8；`ARCH_MODE=Y` 归档模式；优先 `RLOG_APPEND_LOGIC=2`（redo 含完整旧镜像）；只能为 1 时直连 JDBC 目标使用部分列更新，扇出/消息队列/Redis 目标仍需 2；如需 CDC 同步 LOB，另设 `LOGMNR_PARSE_LOB=1`、`LOB_MAX_INROW_LEN=8000`（只覆盖 8KB 以内的 LOB）；`V$ARCHIVED_LOG` 可读且 `DBMS_LOGMNR` 可执行；只能挖已归档文件，归档切换周期影响延迟；高水位落后时可在项目开启按需切换（需 `ALTER SYSTEM`；仅当已归档积压追平且 `V$RLOG.FILE_LSN` 高于归档高水位时才会切换，最多每 5 秒一次） | SCN（`MAX(NEXT_CHANGE#)`） |
 | PostgreSQL 逻辑解码 | PostgreSQL 11+ 及 PG 系国产内核（openGauss、GaussDB、Kingbase、Highgo、Vastbase、Oscar、RaseSQL、SeaBoxSQL）；`wal_level=logical`；账号具备 `REPLICATION`（openGauss 不要求该属性）；表 `REPLICA IDENTITY` 非 `NOTHING`；openGauss 建议 `enable_slot_log=on` | LSN |
 | SQL Server CDC | 2012+；库级 `sp_cdc_enable_db`；SQL Server Agent 运行中；账号在 `cdc_Admin` / `cdc_reader` | LSN |
 | 崖山 YStream | YashanDB 23.4+；`ARCHIVELOG` 且连的是主库；账号具备 `CREATE SESSION`、`SELECT ANY TABLE`、`YSTREAM_CAPTURE`、`SELECT ANY DICTIONARY`；**每张选表**执行 `ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS`；必须显式选表；每个实例最多 32 个 YStream 服务 | 五元组（`commitScn` / 实例号 / `groupLsn` / `groupOffset` / 行号） |
