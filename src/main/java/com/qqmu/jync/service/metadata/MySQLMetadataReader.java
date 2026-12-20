@@ -90,22 +90,10 @@ public class MySQLMetadataReader extends GenericMetadataReader {
             throws SQLException {
         TableMeta table = super.readTable(conn, schema, tableName, includeDetail,
                 includeForeignKeys);
-        String remarks = table.getRemarks();
-        if (remarks == null || remarks.isBlank()) {
-            String comment = commentsFor(conn, schema).get(tableName);
-            if (comment == null || comment.isBlank()) {
-                comment = commentsFor(conn, schema)
-                        .get(tableName.toLowerCase(java.util.Locale.ROOT));
-            }
-            if (comment != null && !comment.isBlank()) {
-                table.setRemarks(comment);
-            }
-        }
-        java.util.Map<String, String> collations = collationsFor(conn, schema);
-        String collation = collations.get(tableName);
-        if (collation == null) {
-            collation = collations.get(tableName.toLowerCase(java.util.Locale.ROOT));
-        }
+        // Resolve the table collation before comments: a brand-new table inserted after the
+        // schema-wide caches were populated is absent from them, and refreshing here must
+        // invalidate the comment/column/mixed caches too.
+        String collation = resolveTableCollation(conn, schema, tableName);
         if (collation != null && !collation.isBlank()) {
             String tableCharset = charsetOf(collation);
             // A mixed-charset table cannot be represented by one target default: inheriting
@@ -120,42 +108,105 @@ public class MySQLMetadataReader extends GenericMetadataReader {
                 table.setCharset(tableCharset);
             }
         }
+        String remarks = table.getRemarks();
+        if (remarks == null || remarks.isBlank()) {
+            Map<String, String> comments = commentsFor(conn, schema);
+            String comment = lookupTable(comments, tableName);
+            if (comment != null && !comment.isBlank()) {
+                table.setRemarks(comment);
+            }
+        }
         applyColumnCollations(conn, schema, tableName, table);
         return table;
+    }
+
+    private static String lookupTable(Map<String, String> values, String tableName) {
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        String value = values.get(tableName);
+        return value != null ? value : values.get(tableName.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * Table collation from the schema-wide cache, refreshing the schema-wide caches once
+     * when the table is absent. The absence is the signature of a table created after the
+     * cache read (a really absent table will still miss after the refresh).
+     */
+    String resolveTableCollation(Connection conn, String schema, String tableName) {
+        Map<String, String> collations = collationsFor(conn, schema);
+        String collation = lookupTable(collations, tableName);
+        if (collation == null) {
+            invalidateSchemaCaches(conn, schema);
+            collation = lookupTable(collationsFor(conn, schema), tableName);
+        }
+        return collation;
+    }
+
+    /**
+     * Drops the schema-wide metadata caches for this server+schema. Called when a table is
+     * missing from the cached table-collation map: the map was read before a new table was
+     * created (or the table appeared via a DDL), and reusing the older column/comment/mixed
+     * entries would build the target table without its real charset/collation overrides.
+     */
+    private void invalidateSchemaCaches(Connection conn, String schema) {
+        String catalog = catalogFor(conn, schema);
+        String key = metadataCacheKey(conn, catalog);
+        collationCache.remove(key);
+        columnCollationCache.remove(key);
+        mixedCharsetCache.remove(key);
+        commentCache.remove(key);
     }
 
     /**
      * Copies each character column's own charset/collation from the cached schema-wide
      * information_schema read. Failures are advisory: null columns simply inherit the table
-     * default as before.
+     * default as before. If a character column is still unresolved (a table/column created
+     * after the cached read), the column cache is refreshed once and applied again.
      */
     private void applyColumnCollations(Connection conn, String schema, String tableName,
                                        TableMeta table) {
-        boolean hasCharacterColumn = table.getColumns().stream()
-                .anyMatch(com.qqmu.jync.dto.meta.ColumnMeta::isCharacterType);
-        if (!hasCharacterColumn) {
+        if (table.getColumns().stream()
+                .noneMatch(com.qqmu.jync.dto.meta.ColumnMeta::isCharacterType)) {
             return;
         }
+        if (!applyColumnCollationsFrom(conn, schema, tableName, table)) {
+            String catalog = catalogFor(conn, schema);
+            columnCollationCache.remove(metadataCacheKey(conn, catalog));
+            applyColumnCollationsFrom(conn, schema, tableName, table);
+        }
+    }
+
+    /** @return false when a character column has no cached collation entry yet */
+    private boolean applyColumnCollationsFrom(Connection conn, String schema, String tableName,
+                                              TableMeta table) {
         Map<String, Map<String, ColumnCollation>> byTable =
                 columnCollationsFor(conn, schema);
         if (byTable == null || byTable.isEmpty()) {
-            return;
+            return false;
         }
         Map<String, ColumnCollation> columns = byTable.get(tableName);
         if (columns == null) {
             columns = byTable.get(tableName.toLowerCase(java.util.Locale.ROOT));
         }
         if (columns == null) {
-            return;
+            return false;
         }
+        boolean complete = true;
         for (var column : table.getColumns()) {
+            if (!column.isCharacterType()) {
+                continue;
+            }
             ColumnCollation cc = columns.get(
                     column.getName().toUpperCase(java.util.Locale.ROOT));
             if (cc != null) {
                 column.setCharset(cc.charset());
                 column.setCollation(cc.collation());
+            } else {
+                complete = false;
             }
         }
+        return complete;
     }
 
     private Map<String, Map<String, ColumnCollation>> columnCollationsFor(Connection conn,

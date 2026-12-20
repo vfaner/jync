@@ -60,6 +60,33 @@ class MySQLTableCollationTest {
     }
 
     @Test
+    void aTableCreatedAfterTheCachedSchemaReadTriggersARefresh() throws Exception {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet first = mock(ResultSet.class);
+        ResultSet second = mock(ResultSet.class);
+        when(conn.getCatalog()).thenReturn("school");
+        when(conn.getMetaData()).thenReturn(meta);
+        when(meta.getURL()).thenReturn("jdbc:mysql://db.example:3306/school");
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(first, second);
+        when(first.next()).thenReturn(true, false);
+        when(first.getString(1)).thenReturn("OLD_TABLE");
+        when(first.getString(2)).thenReturn("utf8mb4_general_ci");
+        when(second.next()).thenReturn(true, true, false);
+        when(second.getString(1)).thenReturn("OLD_TABLE", "NEW_TABLE");
+        when(second.getString(2)).thenReturn("utf8mb4_general_ci", "utf8mb4_0900_ai_ci");
+
+        MySQLMetadataReader reader = new MySQLMetadataReader();
+        assertThat(reader.collationsFor(conn, "school"))
+                .containsEntry("OLD_TABLE", "utf8mb4_general_ci");
+        assertThat(reader.resolveTableCollation(conn, "school", "new_table"))
+                .isEqualTo("utf8mb4_0900_ai_ci");
+        verify(conn, org.mockito.Mockito.times(2)).prepareStatement(anyString());
+    }
+
+    @Test
     void theCharsetIsTheCollationPrefix() {
         assertThat(MySQLMetadataReader.charsetOf("utf8mb4_0900_ai_ci")).isEqualTo("utf8mb4");
         assertThat(MySQLMetadataReader.charsetOf("gbk_chinese_ci")).isEqualTo("gbk");
