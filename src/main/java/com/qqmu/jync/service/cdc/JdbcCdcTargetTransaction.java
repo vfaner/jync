@@ -76,8 +76,19 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
                                     CdcWritePlanCache plans,
                                     java.util.function.IntSupplier batchSize,
                                     Runnable failureHook) throws SQLException {
-        this.applier = new CdcEventApplier(ctx, stats, queryTimeoutSeconds, plans, true,
-                batchSize);
+        this(sharedConnection,
+                new CdcEventApplier(ctx, stats, queryTimeoutSeconds, plans, true, batchSize),
+                failureHook);
+    }
+
+    /**
+     * Run-scoped mode with a reused applier: the applier keeps each plan's
+     * PreparedStatement on the shared connection across source transactions, so small
+     * streaming commits do not re-Parse the same upsert/delete statement every group.
+     */
+    JdbcCdcTargetTransaction(Connection sharedConnection, CdcEventApplier sharedApplier,
+                             Runnable failureHook) throws SQLException {
+        this.applier = sharedApplier;
         this.connection = sharedConnection;
         this.originalAutoCommit = sharedConnection.getAutoCommit();
         sharedConnection.setAutoCommit(false);

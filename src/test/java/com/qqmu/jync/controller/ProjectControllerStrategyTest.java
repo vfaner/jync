@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.CaptureStrategy;
+import com.qqmu.jync.model.CdcPosition;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
@@ -54,7 +55,7 @@ import com.qqmu.jync.service.cdc.CdcRuntimeStats;
  * (value=/picked/checked/data-original-strategy),不依赖渲染语言。
  */
 @WebMvcTest(ProjectController.class)
-@Import(GlobalModelAdvice.class)
+@Import({GlobalModelAdvice.class, com.qqmu.jync.service.ChangeLogDetailsLocalizer.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 @WithMockUser(roles = "ADMIN")
 class ProjectControllerStrategyTest {
@@ -97,6 +98,17 @@ class ProjectControllerStrategyTest {
         project.setEnabled(enabled);
         SyncConfig config = new SyncConfig();
         config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        when(projectService.loadConfig(project)).thenReturn(config);
+        return project;
+    }
+
+    /** Stubs a stopped PG logical CDC project with the given source type and plugin. */
+    private Project stubPgLogicalDetail(DatabaseType sourceType, String pgPlugin) {
+        Project project = stubDetail(sourceType);
+        project.setEnabled(false);
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.PG_LOGICAL_CDC);
+        config.setPgPlugin(pgPlugin);
         when(projectService.loadConfig(project)).thenReturn(config);
         return project;
     }
@@ -609,6 +621,86 @@ class ProjectControllerStrategyTest {
         assertThat(page).doesNotContain("badge-recommend");
         // 显式 POLLING 项目绝不该去碰 binlog 探测(性能 + 语义双重理由)。
         verify(cdcOperationsService, never()).probeProject(anyLong());
+    }
+
+    @Test
+    void stoppedKingbaseCardShowsStreamingForSyslogicalOutput() throws Exception {
+        stubPgLogicalDetail(DatabaseType.KINGBASE, "syslogical_output");
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("Streaming (START_REPLICATION)")
+                .doesNotContain("Pull (peek_changes)");
+    }
+
+    @Test
+    void stoppedKingbaseCardShowsAutoWhenPluginInherited() throws Exception {
+        stubPgLogicalDetail(DatabaseType.KINGBASE, null);
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment)
+                .contains("Auto (prefers syslogical_output streaming, otherwise pull)")
+                .doesNotContain("Auto (prefers pgoutput streaming, otherwise pull)")
+                .doesNotContain("Pull (peek_changes)");
+    }
+
+    @Test
+    void stoppedPostgresCardNamesPgoutputAsTheAutoPreference() throws Exception {
+        stubPgLogicalDetail(DatabaseType.POSTGRESQL, null);
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment)
+                .contains("Auto (prefers pgoutput streaming, otherwise pull)")
+                .doesNotContain("Auto (prefers syslogical_output streaming, otherwise pull)")
+                .doesNotContain("Pull (peek_changes)");
+    }
+
+    @Test
+    void stoppedKingbaseCardShowsPullForExplicitTestDecoding() throws Exception {
+        stubPgLogicalDetail(DatabaseType.KINGBASE, "test_decoding");
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("Pull (peek_changes)")
+                .doesNotContain("Streaming (START_REPLICATION)");
+    }
+
+    @Test
+    void stoppedKingbaseCardShowsPlannedSlotWhenNoBaselinePositionExists() throws Exception {
+        stubPgLogicalDetail(DatabaseType.KINGBASE, "syslogical_output");
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment)
+                .contains("Planned slot name; created when the next baseline starts.");
+    }
+
+    @Test
+    void stoppedKingbaseCardPrefersTheRecordedSlotNameOverTheConfiguredPrefix() throws Exception {
+        stubPgLogicalDetail(DatabaseType.KINGBASE, "syslogical_output");
+        CdcPosition position = new CdcPosition();
+        position.setPgSlotName("jync_recorded_1");
+        when(cdcPositionStore.find(1L)).thenReturn(Optional.of(position));
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("jync_recorded_1")
+                .doesNotContain("jync_1")
+                .doesNotContain("Planned slot name");
     }
 
     // —— CDC 面板轻量片段端点(5 秒刷新的新目标)+ 停用项目重建基线提示 ——

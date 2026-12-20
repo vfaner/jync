@@ -45,7 +45,8 @@ public final class PgOutputParser {
         return switch (oid) {
             case 16 -> "bool";
             case 17 -> "bytea";
-            case 18, 19, 25, 114, 1042, 1043, 1186, 2950, 3802 -> "text"; // char/name/json/bpchar/varchar/interval/uuid/jsonb
+            // Text-like built-ins need no coercion; null is the raw-text fast path.
+            case 18, 19, 25, 114, 1042, 1043, 1186, 2950, 3802 -> null;
             case 20 -> "int8";
             case 21 -> "int2";
             case 23, 26 -> "int4";       // int4 / oid
@@ -72,9 +73,10 @@ public final class PgOutputParser {
                             CompactRow.RowSchema keySchema, String qualifiedName) {
         Relation(String schema, String name, List<Column> columns) {
             this(schema, name, columns,
-                    new CompactRow.RowSchema(columns.stream().map(Column::name).toList()),
+                    PgTestDecodingParser.schemaFor(
+                            columns.stream().map(Column::name).toList()),
                     columns.stream().filter(Column::key).toList(),
-                    new CompactRow.RowSchema(columns.stream().filter(Column::key)
+                    PgTestDecodingParser.schemaFor(columns.stream().filter(Column::key)
                             .map(Column::name).toList()),
                     PgTestDecodingParser.formatQualified(schema, name));
         }
@@ -368,8 +370,8 @@ public final class PgOutputParser {
                     // text instead of being converted as that built-in. Text-like built-ins
                     // (the common case) are already raw — skip the coercion lookup entirely.
                     String builtin = column.builtinType();
-                    values.putDirect(i, builtin == null || "text".equals(builtin) ? raw
-                            : PgTestDecodingParser.coerceByType(raw, builtin));
+                    values.putDirect(i, builtin == null ? raw
+                            : PgTestDecodingParser.coerceNormalized(raw, builtin));
                     break;
                 }
                 case 'b': {

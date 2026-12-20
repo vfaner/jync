@@ -1023,14 +1023,16 @@ public class SyncProperties {
         @Getter
         @Setter
         public static class Pg {
-            /** Rows fetched per pg_logical_slot_peek_changes batch (pull), or message batch size when streaming. */
+            /** Rows fetched per pg_logical_slot_peek_changes batch (pull), or row-change batch size when streaming. */
             private long batchSize = 5_000L;
             /**
-             * Rows one drain cycle may consume before it stops at the next transaction
-             * boundary. A cycle owns a fresh connection, a dialect probe, the slot checks
-             * and a retained-WAL sample; draining exactly one {@link #batchSize} batch per
-             * cycle paid all of that every 1 000 changes. Stopping at this budget instead
-             * keeps a busy stream on one connection. 0 falls back to {@code batchSize}.
+             * Polling only: rows one drain cycle may consume before it stops at the next
+             * transaction boundary. A polling cycle owns a fresh connection, a dialect
+             * probe, the slot checks and a retained-WAL sample; draining exactly one
+             * {@link #batchSize} batch per cycle paid all of that every batch. Stopping at
+             * this budget instead keeps a busy poller on one connection. Streaming stays on
+             * its long-lived replication connection and is bounded by the idle timeout and a
+             * generous wall-clock backstop instead. 0 falls back to {@code batchSize}.
              */
             private long maxRowsPerCycle = 100_000L;
             /** Idle poll interval when the slot drained (nothing pending). */
@@ -1095,6 +1097,14 @@ public class SyncProperties {
              * transaction boundaries and does not depend on this timeout.
              */
             private long streamingIdleMs = 300_000L;
+            /**
+             * Optional streaming group-commit linger window in milliseconds (default 0 =
+             * flush as soon as the driver has no buffered message). When positive, a
+             * committed group below the row bound keeps polling for up to this window so
+             * low-concurrency small transactions can still share one target commit; it
+             * trades latency (at most this window) for throughput. Set 0 for lowest latency.
+             */
+            private long streamingGroupCommitLingerMs = 0L;
             /**
              * Streaming for KingbaseES {@code syslogical_output} through the kingbase8
              * driver's KBReplicationConnection API (on by default). Verified on

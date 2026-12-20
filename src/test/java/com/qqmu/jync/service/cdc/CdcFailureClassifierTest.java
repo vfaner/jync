@@ -73,6 +73,20 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void kingbaseUnresolvablePublicationParksAsPurged() {
+        // A KingbaseES syslogical_output slot created before its publication cannot resolve
+        // a publication created later. Recreating it does not repair the slot; the consumer
+        // wraps the failure with the PG cdc purge sentinel (release slot + rebuild baseline)
+        // so the project parks instead of reconnecting forever.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ERROR: publication \"jync_pub_1\" does not exist — PG cdc purge:"
+                        + " KingbaseES syslogical_output slot 'jync_1' cannot resolve"
+                        + " publication 'jync_pub_1'; release the replication slot and"
+                        + " rebuild the baseline")))
+                .isEqualTo(CdcFailureClassifier.Kind.PURGED);
+    }
+
+    @Test
     void serverIdConflictClassified() {
         assertThat(CdcFailureClassifier.classify(new IOException(
                 "A fatal error occurred while trying to connect as a slave: "

@@ -444,6 +444,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - **GaussDB / openGauss**：使用内置 `JyncGaussDialect`（社区 GaussDB 方言 + 聚合支持修正 + JDBC 元数据提取器）。openGauss 随包驱动；商业 GaussDB 需自备 `gaussdbjdbc.jar`，设置 `SYNC_METADATA_DRIVER_JAR`（必要时 `SYNC_METADATA_DRIVER_CLASS`），Jync 在 DataSource 创建前加载。
 - **共享会话**：Spring Session JDBC 没有达梦/GaussDB/崖山/金仓的建表脚本，`SYNC_CLUSTER_SHARED_SESSIONS` 不适用于这些元数据库，保持默认内存会话。
 - **升级**：元数据表结构由 `ddl-auto: update` 自动演进；启动时还会清理旧枚举 CHECK。PostgreSQL 旧 `oid` 列的迁移见部署文档。
+- **与同步源/目标共用数据库实例**：外部元数据库与任务源/目标位于同一 host:port 时，任务的全量并行度会自动限制为不超过 2（后续手动重载/重建基线同样生效）；在任务尚未完成首次全量（或 CDC 尚未完成基线，包括刚创建的克隆任务）时，详情页还会显示提示，首次全量完成后提示自动隐藏。大表首次全量仍可能占满共享实例的内存、磁盘或 binlog 空间，生产环境建议把元数据库拆到独立实例。检测基于连接配置的 host/port，不同写法的别名（如容器服务名与域名）可能无法识别。
 
 ## 17. AI 运维助手
 
@@ -562,7 +563,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 
 ## 24. 目标表唯一约束与 upsert
 
-- Jync 的写入是**按源表主键**做 upsert：PostgreSQL 走 `INSERT ... ON CONFLICT (主键) DO UPDATE`，其它目标由 `EmulatedUpsert` 先 UPDATE 再 INSERT。**主键之外的唯一索引/约束不在 upsert 的冲突目标里**，数据撞上时目标库会直接报 `duplicate key` / `ORA-00001`，任务按 `APPLY_STRIKE_OUT` 停在失败位点。
+- Jync 的写入是**按源表主键**做 upsert：PostgreSQL 走 `INSERT ... ON CONFLICT (主键) DO UPDATE`，MySQL 系目标走 `INSERT ... ON DUPLICATE KEY UPDATE`（会命中目标上的任意唯一约束，冲突时默认合并/更新已有行而不是报错），其它目标由 `EmulatedUpsert` 先 UPDATE 再 INSERT。**主键之外的唯一索引/约束不在主键冲突目标里**：PostgreSQL 等目标会直接报 `duplicate key` / `ORA-00001` 并按 `APPLY_STRIKE_OUT` 停在失败位点；MySQL 系目标则可能不报错而把主键不同的源行合并成一行，表现为目标行数持续少于源库，需核对源/目标唯一索引与排序规则（尤其是 `_ci` / `_bin` 差异）。
 - 常见来源：目标表有源表没有的唯一索引；两边索引定义不同（可延迟、部分唯一、collation、大小写、列长度截断）；目标存在历史行，业务键与源行相同但主键不同；源事务内交换两个唯一值（源端约束可延迟，逐行 apply 时中间态冲突）。
 - 处理：先对比源/目标 DDL 与索引，按唯一索引列在目标分组找重复值，再回源表对照；目标多出的唯一索引且业务允许重复时，备份后删除或改为普通索引；两边都有且数据确实冲突时先修数据。修正后直接继续，**不需要重新全量**：失败时游标没有推进。
 - 程序**不会**自动按业务唯一键更新/删除另一行：哪一条业务记录该被覆盖在语义上并不确定，自动处理可能改错数据；也不会静默跳过失败行。

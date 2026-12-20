@@ -274,8 +274,8 @@ class PgStreamingConsumerIT {
             admin.commit();
         }
 
-        // Force the per-cycle message budget below the transaction size: cutting the
-        // stream inside a transaction would discard it and replay the same prefix forever.
+        // Streaming ignores the polling max-rows-per-cycle budget; even a configuration
+        // small enough to cut mid-transaction must not truncate a streamed transaction.
         properties.getCdc().getPg().setMaxRowsPerCycle(100L);
 
         assertThat(consumer.drainStreaming(SLOT)).isPositive();

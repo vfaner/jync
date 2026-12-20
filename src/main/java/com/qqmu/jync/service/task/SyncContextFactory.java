@@ -26,6 +26,7 @@ import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.metadata.MetadataReaderFactory;
 import com.qqmu.jync.service.sync.ConnectionProvider;
 import com.qqmu.jync.service.sync.SyncContext;
+import com.qqmu.jync.util.MetadataStoreEndpoint;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -43,6 +44,11 @@ public class SyncContextFactory {
     private final SyncProperties properties;
     private final ObjectMapper objectMapper;
     private final PoolActivity poolActivity;
+
+    /** Field-injected so tests constructing the factory directly keep their constructor. */
+    @org.springframework.beans.factory.annotation.Value(
+            "${spring.datasource.hikari.jdbc-url:${spring.datasource.url:}}")
+    private String metadataDatasourceUrl = "";
 
     public SyncContextFactory(DatabaseConfigRepository databaseConfigRepository,
                               DataSourceManager dataSourceManager,
@@ -366,6 +372,14 @@ public class SyncContextFactory {
                             + " (seats held: source {}, target {})",
                     requested, effective, Math.max(2, properties.getMaxPoolSize()),
                     sourceSeats, targetSeats);
+        }
+        if (effective > MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP
+                && (MetadataStoreEndpoint.sharesInstance(metadataDatasourceUrl, source)
+                        || MetadataStoreEndpoint.sharesInstance(metadataDatasourceUrl, target))) {
+            log.info("Full-load parallelism {} capped to {} because a source/target connection"
+                            + " shares the metadata database instance",
+                    effective, MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
+            effective = MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP;
         }
         return effective;
     }

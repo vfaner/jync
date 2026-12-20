@@ -475,6 +475,9 @@ sync:
       streaming: true
       # 流式空闲上限：超大事务提交前源端解码期间没有消息推送，需留足等待时间；0 回退 30 秒。
       streaming-idle-ms: 300000
+      # 流式 group-commit 最大等待窗口（毫秒，默认 0 = 无缓冲消息立即提交）。
+      # >0 时已提交且未达 batch-size 的组会继续等待最多该毫秒以合并更多小事务，用延迟换吞吐。
+      streaming-group-commit-linger-ms: 0
       # 金仓 syslogical_output 流式复制（默认开启）：使用金仓驱动自带的逻辑复制 API；
       # 已在 KingbaseES V8R6C008B0014 与 V9R1C001B0025 + 内置 kingbase8 9.x 驱动验证；
       # 不支持的驱动/内核/代理会自动降级为拉取模式；设 false 可强制拉取。

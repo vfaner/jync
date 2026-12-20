@@ -293,6 +293,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
 
     private void discardScoped(int index, Connection connection) {
         synchronized (this) {
+            appliers[index].closeCachedStatements();
             if (scopedConnections[index] == connection) {
                 scopedConnections[index] = null;
             }
@@ -329,6 +330,7 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             current = executor;
             executor = null;
             for (int i = 0; i < workerCount; i++) {
+                appliers[i].closeCachedStatements();
                 closeQuietly(scopedConnections[i]);
                 scopedConnections[i] = null;
                 scopedBroken[i] = false;

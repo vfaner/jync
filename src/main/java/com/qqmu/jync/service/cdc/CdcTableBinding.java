@@ -146,7 +146,9 @@ public final class CdcTableBinding {
     CompactRow.RowSchema rowSchema() {
         CompactRow.RowSchema schema = rowSchema;
         if (schema == null) {
-            schema = new CompactRow.RowSchema(columnNames());
+            // Share the parser's schema cache so a row decoded by test_decoding or
+            // pgoutput/syslogical_output compares equal by identity to this binding.
+            schema = PgTestDecodingParser.schemaFor(columnNames());
             rowSchema = schema;
         }
         return schema;
@@ -156,7 +158,7 @@ public final class CdcTableBinding {
     CompactRow.RowSchema keyRowSchema() {
         CompactRow.RowSchema schema = keyRowSchema;
         if (schema == null) {
-            schema = new CompactRow.RowSchema(pkNames());
+            schema = PgTestDecodingParser.schemaFor(pkNames());
             keyRowSchema = schema;
         }
         return schema;

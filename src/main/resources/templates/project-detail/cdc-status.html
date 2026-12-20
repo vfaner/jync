@@ -149,6 +149,13 @@
                           th:text="#{cdc.status.transport.polling}">peek_changes</span>
                     <span class="chip mono" th:if="${pgTransport == 'auto'}"
                           th:text="#{cdc.status.transport.auto}">Auto</span>
+                    <span class="chip mono" th:if="${pgTransport == 'auto-kingbase'}"
+                          th:text="#{cdc.status.transport.autoKingbase}">Auto</span>
+                    <!--/* 槽名是计划名/历史记录，不是对源库的实时检查：没有位点记录时说明
+                           槽尚未创建（首次启动或刚释放），给用户一个可见的状态变化。 */-->
+                    <div class="small muted" style="margin-top:4px"
+                         th:if="${cdcPosition == null and !project.enabled}"
+                         th:text="#{cdc.status.slot.planned}">Planned slot name; created on the next baseline start</div>
                     <div class="small muted" style="margin-top:4px"
                          th:if="${cdcStats != null and cdcStats.pgTransportFallback}"
                          th:text="#{cdc.status.transport.fallback}">Streaming fallback</div>

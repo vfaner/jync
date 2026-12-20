@@ -829,11 +829,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             // is later created; recreating the publication cannot repair that
                             // slot, so surface the actionable recovery instead of looping
                             // silently forever.
-                            String hint = "KingbaseES syslogical_output slot '" + slotName
-                                    + "' cannot resolve publication '" + publicationName
-                                    + "' (the slot was likely created before the publication;"
-                                    + " KingbaseES requires the publication to exist first)."
-                                    + " Release the replication slot and rebuild the baseline.";
+                            String hint = "PG cdc purge: KingbaseES syslogical_output slot '"
+                                    + slotName + "' cannot resolve publication '"
+                                    + publicationName + "' (the slot was likely created before"
+                                    + " the publication; KingbaseES requires the publication to"
+                                    + " exist first). Release the replication slot and rebuild"
+                                    + " the baseline.";
                             log.warn("PG project {}: {}", projectId, hint);
                             e = new SQLException(
                                     CdcFailureClassifier.describe(e) + " — " + hint, e);
@@ -1861,7 +1862,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      */
     int drain(Connection conn, String slotName) throws Exception {
         long projectId = project.getId();
-        int batchSize = (int) Math.min(Integer.MAX_VALUE, properties.getCdc().getPg().getBatchSize());
+        int batchSize = (int) Math.max(1L, Math.min(Integer.MAX_VALUE,
+                properties.getCdc().getPg().getBatchSize()));
         // One cycle = one connection + dialect probe + slot checks + WAL sample. Ending the
         // cycle after a single peek batch paid that overhead every 1 000 changes; a busy
         // backlog now stays on this connection until the cycle budget (or an empty slot).
@@ -1929,6 +1931,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         }
                     }
                     int rowsThisCall = 0;
+                    // KingbaseES syslogical_output leaks a relcache callback per binary-peek
+                    // invocation, forcing a backend recycle every 6 peeks. When the slot's
+                    // confirmed_flush has already reached current WAL there is provably
+                    // nothing to decode: skip the plugin call (and its leak) entirely on
+                    // idle/low-WAL sources instead of burning a backend every few seconds.
+                    boolean skipSyslogicalPeek = recyclesSyslogicalBackend()
+                            && syslogicalSlotHasNoPendingWal(conn, slotName);
                     // Commits in this peek batch are acknowledged in one slot advance after the
                     // batch, not one advance per transaction. By default the target commit and
                     // the local position write still happen per transaction (only the
@@ -1941,9 +1950,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     // re-peeked from the same confirmed_flush.
                     String groupCommitLsn = null;
                     boolean insideTransaction = false;
+                    if (!skipSyslogicalPeek) {
                     try (ResultSet rs = peekPs.executeQuery()) {
                         while (running && !Thread.currentThread().isInterrupted() && rs.next()) {
-                            String lsn = rs.getString(1);
                             String data;
                             PgTestDecodingParser.SlotLine line;
                             if (binaryOutput) {
@@ -1991,9 +2000,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 // record's LSN (this row), not the last data row:
                                 // confirmed_flush must cover the commit record, otherwise
                                 // the transaction is re-decoded next peek. Empty
-                                // transactions are confirmed too.
+                                // transactions are confirmed too. Read the LSN only on
+                                // COMMIT rows: the driver would materialize one String per
+                                // change row that the loop never uses.
                                 insideTransaction = false;
-                                String commitLsn = lsn;
+                                String commitLsn = rs.getString(1);
                                 if (groupCommit) {
                                     // Defer the target commit to the end of the peek batch;
                                     // the local position moves with the same flush.
@@ -2063,6 +2074,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                     if (recyclesSyslogicalBackend()) {
                         syslogicalPeeks++;
+                    }
                     }
                 if (!running || Thread.currentThread().isInterrupted()) {
                     break; // shutdown mid-drain; the slot was not advanced
@@ -2658,11 +2670,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     int drainStreaming(String slotName) throws Exception {
         long projectId = project.getId();
         boolean groupCommit = groupCommitEnabled();
-        int batchSize = (int) Math.min(Integer.MAX_VALUE,
-                properties.getCdc().getPg().getBatchSize());
-        long configuredBudget = properties.getCdc().getPg().getMaxRowsPerCycle();
-        int cycleBudget = configuredBudget <= 0 ? batchSize
-                : (int) Math.min(Integer.MAX_VALUE, configuredBudget);
+        int batchSize = (int) Math.max(1L, Math.min(Integer.MAX_VALUE,
+                properties.getCdc().getPg().getBatchSize()));
+        // max-rows-per-cycle bounds one polling peek cycle. A streaming cycle stays on its
+        // long-lived replication connection until the wall-clock/idle backstop below:
+        // cutting it after a fixed message count reconnects a busy stream every few
+        // seconds (new connection + START_REPLICATION), which is pure overhead.
         // Idle bound for a stream is its own setting, not the polling idle-flush cadence:
         // a large transaction is decoded by the server before its first protocol message
         // arrives, so closing after 30s of silence would reconnect in a loop and never
@@ -2679,6 +2692,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long renewEveryNanos = 5_000_000_000L;
         long maintenanceEveryNanos = 15_000_000_000L;
         int total = 0;
+        long protocolMessages = 0;
+        long messagesSinceFlush = 0;
         CdcTransactionBuffer tx = new CdcTransactionBuffer();
         tx.trackBefore(includeBefore);
         CdcTransactionBudget budget = CdcBudgetEscalation.budgetFor(projectId, properties);
@@ -2727,6 +2742,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                             pendingLsn = null;
                             rowsSinceFlush = 0;
+                            messagesSinceFlush = 0;
                         }
                         break;
                     }
@@ -2740,6 +2756,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                             baselineService.recheckMissingColumns(ctx);
                         } catch (RuntimeException e) {
                             log.debug("Project {}: idle column re-check failed: {}",
+                                    projectId, e.toString());
+                        }
+                        try {
+                            // The outer cycle samples WAL once before opening the stream;
+                            // a long-lived busy stream keeps that gauge fresh on the same
+                            // maintenance cadence. Check the 30s gate before borrowing a
+                            // connection so the 15s maintenance tick borrows only when due.
+                            if (dialect != null && dialect.canMeasureRetainedWal()
+                                    && System.nanoTime() - lastWalSampleNs
+                                            >= WAL_SAMPLE_INTERVAL_NS) {
+                                Connection meta = openMetadataConnection();
+                                if (meta != null) {
+                                    try {
+                                        sampleRetainedWal(meta, slotName, dialect, true);
+                                    } finally {
+                                        closeQuietly(meta);
+                                    }
+                                }
+                            }
+                        } catch (SQLException | RuntimeException e) {
+                            log.debug("Project {}: streaming WAL sample failed: {}",
                                     projectId, e.toString());
                         }
                     }
@@ -2757,21 +2794,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                                 pendingLsn = null;
                                 rowsSinceFlush = 0;
+                                messagesSinceFlush = 0;
                             }
                             break;
                         }
                     }
                 }
                 // Never stop mid-transaction: the stream has no resume point inside a
-                // transaction, so cutting at the budget/time cap would discard it and
-                // replay the same prefix forever (livelock for transactions larger than
-                // maxRowsPerCycle). Finish the transaction; the buffer budget still guards
-                // memory and lease renewal keeps running inside the loop.
-                // total > 0 gate: a stream that has not received any message yet may be
-                // waiting for the server to finish decoding a huge transaction at commit;
-                // only the (much longer, configurable) idle timeout may end that wait.
-                if (!insideTransaction && total > 0
-                        && (now - started >= cycleNanos || total >= cycleBudget)) {
+                // transaction, so cutting at the time cap would discard it and replay the
+                // same prefix forever. Finish the transaction; the buffer budget still
+                // guards memory and lease renewal keeps running inside the loop.
+                // protocolMessages > 0 gate: a stream that has not received any message yet
+                // may be waiting for the server to finish decoding a huge transaction at
+                // commit; only the (much longer, configurable) idle timeout may end it.
+                if (!insideTransaction && protocolMessages > 0
+                        && now - started >= cycleNanos) {
                     break;
                 }
                 java.nio.ByteBuffer message;
@@ -2784,12 +2821,23 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     throw e;
                 }
                 now = System.nanoTime();
+                if (message == null && pendingLsn != null && !insideTransaction && groupCommit) {
+                    long lingerMs = properties.getCdc().getPg()
+                            .getStreamingGroupCommitLingerMs();
+                    if (lingerMs > 0) {
+                        // Opt-in: wait a bounded window for another transaction instead of
+                        // flushing the whole pending group immediately.
+                        message = readDuringLinger(stream, Math.min(lingerMs, 60_000L));
+                    }
+                }
                 if (message == null) {
                     if (pendingLsn != null && !insideTransaction) {
                         flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                         pendingLsn = null;
                         rowsSinceFlush = 0;
+                        messagesSinceFlush = 0;
                     }
+                    now = System.nanoTime();
                     if (now - lastData >= idleNanos) {
                         break;
                     }
@@ -2805,10 +2853,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                     continue;
                 }
+                now = System.nanoTime();
                 idleWaitMs = 5L;
                 lastData = now;
-                total++;
-                rowsSinceFlush++;
+                protocolMessages++;
+                messagesSinceFlush++;
                 PgTestDecodingParser.SlotLine line = pgOutputParser.parse(message);
                 if (line == null) {
                     continue;
@@ -2837,13 +2886,27 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     } else {
                         stats.touchActivity();
                     }
-                    if (!groupCommit || rowsSinceFlush >= Math.max(1, batchSize)
+                    long rowBound = Math.max(1L, batchSize);
+                    if (!groupCommit || rowsSinceFlush >= rowBound
+                            // A continuous stream of empty/untracked transactions never
+                            // reaches the row bound; cap its frames too so the pending LSN
+                            // and slot acknowledgement still flush within a bounded time.
+                            // 4 frames per row leaves normal B/I.../C traffic on the row bound.
+                            || messagesSinceFlush >= rowBound * 4L
                             || groupSpillPressure()) {
                         flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
                         pendingLsn = null;
                         rowsSinceFlush = 0;
+                        messagesSinceFlush = 0;
                     }
                     continue;
+                }
+                // Batch size is a row bound: BEGIN/COMMIT/RELATION frames must not consume
+                // it, or a stream of one-row transactions flushes its target every ~1/3
+                // of batch-size rows (one commit + durable position write per group).
+                if (line.change != null) {
+                    total++;
+                    rowsSinceFlush++;
                 }
                 handleChange(line.change, "(pgoutput stream)", tx, budget);
             }
@@ -2862,6 +2925,41 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             resetSpiller();
         }
         return total;
+    }
+
+    /**
+     * Bounded poll used by the opt-in streaming group-commit linger window. Checks the
+     * driver once before sleeping so an already-buffered message is returned without delay,
+     * then polls at ~1 ms granularity; running/interrupt checks keep stop responsive.
+     */
+    private java.nio.ByteBuffer readDuringLinger(PgReplicationBridge.Stream stream,
+                                                 long lingerMs) throws SQLException {
+        long deadline = System.nanoTime() + lingerMs * 1_000_000L;
+        while (running && !Thread.currentThread().isInterrupted()) {
+            java.nio.ByteBuffer next;
+            try {
+                next = stream.readPendingBuffer();
+            } catch (SQLException e) {
+                if (!running) {
+                    return null;
+                }
+                throw e;
+            }
+            if (next != null) {
+                return next;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) {
+                return null;
+            }
+            try {
+                Thread.sleep(1L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
     }
 
     /**
@@ -4017,6 +4115,44 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /**
+     * True only when the slot exists in this database and its confirmed_flush_lsn has
+     * caught up to the current WAL insert position — i.e. no WAL at all has been written
+     * after the slot's confirmation point, so a peek cannot return anything. Any query
+     * failure or NULL/invalid slot state returns false so the normal peek path (and its
+     * diagnostics) still runs.
+     */
+    static boolean syslogicalSlotHasNoPendingWal(Connection conn, String slotName) {
+        if (conn == null || slotName == null || slotName.isBlank()) {
+            return false;
+        }
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)"
+                             + " FROM pg_replication_slots WHERE slot_name = '"
+                             + slotName.replace("'", "''")
+                             + "' AND database = current_database()")) {
+            if (!rs.next()) {
+                return false;
+            }
+            long diff = rs.getLong(1);
+            return !rs.wasNull() && diff <= 0L;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not check pending WAL of Kingbase slot '{}' ({}); peeking"
+                    + " normally", slotName, e.getMessage());
+            // A server-side SQL error aborts the enclosing source transaction (25P02).
+            // The probe runs before any data read, so rolling it back is safe and lets the
+            // normal peek start on a clean transaction instead of failing every cycle.
+            try {
+                conn.rollback();
+            } catch (SQLException | RuntimeException rollbackFailure) {
+                log.debug("Could not roll back the Kingbase pending-WAL probe on slot '{}': {}",
+                        slotName, rollbackFailure.getMessage());
+            }
+            return false;
+        }
+    }
+
     static Long readRetainedWalBytes(Connection conn, String slotName) {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
@@ -4481,9 +4617,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String slotName = null;
         try {
             // Validate the prefix before sending ANY SQL (P2-10): an invalid configuration
-            // must never block project deletion. The publication drop follows validation;
-            // it is IF EXISTS and also covers a project-level pgoutput override while the
-            // deployment default is test_decoding.
+            // must never block project deletion.
             slotName = slotName(projectId, properties);
             if (recordedSlot != null && !recordedSlot.isBlank()
                     && !recordedSlot.equals(slotName)) {
@@ -4493,7 +4627,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 }
                 slotName = recordedSlot;
             }
-            dropPublicationQuietly(conn, projectId, properties);
+            // Drop the publication only after the slot is confirmed gone: if the slot
+            // drop fails (typically 55006 because a consumer still holds it), the old
+            // slot survives, and a KingbaseES syslogical_output slot cannot resolve a
+            // publication that was recreated after the slot was created.
             try (Statement st = conn.createStatement()) {
                 // pg_drop_replication_slot drops by name across the whole cluster, while
                 // pg_replication_slots lists every database's slots. Check the slot belongs
@@ -4501,35 +4638,44 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 // drop another database's slot that happens to share the project id (for
                 // example a second Jync deployment on the same PostgreSQL server).
                 String quotedSlot = slotName.replace("'", "''");
-                boolean ownedByThisDatabase;
+                Boolean ownedByThisDatabase = null;
                 try (ResultSet rs = st.executeQuery(
                         "SELECT database = current_database() FROM pg_replication_slots"
                                 + " WHERE slot_name = '" + quotedSlot + "'")) {
                     if (!rs.next()) {
                         log.debug("PG replication slot '{}' of project {} is already gone —"
                                 + " nothing to release", slotName, projectId);
-                        return true;
+                    } else {
+                        ownedByThisDatabase = rs.getBoolean(1);
                     }
-                    ownedByThisDatabase = rs.getBoolean(1);
                 }
-                if (!ownedByThisDatabase) {
+                if (ownedByThisDatabase == null) {
+                    // Slot already absent; fall through to clean up any leftover
+                    // publication (IF EXISTS, and also covers a project-level pgoutput
+                    // override while the deployment default is test_decoding).
+                } else if (!ownedByThisDatabase) {
                     log.warn("Not dropping PG replication slot '{}' of project {}: the slot"
                             + " belongs to another database on the same server",
                             slotName, projectId);
                     return false;
+                } else {
+                    st.execute("SELECT pg_drop_replication_slot('" + quotedSlot + "')");
+                    log.info("Released PG replication slot '{}' of project {}",
+                            slotName, projectId);
                 }
-                st.execute("SELECT pg_drop_replication_slot('" + quotedSlot + "')");
-                log.info("Released PG replication slot '{}' of project {}", slotName, projectId);
-                return true;
             }
+            dropPublicationQuietly(conn, projectId, properties);
+            return true;
         } catch (SQLException e) {
             // 42704 undefined_object: there was nothing to drop — the project never ran
             // CDC, a DBA cleaned up already, or an earlier release did. Warning here would
             // train operators to ignore the one line that matters (a slot that still
-            // exists and keeps accumulating WAL).
+            // exists and keeps accumulating WAL). The slot is gone, so the leftover
+            // publication can be cleaned up as well.
             if ("42704".equals(e.getSQLState())) {
                 log.debug("PG replication slot '{}' of project {} is already gone —"
                         + " nothing to release", slotName, projectId);
+                dropPublicationQuietly(conn, projectId, properties);
                 return true;
             }
             // 55006 object_in_use: the consumer has not fully exited yet. "Drop it by

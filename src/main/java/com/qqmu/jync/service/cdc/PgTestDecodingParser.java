@@ -68,8 +68,12 @@ public final class PgTestDecodingParser {
     private static final Pattern TYPE_MODIFIER = Pattern.compile("\\([^)]*\\)");
     private static final Pattern TYPE_WHITESPACE = Pattern.compile("\\s+");
     private static final Map<String, String> TYPE_NAMES = new ConcurrentHashMap<>();
-    /** Shared compact row schemas keyed by ordered column names; bounded like TYPE_NAMES. */
-    private static final int SCHEMA_CACHE_MAX = 128;
+    /**
+     * Shared compact row schemas keyed by ordered column names; bounded like TYPE_NAMES.
+     * Sized above realistic multi-hundred-table projects: evicting an in-use schema on
+     * every row would rebuild its name index and break identity fast paths downstream.
+     */
+    private static final int SCHEMA_CACHE_MAX = 1024;
     private static final Map<List<String>, CompactRow.RowSchema> ROW_SCHEMAS =
             new ConcurrentHashMap<>();
 
@@ -611,8 +615,13 @@ public final class PgTestDecodingParser {
         }
     }
 
-    /** Shared schema for one ordered column-name signature; bounded cache. */
-    private static CompactRow.RowSchema schemaFor(List<String> names) {
+    /**
+     * Shared schema for one ordered column-name signature; bounded cache. Package-private
+     * so CdcTableBinding and PgOutputParser resolve the same instance: parsers and bindings
+     * then compare schemas by identity on every row instead of Arrays.equals over all
+     * column names.
+     */
+    static CompactRow.RowSchema schemaFor(List<String> names) {
         CompactRow.RowSchema schema = ROW_SCHEMAS.get(names);
         if (schema != null) {
             return schema;
@@ -1105,7 +1114,19 @@ public final class PgTestDecodingParser {
         // format_type_be 带 typmod：numeric(10,2)、timestamp(3) without time zone、timestamptz(3)。
         // 剥括号修饰并折叠空白，否则全词 switch 落空退化为 String：带偏移的 timestamptz(p)
         // 在 Oracle/TDengine 目标上以 VARCHAR2 绑触发 ORA-01843/01861 停车。
-        String t = normalizedType(type);
+        return coerceNormalized(raw, normalizedType(type));
+    }
+
+    /**
+     * Coercion for a type name already produced by {@link #normalizedType(String)} or by
+     * PgOutputParser's built-in OID switch (always lower-case, typmod-free). Skips the
+     * TYPE_NAMES ConcurrentHashMap lookup on the keyed binary decode path's per-cell hot
+     * path.
+     */
+    static Object coerceNormalized(String raw, String t) {
+        if (t == null || raw.isEmpty()) {
+            return raw;
+        }
         try {
             switch (t) {
                 case "int2":

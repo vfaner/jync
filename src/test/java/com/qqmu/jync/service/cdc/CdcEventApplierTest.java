@@ -363,6 +363,27 @@ class CdcEventApplierTest {
     }
 
     @Test
+    void reusesPreparedStatementsOnTheSameConnection() throws SQLException {
+        SyncContext nativeCtx = SyncContext.builder()
+                .config(new SyncConfig())
+                .targetDialect(new MergeDialect())
+                .batchSize(100)
+                .build();
+        CdcEventApplier cached = new CdcEventApplier(nativeCtx, new CdcRuntimeStats());
+        Connection conn = mock(Connection.class);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+        cached.applyUpserts(conn, binding, List.of(row(1L, "a", "1.00")));
+        cached.applyUpserts(conn, binding, List.of(row(2L, "b", "2.00")));
+        verify(conn, times(1)).prepareStatement(anyString());
+
+        cached.applyDeletes(conn, binding, List.of(row(1L, null, null)));
+        cached.applyDeletes(conn, binding, List.of(row(2L, null, null)));
+        verify(conn, times(2)).prepareStatement(anyString());
+    }
+
+    @Test
     void twoArgConstructorDelegatesWithNoTimeout() throws SQLException {
         Connection conn = mock(Connection.class);
         PreparedStatement ps = mock(PreparedStatement.class);

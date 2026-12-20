@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Types;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,16 @@ class CdcTableBindingTest {
         assertThat(binding.columnNames()).containsExactly("ID", "NAME");
         assertThatThrownBy(() -> binding.columnNames().add("EXTRA"))
                 .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void rowAndKeySchemasAreSharedWithTheParserSchemaCache() {
+        CdcTableBinding binding = orders();
+
+        assertThat(binding.rowSchema())
+                .isSameAs(PgTestDecodingParser.schemaFor(List.of("ID", "NAME")));
+        assertThat(binding.keyRowSchema())
+                .isSameAs(PgTestDecodingParser.schemaFor(List.of("ID")));
     }
 
     @Test

@@ -1175,6 +1175,10 @@ public class CdcPositionStore {
         String x = a.trim();
         String y = b.trim();
         if (x.contains("/") || y.contains("/")) {
+            int fast = comparePgLsnFast(x, y);
+            if (fast != NO_LSN_VERDICT) {
+                return fast;
+            }
             BigInteger[] px = parsePgLsn(x);
             BigInteger[] py = parsePgLsn(y);
             if (px == null || py == null) {
@@ -1211,6 +1215,59 @@ public class CdcPositionStore {
         }
         int cmp = Long.compare(newNum, oldNum);
         return cmp != 0 ? cmp : 1; // equal numbers, different names — pass through
+    }
+
+    private static final int NO_LSN_VERDICT = Integer.MIN_VALUE;
+
+    /**
+     * pg_lsn is two 32-bit hex segments; every committed transaction advances the position
+     * through compareLsn. Parsing both sides into four BigIntegers was pure allocation on
+     * that per-flush hot path, so the common valid form compares as two primitive longs.
+     * Anything non-standard falls back to the BigInteger parser (same verdict semantics).
+     */
+    private static int comparePgLsnFast(String x, String y) {
+        int xSlash = x.indexOf('/');
+        int ySlash = y.indexOf('/');
+        if (!validPgLsnSlice(x, xSlash) || !validPgLsnSlice(y, ySlash)) {
+            return NO_LSN_VERDICT;
+        }
+        long xHigh = parseHexLsnPart(x, 0, xSlash);
+        long xLow = parseHexLsnPart(x, xSlash + 1, x.length());
+        long yHigh = parseHexLsnPart(y, 0, ySlash);
+        long yLow = parseHexLsnPart(y, ySlash + 1, y.length());
+        if (xHigh < 0 || xLow < 0 || yHigh < 0 || yLow < 0) {
+            return NO_LSN_VERDICT;
+        }
+        int cmp = Long.compare(xHigh, yHigh);
+        return cmp != 0 ? cmp : Long.compare(xLow, yLow);
+    }
+
+    private static boolean validPgLsnSlice(String s, int slash) {
+        return slash > 0 && slash < s.length() - 1 && s.indexOf('/', slash + 1) < 0;
+    }
+
+    /** Parses one hex segment (PG LSN high/low is uint32); -1 means invalid/too long. */
+    private static long parseHexLsnPart(String s, int from, int to) {
+        int length = to - from;
+        if (length <= 0 || length > 8) {
+            return -1L;
+        }
+        long value = 0L;
+        for (int i = from; i < to; i++) {
+            char c = s.charAt(i);
+            int digit;
+            if (c >= '0' && c <= '9') {
+                digit = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                digit = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                digit = c - 'A' + 10;
+            } else {
+                return -1L;
+            }
+            value = (value << 4) | digit;
+        }
+        return value;
     }
 
     /** {@code high/low} hex segments → [high, low], or null when the text isn't one. */

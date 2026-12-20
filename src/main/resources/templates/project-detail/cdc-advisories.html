@@ -5,6 +5,16 @@
      重复解码；目标连接被多于连接池容量的 CDC 任务共用时会互相等连接。 */-->
 <th:block th:fragment="card" th:remove="tag">
     <div class="card"
+         th:if="${metadataSharedEndpoint != null}"
+         style="margin-top:18px;border-left:3px solid var(--warn)">
+        <div class="card-body">
+            <div class="help" style="margin:0">
+                <svg class="ico" style="color:var(--warn);vertical-align:-3px;margin-right:4px"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
+                <span id="metadata-shared-warning" th:text="#{project.metadata.sharedEndpoint.warn(${metadataSharedEndpoint}, ${metadataSharedParallelismCap})}">A source or target connection shares the Jync metadata database instance.</span>
+            </div>
+        </div>
+    </div>
+    <div class="card"
          th:if="${pgSameSourcePeerSummary != null}"
          style="margin-top:18px;border-left:3px solid var(--warn)">
         <div class="card-body">

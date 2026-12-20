@@ -53,6 +53,8 @@ final class CdcWritePlanCache {
 
     private final SyncContext ctx;
     private final Map<UpsertKey, UpsertPlan> upsertPlans = new ConcurrentHashMap<>();
+    /** Partial-update statement per binding + exact present column set. */
+    private final Map<UpsertKey, UpdatePlan> updatePlans = new ConcurrentHashMap<>();
     /** Keyed by binding identity: a rebuilt binding (DDL, type change) is a new key. */
     private final Map<CdcTableBinding, DeletePlan> deletePlans = new ConcurrentHashMap<>();
     private final Map<String, ColumnCleanser> cleansers = new ConcurrentHashMap<>();
@@ -92,7 +94,45 @@ final class CdcWritePlanCache {
      */
     void invalidateAll() {
         upsertPlans.clear();
+        updatePlans.clear();
         deletePlans.clear();
+    }
+
+    /**
+     * The UPDATE-by-PK plan for one partial-update column set. Partial updates (unchanged
+     * TOAST columns) are rare per row but can repeat across every transaction of a hot
+     * table; building the SQL string and bind order for each group was pure per-transaction
+     * work. Returns null when only key columns are present (no usable UPDATE).
+     */
+    UpdatePlan updatePlan(CdcTableBinding binding, List<String> present,
+                          List<String> pkColumns, Map<String, Integer> types) {
+        UpsertKey key = new UpsertKey(binding, present);
+        UpdatePlan plan = updatePlans.get(key);
+        if (plan != null) {
+            return plan;
+        }
+        SqlDialect dialect = ctx.getTargetDialect();
+        String sql = dialect.getUpdateByPkSql(ctx.getTargetSchema(), binding.getTargetTable(),
+                present, pkColumns, false);
+        if (sql == null) {
+            return null;
+        }
+        if (updatePlans.size() >= MAX_PLANS) {
+            updatePlans.clear();
+        }
+        List<String> order = new ArrayList<>(present.size());
+        for (String column : present) {
+            if (!CollectionUtil.containsIgnoreCase(pkColumns, column)) {
+                order.add(column);
+            }
+        }
+        order.addAll(pkColumns);
+        List<String> bindOrder = List.copyOf(order);
+        CompactRow.RowSchema rowSchema = binding.rowSchema();
+        plan = new UpdatePlan(sql, bindOrder, types, rowSchema,
+                bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder));
+        updatePlans.put(key, plan);
+        return plan;
     }
 
     /** The delete-by-PK plan for this binding. */
@@ -136,8 +176,8 @@ final class CdcWritePlanCache {
         String sql = dialect.getUpsertSql(ctx.getTargetSchema(), binding.getTargetTable(),
                 kept, pkColumns, types, false, declarations);
         List<String> bindOrder = List.copyOf(dialect.upsertBindOrder(kept, pkColumns));
-        return new UpsertPlan(binding.getTargetTable(), kept, pkColumns, types, blobColumns,
-                sql, bindOrder, false, null, List.of(), identityInsert);
+        return new UpsertPlan(binding, binding.getTargetTable(), kept, pkColumns, types,
+                blobColumns, sql, bindOrder, false, null, List.of(), identityInsert);
     }
 
     /**
@@ -337,8 +377,9 @@ final class CdcWritePlanCache {
             order.addAll(pkColumns);
             updateBindOrder = List.copyOf(order);
         }
-        return new UpsertPlan(binding.getTargetTable(), columns, pkColumns, types, blobColumns,
-                insertSql, List.of(), true, updateSql, updateBindOrder, identityInsert);
+        return new UpsertPlan(binding, binding.getTargetTable(), columns, pkColumns, types,
+                blobColumns, insertSql, List.of(), true, updateSql, updateBindOrder,
+                identityInsert);
     }
 
     private DeletePlan buildDeletePlan(CdcTableBinding binding, Connection targetConn) {
@@ -349,11 +390,40 @@ final class CdcWritePlanCache {
         upgradeUnicodeBinds(types, binding, targetConn);
         String sql = dialect.getDeleteByPkSql(ctx.getTargetSchema(),
                 binding.getTargetTable(), pkColumns);
-        return new DeletePlan(pkColumns, types, blobColumns(binding, targetConn), sql);
+        return new DeletePlan(binding, pkColumns, types, blobColumns(binding, targetConn), sql);
     }
 
     private static <V> Map<String, V> immutable(Map<String, V> source) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(source));
+    }
+
+    /** Bind JDBC types aligned with bindOrder, resolved once per cached plan. */
+    static Integer[] bindTypes(List<String> bindOrder, Map<String, Integer> types) {
+        Integer[] out = new Integer[bindOrder.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = types.get(bindOrder.get(i));
+        }
+        return out;
+    }
+
+    /**
+     * Positions in a CompactRow values array for bindOrder, or null when any bind column
+     * is not in that schema (caller falls back to the generic name-keyed binder).
+     */
+    static int[] bindIndexes(CompactRow.RowSchema schema, List<String> bindOrder) {
+        if (schema == null || bindOrder.isEmpty()) {
+            return null;
+        }
+        int[] out = new int[bindOrder.size()];
+        for (int i = 0; i < out.length; i++) {
+            String column = bindOrder.get(i);
+            Integer index = column == null ? null : schema.index.get(column);
+            if (index == null) {
+                return null;
+            }
+            out[i] = index;
+        }
+        return out;
     }
 
     /** The statements one binding keeps for the native (single upsert) path. */
@@ -375,8 +445,12 @@ final class CdcWritePlanCache {
         final List<String> updateBindOrder;
         /** The target has an identity column and the dialect supports IDENTITY_INSERT. */
         final boolean identityInsert;
+        final CompactRow.RowSchema rowSchema;
+        final Integer[] bindTypes;
+        final int[] bindIndexes;
 
-        private UpsertPlan(String targetTable, List<String> columns, List<String> pkColumns,
+        private UpsertPlan(CdcTableBinding binding, String targetTable,
+                           List<String> columns, List<String> pkColumns,
                            Map<String, Integer> types, Set<String> blobColumns,
                            String sql, List<String> bindOrder,
                            boolean emulated, String updateSql, List<String> updateBindOrder,
@@ -392,6 +466,30 @@ final class CdcWritePlanCache {
             this.updateSql = updateSql;
             this.updateBindOrder = updateBindOrder;
             this.identityInsert = identityInsert;
+            this.rowSchema = binding.rowSchema();
+            this.bindTypes = bindTypes(bindOrder, types);
+            this.bindIndexes = bindIndexes(rowSchema, bindOrder);
+        }
+    }
+
+    /** Cached UPDATE-by-PK statement and its precomputed bind metadata. */
+    static final class UpdatePlan {
+        final String sql;
+        final List<String> bindOrder;
+        final Map<String, Integer> types;
+        final CompactRow.RowSchema rowSchema;
+        final Integer[] bindTypes;
+        final int[] bindIndexes;
+
+        private UpdatePlan(String sql, List<String> bindOrder, Map<String, Integer> types,
+                           CompactRow.RowSchema rowSchema, Integer[] bindTypes,
+                           int[] bindIndexes) {
+            this.sql = sql;
+            this.bindOrder = bindOrder;
+            this.types = types;
+            this.rowSchema = rowSchema;
+            this.bindTypes = bindTypes;
+            this.bindIndexes = bindIndexes;
         }
     }
 
@@ -403,13 +501,24 @@ final class CdcWritePlanCache {
         /** Target columns the catalog declared as A-compatibility {@code blob}. */
         final Set<String> blobColumns;
         final String sql;
+        final CompactRow.RowSchema rowSchema;
+        final CompactRow.RowSchema keyRowSchema;
+        final Integer[] bindTypes;
+        final int[] bindIndexes;
+        final int[] keyBindIndexes;
 
-        private DeletePlan(List<String> pkColumns, Map<String, Integer> types,
+        private DeletePlan(CdcTableBinding binding, List<String> pkColumns,
+                           Map<String, Integer> types,
                            Set<String> blobColumns, String sql) {
             this.pkColumns = pkColumns;
             this.types = types;
             this.blobColumns = blobColumns;
             this.sql = sql;
+            this.rowSchema = binding.rowSchema();
+            this.keyRowSchema = binding.keyRowSchema();
+            this.bindTypes = bindTypes(pkColumns, types);
+            this.bindIndexes = bindIndexes(rowSchema, pkColumns);
+            this.keyBindIndexes = bindIndexes(keyRowSchema, pkColumns);
         }
     }
 

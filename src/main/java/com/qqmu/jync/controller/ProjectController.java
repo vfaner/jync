@@ -67,6 +67,7 @@ import com.qqmu.jync.service.cdc.PgLogicalCdcConsumer;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
 import com.qqmu.jync.service.projection.redis.RedisValueFormat;
 import com.qqmu.jync.service.task.FullLoadCapacity;
+import com.qqmu.jync.util.MetadataStoreEndpoint;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -108,6 +109,12 @@ public class ProjectController {
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargetService;
     private final I18nConfig.MessageSourceAccessorHolder messages;
     private final SyncProperties properties;
+
+    /** Field-injected so MVC slice tests keep the controller constructor. */
+    @org.springframework.beans.factory.annotation.Value(
+            "${spring.datasource.hikari.jdbc-url:${spring.datasource.url:}}")
+    private String metadataDatasourceUrl = "";
+
     /** Absent in MVC slices that do not import the support assistant. */
     private final ObjectProvider<SupportDraftStore> draftStore;
 
@@ -805,6 +812,27 @@ public class ProjectController {
     }
 
     /**
+     * Names of the source/target connections that share the metadata store's physical
+     * database instance, or null when neither does. Shown as an advisory because a large full
+     * load on that shared instance can exhaust its memory, disk or binlog space and take every
+     * Jync page down with it; the engine also caps this project's full-load parallelism.
+     */
+    private String metadataSharedEndpointSummary(DatabaseConfig source, DatabaseConfig target) {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        addIfSharedWithMetadata(names, source);
+        addIfSharedWithMetadata(names, target);
+        return names.isEmpty() ? null : String.join(" / ", names);
+    }
+
+    private void addIfSharedWithMetadata(java.util.Set<String> names, DatabaseConfig config) {
+        if (!MetadataStoreEndpoint.sharesInstance(metadataDatasourceUrl, config)) {
+            return;
+        }
+        String name = config.getName();
+        names.add(name == null || name.isBlank() ? "ID " + config.getId() : name);
+    }
+
+    /**
      * Advisory hints for the detail page (never blocking):
      * <ul>
      *   <li>PG logical CDC tasks sharing one source database each create a replication slot
@@ -1093,8 +1121,13 @@ public class ProjectController {
                 FullLoadCapacity.poolSize(properties, source));
         model.addAttribute("fullLoadTargetPool",
                 FullLoadCapacity.poolSize(properties, target));
-        model.addAttribute("fullLoadParallelismCap",
-                FullLoadCapacity.effectiveCap(properties, source, target));
+        String metadataSharedEndpoint = metadataSharedEndpointSummary(source, target);
+        int fullLoadParallelismCap = FullLoadCapacity.effectiveCap(properties, source, target);
+        if (metadataSharedEndpoint != null) {
+            fullLoadParallelismCap = Math.min(fullLoadParallelismCap,
+                    MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
+        }
+        model.addAttribute("fullLoadParallelismCap", fullLoadParallelismCap);
         // Only Oracle-family dialects fold bare identifiers, and only they can honour the
         // preserve-case option; on every other target it is a no-op, so the switch is not
         // rendered there at all.
@@ -1300,11 +1333,33 @@ public class ProjectController {
         model.addAttribute("cdcStats", cdcStats);
         model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
                 ? cdcBudgetEscalation.statusFor(id, properties) : null);
-        model.addAttribute("cdcSlotName", cdcSlotName(project, current));
+        model.addAttribute("cdcSlotName", cdcSlotName(project, current, cdcPosition));
         model.addAttribute("cdcPgTransport", cdcPgTransport(current, config, source));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
-        model.addAttribute("cdcBaselinePending", cdcActive
-                && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
+        boolean cdcBaselinePending = cdcActive
+                && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone()));
+        model.addAttribute("cdcBaselinePending", cdcBaselinePending);
+        // The co-location warning is only actionable while a heavy first load is still ahead
+        // (a new/cloned project, or a CDC baseline not yet completed). Once the target is
+        // populated, an already healthy shared instance does not need a permanent banner; the
+        // parallelism cap stays in place for any later manual full reload/rebaseline.
+        Object tableStatusesAttr = model.getAttribute("tableStatuses");
+        boolean hasTableStatuses = tableStatusesAttr instanceof java.util.Collection<?> statuses
+                && !statuses.isEmpty();
+        boolean allTablesCompleted = hasTableStatuses
+                && Boolean.TRUE.equals(model.getAttribute("fullLoadAllDone"));
+        boolean initialFullLoadPending = cdcActive
+                ? cdcBaselinePending
+                : config.isSyncData() && !config.hasNoSyncObjects()
+                        && !allTablesCompleted
+                        && (hasTableStatuses || progressList.isEmpty() || !fullLoad.isEmpty()
+                                || progressList.stream().anyMatch(p ->
+                                        !Boolean.TRUE.equals(p.getInitialLoadDone())));
+        if (liveSourceAllowed && initialFullLoadPending && metadataSharedEndpoint != null) {
+            model.addAttribute("metadataSharedEndpoint", metadataSharedEndpoint);
+            model.addAttribute("metadataSharedParallelismCap",
+                    MetadataStoreEndpoint.SHARED_INSTANCE_PARALLELISM_CAP);
+        }
         addCdcAdvisories(model, project, current, target);
         // Mirrors CdcOperationsService.baselineInProgress: a position row without an anchor
         // is not a running baseline, so the rebuild button must stay enabled for it.
@@ -1723,11 +1778,17 @@ public class ProjectController {
      * The PostgreSQL logical replication slot name for this project, shown in the CDC card
      * so an operator can inspect or drop it on the source without guessing. A project that
      * is not a PG logical CDC task has no slot; an invalid configured prefix also leaves the
-     * field empty rather than breaking the page.
+     * field empty rather than breaking the page. When a baseline recorded the slot actually
+     * used (a slot-prefix change afterwards keeps it), that recorded name wins over today's
+     * configured prefix.
      */
-    private String cdcSlotName(Project project, CaptureStrategy strategy) {
+    private String cdcSlotName(Project project, CaptureStrategy strategy, CdcPosition position) {
         if (project == null || strategy != CaptureStrategy.PG_LOGICAL_CDC) {
             return null;
+        }
+        if (position != null && position.getPgSlotName() != null
+                && !position.getPgSlotName().isBlank()) {
+            return position.getPgSlotName();
         }
         try {
             return PgLogicalCdcConsumer.slotName(project.getId(), properties);
@@ -1739,32 +1800,48 @@ public class ProjectController {
     }
 
     /**
-     * The transport the PG logical CDC card reports: streaming for explicit pgoutput, pull
-     * for explicit test_decoding or disabled streaming, and "auto" while the plugin default
-     * is unresolved (the running consumer replaces it with its actual resolved transport).
-     * Null for other strategies.
+     * The transport the PG logical CDC card reports when no consumer runs on this node:
+     * streaming for an explicit streaming plugin, pull for explicit test_decoding or
+     * disabled streaming, and "auto"/"auto-kingbase" while the inherited plugin still has
+     * to be resolved (the running consumer replaces it with its actual resolved transport);
+     * the two auto values let the card name the right preferred plugin. KingbaseES mirrors
+     * its own plugin set (syslogical_output / test_decoding) and the separate
+     * kingbase-streaming switch. Null for other strategies.
      */
     private String cdcPgTransport(CaptureStrategy strategy, SyncConfig config,
                                   DatabaseConfig source) {
         if (strategy != CaptureStrategy.PG_LOGICAL_CDC) {
             return null;
         }
+        Boolean override = config == null ? null : config.getPgStreaming();
+        boolean streaming = override != null
+                ? override : properties.getCdc().getPg().isStreaming();
+        if (source != null && source.getType() == DatabaseType.KINGBASE) {
+            // PgLogicalCdcConsumer's Kingbase branch ignores the global PG plugin default
+            // when the project inherits: it probes syslogical_output and falls back to
+            // test_decoding. Respect the separate kingbase-streaming switch as well.
+            if (!streaming || !properties.getCdc().getPg().isKingbaseStreaming()) {
+                return "polling";
+            }
+            String projectPlugin = config == null ? null : config.getPgPlugin();
+            if (projectPlugin == null || projectPlugin.isBlank()) {
+                return "auto-kingbase";
+            }
+            return "syslogical_output".equalsIgnoreCase(projectPlugin.trim())
+                    ? "streaming" : "polling";
+        }
         String plugin = config == null ? null : config.getPgPlugin();
         if (plugin == null || plugin.isBlank()) {
             plugin = properties.getCdc().getPg().getPlugin();
         }
-        // Mirror PgLogicalCdcConsumer's capability gate: PG-family forks (KingbaseES etc.)
-        // lack the pgoutput plugin and always run test_decoding polling, even when the
-        // deployment default requests pgoutput/streaming.
+        // Mirror PgLogicalCdcConsumer's capability gate for the remaining PG-family forks
+        // (openGauss/GaussDB and other non-native presets): no pgoutput, so pull only.
         boolean pgOutputCapable = source == null
                 || source.getType() == DatabaseType.POSTGRESQL
                 || source.getType() == DatabaseType.CUSTOM;
         if (!pgOutputCapable) {
             return "polling";
         }
-        Boolean override = config == null ? null : config.getPgStreaming();
-        boolean streaming = override != null
-                ? override : properties.getCdc().getPg().isStreaming();
         boolean autoPlugin = plugin == null || plugin.isBlank()
                 || "auto".equalsIgnoreCase(plugin);
         if (!streaming) {
@@ -1807,7 +1884,7 @@ public class ProjectController {
                 CdcRuntimeStats stats = cdcConsumerManager.statsFor(id);
                 cdcStats = stats == null ? null : stats.snapshot();
             }
-            model.addAttribute("cdcSlotName", cdcSlotName(project, strategy));
+            model.addAttribute("cdcSlotName", cdcSlotName(project, strategy, cdcPosition));
             // The fragment runs every 5 seconds: only PG projects need the source row
             // (to tell native PostgreSQL from PG-family forks); skip the lookup otherwise.
             DatabaseConfig source = strategy == CaptureStrategy.PG_LOGICAL_CDC

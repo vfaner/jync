@@ -190,21 +190,27 @@ public final class CdcLobSpiller implements AutoCloseable {
 
     /** Returns the value to keep; a distinct instance means the caller must store it. */
     private Object spilledValue(String key, Object value, Set<String> keepInline) {
-        // Case-insensitive set: one contains() call, no per-cell uppercase allocation.
-        if (value instanceof LobValue || keepInline.contains(key)) {
-            return value;
-        }
+        // Check the cheap type/size bounds first: the inline set is case-insensitive, and
+        // most cells are short strings, numbers or temporals that can never spill. Only a
+        // value that actually crossed the threshold pays the set lookup.
         if (value instanceof String text) {
             // UTF-8 is at most 3 bytes per UTF-16 code unit, so this O(1) bound decides the
             // common short string without scanning it.
             if (text.length() * 3L <= thresholdBytes) {
                 return value;
             }
+            if (keepInline.contains(key)) {
+                return value;
+            }
             return LobBinder.utf8ByteLength(text) > thresholdBytes ? spillText(text) : value;
         }
         if (value instanceof byte[] bytes) {
-            return bytes.length > thresholdBytes ? spillBinary(bytes) : value;
+            if (bytes.length <= thresholdBytes || keepInline.contains(key)) {
+                return value;
+            }
+            return spillBinary(bytes);
         }
+        // LobValue is already spilled; every other type is never spilled.
         return value;
     }
 

@@ -31,6 +31,10 @@ class PgOutputParserTest {
                 field('t', "t"),
                 field('t', "\\x0102")));
 
+        assertThat(line.change.row).isInstanceOf(CompactRow.class);
+        assertThat(((CompactRow) line.change.row).schema).isSameAs(
+                PgTestDecodingParser.schemaFor(
+                        java.util.List.of("id", "name", "amount", "active", "data")));
         assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.INSERT);
         assertThat(line.change.qualifiedTable).isEqualTo("public.items");
         assertThat(line.change.row.get("id")).isEqualTo(7);

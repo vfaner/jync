@@ -164,6 +164,9 @@ public final class PgReplicationBridge {
     public static final class Stream implements AutoCloseable {
         private final Object delegate;
         private final StreamMethods methods;
+        /** Last LSN object/text pair: applied() reuses the object instead of parsing text back. */
+        private Object lastLsnObject;
+        private String lastLsnText;
 
         private Stream(Object delegate, StreamMethods methods) {
             this.delegate = delegate;
@@ -212,7 +215,13 @@ public final class PgReplicationBridge {
         public String lastReceiveLsn() {
             try {
                 Object lsn = methods.getLastReceiveLsn.invoke(delegate);
-                return lsn == null ? null : (String) methods.asString.invoke(lsn);
+                if (lsn == null) {
+                    return null;
+                }
+                String text = (String) methods.asString.invoke(lsn);
+                lastLsnObject = lsn;
+                lastLsnText = text;
+                return text;
             } catch (ReflectiveOperationException | RuntimeException e) {
                 return null;
             }
@@ -229,7 +238,11 @@ public final class PgReplicationBridge {
                 return;
             }
             try {
-                Object value = methods.lsnValueOf.invoke(null, lsn);
+                // flushStreamingBatch passes the exact string lastReceiveLsn() returned;
+                // keeping the driver's LSN object avoids parsing that text back every group.
+                Object value = lsn.equals(lastLsnText) && lastLsnObject != null
+                        ? lastLsnObject
+                        : methods.lsnValueOf.invoke(null, lsn);
                 methods.setAppliedLsn.invoke(delegate, value);
                 methods.setFlushedLsn.invoke(delegate, value);
             } catch (InvocationTargetException e) {

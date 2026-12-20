@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -84,6 +85,78 @@ public final class CdcEventApplier {
 
     static final long DEFAULT_MATERIALIZED_BATCH_BYTES = 16L * 1024 * 1024;
 
+    /**
+     * Run-scoped statements on the applier's current target connection. The sequential
+     * scoped path reuses one applier across transactions and the parallel session keeps one
+     * applier per worker, so keeping the PreparedStatement avoids a Parse/describe on every
+     * flushed group (dominant for small streaming transactions). Keyed by immutable plan
+     * identity; a new connection or a schema-error invalidation discards the whole cache.
+     */
+    private Connection statementConnection;
+    private final Map<Object, PreparedStatement> cachedUpserts = new IdentityHashMap<>();
+    private final Map<Object, PreparedStatement> cachedUpdates = new IdentityHashMap<>();
+    private final Map<Object, PreparedStatement> cachedDeletes = new IdentityHashMap<>();
+
+    /**
+     * Returns the cached statement for (connection, plan), preparing it once with the
+     * query timeout. Any connection change closes the previous generation first.
+     */
+    private PreparedStatement cachedStatement(Connection conn, Object plan, String sql,
+                                              Map<Object, PreparedStatement> cache)
+            throws SQLException {
+        if (statementConnection != conn) {
+            closeCachedStatements();
+            statementConnection = conn;
+        }
+        PreparedStatement ps = cache.get(plan);
+        if (ps != null) {
+            try {
+                if (!ps.isClosed()) {
+                    return ps;
+                }
+            } catch (SQLException ignored) {
+                // Treat an unreadable statement as closed and prepare a fresh one.
+            }
+            cache.remove(plan);
+            closeStatementQuietly(ps);
+        }
+        ps = conn.prepareStatement(sql);
+        try {
+            JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
+        } catch (RuntimeException e) {
+            closeStatementQuietly(ps);
+            throw e;
+        }
+        cache.put(plan, ps);
+        return ps;
+    }
+
+    /** Closes every cached statement and forgets the connection generation. */
+    void closeCachedStatements() {
+        closeMap(cachedUpserts);
+        closeMap(cachedUpdates);
+        closeMap(cachedDeletes);
+        statementConnection = null;
+    }
+
+    private static void closeMap(Map<Object, PreparedStatement> cache) {
+        for (PreparedStatement ps : cache.values()) {
+            closeStatementQuietly(ps);
+        }
+        cache.clear();
+    }
+
+    private static void closeStatementQuietly(PreparedStatement ps) {
+        if (ps == null) {
+            return;
+        }
+        try {
+            ps.close();
+        } catch (SQLException | RuntimeException ignored) {
+            // Best effort; the connection is being replaced or torn down anyway.
+        }
+    }
+
     /** No-timeout convenience overload; existing call sites keep their behavior. */
     public CdcEventApplier(SyncContext ctx, CdcRuntimeStats stats) {
         this(ctx, stats, 0);
@@ -154,6 +227,7 @@ public final class CdcEventApplier {
         try {
             write(targetConn, plan, rows);
         } catch (SQLException e) {
+            closeCachedStatements();
             // A dropped target table is not a transient disconnect: reconnecting replays the
             // same transaction against the same absent table forever. Name it so the
             // consumer can recreate that one table and replay from the same position.
@@ -251,25 +325,18 @@ public final class CdcEventApplier {
         try (LazyExists exists = new LazyExists(targetConn, existsSql)) {
             for (Map.Entry<List<String>, List<Map<String, Object>>> group : groups.entrySet()) {
                 List<String> present = group.getKey();
-                String sql = ctx.getTargetDialect().getUpdateByPkSql(ctx.getTargetSchema(),
-                        binding.getTargetTable(), present, pkColumns, false);
-                if (sql == null) {
+                CdcWritePlanCache.UpdatePlan update =
+                        plans.updatePlan(binding, present, pkColumns, base.types);
+                if (update == null) {
                     continue;   // only key columns survived: the UPDATE changed nothing usable
                 }
-                List<String> bindOrder = new ArrayList<>(present.size());
-                for (String column : present) {
-                    if (!CollectionUtil.containsIgnoreCase(pkColumns, column)) {
-                        bindOrder.add(column);
-                    }
-                }
-                bindOrder.addAll(pkColumns);
-                try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
-                    JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
-                    missed += applyPartialGroup(ps, exists, group.getValue(), pkColumns, base,
-                            bindOrder);
-                }
+                PreparedStatement ps = cachedStatement(targetConn, update, update.sql,
+                        cachedUpdates);
+                missed += applyPartialGroup(ps, exists, group.getValue(), pkColumns, base,
+                        update);
             }
         } catch (SQLException e) {
+            closeCachedStatements();
             if (isMissingTable(e)) {
                 throw targetTableMissing(binding, e);
             }
@@ -312,16 +379,37 @@ public final class CdcEventApplier {
      * large transaction does not pay one network round trip per row. LOB trackers stay
      * alive until the batch executes, then are released before any missing-row check.
      */
+    private void bindPartialRow(PreparedStatement ps, Map<String, Object> row,
+                                CdcWritePlanCache.UpdatePlan update,
+                                CdcWritePlanCache.UpsertPlan base,
+                                LobBinder.Tracker lobTracker) throws SQLException {
+        if (update.bindIndexes != null && row instanceof CompactRow compact
+                && (compact.schema == update.rowSchema
+                        || compact.schema.sameColumns(update.rowSchema))) {
+            int[] indexes = update.bindIndexes;
+            for (int i = 0; i < indexes.length; i++) {
+                String column = update.bindOrder.get(i);
+                boolean blobTarget = !base.blobColumns.isEmpty() && column != null
+                        && base.blobColumns.contains(column);
+                JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
+                        update.bindTypes[i], ctx.getTargetDialect(), lobTracker, blobTarget);
+            }
+            return;
+        }
+        JdbcRowMapper.bind(ps, row, update.bindOrder, base.types,
+                ctx.getTargetDialect(), lobTracker, base.blobColumns);
+    }
+
     private int applyPartialGroup(PreparedStatement ps, LazyExists exists,
                                   List<Map<String, Object>> rows, List<String> pkColumns,
-                                  CdcWritePlanCache.UpsertPlan base, List<String> bindOrder)
+                                  CdcWritePlanCache.UpsertPlan base,
+                                  CdcWritePlanCache.UpdatePlan update)
             throws SQLException {
         if (rows.size() == 1) {
             Map<String, Object> row = rows.get(0);
             LobBinder.Tracker lobTracker = LobBinder.newTracker();
             try {
-                JdbcRowMapper.bind(ps, row, bindOrder, base.types,
-                        ctx.getTargetDialect(), lobTracker, base.blobColumns);
+                bindPartialRow(ps, row, update, base, lobTracker);
                 int updated;
                 try {
                     updated = ps.executeUpdate();
@@ -348,8 +436,7 @@ public final class CdcEventApplier {
             for (Map<String, Object> row : rows) {
                 LobBinder.Tracker lobTracker = LobBinder.newTracker();
                 try {
-                    JdbcRowMapper.bind(ps, row, bindOrder, base.types,
-                            ctx.getTargetDialect(), lobTracker, base.blobColumns);
+                    bindPartialRow(ps, row, update, base, lobTracker);
                     ps.addBatch();
                 } catch (SQLException | RuntimeException e) {
                     lobTracker.releaseAll();
@@ -359,14 +446,14 @@ public final class CdcEventApplier {
                 trackers.add(lobTracker);
                 if (batch.size() >= batchLimit) {
                     missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base,
-                            bindOrder);
+                            update);
                     batch.clear();
                     trackers.clear();
                 }
             }
             if (!batch.isEmpty()) {
                 missed += flushPartialBatch(ps, exists, batch, trackers, pkColumns, base,
-                        bindOrder);
+                        update);
                 batch.clear();
                 trackers.clear();
             }
@@ -381,7 +468,8 @@ public final class CdcEventApplier {
     private int flushPartialBatch(PreparedStatement ps, LazyExists exists,
                                   List<Map<String, Object>> batch,
                                   List<LobBinder.Tracker> trackers, List<String> pkColumns,
-                                  CdcWritePlanCache.UpsertPlan base, List<String> bindOrder)
+                                  CdcWritePlanCache.UpsertPlan base,
+                                  CdcWritePlanCache.UpdatePlan update)
             throws SQLException {
         int[] counts;
         try {
@@ -414,9 +502,9 @@ public final class CdcEventApplier {
                 }
                 int mid = batch.size() / 2;
                 return applyPartialGroup(ps, exists, batch.subList(0, mid), pkColumns, base,
-                        bindOrder)
+                        update)
                         + applyPartialGroup(ps, exists, batch.subList(mid, batch.size()),
-                                pkColumns, base, bindOrder);
+                                pkColumns, base, update);
             }
             throw e;
         } finally {
@@ -725,6 +813,34 @@ public final class CdcEventApplier {
         return present.size() > 40 ? present.subList(0, 40) : present;
     }
 
+    private void bindDeleteRow(PreparedStatement ps, Map<String, Object> row,
+                               CdcWritePlanCache.DeletePlan plan) throws SQLException {
+        if (row instanceof CompactRow compact) {
+            int[] indexes = null;
+            if (plan.keyBindIndexes != null
+                    && (compact.schema == plan.keyRowSchema
+                            || compact.schema.sameColumns(plan.keyRowSchema))) {
+                indexes = plan.keyBindIndexes;
+            } else if (plan.bindIndexes != null
+                    && (compact.schema == plan.rowSchema
+                            || compact.schema.sameColumns(plan.rowSchema))) {
+                indexes = plan.bindIndexes;
+            }
+            if (indexes != null) {
+                for (int i = 0; i < indexes.length; i++) {
+                    String column = plan.pkColumns.get(i);
+                    boolean blobTarget = !plan.blobColumns.isEmpty() && column != null
+                            && plan.blobColumns.contains(column);
+                    JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
+                            plan.bindTypes[i], ctx.getTargetDialect(), null, blobTarget);
+                }
+                return;
+            }
+        }
+        JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
+                null, plan.blobColumns);
+    }
+
     public void applyDeletes(Connection targetConn, CdcTableBinding binding,
                              List<Map<String, Object>> rows) throws SQLException {
         applyDeletes(targetConn, binding, rows, false);
@@ -744,13 +860,12 @@ public final class CdcEventApplier {
         CdcWritePlanCache.DeletePlan plan = plans.deletePlan(binding, targetConn);
         long started = System.nanoTime();
         int batchLimit = Math.max(1, currentBatchSize());
-        try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
-            JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
+        try {
+            PreparedStatement ps = cachedStatement(targetConn, plan, plan.sql, cachedDeletes);
             List<Map<String, Object>> batchRows =
                     new ArrayList<>(Math.min(batchLimit, rows.size()));
             for (Map<String, Object> row : rows) {
-                JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
-                        null, plan.blobColumns);
+                bindDeleteRow(ps, row, plan);
                 ps.addBatch();
                 batchRows.add(row);
                 if (batchRows.size() >= batchLimit) {
@@ -762,6 +877,7 @@ public final class CdcEventApplier {
                 executeDeleteBatch(ps, plan, batchRows);
             }
         } catch (SQLException e) {
+            closeCachedStatements();
             // Delete-only traffic must reach the same verdict as an upsert; otherwise a
             // dropped table stays invisible until an insert happens to arrive.
             if (isMissingTable(e)) {
@@ -806,8 +922,7 @@ public final class CdcEventApplier {
                                          CdcWritePlanCache.DeletePlan plan,
                                          List<Map<String, Object>> rows) throws SQLException {
         for (Map<String, Object> row : rows) {
-            JdbcRowMapper.bind(ps, row, plan.pkColumns, plan.types, ctx.getTargetDialect(),
-                    null, plan.blobColumns);
+            bindDeleteRow(ps, row, plan);
             ps.addBatch();
         }
         executeDeleteBatch(ps, plan, rows);
@@ -844,6 +959,31 @@ public final class CdcEventApplier {
         cleanse(binding, rows);
     }
 
+    /**
+     * Binds one row against a cached plan. CompactRow rows matching the binding schema use
+     * the plan's precomputed array positions and JDBC types (no per-cell name/type map
+     * lookups); every other row shape keeps the generic name-keyed binder.
+     */
+    private void bindUpsertRow(PreparedStatement ps, Map<String, Object> row,
+                               CdcWritePlanCache.UpsertPlan plan,
+                               LobBinder.Tracker lobTracker) throws SQLException {
+        if (plan.bindIndexes != null && row instanceof CompactRow compact
+                && (compact.schema == plan.rowSchema
+                        || compact.schema.sameColumns(plan.rowSchema))) {
+            int[] indexes = plan.bindIndexes;
+            for (int i = 0; i < indexes.length; i++) {
+                String column = plan.bindOrder.get(i);
+                boolean blobTarget = !plan.blobColumns.isEmpty() && column != null
+                        && plan.blobColumns.contains(column);
+                JdbcRowMapper.bindCell(ps, i + 1, compact.valueAt(indexes[i]),
+                        plan.bindTypes[i], ctx.getTargetDialect(), lobTracker, blobTarget);
+            }
+            return;
+        }
+        JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
+                ctx.getTargetDialect(), lobTracker, plan.blobColumns);
+    }
+
     /** The normal path: one idempotent statement per row, executed in JDBC batches. */
     private void applyNativeUpserts(Connection targetConn, CdcWritePlanCache.UpsertPlan plan,
                                     List<Map<String, Object>> rows) throws SQLException {
@@ -854,8 +994,8 @@ public final class CdcEventApplier {
         // Bytes of materialized binary LOBs currently sitting in the JDBC batch.
         long pendingLobBytes = 0L;
         int batchLimit = Math.max(1, currentBatchSize());
-        try (PreparedStatement ps = targetConn.prepareStatement(plan.sql)) {
-            JdbcUtil.applyQueryTimeout(ps, queryTimeoutSeconds);
+        PreparedStatement ps = cachedStatement(targetConn, plan, plan.sql, cachedUpserts);
+        try {
             List<Map<String, Object>> batchRows =
                     new ArrayList<>(Math.min(batchLimit, rows.size()));
             for (int i = 0; i < rows.size(); i++) {
@@ -870,8 +1010,7 @@ public final class CdcEventApplier {
                     batchRows.clear();
                     pendingLobBytes = 0L;
                 }
-                JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
-                        ctx.getTargetDialect(), lobTracker, plan.blobColumns);
+                bindUpsertRow(ps, row, plan, lobTracker);
                 ps.addBatch();
                 batchRows.add(row);
                 pendingLobBytes += rowLobBytes;
@@ -926,8 +1065,7 @@ public final class CdcEventApplier {
                                          List<Map<String, Object>> rows,
                                          LobBinder.Tracker tracker) throws SQLException {
         for (Map<String, Object> row : rows) {
-            JdbcRowMapper.bind(ps, row, plan.bindOrder, plan.types,
-                    ctx.getTargetDialect(), tracker, plan.blobColumns);
+            bindUpsertRow(ps, row, plan, tracker);
             ps.addBatch();
         }
         executeUpsertBatch(ps, plan, rows, tracker);

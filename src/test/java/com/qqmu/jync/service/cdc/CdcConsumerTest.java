@@ -46,6 +46,7 @@ import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.XidEventData;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
 import com.github.shyiko.mysql.binlog.network.ServerException;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
@@ -706,6 +707,61 @@ class CdcConsumerTest {
         // 每次 choke 都当场断连(6 次);每轮的循环 finally 再断一次本轮 client(6 次,
         // 关掉它的 keepalive 线程);退出时 finally 兜底再断一次。
         verify(client, times(13)).disconnect();
+    }
+
+    @Test
+    void aDeserializationFailureDropsTheStreamInsteadOfSkippingTheEvent() throws Exception {
+        Project project = project(13L);
+        SyncLockService.LockHandle lock = mock(SyncLockService.LockHandle.class);
+        when(lock.renew()).thenReturn(true);
+        DataSourceManager dsm = mock(DataSourceManager.class);
+        BinlogClientFactory factory = mock(BinlogClientFactory.class);
+        AtomicInteger connects = new AtomicInteger();
+        AtomicBoolean connected = new AtomicBoolean();
+        BinaryLogClient client = mock(BinaryLogClient.class);
+        AtomicReference<BinaryLogClient.LifecycleListener> lifecycle = new AtomicReference<>();
+        doAnswer(inv -> {
+            lifecycle.set(inv.getArgument(0));
+            return null;
+        }).when(client).registerLifecycleListener(any());
+        when(client.isConnected()).thenAnswer(inv -> connected.get());
+        doAnswer(inv -> {
+            connected.set(false);
+            return null;
+        }).when(client).disconnect();
+        doAnswer(inv -> {
+            connects.incrementAndGet();
+            connected.set(true);
+            lifecycle.get().onConnect(client);
+            EventHeaderV4 header = new EventHeaderV4();
+            header.setEventType(EventType.WRITE_ROWS);
+            header.setNextPosition(500L);
+            // The connector only calls the listener and continues to the next event; the
+            // consumer must force the disconnect itself so the position cannot pass it.
+            lifecycle.get().onEventDeserializationFailure(client,
+                    new EventDataDeserializationException(header,
+                            new java.io.IOException("unsupported binlog row")));
+            return null;
+        }).when(client).connect(anyLong());
+        when(factory.createClient(any(), anyLong(), any())).thenReturn(client);
+        SyncTaskStore taskStore = mock(SyncTaskStore.class);
+        SyncProperties props = new SyncProperties();
+        props.getCdc().setReconnectBackoffMs(1L);
+        props.getCdc().setReconnectBackoffMaxMs(1L);
+        CdcConsumer consumer = chokeConsumer(project, lock, factory,
+                mock(CdcPositionStore.class), taskStore, dsm, props);
+
+        Thread thread = new Thread(consumer, "cdc-test-13");
+        thread.start();
+        thread.join(10_000);
+
+        assertThat(thread.isAlive()).isFalse();
+        assertThat(connects.get()).isEqualTo(6);
+        verify(client, atLeastOnce()).disconnect();
+        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
+        verify(taskStore).recordCdcFailure(eq(13L), detail.capture());
+        assertThat(detail.getValue()).startsWith("DESERIALIZATION_STRIKE_OUT:")
+                .contains("unsupported binlog row");
     }
 
     @Test

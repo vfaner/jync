@@ -57,6 +57,8 @@ public class CdcTargetTransactionFactory {
     private boolean scopedConnection;
     private volatile java.sql.Connection scopedTarget;
     private volatile boolean scopedBroken;
+    /** Applier reused by the sequential scoped path so prepared statements survive commits. */
+    private CdcEventApplier scopedApplier;
     /**
      * Oracle/PostgreSQL-sized multi-table transactions write JDBC targets table-parallel on
      * one source slot (see {@link ParallelJdbcApplySession}). Disabled by default so tests
@@ -93,6 +95,10 @@ public class CdcTargetTransactionFactory {
         if (current != null && !scopedBroken && !current.isClosed()) {
             return current;
         }
+        CdcEventApplier applier = scopedApplier;
+        if (applier != null) {
+            applier.closeCachedStatements();
+        }
         closeQuietly(current);
         scopedTarget = ctx.getConnectionProvider().open(ctx.getTargetConfig());
         scopedBroken = false;
@@ -101,6 +107,11 @@ public class CdcTargetTransactionFactory {
 
     /** Releases the run-scoped connections and apply workers; called on stop. */
     public void closeScoped() {
+        CdcEventApplier applier = scopedApplier;
+        scopedApplier = null;
+        if (applier != null) {
+            applier.closeCachedStatements();
+        }
         java.sql.Connection current = scopedTarget;
         scopedTarget = null;
         closeQuietly(current);
@@ -323,9 +334,14 @@ public class CdcTargetTransactionFactory {
             return parallelSession(ctx).openTransaction();
         }
         if (scopedConnection) {
-            return new JdbcCdcTargetTransaction(ctx, scopedConnection(ctx), stats,
-                    queryTimeoutSeconds, writePlans(ctx), batchSize,
-                    () -> scopedBroken = true);
+            java.sql.Connection scoped = scopedConnection(ctx);
+            CdcEventApplier applier = scopedApplier;
+            if (applier == null) {
+                applier = new CdcEventApplier(ctx, stats, queryTimeoutSeconds, writePlans(ctx),
+                        true, batchSize);
+                scopedApplier = applier;
+            }
+            return new JdbcCdcTargetTransaction(scoped, applier, () -> scopedBroken = true);
         }
         return new JdbcCdcTargetTransaction(ctx, stats, queryTimeoutSeconds, writePlans(ctx),
                 batchSize);

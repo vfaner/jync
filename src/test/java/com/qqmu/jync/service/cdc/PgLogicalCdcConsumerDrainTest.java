@@ -96,23 +96,17 @@ class PgLogicalCdcConsumerDrainTest {
     /** 一次 peek 调用的返回行:[lsn, test_decoding 文本]。 */
     private void scriptCall(String[]... rows) throws SQLException {
         ResultSet rs = mock(ResultSet.class);
-        // 每个 when() 必须独立完成再开下一个(Mockito 不允许嵌套未完成的 stubbing)。
-        Boolean[] nexts = new Boolean[rows.length + 1];
-        java.util.Arrays.fill(nexts, 0, rows.length, Boolean.TRUE);
-        nexts[rows.length] = Boolean.FALSE;
-        when(rs.next()).thenReturn(nexts[0],
-                java.util.Arrays.copyOfRange(nexts, 1, nexts.length));
+        String[] lsns = new String[rows.length];
+        String[] datas = new String[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            lsns[i] = rows[i][0];
+            datas[i] = rows[i][1];
+        }
+        int[] row = {-1};
+        when(rs.next()).thenAnswer(inv -> ++row[0] < lsns.length);
         if (rows.length > 0) {
-            String[] lsns = new String[rows.length];
-            String[] datas = new String[rows.length];
-            for (int i = 0; i < rows.length; i++) {
-                lsns[i] = rows[i][0];
-                datas[i] = rows[i][1];
-            }
-            when(rs.getString(1)).thenReturn(lsns[0],
-                    java.util.Arrays.copyOfRange(lsns, 1, lsns.length));
-            when(rs.getString(2)).thenReturn(datas[0],
-                    java.util.Arrays.copyOfRange(datas, 1, datas.length));
+            when(rs.getString(1)).thenAnswer(inv -> lsns[row[0]]);
+            when(rs.getString(2)).thenAnswer(inv -> datas[row[0]]);
         }
         script.add(rs);
     }
@@ -420,6 +414,23 @@ class PgLogicalCdcConsumerDrainTest {
      * precede the cut: they share the buffer with rows the source never committed. The whole
      * batch is discarded and re-peeked, and nothing is acknowledged.
      */
+    @Test
+    void pollingReadsTheRowLsnOnlyForCommitRows() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        String[] lines = {BEGIN, insert(1L, "a"), COMMIT};
+        int[] row = {-1};
+        when(rs.next()).thenAnswer(inv -> ++row[0] < lines.length);
+        when(rs.getString(1)).thenAnswer(inv -> "0/100" + row[0]);
+        when(rs.getString(2)).thenAnswer(inv -> lines[row[0]]);
+        script.add(rs);
+
+        consumer.drain(source, "jync_1");
+
+        verify(rs, times(1)).getString(1);
+        verify(rs, times(3)).getString(2);
+        verify(positionStore, times(1)).advanceLsn(eq(1L), eq("0/1002"));
+    }
+
     @Test
     void groupCommitDiscardsABatchCutInsideATransaction() throws Exception {
         properties.getCdc().getPg().setGroupCommit(true);

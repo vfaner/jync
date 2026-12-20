@@ -666,6 +666,24 @@ public final class JdbcRowMapper {
 
 
     /**
+     * Binds one already-resolved cell for the CDC dense-row fast path: the caller looked up
+     * the value by array index and cached the JDBC type, so no Map lookups happen here.
+     */
+    public static void bindCell(PreparedStatement ps, int idx, Object value,
+                                Integer targetType,
+                                com.qqmu.jync.service.converter.SqlDialect targetDialect,
+                                com.qqmu.jync.service.lob.LobBinder.Tracker lobTracker,
+                                boolean blobTarget) throws SQLException {
+        if (value == null) {
+            bindNull(ps, idx, targetType, targetDialect, blobTarget);
+            return;
+        }
+        bindValue(ps, idx, value, targetType,
+                targetDialect != null && targetDialect.requiresTypedTemporalBind(),
+                targetDialect, lobTracker, blobTarget);
+    }
+
+    /**
      * Binds a SQL NULL with a type the target driver will accept.
      *
      * <p>GaussDB's driver maps {@link Types#BLOB} to the A-compatibility {@code blob} type

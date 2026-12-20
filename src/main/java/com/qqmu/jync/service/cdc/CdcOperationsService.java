@@ -1219,9 +1219,13 @@ public class CdcOperationsService {
         positionStore.delete(projectId);
         stateWriter.resetProject(projectId);
         taskStore.markStoppedClearingResult(projectId);
+        String trail = outcome.released()
+                ? "PG replication slot released; next start rebuilds baseline"
+                : "PG replication slot release pending after local baseline reset; source slot"
+                        + (outcome.slotName() == null ? "" : " '" + outcome.slotName() + "'")
+                        + " could not be dropped";
         changeLogRepository.save(ChangeLog.of(projectId, ObjectType.PROJECT,
-                project.getName(), ChangeType.INFO,
-                "PG replication slot released; next start rebuilds baseline"));
+                project.getName(), ChangeType.INFO, trail));
         auditService.record(AuditAction.PROJECT_CDC_REBASELINE,
                 AuditDetail.of("audit.detail.cdcRebaseline", String.valueOf(projectId),
                         "@rebaseline:slotReleased"));

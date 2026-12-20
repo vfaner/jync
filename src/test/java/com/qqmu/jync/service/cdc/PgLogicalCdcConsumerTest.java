@@ -62,6 +62,26 @@ class PgLogicalCdcConsumerTest {
     }
 
     @Test
+    void syslogicalNoPendingWalSkipDetectsCaughtUpSlot() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(contains("pg_wal_lsn_diff"))).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getLong(1)).thenReturn(0L);
+        when(rs.wasNull()).thenReturn(false);
+        assertThat(PgLogicalCdcConsumer.syslogicalSlotHasNoPendingWal(conn, "jync_1")).isTrue();
+
+        when(rs.getLong(1)).thenReturn(128L);
+        assertThat(PgLogicalCdcConsumer.syslogicalSlotHasNoPendingWal(conn, "jync_1")).isFalse();
+
+        Connection broken = mock(Connection.class);
+        when(broken.createStatement()).thenThrow(new SQLException("down"));
+        assertThat(PgLogicalCdcConsumer.syslogicalSlotHasNoPendingWal(broken, "jync_1")).isFalse();
+    }
+
+    @Test
     void slotNameIsPrefixPlusProjectId() {
         // 基线防回归:dropSlotQuietly 与 ensureSlot 必须用同一个名字,否则删的是
         // 不存在的 slot、真 slot 继续膨胀。
@@ -97,6 +117,39 @@ class PgLogicalCdcConsumerTest {
         PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties);
 
         verify(st).execute("SELECT pg_drop_replication_slot('jync_42')");
+    }
+
+    @Test
+    void dropSlotQuietlyDropsTheSlotBeforeThePublication() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
+
+        assertThat(PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties)).isTrue();
+
+        InOrder order = inOrder(st);
+        order.verify(st).execute("SELECT pg_drop_replication_slot('jync_42')");
+        order.verify(st).execute(contains("DROP PUBLICATION IF EXISTS"));
+    }
+
+    @Test
+    void dropSlotQuietlyLeavesThePublicationWhenTheSlotCannotBeDropped() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
+        when(st.execute(contains("pg_drop_replication_slot")))
+                .thenThrow(new SQLException("replication slot is active", "55006"));
+
+        assertThat(PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, properties)).isFalse();
+        verify(st, never()).execute(contains("DROP PUBLICATION"));
     }
 
     @Test

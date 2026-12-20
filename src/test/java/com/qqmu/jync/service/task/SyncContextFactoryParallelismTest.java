@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 
 /**
  * Full-load parallelism is resolved once, in the factory, where both the project's setting
@@ -97,6 +98,25 @@ class SyncContextFactoryParallelismTest {
 
         assertThat(factory.resolveFullLoadParallelism(zero, db(1L), db(2L))).isEqualTo(3);
         assertThat(factory.resolveFullLoadParallelism(negative, db(1L), db(2L))).isEqualTo(3);
+    }
+
+    @Test
+    void parallelismIsCappedWhenAnEndpointSharesTheMetadataInstance() {
+        org.springframework.test.util.ReflectionTestUtils.setField(factory,
+                "metadataDatasourceUrl", "jdbc:mysql://127.0.0.1:3306/jync?useSSL=false");
+        properties.setMaxPoolSize(8);
+        SyncConfig config = new SyncConfig();
+        config.setFullLoadParallelism(6);
+        DatabaseConfig source = db(1L);
+        source.setType(DatabaseType.MYSQL);
+        source.setHost("localhost");
+        source.setPort(3306);
+        DatabaseConfig target = db(2L);
+        target.setType(DatabaseType.POSTGRESQL);
+        target.setHost("other-host");
+        target.setPort(5432);
+
+        assertThat(factory.resolveFullLoadParallelism(config, source, target)).isEqualTo(2);
     }
 
     @Test

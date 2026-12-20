@@ -940,15 +940,18 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             @Override
             public void onEventDeserializationFailure(BinaryLogClient client, Exception e) {
                 lastFailure.compareAndSet(null, e);
-                if (deserializationFailures.incrementAndGet() > MAX_DESERIALIZATION_FAILURES) {
-                    // The client would otherwise keep streaming past poison events forever
-                    // (deserialization failures alone never drop the connection); force the
-                    // drop so the reconnect loop can judge the strike-out fatal.
-                    log.error("CDC stream for project {} hit {} consecutive deserialization"
-                            + " failures; dropping the connection",
-                            project.getId(), deserializationFailures.get());
-                    disconnectQuietly(client);
-                }
+                int failures = deserializationFailures.incrementAndGet();
+                // The connector swallows a decode failure and continues reading the next
+                // event: the undecoded event would be skipped and the next commit would
+                // advance the stored position past it, silently losing its rows. Drop the
+                // stream immediately so the next connection replays from the last persisted
+                // position; repeated failures with no successful transaction park the
+                // project with the real decode error instead of corrupting the target.
+                log.error("CDC binlog event deserialization failed for project {}"
+                                + " ({}/{}); dropping the stream so the undecoded event is"
+                                + " replayed, not skipped: {}", project.getId(), failures,
+                        MAX_DESERIALIZATION_FAILURES, CdcFailureClassifier.describe(e));
+                disconnectQuietly(client);
             }
 
             @Override

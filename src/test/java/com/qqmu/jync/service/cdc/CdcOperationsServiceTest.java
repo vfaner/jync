@@ -513,6 +513,40 @@ class CdcOperationsServiceTest {
     }
 
     @Test
+    void releaseSlotReportsPendingWhenTheSourceSlotCannotBeDropped() throws Exception {
+        Project project = stoppedCdcProject("pgslot");
+        project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        project.setSourceDbId(5L);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findById(5L)).thenReturn(Optional.of(source));
+        ReflectionTestUtils.setField(service, "properties", new SyncProperties());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement statement = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        when(conn.createStatement()).thenReturn(statement);
+        java.sql.ResultSet owned = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        when(owned.next()).thenReturn(true);
+        when(owned.getBoolean(1)).thenReturn(true);
+        when(statement.executeQuery(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(owned);
+        when(statement.execute(contains("pg_drop_replication_slot")))
+                .thenThrow(new SQLException("replication slot is active", "55006"));
+
+        CdcOperationsService.PgSlotRelease outcome = service.releaseSlot(1L);
+
+        assertThat(outcome.released()).isFalse();
+        assertThat(outcome.slotName()).isEqualTo("jync_1");
+        // Local reset still happens so the next start rebuilds the baseline; the source
+        // publication must survive while the old slot is still present.
+        verify(positionStore).delete(1L);
+        verify(stateWriter).resetProject(1L);
+        verify(statement, never()).execute(contains("DROP PUBLICATION"));
+    }
+
+    @Test
     void releaseSlotRefusesAnEnabledTask() {
         Project project = cdcProject("pgslot");
         project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");

@@ -95,6 +95,33 @@ class CdcApiControllerTest {
     }
 
     @Test
+    void releaseSlotReportsReleasedWhenTheSourceSlotIsGone() throws Exception {
+        when(operations.releaseSlot(1L))
+                .thenReturn(new CdcOperationsService.PgSlotRelease(true, null, null));
+
+        mvc.perform(post("/api/projects/1/cdc-release-slot").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.released").value(true))
+                .andExpect(jsonPath("$.message").value("msg.cdc.slot.released"))
+                .andExpect(jsonPath("$.toastKind").doesNotExist());
+    }
+
+    @Test
+    void releaseSlotReportsWarningWhenTheSourceSlotSurvives() throws Exception {
+        when(operations.releaseSlot(1L))
+                .thenReturn(new CdcOperationsService.PgSlotRelease(false, 5L, "jync_1"));
+
+        mvc.perform(post("/api/projects/1/cdc-release-slot").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.released").value(false))
+                .andExpect(jsonPath("$.message").value("msg.cdc.slot.releasePending"))
+                .andExpect(jsonPath("$.toastKind").value("warn"))
+                .andExpect(jsonPath("$.summary").value("jync_1"));
+    }
+
+    @Test
     void rebaselineReturnsOk() throws Exception {
         when(operations.rebaseline(1L)).thenReturn(true);
 

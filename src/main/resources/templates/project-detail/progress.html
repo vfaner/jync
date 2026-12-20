@@ -318,6 +318,8 @@
             <p class="small muted"
                th:text="#{rowcount.scopeHint}">Only tables that already have a sync
                 record are listed; the rest appear after the next sync.</p>
+            <p class="small" th:if="${running == true}" th:text="#{rowcount.runningHint}">
+                The sync task is running: the two COUNT(*) queries are not the same snapshot.</p>
             <!--/* 核对结果是逐个回填的，筛选条在每次结果变化后重跑；「开始核对」只
                    核对当前可见的表，清空筛选后才是全部表。 */-->
             <div class="list-filter-bar row-count-filter">

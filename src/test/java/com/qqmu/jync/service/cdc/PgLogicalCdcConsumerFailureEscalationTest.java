@@ -136,14 +136,27 @@ class PgLogicalCdcConsumerFailureEscalationTest {
     /** BEGIN/INSERT/COMMIT 三行的一次性结果集,每行 id 取序列保证互不干扰。 */
     private ResultSet oneTransactionResultSet() throws SQLException {
         long id = nextId.getAndIncrement();
+        return scriptedResultSet(
+                new String[] {"0/2000", "0/2001", "0/2002"},
+                new String[] {
+                        "BEGIN 12345",
+                        "table public.orders: INSERT: id[bigint]:" + id
+                                + " name[text]:'row-" + id + "'",
+                        "COMMIT 12345"});
+    }
+
+    /**
+     * Mocked peek result keyed by the current row index, like a real ResultSet: the
+     * consumer reads the LSN only at COMMIT now, so sequential getString(1) stubbing would
+     * shift the LSN of later rows.
+     */
+    private static ResultSet scriptedResultSet(String[] lsns, String[] lines)
+            throws SQLException {
         ResultSet rs = mock(ResultSet.class);
-        when(rs.next()).thenReturn(true, true, true, false);
-        when(rs.getString(1)).thenReturn("0/2000", "0/2001", "0/2002");
-        when(rs.getString(2)).thenReturn(
-                "BEGIN 12345",
-                "table public.orders: INSERT: id[bigint]:" + id
-                        + " name[text]:'row-" + id + "'",
-                "COMMIT 12345");
+        int[] row = {-1};
+        when(rs.next()).thenAnswer(inv -> ++row[0] < lsns.length);
+        when(rs.getString(1)).thenAnswer(inv -> lsns[row[0]]);
+        when(rs.getString(2)).thenAnswer(inv -> lines[row[0]]);
         return rs;
     }
 
@@ -355,14 +368,12 @@ class PgLogicalCdcConsumerFailureEscalationTest {
 
     /** BEGIN/message/COMMIT:一个只有 test_decoding 消息行的事务,没有任何可应用的行。 */
     private ResultSet messageOnlyResultSet() throws SQLException {
-        ResultSet rs = mock(ResultSet.class);
-        when(rs.next()).thenReturn(true, true, true, false);
-        when(rs.getString(1)).thenReturn("0/2000", "0/2001", "0/2002");
-        when(rs.getString(2)).thenReturn(
-                "BEGIN 12345",
-                "message: transactional: 1 prefix: hb, sz: 4 content: ping",
-                "COMMIT 12345");
-        return rs;
+        return scriptedResultSet(
+                new String[] {"0/2000", "0/2001", "0/2002"},
+                new String[] {
+                        "BEGIN 12345",
+                        "message: transactional: 1 prefix: hb, sz: 4 content: ping",
+                        "COMMIT 12345"});
     }
 
     @Test
@@ -390,31 +401,18 @@ class PgLogicalCdcConsumerFailureEscalationTest {
      * 因此不会有 flush 来清零计数器 —— 正是会暴露错误累计的形状。
      */
     private ResultSet toastOnlyResultSet(int updates) throws SQLException {
-        List<Boolean> next = new ArrayList<>();
         List<String> lsns = new ArrayList<>();
         List<String> lines = new ArrayList<>();
-        next.add(true);
         lsns.add("0/3000");
         lines.add("BEGIN 777");
         for (int i = 0; i < updates; i++) {
-            next.add(true);
             lsns.add("0/30" + (10 + i));
             lines.add("table public.orders: UPDATE: id[bigint]:" + (i + 1)
                     + " name[text]:unchanged-toast-datum");
         }
-        next.add(true);
         lsns.add("0/3999");
         lines.add("COMMIT 777");
-        next.add(false);
-
-        ResultSet rs = mock(ResultSet.class);
-        when(rs.next()).thenReturn(next.get(0),
-                next.subList(1, next.size()).toArray(new Boolean[0]));
-        when(rs.getString(1)).thenReturn(lsns.get(0),
-                lsns.subList(1, lsns.size()).toArray(new String[0]));
-        when(rs.getString(2)).thenReturn(lines.get(0),
-                lines.subList(1, lines.size()).toArray(new String[0]));
-        return rs;
+        return scriptedResultSet(lsns.toArray(new String[0]), lines.toArray(new String[0]));
     }
 
     @Test
@@ -450,30 +448,17 @@ class PgLogicalCdcConsumerFailureEscalationTest {
      * 没有 flush 清零失败计数，正是会暴露错误累计的形状（与 TOAST 占位符同路径）。
      */
     private ResultSet noTupleDataResultSet(int deletes) throws SQLException {
-        List<Boolean> next = new ArrayList<>();
         List<String> lsns = new ArrayList<>();
         List<String> lines = new ArrayList<>();
-        next.add(true);
         lsns.add("0/4000");
         lines.add("BEGIN 888");
         for (int i = 0; i < deletes; i++) {
-            next.add(true);
             lsns.add("0/40" + (10 + i));
             lines.add("table public.orders: DELETE: (no-tuple-data)");
         }
-        next.add(true);
         lsns.add("0/4999");
         lines.add("COMMIT 888");
-        next.add(false);
-
-        ResultSet rs = mock(ResultSet.class);
-        when(rs.next()).thenReturn(next.get(0),
-                next.subList(1, next.size()).toArray(new Boolean[0]));
-        when(rs.getString(1)).thenReturn(lsns.get(0),
-                lsns.subList(1, lsns.size()).toArray(new String[0]));
-        when(rs.getString(2)).thenReturn(lines.get(0),
-                lines.subList(1, lines.size()).toArray(new String[0]));
-        return rs;
+        return scriptedResultSet(lsns.toArray(new String[0]), lines.toArray(new String[0]));
     }
 
     @Test

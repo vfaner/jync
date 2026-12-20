@@ -7,6 +7,7 @@ import jakarta.persistence.PersistenceException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
@@ -37,12 +38,18 @@ public class MetadataStoreFailureAdvice {
     private static final long LOG_INTERVAL_MS = 60_000L;
     private final AtomicLong lastLogAt = new AtomicLong();
 
+    /** Hikari pool name used by the metadata store (see spring.datasource.hikari.pool-name). */
+    @Value("${spring.datasource.hikari.pool-name:jync-meta}")
+    private String poolName = "jync-meta";
+
     @ExceptionHandler({DataAccessException.class, TransactionSystemException.class,
             PersistenceException.class, SQLException.class})
     public Object metadataStoreUnavailable(Exception failure,
                                            HttpServletRequest request,
                                            HttpServletResponse response) throws Exception {
-        if (!isH2Failure(failure)) {
+        boolean h2Failure = isH2Failure(failure);
+        boolean externalFailure = !h2Failure && isExternalMetadataFailure(failure);
+        if (!h2Failure && !externalFailure) {
             // Not this advice's failure; let Spring's normal exception resolution continue.
             throw failure;
         }
@@ -51,11 +58,16 @@ public class MetadataStoreFailureAdvice {
         if (isApiRequest(request)) {
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.setCharacterEncoding("UTF-8");
+            String messageKey = externalFailure
+                    ? "error.metadata.unavailableExternal" : "error.metadata.unavailable";
             response.getWriter().write(
-                    "{\"success\":false,\"message\":\"error.metadata.unavailable\"}");
+                    "{\"success\":false,\"message\":\"" + messageKey + "\"}");
             return null;
         }
-        return new ModelAndView("error-metadata", HttpStatus.SERVICE_UNAVAILABLE);
+        ModelAndView view = new ModelAndView("error-metadata",
+                HttpStatus.SERVICE_UNAVAILABLE);
+        view.addObject("externalDbUnavailable", externalFailure);
+        return view;
     }
 
     private void logOnce(Exception failure) {
@@ -66,6 +78,26 @@ public class MetadataStoreFailureAdvice {
             log.error("Metadata store is unavailable; serving the maintenance response: {}",
                     root.toString(), failure);
         }
+    }
+
+    /**
+     * A failure to acquire the metadata datasource's own Hikari connection (external MySQL,
+     * PostgreSQL, Oracle, ...). Hikari's timeout exception names its pool in the message
+     * ({@code jync-meta - Connection is not available, request timed out ...}); requiring that
+     * pool name keeps an ordinary source/target database error from being rewritten into a
+     * metadata-maintenance page.
+     */
+    private boolean isExternalMetadataFailure(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 20; depth++) {
+            String message = current.getMessage();
+            if (message != null && message.contains(poolName + " - Connection is not available")) {
+                return true;
+            }
+            Throwable next = current.getCause();
+            current = next == current ? null : next;
+        }
+        return false;
     }
 
     private static boolean isH2Failure(Throwable failure) {

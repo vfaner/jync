@@ -299,21 +299,18 @@ class PgLogicalCdcConsumerLobTest {
 
     private void scriptCall(String[]... rows) throws SQLException {
         ResultSet rs = mock(ResultSet.class);
-        Boolean[] nexts = new Boolean[rows.length + 1];
-        java.util.Arrays.fill(nexts, 0, rows.length, Boolean.TRUE);
-        nexts[rows.length] = Boolean.FALSE;
-        when(rs.next()).thenReturn(nexts[0],
-                java.util.Arrays.copyOfRange(nexts, 1, nexts.length));
         String[] lsns = new String[rows.length];
         String[] datas = new String[rows.length];
         for (int i = 0; i < rows.length; i++) {
             lsns[i] = rows[i][0];
             datas[i] = rows[i][1];
         }
-        when(rs.getString(1)).thenReturn(lsns[0],
-                java.util.Arrays.copyOfRange(lsns, 1, lsns.length));
-        when(rs.getString(2)).thenReturn(datas[0],
-                java.util.Arrays.copyOfRange(datas, 1, datas.length));
+        int[] row = {-1};
+        when(rs.next()).thenAnswer(inv -> ++row[0] < lsns.length);
+        if (rows.length > 0) {
+            when(rs.getString(1)).thenAnswer(inv -> lsns[row[0]]);
+            when(rs.getString(2)).thenAnswer(inv -> datas[row[0]]);
+        }
         script.add(rs);
     }
 

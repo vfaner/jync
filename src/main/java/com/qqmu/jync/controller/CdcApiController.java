@@ -261,6 +261,9 @@ public class CdcApiController {
     /**
      * Releases a stopped PG-family project's replication slot (and its baseline state).
      * The next start rebuilds the baseline; the UI only offers this for disabled tasks.
+     * When the local reset succeeded but the source slot could not be confirmed dropped
+     * (still active, unreachable, permission), answer with a warning toast instead of
+     * claiming the slot is gone so the operator can retry or drop it by hand.
      */
     @PostMapping("/{id}/cdc-release-slot")
     public ResponseEntity<Map<String, Object>> releaseSlot(@PathVariable Long id) {
@@ -269,17 +272,28 @@ public class CdcApiController {
         } catch (IllegalArgumentException e) {
             return badRequest(e);
         }
+        CdcOperationsService.PgSlotRelease outcome;
         try {
-            operations.releaseSlot(id);
+            outcome = operations.releaseSlot(id);
         } catch (IllegalArgumentException e) {
             return badRequest(e);
         } catch (CdcNotHolderException e) {
             return conflict(e);
         }
+        boolean released = outcome == null || outcome.released();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ok", true);
         body.put("success", true);
-        body.put("message", "msg.cdc.slot.released");
+        body.put("released", released);
+        if (released) {
+            body.put("message", "msg.cdc.slot.released");
+        } else {
+            body.put("message", "msg.cdc.slot.releasePending");
+            body.put("toastKind", "warn");
+            if (outcome.slotName() != null && !outcome.slotName().isBlank()) {
+                body.put("summary", outcome.slotName());
+            }
+        }
         return ResponseEntity.ok(body);
     }
 
