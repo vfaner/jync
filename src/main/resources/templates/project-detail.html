@@ -74,7 +74,10 @@
                 <th:block th:unless="${isRedisTarget or isKafkaTarget}">
                     <th:block th:replace="~{project-detail/performance :: card}"/>
                 </th:block>
-                <th:block th:replace="~{project-detail/cdc-idle-poll :: card}"/>
+                <!--/* MySQL binlog 是服务端推送模式，没有轮询间隔可配；MySQL 源项目直接不渲染该卡。 */-->
+                <th:block th:if="${!isMysqlSource}">
+                    <th:block th:replace="~{project-detail/cdc-idle-poll :: card}"/>
+                </th:block>
                 <th:block th:replace="~{project-detail/dm-archive :: card}"/>
             </div>
         </div>

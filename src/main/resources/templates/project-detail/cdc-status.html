@@ -48,6 +48,15 @@
                                      : #{cdc.status.disconnected})
                                   : #{status.STOPPED})">Connected</span>
             </span>
+            <!--/* 当前节点没有消费器（任务停止 / 基线未完成 / 在别的节点运行）时也给出状态，
+                   不再让卡片头部完全空着。 */-->
+            <span class="badge" th:if="${stats == null}"
+                  th:classappend="${!project.enabled} ? 'badge-mute'
+                                : (${cdcBaselinePending} ? 'badge-info' : 'badge-mute')">
+                <span th:text="${!project.enabled} ? #{status.STOPPED}
+                              : (${cdcBaselinePending} ? #{cdc.status.baseline.running}
+                                 : #{cdc.status.remote})">Stopped</span>
+            </span>
         </div>
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
             <span class="badge badge-ok"
@@ -84,25 +93,51 @@
     </div>
     <div class="card-body">
         <div class="alert"
+             th:classappend="${verifyStatus == 'ERROR'} ? ' alert-danger' : ' alert-warn'"
              th:if="${cdcPosition != null and cdcPosition.hasExternalBaseline()
                       and (verifyStatus == 'MISMATCH' or verifyStatus == 'ERROR')}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
             <div class="alert-body">
                 <b th:text="#{cdc.verify.details}">Baseline verification details</b>
                 <div class="small mono" style="white-space:pre-line"
                      th:text="${verifyDetails}">—</div>
             </div>
         </div>
-        <div class="alert" th:if="${cdcBaselinePending}">
+        <div class="alert alert-info" th:if="${cdcBaselinePending}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle-fill'"/></svg>
             <div class="alert-body">
                 <b th:text="#{cdc.status.baseline.pending.title}">Baseline pending</b>
-                <div class="small muted" th:text="#{cdc.status.baseline.pending}">Baseline text</div>
+                <div class="small" th:text="#{cdc.status.baseline.pending}">Baseline text</div>
             </div>
         </div>
-        <p class="small muted" th:if="${stats == null}" th:text="#{cdc.status.not.holder}">not holder</p>
-        <!--/* 指标用 .kv 成对包起来交给 .dl.auto:宽屏按可用宽度自动排成多列,窄屏回退
-               单列。位点与错误各自跨满一行(位点带 GTID 和时间,挤在窄格里会折成好几行)。 */-->
-        <dl class="dl auto">
-            <div class="kv wide">
+        <div class="cdc-hint" th:if="${stats == null}">
+            <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle'"/></svg>
+            <span th:text="${project.enabled} ? #{cdc.status.not.holder} : #{cdc.status.stoppedHint}">not holder</span>
+        </div>
+        <!--/* 错误与卡点诊断放在指标区上方：这是最需要立刻处理的内容，不再埋到卡片底部。 */-->
+        <div class="alert alert-danger cdc-alert" th:if="${lastErrorShort != null}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-circle-fill'"/></svg>
+            <div class="alert-body">
+                <b th:text="#{cdc.status.lastError}">Last error</b>
+                <div class="small mono cdc-alert-text" th:attr="title=${lastError}"
+                     th:text="${lastErrorShort}">last error</div>
+                <details class="cdc-alert-details" th:if="${#strings.length(lastError) > 160}">
+                    <summary th:text="#{cdc.status.lastError.full}">Show full error</summary>
+                    <div class="small mono cdc-alert-text" th:text="${lastError}">full error</div>
+                </details>
+            </div>
+        </div>
+        <div class="alert alert-warn cdc-alert" th:if="${stats != null and stats.lagDiagnosis != null}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#exclamation-triangle-fill'"/></svg>
+            <div class="alert-body">
+                <b th:text="#{cdc.status.diagnosis}">Likely bottleneck</b>
+                <div class="small cdc-alert-text cdc-alert-pre" th:text="${stats.lagDiagnosis}">diagnosis</div>
+            </div>
+        </div>
+        <!--/* 位点 / 复制槽 / 事务缓冲上限是 CDC 的三个核心状态：桌面端三等分一行，
+               窄屏回退单列；其余指标按运行 / 跳过异常 / 复制槽与 WAL 分组展示。 */-->
+        <dl class="dl cdc-summary">
+            <div class="kv">
                 <dt th:text="#{cdc.status.position}">Position</dt>
                 <dd>
                     <span class="chip mono" th:if="${posFile != null}"
@@ -111,31 +146,36 @@
                           th:text="${'SCN ' + scn}">SCN 123</span>
                     <span class="chip mono" th:if="${posFile == null and scn == null and lsn != null}"
                           th:text="${'LSN ' + lsn}">LSN 0/167D3F8</span>
-                    <span th:if="${posFile == null and scn == null and lsn == null}">—</span>
+                    <span class="cdc-empty" th:if="${posFile == null and scn == null and lsn == null}">—</span>
                     <!--/* GTID 串可能上百字符：只露 12 个字符，完整值放悬停提示。 */-->
                     <div class="small muted mono tip-text" th:if="${gtid != null}"
-                         th:attr="data-tip=${gtid}"
+                         th:attr="data-tip=${gtid}, data-tip-style='plain'"
                          th:text="'GTID ' + ${gtidShort}">gtid</div>
-                    <!--/* 位点年龄：正文只留短格式，完整时间在悬停提示里。 */-->
-                    <div class="small muted tip-text"
+                    <!--/* 位点时间与未变化时长合并为一行；完整时间放在悬停提示里。 */-->
+                    <div class="small muted tip-text cdc-position-meta"
                          th:if="${cdcPosition != null and cdcPosition.updatedAt != null}"
-                         th:attr="data-tip=${#temporals.format(cdcPosition.updatedAt, 'yyyy-MM-dd HH:mm:ss')}"
-                         th:text="#{cdc.status.position.updated} + ' '
-                                  + ${#temporals.format(cdcPosition.updatedAt, 'MM-dd HH:mm:ss')}">updated</div>
+                         th:attr="data-tip=${#temporals.format(cdcPosition.updatedAt, 'yyyy-MM-dd HH:mm:ss')}, data-tip-style='plain'">
+                        <span th:text="#{cdc.status.position.updated} + ' '
+                                  + ${#temporals.format(cdcPosition.updatedAt, 'MM-dd HH:mm:ss')}">updated</span>
+                        <span th:if="${!cdcBaselinePending and project.enabled and cdcPositionAgeLabel != null}"
+                              th:text="' · ' + #{cdc.status.position.ageShort(${cdcPositionAgeLabel})}"> · unchanged</span>
+                        <span th:if="${!project.enabled}"
+                              th:text="' · ' + #{cdc.status.position.stopped}"> · stopped</span>
+                    </div>
                     <!--/* 基线全量期间位点是起始锚点，本来就不推进；显示「N 秒未推进」会让人
                            误以为卡住，改为说明它将在基线完成后才开始推进。 */-->
                     <div class="small muted"
                          th:if="${cdcBaselinePending and cdcPosition != null}"
                          th:text="#{cdc.status.position.baselineAnchor}">基线起点位点，全量完成后开始推进</div>
                     <div class="small muted"
-                         th:if="${cdcPositionAgeSeconds != null and !cdcBaselinePending and project.enabled}"
-                         th:text="#{cdc.status.position.age(${cdcPositionAgeSeconds})}">age</div>
+                         th:if="${!project.enabled and cdcPosition == null}"
+                         th:text="#{cdc.status.position.stoppedNoPosition}">Task stopped; no position recorded yet</div>
                     <div class="small muted"
-                         th:if="${!project.enabled}"
+                         th:if="${!project.enabled and cdcPosition != null and cdcPosition.updatedAt == null}"
                          th:text="#{cdc.status.position.stopped}">Task stopped; position unchanged</div>
                 </dd>
             </div>
-            <div class="kv wide" th:if="${cdcSlotName != null}"
+            <div class="kv" th:if="${cdcSlotName != null}"
                  th:with="pgTransport=${cdcStats != null and cdcStats.pgTransport != null
                          ? cdcStats.pgTransport : cdcPgTransport}">
                 <dt th:text="#{cdc.status.slot}">Replication slot</dt>
@@ -163,7 +203,7 @@
             </div>
             <!--/* 单个源事务的缓冲上限：超限先自动抬升(有界)再重放，仍不行才停车。
                    抬升后的上限与已用次数直接显示，运维无需翻配置文件。 */-->
-            <div class="kv wide" th:if="${cdcTxBudget != null}">
+            <div class="kv" th:if="${cdcTxBudget != null}">
                 <dt>
                     <span th:text="#{cdc.status.txBudget}">Transaction buffer</span>
                     <span class="tip-icon" tabindex="0" role="img"
@@ -184,18 +224,26 @@
                           th:text="#{cdc.status.txBudget.raisedPlain(${cdcTxBudget.effectiveRows}, ${cdcTxBudget.effectiveBytesLabel})}">raised</span>
                 </dd>
             </div>
-            <th:block th:if="${stats != null}">
+        </dl>
+        <th:block th:if="${stats != null}">
+        <div class="cdc-section cdc-section-runtime">
+            <div class="cdc-section-title" th:text="#{cdc.status.section.runtime}">Runtime metrics</div>
+            <dl class="dl auto">
                 <!--/* 「上次事件」而不是「落后 N 秒」:源库空闲时后者会一直涨,读起来像永远
                        追不上;这里给的是处理时刻,没有事件就是 —。 */-->
                 <div class="kv">
                     <dt th:text="#{cdc.status.lastEvent}">Last event</dt>
-                    <dd id="cdc-last-event"
+                    <dd id="cdc-last-event" th:classappend="${stats.lastEventAt == null} ? 'cdc-empty'"
                         th:text="${stats.lastEventAt != null}
                                  ? ${#temporals.format(stats.lastEventAt, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</dd>
                 </div>
                 <div class="kv">
                     <dt th:text="#{cdc.status.throughput}">Throughput</dt>
                     <dd th:text="#{cdc.status.throughput.value(${stats.eventsPerSecond})}">0 rows/s</dd>
+                </div>
+                <div class="kv">
+                    <dt th:text="#{cdc.status.rows}">Rows applied</dt>
+                    <dd th:text="${stats.rowsApplied}">0</dd>
                 </div>
                 <div class="kv" th:if="${stats.lagSeconds != null and stats.lagSeconds >= 0}">
                     <dt th:text="#{cdc.status.lag}">Event lag</dt>
@@ -236,36 +284,43 @@
                         </div>
                     </dd>
                 </div>
-                <div class="kv">
-                    <dt th:text="#{cdc.status.rows}">Rows applied</dt>
-                    <dd th:text="${stats.rowsApplied}">0</dd>
-                </div>
-                <div class="kv">
+            </dl>
+        </div>
+        <div class="cdc-section cdc-section-skips" th:if="${(stats.skippedDdl != null and stats.skippedDdl > 0) or (stats.prunedColumns != null and stats.prunedColumns > 0) or (stats.schemaMismatches != null and stats.schemaMismatches > 0) or (stats.skippedUnsupported != null and stats.skippedUnsupported > 0) or (stats.unmappable != null and stats.unmappable > 0) or (stats.zeroDateCoerced != null and stats.zeroDateCoerced > 0) or (stats.skippedMissingLob != null and stats.skippedMissingLob > 0) or (stats.beforeEmitted != null and stats.beforeEmitted > 0) or (stats.beforeOmitted != null and stats.beforeOmitted > 0) or (stats.beforeOversize != null and stats.beforeOversize > 0) or (stats.uncapturedGaps != null and stats.uncapturedGaps > 0)}">
+            <div class="cdc-section-title" th:text="#{cdc.status.section.skips}">Skips &amp; warnings</div>
+            <dl class="dl auto">
+                <div class="kv" th:if="${stats.skippedDdl != null and stats.skippedDdl > 0}">
                     <dt th:text="#{cdc.status.skipped.ddl}">DDL skipped</dt>
-                    <dd th:text="${stats.skippedDdl}">0</dd>
+                    <dd th:classappend="${stats.skippedDdl > 0} ? 'cdc-warn'"
+                        th:text="${stats.skippedDdl}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.prunedColumns != null and stats.prunedColumns > 0}">
                     <dt th:text="#{cdc.status.pruned.columns}"
                         th:title="#{cdc.status.pruned.columns.help}">Columns pruned</dt>
-                    <dd th:text="${stats.prunedColumns}">0</dd>
+                    <dd th:classappend="${stats.prunedColumns > 0} ? 'cdc-warn'"
+                        th:text="${stats.prunedColumns}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.schemaMismatches != null and stats.schemaMismatches > 0}">
                     <dt th:text="#{cdc.status.schema.mismatches}">Target missing a source column</dt>
-                    <dd th:text="${stats.schemaMismatches}">0</dd>
+                    <dd th:classappend="${stats.schemaMismatches > 0} ? 'cdc-warn'"
+                        th:text="${stats.schemaMismatches}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.skippedUnsupported != null and stats.skippedUnsupported > 0}">
                     <dt th:text="#{cdc.status.skipped.unsupported}">Unsupported skipped</dt>
-                    <dd th:text="${stats.skippedUnsupported}">0</dd>
+                    <dd th:classappend="${stats.skippedUnsupported > 0} ? 'cdc-warn'"
+                        th:text="${stats.skippedUnsupported}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.unmappable != null and stats.unmappable > 0}">
                     <dt th:text="#{cdc.status.unmappable}">Unmappable</dt>
-                    <dd th:text="${stats.unmappable}">0</dd>
+                    <dd th:classappend="${stats.unmappable > 0} ? 'cdc-warn'"
+                        th:text="${stats.unmappable}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.zeroDateCoerced != null and stats.zeroDateCoerced > 0}">
                     <dt th:text="#{cdc.status.zero.date}">Zero dates</dt>
-                    <dd th:text="${stats.zeroDateCoerced}">0</dd>
+                    <dd th:classappend="${stats.zeroDateCoerced > 0} ? 'cdc-warn'"
+                        th:text="${stats.zeroDateCoerced}">0</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.skippedMissingLob != null and stats.skippedMissingLob > 0}">
                     <dt>
                         <span th:text="#{cdc.status.skipped.missinglob}">Changes skipped for missing columns</span>
                         <span class="tip-icon" tabindex="0" role="img"
@@ -273,9 +328,10 @@
                             <svg class="ico" aria-hidden="true"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
                         </span>
                     </dt>
-                    <dd th:text="${stats.skippedMissingLob}">0</dd>
+                    <dd th:classappend="${stats.skippedMissingLob > 0} ? 'cdc-warn'"
+                        th:text="${stats.skippedMissingLob}">0</dd>
                 </div>
-                <div class="kv"
+                <div class="kv wide"
                      th:if="${stats.beforeEmitted != null and (stats.beforeEmitted > 0 or (stats.beforeOmitted != null and stats.beforeOmitted > 0) or (stats.beforeOversize != null and stats.beforeOversize > 0))}">
                     <dt>
                         <span th:text="#{cdc.status.before}">Before images</span>
@@ -286,12 +342,19 @@
                     </dt>
                     <dd th:text="#{cdc.status.before.summary(${stats.beforeEmitted}, ${stats.beforeOmitted}, ${stats.beforeOversize})}">0 old row available / 0 old row missing / 0 oversize omitted</dd>
                 </div>
-                <div class="kv">
+                <div class="kv" th:if="${stats.uncapturedGaps != null and stats.uncapturedGaps > 0}">
                     <dt th:text="#{cdc.status.uncaptured.gaps}">Uncaptured gap warnings</dt>
-                    <dd th:text="${stats.uncapturedGaps}">0</dd>
+                    <dd th:classappend="${stats.uncapturedGaps > 0} ? 'cdc-warn'"
+                        th:text="${stats.uncapturedGaps}">0</dd>
                 </div>
-                <!--/* PG 逻辑槽把 WAL 滞留在 restart_lsn 之后:消费停滞时源库磁盘会被占满。
-                     测不出(openGauss 没有 pg_lsn)时 retainedWalBytes 为 null,整行不渲染。 */-->
+            </dl>
+        </div>
+        <!--/* PG 逻辑槽把 WAL 滞留在 restart_lsn 之后:消费停滞时源库磁盘会被占满。
+             测不出(openGauss 没有 pg_lsn)时 retainedWalBytes 为 null,整块不渲染。 */-->
+        <div class="cdc-section cdc-section-slot"
+             th:if="${stats.retainedWalBytes != null or stats.sourceSlotCount != null or stats.slotLagBytes != null}">
+            <div class="cdc-section-title" th:text="#{cdc.status.section.slot}">Replication slot &amp; WAL</div>
+            <dl class="dl auto">
                 <div class="kv" th:if="${stats.retainedWalBytes != null}">
                     <dt th:text="#{cdc.status.wal.retained}">WAL held by the slot</dt>
                     <dd>
@@ -325,7 +388,8 @@
                 </div>
                 <!--/* confirmed_flush 位点与源库当前 WAL 的差距：衡量消费是否真的跟上，
                      和上面 restart_lsn 滞留量是不同维度。 */-->
-                <div class="kv" th:if="${stats.slotLagBytes != null}">
+                <div class="kv" th:classappend="${stats.slotLagHigh} ? 'wide'"
+                     th:if="${stats.slotLagBytes != null}">
                     <dt th:text="#{cdc.status.slotLag}"
                         th:title="#{cdc.status.slotLag.help}">Slot decode lag</dt>
                     <dd>
@@ -336,22 +400,9 @@
                              th:text="#{cdc.status.slotLag.hint}">hint</div>
                     </dd>
                 </div>
-                <!--/* 卡点诊断：槽落后/滞留时自动查两端会话得到的中文结论，帮用户直接定位。 */-->
-                <div class="kv wide" th:if="${stats.lagDiagnosis != null}">
-                    <dt th:text="#{cdc.status.diagnosis}">Likely bottleneck</dt>
-                    <dd>
-                        <div class="small" style="white-space:pre-line"
-                             th:text="${stats.lagDiagnosis}">diagnosis</div>
-                    </dd>
-                </div>
-            </th:block>
-            <div class="kv wide" th:if="${lastErrorShort != null}">
-                <dt th:text="#{cdc.status.lastError}">Last error</dt>
-                <dd><span class="small mono" style="color:var(--danger)"
-                          th:attr="title=${lastError}"
-                          th:text="${lastErrorShort}">last error</span></dd>
-            </div>
-        </dl>
+            </dl>
+        </div>
+        </th:block>
         <!--/* B4:无主键表逐表标注——CDC 流不跟踪它们,仅基线播种过一次。 */-->
         <div th:if="${stats != null and !#sets.isEmpty(stats.unsupportedTables)}" style="margin-top:12px">
             <div class="small muted" style="margin-bottom:6px"

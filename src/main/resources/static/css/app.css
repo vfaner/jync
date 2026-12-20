@@ -183,8 +183,23 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
   /* 与相邻文字基线对齐：图标是 1em 方形，略微下移视觉更居中 */
   vertical-align: -.125em;
 }
-/* 页面主体两侧留白，宽屏不铺满以免行长过长 */
-.shell { max-width: 1440px; margin: 0 auto; padding: 26px 28px 56px; }
+/* 页面主体两侧留白，宽屏不铺满以免行长过长。
+   所有页面共用同一套容器宽度分档（导航、主体、页脚一致），切换页面时左右边界与
+   导航长度保持不变，不会出现看板宽、列表窄的跳动；宽度按可用 CSS 宽度分档，
+   不按显示器物理尺寸，也不一路铺满到 27"/4K 屏的边缘。 */
+:root {
+  --shell-max: 1440px;
+}
+@media (min-width: 1600px) {
+  :root { --shell-max: 1680px; }
+}
+@media (min-width: 1920px) {
+  :root { --shell-max: 1760px; }
+}
+@media (min-width: 2200px) {
+  :root { --shell-max: 1840px; }
+}
+.shell { max-width: var(--shell-max); margin: 0 auto; padding: 26px 28px 56px; }
 
 /* 容器内图标尺寸：SVG 不再受 font-size 影响，需显式给出 */
 .logo-mark  .ico { width: 34px; height: 34px; }
@@ -240,7 +255,7 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
   border-bottom: 1px solid var(--line);
 }
 .nav-inner {
-  max-width: 1440px; margin: 0 auto; padding: 0 28px; height: 100%;
+  max-width: var(--shell-max); margin: 0 auto; padding: 0 28px; height: 100%;
   display: flex; align-items: center; gap: 24px;
 }
 
@@ -1501,6 +1516,69 @@ form[aria-busy="true"] button[type="submit"] { cursor: progress; opacity: .7; }
 .dl.auto .kv { display: grid; gap: 3px; align-content: start; }
 .dl.auto .kv.wide { grid-column: 1 / -1; }
 .dl.auto .kv.wide dd { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+/* CDC 面板顶部三项核心状态（位点 / 复制槽 / 事务缓冲上限）：桌面端固定三等分一行，
+   与下方自动多列的统计指标分开；900px 以下回退单列。 */
+.dl.cdc-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  margin-bottom: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.dl.cdc-summary .kv { flex: 1 1 240px; display: grid; gap: 3px; align-content: start; min-width: 0; }
+.dl.cdc-summary .kv dd { min-width: 0; font-variant-numeric: tabular-nums; }
+.dl.cdc-summary .kv dd .small { font-weight: 400; }
+.dl.cdc-summary .cdc-empty { color: var(--ink-mute); font-weight: 500; }
+/* GTID / 位点时间提示：触发元素本身是块级 div，默认宽度占满整列，tooltip 会按整列
+   中心而不是文字中心对齐；收窄到文字宽度后气泡才能在文字正下方居中。 */
+.dl.cdc-summary .tip-text { width: -webkit-fit-content; width: fit-content; max-width: 100%; }
+/* 无消费者时的轻量提示（停止任务 / 其他节点运行），不抢告警条的视觉层级。 */
+.cdc-hint {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 0 0 14px;
+  font-size: 12.5px; color: var(--ink-mute);
+}
+.cdc-hint .ico { width: 14px; height: 14px; margin-top: 3px; color: var(--ink-mute); }
+/* 顶部摘要与下方指标之间留一条细线，替代原来的灰底块，避免灰色 chip 与背景混在一起。 */
+.dl.cdc-summary + .cdc-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+/* CDC 指标分组：告警条 + 核心摘要之后，按运行 / 跳过异常 / 复制槽与 WAL 分区。 */
+.cdc-section + .cdc-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.cdc-section-title {
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  letter-spacing: .2px;
+}
+.cdc-section .dl.auto .kv { min-width: 0; }
+.cdc-section .dl.auto .kv > dd {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cdc-section .dl.auto .kv > dd .small,
+.cdc-section .dl.auto .kv > dd .help { font-weight: 400; }
+.cdc-section .dl.auto .kv > dd.cdc-empty { color: var(--ink-mute); font-weight: 500; }
+.cdc-section .dl.auto .kv > dd.cdc-warn { color: #b45309; }
+[data-theme="dark"] .cdc-section .dl.auto .kv > dd.cdc-warn { color: #fbbf24; }
+/* 跳过与异常平时正常值为 0 时整块隐藏，只展示非零项；网格沿用 .dl.auto 的
+   auto-fit，只有一两个问题时也会自然铺满整行，不留固定列空位。 */
+/* 复制槽与 WAL 固定三等分，避免只有少数几项时被 auto-fit 挤在左侧一小块。 */
+.cdc-section-slot .dl.auto { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cdc-alert-text { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cdc-alert-pre { white-space: pre-line; }
+.cdc-alert-details { margin-top: 6px; }
+.cdc-alert-details summary { cursor: pointer; font-weight: 600; }
+.cdc-alert-details > div { margin-top: 6px; }
 
 /* ─── 活动流 ────────────────────────────────────────────── */
 .feed { list-style: none; margin: 0; padding: 0; }
@@ -1648,7 +1726,7 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 
 /* 页脚 */
 .foot {
-  max-width: 1440px; margin: 0 auto; padding: 20px 28px 30px;
+  max-width: var(--shell-max); margin: 0 auto; padding: 20px 28px 30px;
   border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-mute);
   display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap;
 }
@@ -2058,6 +2136,10 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
   /* 指标格在手机上逐条竖排；标签在上、值在下，与宽屏一致 */
   .dl.auto { grid-template-columns: 1fr; gap: 12px 0; }
   .dl.auto dt { margin-top: 0; }
+  .dl.cdc-summary { flex-direction: column; gap: 12px 0; margin-bottom: 12px; }
+  .dl.cdc-summary .kv { flex: 0 0 auto; width: 100%; }
+  .dl.cdc-summary dt { margin-top: 0; }
+  .cdc-section-slot .dl.auto { grid-template-columns: 1fr; }
 }
 /* ─── 登录页 ────────────────────────────────────────────
    唯一不套 layout 的页面。只用既有 CSS 变量，因此深色主题
@@ -2708,6 +2790,71 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
   #project-overview td.num.is-bump { animation: none; }
   .feed-body { scroll-behavior: auto; }
   .feed-live, .feed-live li { transition: none; }
+}
+
+/* ==========================================================================
+   看板 · 宽屏自适应重排
+   只改栅格宽度与模块位置，不整体放大字号/控件，也不把容器无限拉满：
+   - ≥1600px：进程资源四条曲线从 2×2 改成 4 列一行；整机资源区与进程数字区
+     在超宽屏并排，各占一半，避免四个资源环被拉得彼此相距过远；
+   - ≥1920px：趋势图 + 项目概览占左侧 8 列，最新活动占右侧 4 列并跨两行，
+     趋势图高度略增，不拉成一条过扁的线；活动流跟着左列高度铺满该侧。
+   看板与其余页面共用上方 --shell-max 的统一容器宽度，切换页面时导航与边界不跳动。
+   ========================================================================== */
+.dash-layout { min-width: 0; }
+
+@media (min-width: 1600px) {
+  .dash-layout .chart-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dash-layout > .dash-grid.is-single .chart-slot { height: 250px; }
+}
+
+@media (min-width: 1920px) {
+  .dash-layout {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: 18px;
+    align-items: start;
+  }
+  .dash-layout > .dash-bar,
+  .dash-layout > .stat-grid { grid-column: 1 / -1; }
+  .dash-layout > .server-section {
+    grid-column: 1 / span 6; grid-row: 3; margin-top: 18px; min-width: 0;
+  }
+  /* #process-block 仍是 metrics.js 的根节点；宽屏下让它的子块参与外层栅格，
+     把进程数字区和整机资源并排、四条曲线留在下一整行。 */
+  .dash-layout > .process-row { display: contents; }
+  .dash-layout .process-summary {
+    grid-column: 7 / span 6; grid-row: 3; margin-top: 18px; min-width: 0;
+  }
+  .dash-layout .chart-row {
+    grid-column: 1 / -1; grid-row: 4; margin-top: 14px;
+  }
+  .dash-layout .server-section .server-head,
+  .dash-layout .process-summary .process-head { margin-top: 0; }
+  .dash-layout .server-section .gauges,
+  .dash-layout .process-summary .process-stats { margin-bottom: 0; }
+  /* 共用容器下右侧半栏约 840~880px：进程数字卡固定 4 等分，避免 auto-fit 把第四张
+     折到下一行；每张卡约 200px 仍能完整放下大数字与短标签。 */
+  .dash-layout .process-summary .process-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .dash-layout > .dash-grid.is-single {
+    grid-column: 1 / span 8; grid-row: 5;
+  }
+  .dash-layout > .dash-grid.is-single .chart-slot { height: 260px; }
+  .dash-layout > .dash-grid:not(.is-single) { display: contents; }
+  .dash-layout .overview-card {
+    grid-column: 1 / span 8; grid-row: 6; margin-top: 18px;
+  }
+  .dash-layout .feed-card {
+    grid-column: 9 / span 4; grid-row: 5 / span 2; margin-top: 18px;
+    align-self: stretch; max-height: none;
+  }
+  .dash-layout .feed-body { max-height: none; display: flex; flex-direction: column; }
+  .dash-layout .feed-body .empty {
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+  }
 }
 
 /* ==========================================================================

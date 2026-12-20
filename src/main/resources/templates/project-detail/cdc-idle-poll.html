@@ -4,7 +4,7 @@
 <!-- CDC 空闲轮询间隔：对日志 CDC 的空闲等待/重连生效
      (LogMiner / PG 逻辑复制槽 / SQL Server CDC / YStream)。捞到数据时立即连续处理,
      拉取模式决定"空闲多久再探一次"; PG 流式模式只决定空闲周期结束后的重连等待。
-     MySQL binlog 是推送模式,不轮询,故 BINLOG_CDC 下也隐藏。
+     MySQL binlog 是推送模式,不轮询:MySQL 源项目在 project-detail 中不渲染此卡。
      data-cdc-visibility="polling-cdc" 由 app.js 按当前选中策略联动;
      隐藏时输入框同时 disabled,避免陈旧值随表单提交(本项目固定纪律)。 -->
 <div class="card" data-cdc-visibility="polling-cdc" th:fragment="card"

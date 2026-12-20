@@ -106,6 +106,12 @@ class ProjectDetailTemplateAssemblyTest {
                 .doesNotContain("data-cdc-visibility=\"polling-cdc\"");
         assertThat(read(DETAIL.resolve("cdc-status.html")))
                 .contains("id=\"cdc-card\"")
+                .contains("class=\"dl cdc-summary\"")
+                .contains("cdc.status.section.runtime")
+                .contains("cdc.status.section.skips")
+                .contains("cdc.status.section.slot")
+                .contains("cdc.status.lastError.full")
+                .contains("data-tip-style='plain'")
                 .contains("cdcSlotName")
                 .contains("#{cdc.status.slot}")
                 .doesNotContain("id=\"cronExpression\"");

@@ -335,18 +335,18 @@ class ProjectControllerStrategyTest {
         assertThat(block).doesNotContain("disabled");
         assertThat(oracle).doesNotContain("??option.cdcIdlePoll");
 
-        // MySQL binlog(推送,不轮询):隐藏且禁用,值不随表单提交
+        // MySQL binlog（推送,不轮询）: 整个卡片不渲染, 不留隐藏字段或 MySQL 说明
         stubStrategyDetail(DatabaseType.MYSQL, CaptureStrategy.BINLOG_CDC);
         String mysql = mvc.perform(get("/projects/1")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        String binlogBlock = idlePollBlock(mysql);
-        assertThat(binlogBlock).contains("is-hidden", "disabled");
+        assertThat(mysql).doesNotContain("id=\"cdcIdlePollMs\"");
+        assertThat(mysql).doesNotContain("option.cdcIdlePollHelp");
 
         // 普通增量轮询:同样隐藏
         stubDetail(DatabaseType.MYSQL);
         String polling = mvc.perform(get("/projects/1")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        assertThat(idlePollBlock(polling)).contains("is-hidden", "disabled");
+        assertThat(polling).doesNotContain("id=\"cdcIdlePollMs\"");
     }
 
     @Test

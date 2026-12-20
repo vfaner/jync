@@ -344,6 +344,35 @@ class DashboardLiveViewTest {
                 .andExpect(jsonPath("$.totalEtlRows").value(20));
     }
 
+    /**
+     * Wide screens reflow the dashboard on the same DOM instead of scaling everything up:
+     * every page shares the same tiered container (nav/shell/footer also stay equal across
+     * pages), so switching pages does not shift the navigation; only the dashboard modules
+     * re-grid at >=1920px.
+     */
+    @Test
+    void wideScreenLayoutUsesOneSharedContainerAndDashboardRegrid() throws Exception {
+        String html = dashboard(Locale.SIMPLIFIED_CHINESE);
+        assertThat(html).contains("data-page=\"dashboard\"")
+                .contains("class=\"dash-layout\"")
+                .contains("class=\"server-section\"")
+                .contains("class=\"process-summary\"");
+        String css = java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/static/css/app.css"),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(css).contains(":root {\n  --shell-max: 1440px;\n}")
+                .contains(":root { --shell-max: 1680px; }")
+                .contains(":root { --shell-max: 1760px; }")
+                .contains(":root { --shell-max: 1840px; }")
+                .doesNotContain("--shell-wide-max")
+                .doesNotContain("--shell-list-max")
+                .doesNotContain("body:has(.page-wide)")
+                .contains(".dash-layout {\n    display: grid;\n    grid-template-columns: repeat(12, minmax(0, 1fr));")
+                .contains(".dash-layout .feed-card {\n    grid-column: 9 / span 4;")
+                .contains(".dash-layout .process-summary .process-stats {\n    grid-template-columns: repeat(4, minmax(0, 1fr));")
+                .contains(".foot {\n  max-width: var(--shell-max);");
+    }
+
     /** A seeded-password account sees an empty page, so nothing may start polling. */
     @Test
     void theDefaultPasswordAccountGetsNoLiveDashboard() throws Exception {

@@ -1336,6 +1336,7 @@ public class ProjectController {
         model.addAttribute("cdcSlotName", cdcSlotName(project, current, cdcPosition));
         model.addAttribute("cdcPgTransport", cdcPgTransport(current, config, source));
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
+        model.addAttribute("cdcPositionAgeLabel", positionAgeLabel(cdcPosition));
         boolean cdcBaselinePending = cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone()));
         model.addAttribute("cdcBaselinePending", cdcBaselinePending);
@@ -1865,6 +1866,12 @@ public class ProjectController {
                 position.getUpdatedAt(), java.time.Instant.now()).getSeconds());
     }
 
+    private static String positionAgeLabel(CdcPosition position) {
+        Long seconds = positionAgeSeconds(position);
+        return seconds == null ? null
+                : com.qqmu.jync.util.DurationFormat.format(seconds * 1000L);
+    }
+
     @GetMapping("/{id}/cdc-card")
     public String cdcCardFragment(@PathVariable Long id, Model model) {
         boolean cdcActive = false;
@@ -1899,6 +1906,7 @@ public class ProjectController {
         model.addAttribute("cdcTxBudget", cdcActive && cdcBudgetEscalation != null
                 ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
+        model.addAttribute("cdcPositionAgeLabel", positionAgeLabel(cdcPosition));
         model.addAttribute("cdcBaselinePending", cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
         model.addAttribute("externalScopeBackfillEligible",

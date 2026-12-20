@@ -6,6 +6,7 @@
 <!--/* 默认口令账号只借用这个页面承载强制改密弹窗：控制器不下发 stats，
        这里就什么都不渲染，弹窗后面不会露出项目统计。 */-->
 <div th:remove="tag" th:if="${stats != null}">
+<div class="dash-layout">
 
     <!--/* 顶部不再放大标题：一块实时徽标交代刷新节奏，右侧只留主操作「新建同步任务」。 */-->
     <div class="dash-bar">
@@ -86,6 +87,7 @@
 
     <!--/* 整机资源的小标题：交代这块监控的是本机 CPU/内存/磁盘，吃紧时该清理或扩容。
            标题在环片段之外，5 秒刷新只换环、不重画标题。 */-->
+    <section class="server-section">
     <div class="server-head">
         <div class="sec-pill">
             <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hdd-network-fill'"/></svg>
@@ -190,6 +192,7 @@
             </div>
         </div>
     </div>
+    </section>
 
     <!--/* 进程资源：CPU / 堆 / 线程 / GC 属于整个 JVM，本服务器上所有任务共用，所以它
            不套卡片、紧跟在整机资源环之后——上面两排说的都是「这台机器」，下面才是任务。
@@ -197,6 +200,7 @@
            三种角色都可以看：这些数字描述的是所有账号共用的这台机器，不含任何业务数据。 */-->
     <section class="process-row" id="process-block"
              th:attr="data-metrics-url=@{/dashboard/process-metrics}" data-range="24h">
+        <div class="process-summary">
         <div class="process-head">
             <div class="sec-pill">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#activity'"/></svg>
@@ -242,6 +246,7 @@
                     <div class="stat-l" th:text="#{metrics.card.gcCount}">GC count</div>
                 </div>
             </div>
+        </div>
         </div>
         <div class="chart-row">
             <div class="chart-tile">
@@ -438,6 +443,7 @@
             </div>
         </div>
     </div>
+</div>
 
 </div>
 </th:block>
