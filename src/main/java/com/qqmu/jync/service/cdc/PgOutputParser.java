@@ -132,11 +132,16 @@ public final class PgOutputParser {
         // for every protocol message on the streaming hot path.
         int savedPosition = data.position();
         ByteOrder savedOrder = data.order();
+        boolean orderChanged = savedOrder != ByteOrder.BIG_ENDIAN;
         try {
-            data.order(ByteOrder.BIG_ENDIAN);
+            if (orderChanged) {
+                data.order(ByteOrder.BIG_ENDIAN);
+            }
             return parseBuffer(data);
         } finally {
-            data.order(savedOrder);
+            if (orderChanged) {
+                data.order(savedOrder);
+            }
             data.position(savedPosition);
         }
     }

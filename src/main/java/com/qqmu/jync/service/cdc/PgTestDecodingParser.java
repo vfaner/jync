@@ -76,6 +76,12 @@ public final class PgTestDecodingParser {
     private static final int SCHEMA_CACHE_MAX = 1024;
     private static final Map<List<String>, CompactRow.RowSchema> ROW_SCHEMAS =
             new ConcurrentHashMap<>();
+    /**
+     * One-entry schema cache for the parser instance: consecutive rows of the same table
+     * have identical column names, so this avoids hashing the name list and looking up the
+     * global cache on every row. A parser instance belongs to one consumer thread.
+     */
+    private CompactRow.RowSchema lastParsedSchema;
 
     /** "new-tuple:" starts the new image of an UPDATE that logged the old tuple. */
     private static final String NEW_TUPLE_MARKER = "new-tuple:";
@@ -651,7 +657,26 @@ public final class PgTestDecodingParser {
      * in one image — the whole payload for INSERT/DELETE, and the already-split
      * {@code old-key:} / {@code new-tuple:} segments for an UPDATE.
      */
-    static Map<String, Object> parseColumns(String payload) {
+    private CompactRow.RowSchema parsedSchema(List<String> names) {
+        CompactRow.RowSchema last = lastParsedSchema;
+        if (last != null && last.names.length == names.size()) {
+            boolean same = true;
+            for (int i = 0; i < last.names.length; i++) {
+                if (!java.util.Objects.equals(names.get(i), last.names[i])) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return last;
+            }
+        }
+        CompactRow.RowSchema schema = schemaFor(names);
+        lastParsedSchema = schema;
+        return schema;
+    }
+
+    private Map<String, Object> parseColumns(String payload) {
         String body = payload;
         List<String> names = new ArrayList<>();
         // Dense value array instead of ArrayList: one fewer per-row container allocation
@@ -808,7 +833,7 @@ public final class PgTestDecodingParser {
             }
             values[valueCount++] = value;
         }
-        CompactRow row = schemaFor(names).newRow();
+        CompactRow row = parsedSchema(names).newRow();
         for (int j = 0; j < valueCount; j++) {
             row.putDirect(j, values[j]);
         }
