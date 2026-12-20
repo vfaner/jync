@@ -368,6 +368,36 @@ class PgLogicalCdcConsumerDrainTest {
     }
 
     @Test
+    void truncateEmptiesTheTargetAndLaterInsertsInTheSameTransactionLand() throws Exception {
+        try (Connection c = h2conn(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO orders VALUES (1, 'old')");
+            st.execute("INSERT INTO orders VALUES (2, 'old2')");
+        }
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", "table public.orders: TRUNCATE: restart_seqs cascade"},
+                new String[]{"0/1002", insert(3L, "new")},
+                new String[]{"0/1003", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        assertThat(targetIds()).containsExactly(3L);
+    }
+
+    @Test
+    void truncateAfterInsertInTheSameTransactionLeavesTheTargetEmpty() throws Exception {
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", insert(1L, "transient")},
+                new String[]{"0/1002", "table public.orders: TRUNCATE: (no-flags)"},
+                new String[]{"0/1003", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        assertThat(targetIds()).isEmpty();
+    }
+
+    @Test
     void insertThenDeleteOfTheSameKeyWithinOneTransactionLeavesNoRow() throws Exception {
         // 反方向:INSERT 1 → DELETE 1,净效果是行不存在(折叠后只剩 delete)。
         scriptCall(

@@ -78,41 +78,25 @@ public class PgLogicalReplicationCdcProbe {
                                  DatabaseConfig source, DataSourceManager dataSourceManager,
                                  boolean driftOnly) {
         List<CdcProbeResult.Check> checks = new ArrayList<>();
-        boolean restoreAutoCommit = false;
-        try {
-            try {
-                if (!conn.getAutoCommit()) {
-                    // Publication/slot DDL must not run inside an open transaction block.
-                    conn.setAutoCommit(true);
-                    restoreAutoCommit = true;
-                }
-            } catch (SQLException | RuntimeException ignored) {
-                // Let the individual checks report a broken connection as they did before.
-            }
-            // Resolved once: identify() may cost a SELECT version() round trip, and ① and ③
-            // read the same answer.
-            PgLogicalDialect dialect = PgLogicalDialect.detectLive(conn);
-            checks.add(checkPgSource(conn, dialect));
-            checks.add(checkWalLevel(conn));
-            checks.add(checkReplicationRole(conn, dialect));
-            if (!driftOnly) {
-                checks.add(checkSlotHeadroom(conn));
-                checks.add(checkPluginAvailable(conn, dialect, source, dataSourceManager,
-                        ownerTables));
-            }
-            if (ownerTables != null && !ownerTables.isEmpty()) {
-                checks.add(checkReplicaIdentity(conn, ownerTables));
-            }
-            return CdcProbeResult.of(checks);
-        } finally {
-            if (restoreAutoCommit) {
-                try {
-                    conn.setAutoCommit(false);
-                } catch (SQLException | RuntimeException ignored) {
-                    // The caller owns the connection; failing to restore is not a probe verdict.
-                }
-            }
+        // Never call conn.setAutoCommit(true) to run the probe's DDL: JDBC commits the
+        // caller's open transaction when auto-commit flips on. Pooled connections are
+        // already auto-commit; on an explicit-transaction connection the read-only checks
+        // still run and the plugin DDL check fails cleanly without committing caller work.
+        // Resolved once: identify() may cost a SELECT version() round trip, and ① and ③
+        // read the same answer.
+        PgLogicalDialect dialect = PgLogicalDialect.detectLive(conn);
+        checks.add(checkPgSource(conn, dialect));
+        checks.add(checkWalLevel(conn));
+        checks.add(checkReplicationRole(conn, dialect));
+        if (!driftOnly) {
+            checks.add(checkSlotHeadroom(conn));
+            checks.add(checkPluginAvailable(conn, dialect, source, dataSourceManager,
+                    ownerTables));
         }
+        if (ownerTables != null && !ownerTables.isEmpty()) {
+            checks.add(checkReplicaIdentity(conn, ownerTables));
+        }
+        return CdcProbeResult.of(checks);
     }
 
     // —— ① PG family (v1.9.0: name no longer decides, capability does) ——

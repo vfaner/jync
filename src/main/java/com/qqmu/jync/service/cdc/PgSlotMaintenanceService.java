@@ -70,7 +70,7 @@ public class PgSlotMaintenanceService {
     /** Projects whose release API already ran; successful ones are never processed again. */
     private final Set<Long> released = ConcurrentHashMap.newKeySet();
     /** Release ran locally but the source slot could not be confirmed dropped. */
-    private record PendingDrop(Long sourceDbId, String slotName) { }
+    private record PendingDrop(Long sourceDbId, String slotName, String publicationName) { }
     private final Map<Long, PendingDrop> pendingDrops = new ConcurrentHashMap<>();
     /** First sweep time a slot was seen orphaned (key: sourceDbId:slotName). */
     private final Map<String, Long> orphanSince = new ConcurrentHashMap<>();
@@ -153,7 +153,8 @@ public class PgSlotMaintenanceService {
                         && outcome.sourceDbId() != null
                         && outcome.slotName() != null && !outcome.slotName().isBlank()) {
                     pendingDrops.put(row.getId(),
-                            new PendingDrop(outcome.sourceDbId(), outcome.slotName()));
+                            new PendingDrop(outcome.sourceDbId(), outcome.slotName(),
+                                    outcome.publicationName()));
                 }
                 log.info("Auto-released the PG replication slot of project {} after it stayed"
                         + " disabled for {} hour(s); the next start rebuilds its baseline",
@@ -189,7 +190,7 @@ public class PgSlotMaintenanceService {
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
             boolean gone = PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId,
-                    pending.slotName(), properties);
+                    pending.slotName(), pending.publicationName(), properties);
             if (gone) {
                 pendingDrops.remove(projectId, pending);
                 log.info("Retried release of PG replication slot '{}' of project {}: the"

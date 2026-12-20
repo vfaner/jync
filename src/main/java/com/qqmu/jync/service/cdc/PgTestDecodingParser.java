@@ -97,7 +97,7 @@ public final class PgTestDecodingParser {
     private static final String OLD_KEY_MARKER = "old-key:";
 
     /** The kind of event one parsed row represents. */
-    public enum Op { INSERT, UPDATE, DELETE }
+    public enum Op { INSERT, UPDATE, DELETE, TRUNCATE }
 
     /**
      * Why a line produced no change. The distinction drives the consumer's strike-out:
@@ -111,8 +111,8 @@ public final class PgTestDecodingParser {
      *       (Debezium heartbeats, application messages) or a two-phase COMMIT puts
      *       lines into this slot that jync never applies;</li>
      *   <li>{@link #UNSUPPORTED_EVENT} — a real change whose kind jync does not mirror
-     *       (e.g. {@code TRUNCATE}); surfaced and counted, but the stream is being
-     *       decoded fine, so it is not a decode failure;</li>
+     *       (or a non-row line from the server); surfaced and counted, but the stream is
+     *       being decoded fine, so it is not a decode failure;</li>
      *   <li>{@link #VALUE_UNAVAILABLE} — a change whose value {@code test_decoding}
      *       cannot reproduce (an unmodified TOASTed column) or prints in a form jync cannot
      *       apply (an array's text representation). The row cannot be applied, but nothing
@@ -162,10 +162,29 @@ public final class PgTestDecodingParser {
          * the target keeps their current values. Empty for every other change.
          */
         public final Set<String> unchangedColumns;
+        /**
+         * Tables truncated by this event, in stream order. Non-empty only for
+         * {@link Op#TRUNCATE}; one pgoutput message can name several relations while
+         * test_decoding prints them comma-separated on one line.
+         */
+        public final List<String> truncatedTables;
+        /** True when the source statement used TRUNCATE ... CASCADE. */
+        public final boolean truncateCascade;
+        /** True when the source statement used TRUNCATE ... RESTART IDENTITY. */
+        public final boolean truncateRestartIdentity;
 
         private ParsedChange(Op op, String qualifiedTable, Map<String, Object> row,
                              Map<String, Object> oldImage, String unsupportedReason,
                              Skip skip, Set<String> unchangedColumns) {
+            this(op, qualifiedTable, row, oldImage, unsupportedReason, skip, unchangedColumns,
+                    List.of(), false, false);
+        }
+
+        private ParsedChange(Op op, String qualifiedTable, Map<String, Object> row,
+                             Map<String, Object> oldImage, String unsupportedReason,
+                             Skip skip, Set<String> unchangedColumns,
+                             List<String> truncatedTables, boolean truncateCascade,
+                             boolean truncateRestartIdentity) {
             this.op = op;
             this.qualifiedTable = qualifiedTable;
             this.row = row;
@@ -174,6 +193,16 @@ public final class PgTestDecodingParser {
             this.unsupportedReason = unsupportedReason;
             this.skip = skip;
             this.unchangedColumns = unchangedColumns;
+            this.truncatedTables = truncatedTables;
+            this.truncateCascade = truncateCascade;
+            this.truncateRestartIdentity = truncateRestartIdentity;
+        }
+
+        static ParsedChange truncate(List<String> tables, boolean cascade,
+                                     boolean restartIdentity) {
+            return new ParsedChange(Op.TRUNCATE, null, null, null, null, null, Set.of(),
+                    tables == null ? List.of() : List.copyOf(tables), cascade,
+                    restartIdentity);
         }
 
         static ParsedChange ok(Op op, String qt, Map<String, Object> row,
@@ -267,7 +296,50 @@ public final class PgTestDecodingParser {
         if (colonIdx < 0) {
             return null;
         }
-        return unquoteQualified(trimmed.substring(6, colonIdx).trim());
+        String tablePart = trimmed.substring(6, colonIdx).trim();
+        // TRUNCATE can name several relations on one line ("table a, b: TRUNCATE: ...").
+        // The quick pre-filter only answers for a single table; a multi-table line falls
+        // through to the full parser, which matches each table individually.
+        if (tablePart.indexOf(',') >= 0 && hasTopLevelComma(tablePart)) {
+            return null;
+        }
+        return unquoteQualified(tablePart);
+    }
+
+    private static boolean hasTopLevelComma(String text) {
+        boolean inQuote = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                inQuote = !inQuote;
+            } else if (c == ',' && !inQuote) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Splits a comma-separated list of qualified names, honouring quoted identifiers. */
+    private static List<String> splitQualifiedTableList(String list) {
+        if (list == null || list.isBlank()) {
+            return List.of();
+        }
+        List<String> tables = new ArrayList<>(2);
+        boolean inQuote = false;
+        int start = 0;
+        for (int i = 0; i <= list.length(); i++) {
+            char c = i < list.length() ? list.charAt(i) : ',';
+            if (c == '"') {
+                inQuote = !inQuote;
+            } else if (c == ',' && !inQuote) {
+                String item = list.substring(start, i).trim();
+                start = i + 1;
+                if (!item.isEmpty()) {
+                    tables.add(unquoteQualified(item));
+                }
+            }
+        }
+        return tables;
     }
 
     /**
@@ -326,13 +398,28 @@ public final class PgTestDecodingParser {
         }
         String opToken = trimmed.substring(colonIdx + 1, opIdx).trim().toUpperCase(Locale.ROOT);
         String payload = trimmed.substring(opIdx + 1).trim();
+        if ("TRUNCATE".equals(opToken)) {
+            List<String> tables = precomputedQualifiedTable != null
+                    ? List.of(precomputedQualifiedTable)
+                    : splitQualifiedTableList(qualified);
+            if (tables.isEmpty()) {
+                return SlotLine.row(ParsedChange.decodeFailure(
+                        "test_decoding TRUNCATE carries no table name: " + trimmed));
+            }
+            // test_decoding prints "(no-flags)" or space-separated tokens such as
+            // "restart_seqs cascade". Treat any restart token as RESTART IDENTITY.
+            String flags = payload.toLowerCase(Locale.ROOT);
+            boolean restart = flags.contains("restart");
+            boolean cascade = flags.contains("cascade");
+            return SlotLine.row(ParsedChange.truncate(tables, cascade, restart));
+        }
         Op op;
         switch (opToken) {
             case "INSERT": op = Op.INSERT; break;
             case "UPDATE": op = Op.UPDATE; break;
             case "DELETE": op = Op.DELETE; break;
             default: return SlotLine.row(ParsedChange.unsupportedEvent(
-                    "unsupported operation " + opToken + " (possibly TRUNCATE or a sequence/system object): " + trimmed));
+                    "unsupported operation " + opToken + " (a sequence/system object or an operation Jync does not mirror): " + trimmed));
         }
         String qualifiedTable = precomputedQualifiedTable != null
                 ? precomputedQualifiedTable : unquoteQualified(qualified);

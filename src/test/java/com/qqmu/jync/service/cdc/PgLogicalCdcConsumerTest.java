@@ -171,6 +171,25 @@ class PgLogicalCdcConsumerTest {
     }
 
     @Test
+    void dropSlotQuietlyDropsTheRecordedPublicationAfterAPrefixChange() throws SQLException {
+        Connection conn = mock(Connection.class);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(true);
+        when(st.executeQuery(anyString())).thenReturn(rs);
+        SyncProperties changed = new SyncProperties();
+        changed.getCdc().getPg().setPublicationPrefix("cdc_pub_");
+
+        assertThat(PgLogicalCdcConsumer.dropSlotQuietly(conn, 42L, "jync_42",
+                "jync_pub_42", changed)).isTrue();
+
+        verify(st).execute("DROP PUBLICATION IF EXISTS \"jync_pub_42\"");
+        verify(st).execute("DROP PUBLICATION IF EXISTS \"cdc_pub_42\"");
+    }
+
+    @Test
     void dropSlotQuietlyNeverDropsASlotOwnedByAnotherDatabase() throws SQLException {
         Connection conn = mock(Connection.class);
         Statement st = mock(Statement.class);

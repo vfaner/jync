@@ -100,6 +100,47 @@ class CdcTransactionBufferTest {
     }
 
     @Test
+    void truncateDropsEarlierRowsAndKeepsLaterOperations() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        tx.upsert(orders, row(1L, "before-truncate"), row(1L, "old"));
+        tx.delete(orders, row(2L, "deleted"));
+        tx.truncate(orders, true);
+        tx.upsert(orders, row(3L, "after-truncate"));
+
+        assertThat(tx.truncates()).containsEntry(orders, true);
+        assertThat(tx.fullUpserts().get(orders)).hasSize(1);
+        assertThat(tx.fullUpserts().get(orders).get(0)).containsEntry("id", 3L);
+        assertThat(tx.deletes()).isEmpty();
+        assertThat(tx.beforeFor(orders, row(3L, "after-truncate"))).isNull();
+        assertThat(tx.isEmpty()).isFalse();
+
+        CdcTransactionBuffer copy = tx.copy();
+        assertThat(copy.truncates()).containsEntry(orders, true);
+        tx.clear();
+        assertThat(tx.isEmpty()).isTrue();
+        assertThat(tx.truncates()).isEmpty();
+    }
+
+    @Test
+    void mergingATruncatingTransactionClearsEarlierGroupRows() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer first = new CdcTransactionBuffer();
+        first.upsert(orders, row(1L, "old"));
+        CdcTransactionBuffer second = new CdcTransactionBuffer();
+        second.truncate(orders, false);
+        second.upsert(orders, row(2L, "new"));
+        CdcTransactionBuffer group = new CdcTransactionBuffer();
+        group.mergeFrom(first);
+        group.mergeFrom(second);
+
+        assertThat(group.truncates()).containsEntry(orders, false);
+        assertThat(group.fullUpserts().get(orders)).hasSize(1);
+        assertThat(group.fullUpserts().get(orders).get(0)).containsEntry("id", 2L);
+    }
+
+    @Test
     void deletingAKeyReleasesItsBeforeImageByteCharge() {
         CdcTableBinding orders = binding("orders");
         CdcTransactionBuffer tx = new CdcTransactionBuffer();

@@ -286,6 +286,32 @@ class PostgresMetadataReaderTest {
     }
 
     @Test
+    void overloadedRoutineReadsTheDeterministicFirstSignature() throws Exception {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        when(conn.getMetaData()).thenReturn(md);
+        ResultSet params = mock(ResultSet.class);
+        when(params.next()).thenReturn(false);
+        when(md.getProcedureColumns(any(), any(), any(), any())).thenReturn(params);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        when(rows.next()).thenReturn(true, true, false);
+        when(rows.getString("routine_type")).thenReturn("FUNCTION");
+        when(rows.getString("result_type")).thenReturn("integer");
+        when(rows.getString("full_def")).thenReturn("CREATE FUNCTION f(int) ...");
+        when(rows.getString("prosrc")).thenReturn("body");
+        when(ps.executeQuery()).thenReturn(rows);
+        when(conn.prepareStatement(contains("pg_proc"))).thenReturn(ps);
+
+        var proc = reader.readProcedure(conn, "public", "f");
+
+        assertThat(proc.getDefinition()).isEqualTo("CREATE FUNCTION f(int) ...");
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(conn).prepareStatement(sql.capture());
+        assertThat(sql.getValue()).contains("ORDER BY p.oid LIMIT 2");
+    }
+
+    @Test
     void kingbaseExtensionViewsAreExcludedFromTheObjectListing() throws Exception {
         Connection conn = mock(Connection.class);
         DatabaseMetaData md = mock(DatabaseMetaData.class);

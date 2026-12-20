@@ -58,13 +58,22 @@ public class CdcOperationsService {
      * the local reset still proceeded but the source slot could not be confirmed gone; the
      * maintenance sweep retries that exact source/slot instead of recomputing today's name.
      */
-    public record PgSlotRelease(boolean released, Long sourceDbId, String slotName) {
+    public record PgSlotRelease(boolean released, Long sourceDbId, String slotName,
+                                String publicationName) {
+        public PgSlotRelease(boolean released, Long sourceDbId, String slotName) {
+            this(released, sourceDbId, slotName, null);
+        }
+
         static PgSlotRelease done() {
-            return new PgSlotRelease(true, null, null);
+            return new PgSlotRelease(true, null, null, null);
         }
 
         static PgSlotRelease pending(Long sourceDbId, String slotName) {
-            return new PgSlotRelease(false, sourceDbId, slotName);
+            return pending(sourceDbId, slotName, null);
+        }
+
+        static PgSlotRelease pending(Long sourceDbId, String slotName, String publicationName) {
+            return new PgSlotRelease(false, sourceDbId, slotName, publicationName);
         }
     }
 
@@ -1071,10 +1080,14 @@ public class CdcOperationsService {
                 throw new CdcNotHolderException("error.cdc.rebaseline.draining");
             }
             // Capture the slot actually used by this baseline before deleting the row: a
-            // slot-prefix change after the baseline made the consumer keep the recorded
-            // name, so the release below must drop that name, not today's configured one.
-            String recordedPgSlot = positionStore.find(projectId)
-                    .map(CdcPosition::getPgSlotName).orElse(null);
+            // slot/publication-prefix change after the baseline made the consumer keep the
+            // recorded names, so the release below must drop those, not today's configured
+            // ones.
+            CdcPosition recordedPosition = positionStore.find(projectId).orElse(null);
+            String recordedPgSlot = recordedPosition == null ? null
+                    : recordedPosition.getPgSlotName();
+            String recordedPgPublication = recordedPosition == null ? null
+                    : recordedPosition.getPgPublicationName();
             positionStore.delete(projectId);
             // A rebuild starts from a fresh anchor. Old chunk checkpoints describe ranges
             // copied under the previous anchor; leaving them would let a resume skip rows
@@ -1114,7 +1127,7 @@ public class CdcOperationsService {
             // transaction after every rebuild) and WAL stayed pinned. The consumer's
             // ensureSlot recreates a missing slot at the new anchor. After the local reset,
             // before any restart.
-            releasePgSlotForRebaseline(fresh, recordedPgSlot);
+            releasePgSlotForRebaseline(fresh, recordedPgSlot, recordedPgPublication);
             restarted = Boolean.TRUE.equals(fresh.getEnabled());
             if (restarted) {
                 taskStore.markCdcRunning(projectId);             // ERROR 帽子必须先摘
@@ -1213,9 +1226,13 @@ public class CdcOperationsService {
             throw new CdcNotHolderException("cdc.rebaseline.not.holder");
         }
         cdcManager.ensureStopped(projectId);
-        String recordedPgSlot = positionStore.find(projectId)
-                .map(CdcPosition::getPgSlotName).orElse(null);
-        PgSlotRelease outcome = releasePgSlotForRebaseline(project, recordedPgSlot);
+        CdcPosition recordedPosition = positionStore.find(projectId).orElse(null);
+        String recordedPgSlot = recordedPosition == null ? null
+                : recordedPosition.getPgSlotName();
+        String recordedPgPublication = recordedPosition == null ? null
+                : recordedPosition.getPgPublicationName();
+        PgSlotRelease outcome = releasePgSlotForRebaseline(project, recordedPgSlot,
+                recordedPgPublication);
         positionStore.delete(projectId);
         stateWriter.resetProject(projectId);
         taskStore.markStoppedClearingResult(projectId);
@@ -1248,7 +1265,8 @@ public class CdcOperationsService {
      * local reset. When the drop fails the old slot survives and the next stream resumes
      * from it — the pre-fix behaviour, not a corruption.
      */
-    private PgSlotRelease releasePgSlotForRebaseline(Project project, String recordedPgSlot) {
+    private PgSlotRelease releasePgSlotForRebaseline(Project project, String recordedPgSlot,
+                                                     String recordedPgPublication) {
         if (properties == null
                 || CaptureStrategyParser.parse(project.getSyncConfig())
                         != CaptureStrategy.PG_LOGICAL_CDC) {
@@ -1269,18 +1287,18 @@ public class CdcOperationsService {
             log.warn("Rebaseline of PG-logical project {} cannot release its replication"
                     + " slot: source database {} is not configured; the old slot (if any)"
                     + " keeps pinning WAL", project.getId(), sourceDbId);
-            return PgSlotRelease.pending(sourceDbId, retrySlot);
+            return PgSlotRelease.pending(sourceDbId, retrySlot, recordedPgPublication);
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
             boolean gone = PgLogicalCdcConsumer.dropSlotQuietly(conn, project.getId(),
-                    recordedPgSlot, properties);
+                    recordedPgSlot, recordedPgPublication, properties);
             return gone ? PgSlotRelease.done()
-                    : PgSlotRelease.pending(sourceDbId, retrySlot);
+                    : PgSlotRelease.pending(sourceDbId, retrySlot, recordedPgPublication);
         } catch (SQLException | RuntimeException e) {
             log.warn("Rebaseline of PG-logical project {} could not reach its source to"
                     + " release the replication slot: {}; keeping the old slot", project.getId(),
                     e.getMessage());
-            return PgSlotRelease.pending(sourceDbId, retrySlot);
+            return PgSlotRelease.pending(sourceDbId, retrySlot, recordedPgPublication);
         }
     }
 

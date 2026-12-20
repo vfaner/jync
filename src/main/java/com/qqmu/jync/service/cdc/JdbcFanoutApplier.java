@@ -59,8 +59,18 @@ public final class JdbcFanoutApplier implements EventApplier {
                                  List<ChangeEvent> events) throws Exception {
         Map<CdcTableBinding, List<Map<String, Object>>> upserts = new LinkedHashMap<>();
         Map<CdcTableBinding, List<Map<String, Object>>> deletes = new LinkedHashMap<>();
+        Map<CdcTableBinding, Boolean> truncates = new LinkedHashMap<>();
         for (ChangeEvent event : events) {
             CdcTableBinding binding = bindings.resolve(event.schema(), event.table());
+            if (event.operation() == ChangeEvent.ChangeOperation.TRUNCATE) {
+                if (binding != null) {
+                    truncates.put(binding, true);
+                } else {
+                    log.debug("Fan-out target skips TRUNCATE for {}.{}: no applicable binding",
+                            event.schema(), event.table());
+                }
+                continue;
+            }
             if (binding == null || !binding.isApplicable()) {
                 log.debug("Fan-out target skips {}.{}: no applicable binding",
                         event.schema(), event.table());
@@ -81,7 +91,7 @@ public final class JdbcFanoutApplier implements EventApplier {
                 upserts.computeIfAbsent(binding, b -> new ArrayList<>()).add(copy);
             }
         }
-        if (upserts.isEmpty() && deletes.isEmpty()) {
+        if (upserts.isEmpty() && deletes.isEmpty() && truncates.isEmpty()) {
             return;
         }
         Connection conn = targetCtx.getConnectionProvider().open(targetCtx.getTargetConfig());
@@ -89,6 +99,9 @@ public final class JdbcFanoutApplier implements EventApplier {
         try {
             originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
+            for (CdcTableBinding binding : truncates.keySet()) {
+                applier.applyTruncate(conn, binding, false);
+            }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e : upserts.entrySet()) {
                 applier.applyUpserts(conn, e.getKey(), e.getValue());
             }

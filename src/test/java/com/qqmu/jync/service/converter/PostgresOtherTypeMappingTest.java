@@ -230,5 +230,9 @@ class PostgresOtherTypeMappingTest {
     void truncateDoesNotCarryCascade() {
         String sql = new PostgresDialect().getTruncateSql("public", "T");
         assertThat(sql).doesNotContain("CASCADE");
+        assertThat(new PostgresDialect().getTruncateSql("public", "T", true))
+                .endsWith("RESTART IDENTITY");
+        assertThat(new PostgresDialect().getTruncateSql("public", "T", false))
+                .doesNotContain("RESTART IDENTITY");
     }
 }

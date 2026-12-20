@@ -120,6 +120,13 @@ class JdbcRowMapperCursorTest {
     void anUnparseableTimeCursorIsTreatedAsAbsent() {
         assertThat(JdbcRowMapper.cursorFromString("not-a-time", Types.TIME)).isNull();
         assertThat(JdbcRowMapper.cursorFromString("2026-10-10 12:00:00", Types.TIME)).isNull();
+        // TIMETZ keeps its offset as text (java.sql.Time cannot carry a zone).
+        assertThat(JdbcRowMapper.cursorFromString("12:34:56+08", Types.TIME_WITH_TIMEZONE))
+                .isEqualTo("12:34:56+08");
+        assertThat(JdbcRowMapper.cursorFromString("12:34:56.123456+05:30",
+                Types.TIME_WITH_TIMEZONE)).isEqualTo("12:34:56.123456+05:30");
+        assertThat(JdbcRowMapper.cursorFromString("not-a-time", Types.TIME_WITH_TIMEZONE))
+                .isNull();
     }
 
     // —— 裁定 R5:TIME 的合法全域(>24h、负值、小数秒)必须原样绑定回去;

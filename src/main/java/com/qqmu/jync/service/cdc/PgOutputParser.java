@@ -294,7 +294,7 @@ public final class PgOutputParser {
                 }
                 case 'T': {
                     int count = buf.getInt();
-                    buf.get();                           // options
+                    int options = buf.get() & 0xFF;
                     Set<String> names = new LinkedHashSet<>();
                     for (int i = 0; i < count; i++) {
                         Relation relation = relation(buf.getInt());
@@ -302,8 +302,9 @@ public final class PgOutputParser {
                             names.add(relation.qualified());
                         }
                     }
-                    return row(PgTestDecodingParser.ParsedChange.unsupportedEvent(
-                            "TRUNCATE " + String.join(", ", names)));
+                    // pgoutput Truncate options: bit 0 = CASCADE, bit 1 = RESTART IDENTITY.
+                    return row(PgTestDecodingParser.ParsedChange.truncate(
+                            List.copyOf(names), (options & 1) != 0, (options & 2) != 0));
                 }
                 default:
                     return row(PgTestDecodingParser.ParsedChange.unsupportedEvent(

@@ -29,12 +29,9 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     /** Pending rows are materialized at commit, after the position token is known. */
     private final List<Pending> buffer = new ArrayList<>();
 
-    private record Pending(boolean delete, com.qqmu.jync.service.cdc.CdcTableBinding binding,
+    private record Pending(ChangeEvent.ChangeOperation operation,
+                           com.qqmu.jync.service.cdc.CdcTableBinding binding,
                            Map<String, Object> row, Map<String, Object> before) {
-        Pending(boolean delete, com.qqmu.jync.service.cdc.CdcTableBinding binding,
-                Map<String, Object> row) {
-            this(delete, binding, row, null);
-        }
     }
     /** Set by the engine right before commit; the commit event carries it to every target. */
     private String position;
@@ -47,7 +44,8 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     @Override
     public void applyUpserts(CdcTableBinding binding, List<Map<String, Object>> rows) {
         for (Map<String, Object> row : rows) {
-            buffer.add(new Pending(false, binding, new LinkedHashMap<>(row)));
+            buffer.add(new Pending(ChangeEvent.ChangeOperation.UPSERT, binding,
+                    new LinkedHashMap<>(row), null));
         }
     }
 
@@ -58,7 +56,8 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
         for (int index = 0; index < rows.size(); index++) {
             Map<String, Object> before = beforeRows != null && index < beforeRows.size()
                     ? beforeRows.get(index) : null;
-            buffer.add(new Pending(false, binding, new LinkedHashMap<>(rows.get(index)),
+            buffer.add(new Pending(ChangeEvent.ChangeOperation.UPSERT, binding,
+                    new LinkedHashMap<>(rows.get(index)),
                     before == null ? null : new LinkedHashMap<>(before)));
         }
     }
@@ -66,8 +65,19 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
     @Override
     public void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows) {
         for (Map<String, Object> row : rows) {
-            buffer.add(new Pending(true, binding, new LinkedHashMap<>(row)));
+            buffer.add(new Pending(ChangeEvent.ChangeOperation.DELETE, binding,
+                    new LinkedHashMap<>(row), null));
         }
+    }
+
+    @Override
+    public void applyTruncate(CdcTableBinding binding, boolean restartIdentity) {
+        if (binding == null) {
+            return;
+        }
+        // The event contract carries table-level TRUNCATE without a restart-identity flag;
+        // JDBC fan-out targets clear the table and keep their own sequence state.
+        buffer.add(new Pending(ChangeEvent.ChangeOperation.TRUNCATE, binding, Map.of(), null));
     }
 
     @Override
@@ -83,14 +93,21 @@ public final class FanoutTargetTransaction implements CdcTargetTransaction {
             // the buffered transaction, so it must never be visible before its rows.
             List<ChangeEvent> batch = new ArrayList<>(256);
             for (Pending pending : buffer) {
-                ChangeEvent event = pending.delete()
-                        ? ChangeEvent.row(position, transactionId,
-                                pending.binding().getDatabase(), pending.binding().getTable(),
-                                ChangeEvent.ChangeOperation.DELETE, null, pending.row(), now)
-                        : ChangeEvent.row(position, transactionId,
-                                pending.binding().getDatabase(), pending.binding().getTable(),
-                                ChangeEvent.ChangeOperation.UPSERT, pending.row(),
-                                pending.before(), now);
+                ChangeEvent event;
+                if (pending.operation() == ChangeEvent.ChangeOperation.DELETE) {
+                    event = ChangeEvent.row(position, transactionId,
+                            pending.binding().getDatabase(), pending.binding().getTable(),
+                            ChangeEvent.ChangeOperation.DELETE, null, pending.row(), now);
+                } else if (pending.operation() == ChangeEvent.ChangeOperation.TRUNCATE) {
+                    event = ChangeEvent.row(position, transactionId,
+                            pending.binding().getDatabase(), pending.binding().getTable(),
+                            ChangeEvent.ChangeOperation.TRUNCATE, Map.of(), null, now);
+                } else {
+                    event = ChangeEvent.row(position, transactionId,
+                            pending.binding().getDatabase(), pending.binding().getTable(),
+                            ChangeEvent.ChangeOperation.UPSERT, pending.row(),
+                            pending.before(), now);
+                }
                 batch.add(event);
                 if (batch.size() >= 256) {
                     EventTransport.publishAll(transport, batch);

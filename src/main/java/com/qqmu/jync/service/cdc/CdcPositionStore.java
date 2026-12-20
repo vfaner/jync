@@ -177,6 +177,7 @@ public class CdcPositionStore {
         // The consumer records the slot/source identity again on its next start; a stale
         // identity from a previous source must not block adopting a new dump.
         position.setPgSlotName(null);
+        position.setPgPublicationName(null);
         position.setPgSourceIdentity(null);
         // An external dump has no Jync-side layout history; the first streamed transaction
         // records fresh signatures.
@@ -827,6 +828,16 @@ public class CdcPositionStore {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean recordPgSlotIdentity(Long projectId, String slotName, String sourceIdentity) {
+        return recordPgSlotIdentity(projectId, slotName, sourceIdentity, null);
+    }
+
+    /**
+     * As {@link #recordPgSlotIdentity(Long, String, String)}, also recording the
+     * publication name the binary output plugin uses (null for test_decoding/legacy rows).
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean recordPgSlotIdentity(Long projectId, String slotName, String sourceIdentity,
+                                        String publicationName) {
         CdcPosition position = repository.findByProjectId(projectId).orElse(null);
         if (position == null) {
             // A fresh baseline writes its anchor row later; the consumer retries this
@@ -838,6 +849,11 @@ public class CdcPositionStore {
         if (slotName != null && !slotName.isBlank()
                 && !slotName.equals(position.getPgSlotName())) {
             position.setPgSlotName(slotName);
+            changed = true;
+        }
+        if (publicationName != null && !publicationName.isBlank()
+                && !publicationName.equals(position.getPgPublicationName())) {
+            position.setPgPublicationName(publicationName);
             changed = true;
         }
         if (sourceIdentity != null && !sourceIdentity.isBlank()
@@ -905,6 +921,7 @@ public class CdcPositionStore {
             position.setResumeFloorScn(null);
             position.setLsn(null);
             position.setPgSlotName(null);
+            position.setPgPublicationName(null);
             position.setPgSourceIdentity(null);
             position.setSchemaSignatures(null);
             position.setBaselineDone(false);

@@ -88,6 +88,12 @@ public final class RocketMqFanoutApplier implements EventApplier {
             if (event == null || event.kind() != ChangeEvent.EventKind.ROW) {
                 continue;
             }
+            if (event.operation() == ChangeEvent.ChangeOperation.TRUNCATE) {
+                throw new FanoutFatalTargetException("RocketMQ fan-out target "
+                        + target.getName() + " does not support TRUNCATE events for "
+                        + event.schema() + "." + event.table()
+                        + "; reset the downstream state manually or use a JDBC target", null);
+            }
             CdcTableBinding binding = bindings.resolve(event.schema(), event.table());
             if (binding == null || !binding.isApplicable()) {
                 continue;

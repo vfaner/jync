@@ -248,6 +248,23 @@ public class PostgresMetadataReader extends GenericMetadataReader {
     private final java.util.Set<String> warnedExpressionIndexes =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** One WARN per overloaded routine per JVM (metadata polls repeat the same read). */
+    private final java.util.Set<String> warnedOverloadedRoutines =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private void warnOverloadedRoutine(String schema, String name) {
+        String key = schemaPattern(schema) + "|" + name;
+        if (warnedOverloadedRoutines.size() > 512) {
+            warnedOverloadedRoutines.clear();
+        }
+        if (warnedOverloadedRoutines.add(key)) {
+            log.warn("PostgreSQL routine {}.{} has multiple overloads; Jync's object model is"
+                    + " keyed by routine name and syncs only one signature (lowest OID) —"
+                    + " create the other overloads manually on the target if needed",
+                    schemaPattern(schema), name);
+        }
+    }
+
     @Override
     protected String schemaPattern(String schema) {
         return schema == null || schema.isBlank() ? "public" : schema;
@@ -547,7 +564,7 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                 + "pg_get_functiondef(p.oid) AS full_def, "
                 + "CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS routine_type "
                 + "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                + "WHERE n.nspname = ? AND p.proname = ? LIMIT 1";
+                + "WHERE n.nspname = ? AND p.proname = ? ORDER BY p.oid LIMIT 2";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             MetadataTimeouts.apply(ps);
             ps.setString(1, schemaPattern(schema));
@@ -559,6 +576,9 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                     // Prefer the complete CREATE statement; it carries the language and volatility.
                     String fullDef = rs.getString("full_def");
                     proc.setDefinition(fullDef != null ? fullDef : rs.getString("prosrc"));
+                    if (rs.next()) {
+                        warnOverloadedRoutine(schema, procedureName);
+                    }
                 }
             }
         } catch (SQLException e) {
@@ -573,7 +593,7 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                                      ProcedureMeta proc) {
         String sql = "SELECT p.prosrc, pg_get_function_result(p.oid) AS result_type "
                 + "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                + "WHERE n.nspname = ? AND p.proname = ? LIMIT 1";
+                + "WHERE n.nspname = ? AND p.proname = ? ORDER BY p.oid LIMIT 2";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             MetadataTimeouts.apply(ps);
             ps.setString(1, schemaPattern(schema));
@@ -583,6 +603,9 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                     proc.setRoutineType("FUNCTION");
                     proc.setReturnType(rs.getString("result_type"));
                     proc.setDefinition(rs.getString("prosrc"));
+                    if (rs.next()) {
+                        warnOverloadedRoutine(schema, procedureName);
+                    }
                 }
             }
         } catch (SQLException e) {

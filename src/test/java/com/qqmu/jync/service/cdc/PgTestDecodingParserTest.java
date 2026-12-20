@@ -67,8 +67,26 @@ class PgTestDecodingParserTest {
         assertThat(noColon.change.skip).isEqualTo(PgTestDecodingParser.Skip.IGNORABLE);
 
         PgTestDecodingParser.SlotLine truncate =
-                parser.parse("table public.orders: TRUNCATE: ...");
-        assertThat(truncate.change.skip).isEqualTo(PgTestDecodingParser.Skip.UNSUPPORTED_EVENT);
+                parser.parse("table public.orders: TRUNCATE: (no-flags)");
+        assertThat(truncate.change.isSkipped()).isFalse();
+        assertThat(truncate.change.op).isEqualTo(PgTestDecodingParser.Op.TRUNCATE);
+        assertThat(truncate.change.truncatedTables).containsExactly("public.orders");
+        assertThat(truncate.change.truncateCascade).isFalse();
+        assertThat(truncate.change.truncateRestartIdentity).isFalse();
+    }
+
+    @Test
+    void truncateLineParsesMultipleTablesAndFlags() {
+        PgTestDecodingParser.SlotLine line = parser.parse(
+                "table public.parent, public.\"Child\": TRUNCATE: restart_seqs cascade");
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.TRUNCATE);
+        assertThat(line.change.truncatedTables)
+                .containsExactly("public.parent", "public.Child");
+        assertThat(line.change.truncateCascade).isTrue();
+        assertThat(line.change.truncateRestartIdentity).isTrue();
+        // A multi-table line cannot be pre-filtered by the single-table quick scan.
+        assertThat(PgTestDecodingParser.quickQualifiedTable(
+                "table public.parent, public.child: TRUNCATE: (no-flags)")).isNull();
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doAnswer;
@@ -173,6 +174,7 @@ class PgLogicalReplicationCdcProbeTest {
     void healthySourcePassesAllChecks() throws SQLException {
         replicaIdentity("d");
         CdcProbeResult result = probeOneTable();
+        verify(conn, never()).setAutoCommit(anyBoolean());
         assertThat(result.passed()).isTrue();
         assertThat(check(result, CdcProbeResult.PG_SOURCE).isPassed()).isTrue();
         assertThat(check(result, CdcProbeResult.PG_WAL_LEVEL).isPassed()).isTrue();

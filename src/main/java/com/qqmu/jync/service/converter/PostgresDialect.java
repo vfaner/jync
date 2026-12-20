@@ -615,13 +615,230 @@ public class PostgresDialect extends AbstractSqlDialect {
      */
     @Override
     public String getCreateIndexSql(IndexMeta index, String schema, String table) {
+        return createIndexSql(index, schema, table, null);
+    }
+
+    @Override
+    public String getCreateIndexSql(IndexMeta index, String schema, String table,
+                                    TableMeta sourceTable, DatabaseType sourceType) {
+        return createIndexSql(index, schema, table, sourceTable);
+    }
+
+    private String createIndexSql(IndexMeta index, String schema, String table,
+                                  TableMeta sourceTable) {
         if (index.isExpression()) {
             // The key is not a plain column list; columns alone cannot rebuild it.
             return null;
         }
         String sql = super.getCreateIndexSql(index, schema, table);
         String predicate = index.getPredicate();
-        return predicate == null || predicate.isBlank() ? sql : sql + " WHERE " + predicate;
+        if (predicate == null || predicate.isBlank()) {
+            return sql;
+        }
+        return sql + " WHERE " + rewritePartialIndexPredicate(predicate, index, sourceTable);
+    }
+
+    /**
+     * Rewrites column references in a source predicate to the project's target identifier
+     * case policy. Only UPPER/LOWER need work: key/index names already go through
+     * {@link #quoteIdentifier}, and an unquoted source reference such as {@code deleted}
+     * folds to lower case on PostgreSQL while the target column is quoted as
+     * {@code "DELETED"}. Only identifiers that are actual source columns are rewritten;
+     * keywords, functions, type names and string literals are left untouched.
+     */
+    private String rewritePartialIndexPredicate(String predicate, IndexMeta index,
+                                                TableMeta sourceTable) {
+        if (targetIdentifierCase != com.qqmu.jync.model.TargetIdentifierCase.UPPER
+                && targetIdentifierCase != com.qqmu.jync.model.TargetIdentifierCase.LOWER) {
+            return predicate;
+        }
+        java.util.Map<String, String> columns = new java.util.HashMap<>();
+        if (sourceTable != null && sourceTable.getColumns() != null) {
+            for (ColumnMeta column : sourceTable.getColumns()) {
+                if (column != null && column.getName() != null) {
+                    columns.putIfAbsent(column.getName(), column.getName());
+                    columns.putIfAbsent(column.getName().toLowerCase(Locale.ROOT),
+                            column.getName());
+                }
+            }
+        }
+        if (columns.isEmpty() && index != null) {
+            if (index.getColumns() != null) {
+                for (String column : index.getColumns()) {
+                    if (column != null) {
+                        columns.putIfAbsent(column, column);
+                        columns.putIfAbsent(column.toLowerCase(Locale.ROOT), column);
+                    }
+                }
+            }
+            if (index.getIncludeColumns() != null) {
+                for (String column : index.getIncludeColumns()) {
+                    if (column != null) {
+                        columns.putIfAbsent(column, column);
+                        columns.putIfAbsent(column.toLowerCase(Locale.ROOT), column);
+                    }
+                }
+            }
+        }
+        if (columns.isEmpty()) {
+            return predicate;
+        }
+        StringBuilder out = new StringBuilder(predicate.length() + 16);
+        int n = predicate.length();
+        int i = 0;
+        boolean expectCastType = false;
+        boolean inCastType = false;
+        while (i < n) {
+            char c = predicate.charAt(i);
+            if (c == '\'') {
+                int end = skipSqlString(predicate, i);
+                out.append(predicate, i, end);
+                i = end;
+                expectCastType = false;
+                inCastType = false;
+                continue;
+            }
+            boolean skippingType = expectCastType || inCastType;
+            if (c == '"') {
+                int end = skipQuotedIdentifier(predicate, i);
+                String raw = predicate.substring(i, end);
+                if (skippingType) {
+                    out.append(raw);
+                    expectCastType = false;
+                    inCastType = false;
+                } else {
+                    String decoded = unescapeQuotedIdentifier(raw);
+                    String sourceColumn = lookupColumn(columns, decoded);
+                    if (sourceColumn != null && !nextNonSpaceIsOpenParen(predicate, end)) {
+                        out.append(quoteIdentifier(sourceColumn));
+                    } else {
+                        out.append(raw);
+                    }
+                }
+                i = end;
+                continue;
+            }
+            if (c == ':' && i + 1 < n && predicate.charAt(i + 1) == ':') {
+                out.append("::");
+                i += 2;
+                expectCastType = true;
+                inCastType = false;
+                continue;
+            }
+            if (Character.isLetter(c) || c == '_') {
+                int start = i;
+                i++;
+                while (i < n && (Character.isLetterOrDigit(predicate.charAt(i))
+                        || predicate.charAt(i) == '_' || predicate.charAt(i) == '$')) {
+                    i++;
+                }
+                String token = predicate.substring(start, i);
+                if (skippingType) {
+                    out.append(token);
+                    boolean qualifiedNext = i < n && predicate.charAt(i) == '.';
+                    expectCastType = false;
+                    inCastType = isCastTypeContinuation(token) || qualifiedNext;
+                } else {
+                    String sourceColumn = lookupColumn(columns, token);
+                    if (sourceColumn != null && !nextNonSpaceIsOpenParen(predicate, i)) {
+                        out.append(quoteIdentifier(sourceColumn));
+                    } else {
+                        out.append(token);
+                    }
+                }
+                continue;
+            }
+            if (c == '.' && skippingType) {
+                // Schema-qualified cast type: keep skipping the following identifier.
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (skippingType && !Character.isWhitespace(c)) {
+                expectCastType = false;
+                inCastType = false;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /**
+     * Words that may continue a multi-word PostgreSQL type name after whitespace
+     * ({@code character varying}, {@code timestamp without time zone}, ...). Keeping the
+     * cast skip alive for these words prevents a column named e.g. {@code varying} from
+     * being treated as a predicate reference without swallowing the next keyword.
+     */
+    private static boolean isCastTypeContinuation(String token) {
+        String lower = token.toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case "character", "char", "double", "timestamp", "time", "bit", "interval",
+                 "national", "without", "with" -> true;
+            default -> false;
+        };
+    }
+
+    private static String lookupColumn(java.util.Map<String, String> columns, String name) {
+        String exact = columns.get(name);
+        if (exact != null) {
+            return exact;
+        }
+        return columns.get(name.toLowerCase(Locale.ROOT));
+    }
+
+    private static int skipSqlString(String text, int start) {
+        int i = start + 1;
+        int n = text.length();
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '\'') {
+                if (i + 1 < n && text.charAt(i + 1) == '\'') {
+                    i += 2;
+                    continue;
+                }
+                return i + 1;
+            }
+            if (c == '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+            }
+            i++;
+        }
+        return n;
+    }
+
+    private static int skipQuotedIdentifier(String text, int start) {
+        int i = start + 1;
+        int n = text.length();
+        while (i < n) {
+            if (text.charAt(i) == '"') {
+                if (i + 1 < n && text.charAt(i + 1) == '"') {
+                    i += 2;
+                    continue;
+                }
+                return i + 1;
+            }
+            i++;
+        }
+        return n;
+    }
+
+    private static String unescapeQuotedIdentifier(String raw) {
+        if (raw.length() < 2) {
+            return raw;
+        }
+        return raw.substring(1, raw.length() - 1).replace("\"\"", "\"");
+    }
+
+    private static boolean nextNonSpaceIsOpenParen(String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                return c == '(';
+            }
+        }
+        return false;
     }
 
     @Override
@@ -721,6 +938,12 @@ public class PostgresDialect extends AbstractSqlDialect {
         // reference it (possibly tables this project never selected). A referenced table
         // makes TRUNCATE fail, and DataSyncService falls back to DELETE FROM.
         return "TRUNCATE TABLE " + qualify(schema, table);
+    }
+
+    @Override
+    public String getTruncateSql(String schema, String table, boolean restartIdentity) {
+        return getTruncateSql(schema, table)
+                + (restartIdentity ? " RESTART IDENTITY" : "");
     }
 
     @Override

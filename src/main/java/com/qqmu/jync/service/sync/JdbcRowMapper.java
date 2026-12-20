@@ -1453,17 +1453,21 @@ public final class JdbcRowMapper {
             if (ZERO_DATE_LITERAL.matcher(literal).matches()) {
                 return literal;
             }
-            if (jdbcType == Types.TIME) {
+            if (jdbcType == Types.TIME || jdbcType == Types.TIME_WITH_TIMEZONE) {
                 // TIME columns are stored as the server's literal text (see cursorToString
                 // and ruling R5). A TIME cursor legally holds values java.sql.Time cannot
                 // carry: hours >= 24 do NOT make Time.valueOf throw — they silently wrap
                 // into epoch days (838:59:59 → a Time whose toString is 22:59:59), and
-                // negative/fractional literals throw outright. Only a literal that
-                // round-trips through Time losslessly keeps the old Time binding; every
-                // other legal time literal binds back EXACTLY as text. Genuine garbage is
-                // still treated as absent (warn + null), as before.
+                // negative/fractional literals throw outright. TIMETZ additionally carries
+                // an offset that java.sql.Time cannot represent, so it always stays text.
                 String trimmed = stored.trim();
-                if (trimmed.matches("-?\\d{1,3}:\\d{2}:\\d{2}(\\.\\d{1,9})?")) {
+                String pattern = jdbcType == Types.TIME_WITH_TIMEZONE
+                        ? "-?\\d{1,3}:\\d{2}:\\d{2}(\\.\\d{1,9})?([+-]\\d{2}(:?\\d{2})?)?"
+                        : "-?\\d{1,3}:\\d{2}:\\d{2}(\\.\\d{1,9})?";
+                if (trimmed.matches(pattern)) {
+                    if (jdbcType == Types.TIME_WITH_TIMEZONE) {
+                        return trimmed;
+                    }
                     try {
                         java.sql.Time parsed = java.sql.Time.valueOf(trimmed);
                         if (parsed.toString().equals(trimmed)) {
@@ -1533,7 +1537,8 @@ public final class JdbcRowMapper {
             return jdbcType == Types.TIMESTAMP
                     || jdbcType == Types.TIMESTAMP_WITH_TIMEZONE
                     || jdbcType == Types.DATE
-                    || jdbcType == Types.TIME;
+                    || jdbcType == Types.TIME
+                    || jdbcType == Types.TIME_WITH_TIMEZONE;
         }
     }
 }

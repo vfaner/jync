@@ -112,6 +112,16 @@ public class CdcPosition {
     private String pgSlotName;
 
     /**
+     * PostgreSQL/KingbaseES publication name the baseline was created with. Recorded so a
+     * later {@code sync.cdc.pg.publication-prefix} change keeps using the existing
+     * publication (KingbaseES syslogical_output binds a slot to the publication it saw at
+     * creation and cannot resolve a different one) instead of breaking the live stream;
+     * null for non-binary plugins or rows that predate this column.
+     */
+    @Column(name = "pg_publication_name", length = 191)
+    private String pgPublicationName;
+
+    /**
      * Best-effort source identity captured when the PG baseline/slot was created
      * ({@code sys=<system_identifier>;db=<current_database>}). When the same slot name is
      * missing and the current source identity differs, the project points at a different

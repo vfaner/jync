@@ -629,6 +629,8 @@ public class ProjectService {
             }
             String recordedPgSlot = previousStrategy == CaptureStrategy.PG_LOGICAL_CDC
                     ? recordedPgSlotName(saved.getId()) : null;
+            String recordedPgPublication = previousStrategy == CaptureStrategy.PG_LOGICAL_CDC
+                    ? recordedPgPublicationName(saved.getId()) : null;
             if (targetKindChanged && !sourceChanged) {
                 // A kind switch replaces the destination, so the anchor and the layouts are
                 // stale — but the row also carries the contract of the keys this project
@@ -651,7 +653,7 @@ public class ProjectService {
             // baseline (which is what keeps the re-baseline gap-free).
             if (sourceChanged && previousStrategy == CaptureStrategy.PG_LOGICAL_CDC) {
                 releasePgSlot(saved.getId(), previousSourceDbId, "moved to another source",
-                        recordedPgSlot);
+                        recordedPgSlot, recordedPgPublication);
             }
             // YStream 服务同为源库上的持久对象:新源会建新服务,旧服务没人再来停。
             if (sourceChanged && previousStrategy == CaptureStrategy.YSTREAM_CDC) {
@@ -1576,6 +1578,8 @@ public class ProjectService {
         Long projectId = project.getId();
         String recordedPgSlot = from == CaptureStrategy.PG_LOGICAL_CDC
                 ? recordedPgSlotName(projectId) : null;
+        String recordedPgPublication = from == CaptureStrategy.PG_LOGICAL_CDC
+                ? recordedPgPublicationName(projectId) : null;
         if (to.isLogCdc()) {
             // BINLOG_CDC 与 LOGMINER_CDC 的切换序列完全一致:删 Quartz、清 cursor、
             // 删位点(下一个消费者无论哪种都从新锚点重跑基线)、摘 ERROR 帽。
@@ -1620,7 +1624,8 @@ public class ProjectService {
             // pins WAL on the source. Runs after the stop above — PG refuses to drop a slot
             // that is still active (55006).
             releasePgSlot(projectId, project.getSourceDbId(),
-                    "switched away from PG logical CDC", recordedPgSlot);
+                    "switched away from PG logical CDC", recordedPgSlot,
+                    recordedPgPublication);
         }
     }
 
@@ -2614,23 +2619,35 @@ public class ProjectService {
      *                {@code switched away from PG logical CDC}, {@code moved to another source})
      */
     private void releasePgSlot(Long projectId, Long sourceDbId, String because) {
-        releasePgSlot(projectId, sourceDbId, because, recordedPgSlotName(projectId));
+        CdcPosition position = recordedPgPosition(projectId);
+        releasePgSlot(projectId, sourceDbId, because,
+                position == null ? null : position.getPgSlotName(),
+                position == null ? null : position.getPgPublicationName());
     }
 
     /** Records the slot name the baseline actually used (survives a slot-prefix change). */
     private String recordedPgSlotName(Long projectId) {
+        CdcPosition position = recordedPgPosition(projectId);
+        return position == null ? null : position.getPgSlotName();
+    }
+
+    private String recordedPgPublicationName(Long projectId) {
+        CdcPosition position = recordedPgPosition(projectId);
+        return position == null ? null : position.getPgPublicationName();
+    }
+
+    private CdcPosition recordedPgPosition(Long projectId) {
         try {
-            return positionStore.find(projectId)
-                    .map(CdcPosition::getPgSlotName).orElse(null);
+            return positionStore.find(projectId).orElse(null);
         } catch (RuntimeException e) {
-            log.debug("Could not read the recorded PG slot name of project {}: {}",
+            log.debug("Could not read the recorded PG slot identity of project {}: {}",
                     projectId, e.getMessage());
             return null;
         }
     }
 
     private void releasePgSlot(Long projectId, Long sourceDbId, String because,
-                               String recordedPgSlot) {
+                               String recordedPgSlot, String recordedPgPublication) {
         if (sourceDbId == null) {
             log.warn("PG-logical project {} has no source database id ({}); cannot release"
                     + " its replication slot — drop it by hand on the source", projectId, because);
@@ -2643,7 +2660,8 @@ public class ProjectService {
             return;
         }
         try (Connection conn = dataSourceManager.getConnection(source)) {
-            PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, recordedPgSlot, properties);
+            PgLogicalCdcConsumer.dropSlotQuietly(conn, projectId, recordedPgSlot,
+                    recordedPgPublication, properties);
         } catch (SQLException | RuntimeException e) {
             log.warn("Could not reach the source of PG-logical project {} ({}) to release its"
                     + " replication slot: {}", projectId, because, e.getMessage());

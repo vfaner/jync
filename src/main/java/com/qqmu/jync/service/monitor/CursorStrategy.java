@@ -127,7 +127,8 @@ public class CursorStrategy {
         return jdbcType == Types.TIMESTAMP
                 || jdbcType == Types.TIMESTAMP_WITH_TIMEZONE
                 || jdbcType == Types.DATE
-                || jdbcType == Types.TIME;
+                || jdbcType == Types.TIME
+                || jdbcType == Types.TIME_WITH_TIMEZONE;
     }
 
     public static boolean isIntegralType(int jdbcType) {

@@ -58,6 +58,35 @@ class PostgresDialectTest {
     }
 
     @Test
+    void partialIndexPredicateColumnsFollowTargetIdentifierCase() {
+        IndexMeta index = new IndexMeta();
+        index.setName("uq_orders_active");
+        index.setUnique(true);
+        index.setColumns(List.of("tenant_id"));
+        index.setPredicate("((deleted = false) AND (\"Status\" <> 'x'::text))"
+                + " AND (lower(tenant_id) = 'a'::text)"
+                + " AND ((\"Status\")::character varying IS NOT NULL) AND (deleted::boolean)");
+        com.qqmu.jync.dto.meta.TableMeta table = new com.qqmu.jync.dto.meta.TableMeta();
+        table.setName("orders");
+        for (String name : List.of("Tenant_ID", "deleted", "Status")) {
+            com.qqmu.jync.dto.meta.ColumnMeta column = new com.qqmu.jync.dto.meta.ColumnMeta();
+            column.setName(name);
+            table.getColumns().add(column);
+        }
+        com.qqmu.jync.model.TargetIdentifierCase mode =
+                com.qqmu.jync.model.TargetIdentifierCase.UPPER;
+        SqlDialect dialect = new PostgresDialect().withTargetIdentifierCase(mode);
+
+        String sql = dialect.getCreateIndexSql(index, "public", "orders", table,
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+
+        assertThat(sql).endsWith("WHERE ((\"DELETED\" = false) AND (\"STATUS\" <>"
+                + " 'x'::text)) AND (lower(\"TENANT_ID\") = 'a'::text)"
+                + " AND ((\"STATUS\")::character varying IS NOT NULL)"
+                + " AND (\"DELETED\"::boolean)");
+    }
+
+    @Test
     void anExpressionIndexIsNotRebuiltFromItsColumns() {
         IndexMeta index = new IndexMeta();
         index.setName("uq_lower_email");

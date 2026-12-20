@@ -130,6 +130,28 @@ class FanoutTargetTransactionTest {
     }
 
     @Test
+    void truncatePublishesAsARowEventBeforeTheRowsThatFollowedIt() throws Exception {
+        InMemoryEventTransport transport = new InMemoryEventTransport(16);
+        EventTransport.Subscription sub = transport.subscribe("t1");
+        CdcTableBinding binding = CdcTableBinding.of("src", "orders", orders(), "orders", null);
+        FanoutTargetTransaction tx = new FanoutTargetTransaction(transport);
+
+        tx.applyTruncate(binding, true);
+        tx.applyUpserts(binding, List.of(row(1L, "after")));
+        tx.notePosition(FanoutRuntime.TOKEN_LSN + "0/3");
+        tx.commit();
+
+        ChangeEvent truncate = sub.poll(Duration.ofSeconds(1));
+        ChangeEvent upsert = sub.poll(Duration.ofSeconds(1));
+        ChangeEvent marker = sub.poll(Duration.ofSeconds(1));
+        assertThat(truncate.operation()).isEqualTo(ChangeEvent.ChangeOperation.TRUNCATE);
+        assertThat(truncate.table()).isEqualTo("orders");
+        assertThat(truncate.row()).isEmpty();
+        assertThat(upsert.operation()).isEqualTo(ChangeEvent.ChangeOperation.UPSERT);
+        assertThat(marker.kind()).isEqualTo(ChangeEvent.EventKind.COMMIT);
+    }
+
+    @Test
     void anAbortedTransactionPublishesNothing() throws Exception {
         InMemoryEventTransport transport = new InMemoryEventTransport(8);
         EventTransport.Subscription sub = transport.subscribe("t1");

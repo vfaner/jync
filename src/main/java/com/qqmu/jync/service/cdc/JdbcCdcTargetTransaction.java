@@ -120,6 +120,17 @@ public final class JdbcCdcTargetTransaction implements CdcTargetTransaction {
     }
 
     @Override
+    public void applyTruncate(CdcTableBinding binding, boolean restartIdentity)
+            throws SQLException {
+        try {
+            applier.applyTruncate(connection, binding, restartIdentity);
+        } catch (SQLException | RuntimeException e) {
+            markSuspect();
+            throw e;
+        }
+    }
+
+    @Override
     public int applyPartialUpdates(CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {
         try {

@@ -93,6 +93,12 @@ public final class CdcFailureClassifier {
                 // name, so park instead of backing off forever.
                 return Kind.SCHEMA_CONFLICT;
             }
+            if (message.contains("cdc truncate not supported")) {
+                // A TRUNCATE event for a target kind that cannot mirror it (MQ/cache). Every
+                // replay carries the same event, so backoff would never converge; park with
+                // the actionable message instead.
+                return Kind.SCHEMA_CONFLICT;
+            }
             if (message.contains("logminer cannot add archive file")
                     // DM START_LOGMNR wrapper: the archived files accepted by ADD_LOGFILE do
                     // not cover the requested SCN chain (purged/missing/gap). DM's own error

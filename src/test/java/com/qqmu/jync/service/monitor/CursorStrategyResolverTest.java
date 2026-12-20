@@ -339,6 +339,7 @@ class CursorStrategyResolverTest {
     void temporalAndIntegralTypeChecksCoverTheUsualJdbcTypes() {
         assertThat(CursorStrategy.isTemporalType(Types.TIMESTAMP)).isTrue();
         assertThat(CursorStrategy.isTemporalType(Types.DATE)).isTrue();
+        assertThat(CursorStrategy.isTemporalType(Types.TIME_WITH_TIMEZONE)).isTrue();
         assertThat(CursorStrategy.isTemporalType(Types.VARCHAR)).isFalse();
 
         assertThat(CursorStrategy.isIntegralType(Types.BIGINT)).isTrue();

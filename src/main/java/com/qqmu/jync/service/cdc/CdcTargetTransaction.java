@@ -36,6 +36,21 @@ public interface CdcTargetTransaction extends AutoCloseable {
     void applyDeletes(CdcTableBinding binding, List<Map<String, Object>> rows) throws SQLException;
 
     /**
+     * Truncates the target table inside this transaction. Applied before upserts/deletes so
+     * rows the source inserted after the truncate land on an empty table. Targets that
+     * cannot mirror TRUNCATE (MQ/cache destinations) throw instead of silently continuing
+     * with stale rows; the consumer parks with this message so an operator can act.
+     */
+    default void applyTruncate(CdcTableBinding binding, boolean restartIdentity)
+            throws SQLException {
+        throw new SQLException("cdc truncate not supported: target does not support CDC"
+                + " TRUNCATE for table " + (binding == null ? "(unknown)"
+                        : binding.getTargetTable())
+                + " — apply the truncate manually and rebuild the baseline, or use a JDBC"
+                + " target");
+    }
+
+    /**
      * Rows an UPDATE changed except for large columns the source stream could not reproduce
      * (PostgreSQL's unchanged TOAST values). Only a direct JDBC target can apply these —
      * a row event forwarded to a fan-out/Redis/Kafka/RocketMQ target must be complete.

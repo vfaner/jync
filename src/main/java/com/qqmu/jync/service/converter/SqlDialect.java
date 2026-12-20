@@ -924,6 +924,14 @@ public interface SqlDialect {
 
     String getTruncateSql(String schema, String table);
 
+    /**
+     * Truncate variant carrying the source's {@code RESTART IDENTITY} flag. Dialects that
+     * cannot express it keep the plain form; PostgreSQL-family targets append the clause.
+     */
+    default String getTruncateSql(String schema, String table, boolean restartIdentity) {
+        return getTruncateSql(schema, table);
+    }
+
     /** Renders a literal for a DEFAULT clause, quoting only when the type needs it. */
     String renderDefaultValue(ColumnMeta column);
 

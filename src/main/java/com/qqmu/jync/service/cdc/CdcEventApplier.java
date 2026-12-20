@@ -207,6 +207,53 @@ public final class CdcEventApplier {
         return value > 0 ? value : ctx.getBatchSize();
     }
 
+    /**
+     * Empties the target table for a source TRUNCATE. Executed inside the consumer's target
+     * transaction together with the rows that followed it in the same source transaction.
+     * A TRUNCATE refused because other target tables reference it falls back to
+     * {@code DELETE FROM}, matching the full-load truncate path.
+     */
+    public void applyTruncate(Connection targetConn, CdcTableBinding binding,
+                              boolean restartIdentity) throws SQLException {
+        if (binding == null) {
+            return;
+        }
+        String targetTable = binding.getTargetTable();
+        String truncateSql = ctx.getTargetDialect().getTruncateSql(ctx.getTargetSchema(),
+                targetTable, restartIdentity);
+        try {
+            executeTruncateStatement(targetConn, truncateSql);
+            log.info("Truncated target table {} for a source CDC TRUNCATE", targetTable);
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                throw targetTableMissing(binding, e);
+            }
+            String deleteSql = "DELETE FROM " + ctx.getTargetDialect()
+                    .qualify(ctx.getTargetSchema(), targetTable);
+            log.warn("TRUNCATE failed for target table {} ({}); falling back to DELETE",
+                    targetTable, e.getMessage());
+            try {
+                executeTruncateStatement(targetConn, deleteSql);
+                log.info("Deleted all rows from target table {} for a source CDC TRUNCATE",
+                        targetTable);
+            } catch (SQLException fallback) {
+                if (isMissingTable(fallback)) {
+                    throw targetTableMissing(binding, fallback);
+                }
+                fallback.addSuppressed(e);
+                throw fallback;
+            }
+        }
+    }
+
+    private void executeTruncateStatement(Connection targetConn, String sql)
+            throws SQLException {
+        try (Statement statement = targetConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(statement, queryTimeoutSeconds);
+            statement.execute(sql);
+        }
+    }
+
     public void applyUpserts(Connection targetConn, CdcTableBinding binding,
                              List<Map<String, Object>> rows) throws SQLException {
         applyUpserts(targetConn, binding, rows, false);

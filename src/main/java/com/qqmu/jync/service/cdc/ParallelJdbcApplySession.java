@@ -360,19 +360,26 @@ final class ParallelJdbcApplySession implements AutoCloseable {
         }
     }
 
-    private enum Kind { UPSERT, DELETE }
+    private enum Kind { UPSERT, DELETE, TRUNCATE }
 
     /** Mutable only for {@link #cleansed}: a rolled-back parallel retry must not reapply rules. */
     private static final class Op {
         private final Kind kind;
         private final CdcTableBinding binding;
         private final List<Map<String, Object>> rows;
+        private final boolean restartIdentity;
         private boolean cleansed;
 
         private Op(Kind kind, CdcTableBinding binding, List<Map<String, Object>> rows) {
+            this(kind, binding, rows, false);
+        }
+
+        private Op(Kind kind, CdcTableBinding binding, List<Map<String, Object>> rows,
+                   boolean restartIdentity) {
             this.kind = kind;
             this.binding = binding;
             this.rows = rows;
+            this.restartIdentity = restartIdentity;
         }
 
         Kind kind() {
@@ -385,6 +392,10 @@ final class ParallelJdbcApplySession implements AutoCloseable {
 
         List<Map<String, Object>> rows() {
             return rows;
+        }
+
+        boolean restartIdentity() {
+            return restartIdentity;
         }
     }
 
@@ -421,14 +432,27 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             apply(Kind.DELETE, binding, rows);
         }
 
+        @Override
+        public void applyTruncate(CdcTableBinding binding, boolean restartIdentity)
+                throws SQLException {
+            apply(Kind.TRUNCATE, binding, List.of(), restartIdentity);
+        }
+
         private void apply(Kind kind, CdcTableBinding binding,
                            List<Map<String, Object>> rows) throws SQLException {
-            if (rows == null || rows.isEmpty()) {
+            apply(kind, binding, rows, false);
+        }
+
+        private void apply(Kind kind, CdcTableBinding binding,
+                           List<Map<String, Object>> rows, boolean restartIdentity)
+                throws SQLException {
+            if (kind != Kind.TRUNCATE && (rows == null || rows.isEmpty())) {
                 return;
             }
-            Op op = new Op(kind, binding, rows);
+            List<Map<String, Object>> safeRows = rows == null ? List.of() : rows;
+            Op op = new Op(kind, binding, safeRows, restartIdentity);
             try {
-                if (requiresImmediateExecution(rows)) {
+                if (kind != Kind.TRUNCATE && requiresImmediateExecution(safeRows)) {
                     executePending();
                     executeSync(op);
                     replaySafe = false;
@@ -604,6 +628,10 @@ final class ParallelJdbcApplySession implements AutoCloseable {
 
         private void executeOp(int index, Connection connection, Op op) throws SQLException {
             CdcEventApplier applier = session().appliers[index];
+            if (op.kind() == Kind.TRUNCATE) {
+                applier.applyTruncate(connection, op.binding(), op.restartIdentity());
+                return;
+            }
             if (!op.cleansed) {
                 applier.cleanseRows(op.binding(), op.rows());
                 op.cleansed = true;

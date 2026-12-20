@@ -27,6 +27,13 @@ final class CdcTransactionBuffer {
     private final Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> deletes =
             new LinkedHashMap<>();
     /**
+     * Bindings the transaction truncated, mapped to whether the source asked for
+     * {@code RESTART IDENTITY}. Rows buffered before the TRUNCATE are discarded: the
+     * truncate already erased them on the source. Rows after it stay in the upsert/delete
+     * maps and are applied after the truncate at flush time.
+     */
+    private final Map<CdcTableBinding, Boolean> truncates = new LinkedHashMap<>();
+    /**
      * Keys of {@link #upserts} that are still incomplete — an UPDATE whose unchanged TOASTed
      * columns the stream could not carry. A later full image replaces the entry and clears
      * the mark; the applier runs a marked row as update-only.
@@ -185,6 +192,43 @@ final class CdcTransactionBuffer {
         buffered.put(key, row);
     }
 
+    /**
+     * Records a TRUNCATE of {@code binding}. Everything buffered for that table before this
+     * event is wiped on the source, so drop it here too; later operations of the same
+     * transaction are buffered normally and applied after the truncate.
+     */
+    void truncate(CdcTableBinding binding, boolean restartIdentity) {
+        if (binding == null) {
+            return;
+        }
+        upserts.remove(binding);
+        deletes.remove(binding);
+        partialUpsertKeys.remove(binding);
+        dropBeforeBinding(binding);
+        Boolean previous = truncates.get(binding);
+        truncates.put(binding, Boolean.TRUE.equals(previous) || restartIdentity);
+    }
+
+    private void dropBeforeBinding(CdcTableBinding binding) {
+        if (beforeImages == null) {
+            return;
+        }
+        Map<List<Object>, Map<String, Object>> images = beforeImages.remove(binding);
+        if (images == null || budget == null) {
+            return;
+        }
+        for (Map<String, Object> before : images.values()) {
+            if (before != null) {
+                budget.releaseAuxiliaryBytes(CdcTransactionBudget.estimateBytes(before));
+            }
+        }
+    }
+
+    /** Truncated bindings -> RESTART IDENTITY flag; empty for the ordinary row path. */
+    Map<CdcTableBinding, Boolean> truncates() {
+        return truncates.isEmpty() ? Map.of() : new LinkedHashMap<>(truncates);
+    }
+
     private Set<List<Object>> partialKeys(CdcTableBinding binding) {
         return partialUpsertKeys.computeIfAbsent(binding, k -> new LinkedHashSet<>());
     }
@@ -221,6 +265,14 @@ final class CdcTransactionBuffer {
         }
         moveUpserts(from, to);
         moveDeletes(from, to);
+        moveTruncates(from, to);
+    }
+
+    private void moveTruncates(CdcTableBinding from, CdcTableBinding to) {
+        Boolean restart = truncates.remove(from);
+        if (restart != null) {
+            truncates.merge(to, restart, Boolean::logicalOr);
+        }
     }
 
     private void moveUpserts(CdcTableBinding from, CdcTableBinding to) {
@@ -349,7 +401,7 @@ final class CdcTransactionBuffer {
     }
 
     boolean isEmpty() {
-        return upserts.isEmpty() && deletes.isEmpty();
+        return upserts.isEmpty() && deletes.isEmpty() && truncates.isEmpty();
     }
 
     /** Net buffered rows in both directions, for diagnostics. */
@@ -367,6 +419,7 @@ final class CdcTransactionBuffer {
     void clear() {
         upserts.clear();
         deletes.clear();
+        truncates.clear();
         partialUpsertKeys.clear();
         beforeImages = null;
     }
@@ -440,6 +493,7 @@ final class CdcTransactionBuffer {
         copy.chargeBefore = chargeBefore;
         copyInto(upserts, copy.upserts);
         copyInto(deletes, copy.deletes);
+        copy.truncates.putAll(truncates);
         partialUpsertKeys.forEach((binding, keys) ->
                 copy.partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
         if (beforeImages != null) {
@@ -462,6 +516,11 @@ final class CdcTransactionBuffer {
         }
         if (other.trackBefore) {
             this.trackBefore = true;
+        }
+        // A later transaction's TRUNCATE supersedes everything buffered before it; apply
+        // the truncate markers first, then fold that transaction's subsequent rows.
+        for (Map.Entry<CdcTableBinding, Boolean> entry : other.truncates.entrySet()) {
+            truncate(entry.getKey(), Boolean.TRUE.equals(entry.getValue()));
         }
         for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> entry
                 : other.upserts.entrySet()) {
@@ -574,6 +633,7 @@ final class CdcTransactionBuffer {
         chargeBefore = liveChargeBefore;
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
+        truncates.putAll(snapshot.truncates);
         snapshot.partialUpsertKeys.forEach((binding, keys) ->
                 partialUpsertKeys.put(binding, new LinkedHashSet<>(keys)));
         if (snapshot.beforeImages != null) {

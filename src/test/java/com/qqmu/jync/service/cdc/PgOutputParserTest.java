@@ -255,6 +255,32 @@ class PgOutputParserTest {
     }
 
     @Test
+    void truncateMessageCarriesTablesAndFlags() throws Exception {
+        PgOutputParser parser = new PgOutputParser();
+        parser.parse(relation());
+
+        PgTestDecodingParser.SlotLine line = parser.parse(truncate(3, REL));
+
+        assertThat(line.change.op).isEqualTo(PgTestDecodingParser.Op.TRUNCATE);
+        assertThat(line.change.truncatedTables).containsExactly("public.items");
+        assertThat(line.change.truncateCascade).isTrue();
+        assertThat(line.change.truncateRestartIdentity).isTrue();
+        assertThat(line.change.isSkipped()).isFalse();
+    }
+
+    private static byte[] truncate(int options, int... relationIds) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeByte('T');
+        out.writeInt(relationIds.length);
+        out.writeByte(options);
+        for (int relationId : relationIds) {
+            out.writeInt(relationId);
+        }
+        return bytes.toByteArray();
+    }
+
+    @Test
     void nonUtf8DatabaseEncodingIsHonoured() throws Exception {
         PgOutputParser parser = new PgOutputParser();
         parser.setCharset(java.nio.charset.StandardCharsets.ISO_8859_1);
