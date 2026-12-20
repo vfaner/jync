@@ -165,6 +165,16 @@ class EtlTaskValidationTest {
                 .doesNotThrowAnyException();
     }
 
+    @Test
+    void batchesAndTasksShareTheTargetSchemaGuard() {
+        DatabaseConfig target = config("localhost");
+        target.setSchemaName("shop; DROP TABLE orders");
+
+        assertThatThrownBy(() -> EtlTaskValidation.validateTargetSchema(target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.targetSchema.invalid");
+    }
+
     private static EtlTask task(String sql, String targetTable) {
         EtlTask task = new EtlTask();
         task.setSourceSql(sql);

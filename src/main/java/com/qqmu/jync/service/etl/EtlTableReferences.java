@@ -23,10 +23,21 @@ final class EtlTableReferences {
     }
 
     static boolean reads(String sql, String targetTable) {
+        return reads(sql, targetTable, com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL);
+    }
+
+    /**
+     * Family-aware form used by the save/precheck/run guards. Backslash escapes and {@code #}
+     * line comments belong to MySQL syntax; treating them as such in PostgreSQL/Oracle/SQL
+     * Server lets a trailing backslash or an apostrophe inside a comment swallow the rest of
+     * the statement and hide the target table from the overlap check.
+     */
+    static boolean reads(String sql, String targetTable,
+                         com.qqmu.jync.model.DatabaseType.DialectFamily family) {
         if (sql == null || sql.isBlank() || targetTable == null || targetTable.isBlank()) {
             return false;
         }
-        String clean = stripLiteralsAndComments(sql);
+        String clean = stripLiteralsAndComments(sql, family);
         for (String candidate : candidates(targetTable)) {
             if (Pattern.compile("(?i)(?<![A-Za-z0-9_$#])" + Pattern.quote(candidate)
                     + "(?![A-Za-z0-9_$#])").matcher(clean).find()) {
@@ -49,20 +60,23 @@ final class EtlTableReferences {
         return out;
     }
 
-    private static String stripLiteralsAndComments(String sql) {
+    private static String stripLiteralsAndComments(String sql,
+                                                    com.qqmu.jync.model.DatabaseType.DialectFamily family) {
+        boolean mysql = family == null
+                || family == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL;
         StringBuilder out = new StringBuilder(sql.length());
         int i = 0;
         int n = sql.length();
         while (i < n) {
             char c = sql.charAt(i);
             if (c == '\'') {
-                // '...': '' is the SQL escape and \' is the MySQL default-mode escape — both
-                // must be honoured, or `note='O\'Brien'` closes early and the rest of the
-                // query (including the target table) is swallowed as literal text.
+                // '...': '' is the SQL escape everywhere; \' is a MySQL default-mode escape.
+                // Applying the MySQL rule to every family let a PostgreSQL literal ending in
+                // a backslash swallow the rest of the query (including the target table).
                 i++;
                 while (i < n) {
                     char d = sql.charAt(i);
-                    if (d == '\\') {
+                    if (mysql && d == '\\' && i + 1 < n) {
                         i += 2;
                         continue;
                     }
@@ -86,6 +100,11 @@ final class EtlTableReferences {
                 i++;
                 while (i < n) {
                     char d = sql.charAt(i);
+                    if (mysql && d == '\\' && i + 1 < n) {
+                        out.append(d).append(sql.charAt(i + 1));
+                        i += 2;
+                        continue;
+                    }
                     out.append(d);
                     i++;
                     if (d == '"') {
@@ -99,6 +118,11 @@ final class EtlTableReferences {
                 }
                 out.append(' ');
             } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                while (i < n && sql.charAt(i) != '\n') {
+                    i++;
+                }
+                out.append(' ');
+            } else if (mysql && c == '#') {
                 while (i < n && sql.charAt(i) != '\n') {
                     i++;
                 }

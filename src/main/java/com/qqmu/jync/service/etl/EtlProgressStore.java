@@ -151,6 +151,22 @@ public class EtlProgressStore {
         }
     }
 
+    /**
+     * Finishes only the row carrying this execution's token. A node that lost its lease and
+     * exits after another node started the same task must not remove the new owner's row.
+     */
+    public void finishTask(Long taskId, String runToken) {
+        if (runToken == null || runToken.isBlank()) {
+            finishTask(taskId);
+            return;
+        }
+        try {
+            repository.deleteByKeyAndToken("task:" + taskId, runToken);
+        } catch (RuntimeException e) {
+            warn("finish task " + taskId, e);
+        }
+    }
+
     public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
                            String runToken) {
         String key = "batch:" + batchId;
@@ -208,6 +224,19 @@ public class EtlProgressStore {
     public void finishBatch(Long batchId) {
         try {
             repository.deleteById("batch:" + batchId);
+        } catch (RuntimeException e) {
+            warn("finish batch " + batchId, e);
+        }
+    }
+
+    /** Token-scoped variant: never removes a row a new lease owner has already written. */
+    public void finishBatch(Long batchId, String runToken) {
+        if (runToken == null || runToken.isBlank()) {
+            finishBatch(batchId);
+            return;
+        }
+        try {
+            repository.deleteByKeyAndToken("batch:" + batchId, runToken);
         } catch (RuntimeException e) {
             warn("finish batch " + batchId, e);
         }

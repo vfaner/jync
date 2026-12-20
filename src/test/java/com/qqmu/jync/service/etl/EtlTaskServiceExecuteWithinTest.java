@@ -225,7 +225,7 @@ class EtlTaskServiceExecuteWithinTest {
 
         assertThat(result.canceled()).isTrue();
         verifyNoInteractions(runner);
-        verify(progressStore).finishTask(7L);
+        verify(progressStore).finishTask(eq(7L), eq(queued.runToken()));
         verify(progressStore, never()).startTask(any(), any(), any(), any(), any(), any());
         assertThat(task.getLastRunResult()).contains("CANCELED");
     }

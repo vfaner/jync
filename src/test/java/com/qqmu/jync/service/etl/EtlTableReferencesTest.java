@@ -55,6 +55,24 @@ class EtlTableReferencesTest {
     }
 
     @Test
+    void nonMysqlBackslashesAndMysqlHashCommentsDoNotHideTheTarget() {
+        // PostgreSQL treats the backslash in 'C:\' literally; the quote closes the literal.
+        assertThat(EtlTableReferences.reads(
+                "SELECT * FROM old_orders WHERE note = 'C:\\' "
+                        + "AND id IN (SELECT id FROM new_orders)", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES)).isTrue();
+        // MySQL's # line comment may contain an apostrophe without opening a literal.
+        assertThat(EtlTableReferences.reads(
+                "SELECT * FROM old_orders # it's a comment\n"
+                        + "AND id IN (SELECT id FROM new_orders)", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL)).isTrue();
+        // MySQL's backslash escape applies inside a double-quoted string too.
+        assertThat(EtlTableReferences.reads(
+                "SELECT \"a\\\"b\" FROM new_orders", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL)).isTrue();
+    }
+
+    @Test
     void missingInputNeverClaimsAnOverlap() {
         assertThat(EtlTableReferences.reads(null, "t")).isFalse();
         assertThat(EtlTableReferences.reads("SELECT 1", null)).isFalse();

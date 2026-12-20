@@ -469,6 +469,8 @@ public class EtlTaskService {
                     recordFailure(id, "crashed outside the copy loop: " + e, trigger, null);
                 } finally {
                     // executeWithin already releases; this also covers a failure before it ran.
+                    // Token-scoped so a stale worker cannot delete a newer run's progress row.
+                    progressStore.finishTask(id, queued.runToken());
                     runControl.release(queued);
                     guard.release(id);
                 }
@@ -479,16 +481,20 @@ public class EtlTaskService {
             // the task would read as running until restart.
             if (control != null) {
                 runControl.release(control);
+                progressStore.finishTask(id, control.runToken());
+            } else {
+                progressStore.finishTask(id);
             }
-            progressStore.finishTask(id);
             recordSkipped(id, trigger, "queue full");
             guard.release(id);
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
             if (control != null) {
                 runControl.release(control);
+                progressStore.finishTask(id, control.runToken());
+            } else {
+                progressStore.finishTask(id);
             }
-            progressStore.finishTask(id);
             guard.release(id);
             throw e;
         }
@@ -638,7 +644,7 @@ public class EtlTaskService {
                 }
             }
         } finally {
-            progressStore.finishTask(id);
+            progressStore.finishTask(id, control.runToken());
             runControl.release(control);
         }
 
@@ -660,7 +666,6 @@ public class EtlTaskService {
     }
 
     void recordFailure(Long taskId, String detail, EtlRunTrigger trigger, String batchRunId) {
-        progressStore.finishTask(taskId);
         try {
             record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail),
                     Instant.now(), trigger, batchRunId);

@@ -70,6 +70,8 @@ class EtlRunnerTest {
     @AfterEach
     void tearDown() {
         checkpoints.values.clear();
+        checkpoints.failOnSave = false;
+        checkpoints.failOnClear = false;
     }
 
     @Test
@@ -258,6 +260,110 @@ class EtlRunnerTest {
         assertThat(runner.run(task, source, target, connections).success()).isTrue();
         assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
                 .containsExactly("1|fresh", "2|b", "99|keep");
+    }
+
+    /**
+     * Only APPEND and RANGE_OVERWRITE are resumable, and both insert plain rows: swallowing a
+     * checkpoint save failure would report SUCCESS while the next resume replays the last
+     * committed batch and duplicates it. Stop the run instead, keeping the target batch.
+     */
+    @Test
+    void aCheckpointSaveFailureStopsTheResumableRunInsteadOfReportingSuccess()
+            throws SQLException {
+        for (EtlWriteMode mode : List.of(EtlWriteMode.APPEND, EtlWriteMode.RANGE_OVERWRITE)) {
+            reset(SOURCE_URL);
+            reset(TARGET_URL);
+            execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                    "INSERT INTO src VALUES (1, 'a')");
+            execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+            EtlTask task = task("SELECT id, name FROM src", "dst", mode);
+            task.setResumeKeyColumn("id");
+            if (mode == EtlWriteMode.RANGE_OVERWRITE) {
+                task.setRangeCondition("id < 99");
+            }
+            checkpoints.values.clear();
+            checkpoints.failOnSave = true;
+
+            EtlRunResult result = runner.run(task, source, target, connections);
+
+            assertThat(result.success()).as("%s: %s", mode, result.errorMessage()).isFalse();
+            assertThat(result.failureSide()).isEqualTo(EtlRunResult.Side.PROGRAM);
+            assertThat(result.errorMessage()).isEqualTo("error.etl.checkpoint.save");
+            assertThat(result.rowsWritten()).isEqualTo(1);
+            assertThat(rows("SELECT id FROM dst")).as("the committed batch stays")
+                    .containsExactly("1");
+            assertThat(checkpoints.load(7L)).as("no newer checkpoint was recorded").isNull();
+        }
+    }
+
+    @Test
+    void aCompletedRangeMarkerStartsAFreshGenerationInsteadOfResuming() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a'), (2, 'b')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO dst VALUES (1, 'old'), (2, 'old'), (99, 'keep')");
+        checkpoints.save(7L, EtlCheckpointValue.COMPLETED,
+                EtlCheckpointValue.COMPLETED_VALUE);
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.RANGE_OVERWRITE);
+        task.setResumeKeyColumn("id");
+        task.setRangeCondition("id < 3");
+
+        EtlRunResult result = runner.run(task, source, target, connections);
+
+        assertThat(result.success()).as("run failed: %s", result.errorMessage()).isTrue();
+        assertThat(result.rowsRead()).isEqualTo(2);
+        assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
+                .containsExactly("1|a", "2|b", "99|keep");
+        assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    @Test
+    void aFailedRangeCheckpointClearLeavesACompletionMarkerForTheNextRun() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO dst VALUES (1, 'old'), (99, 'keep')");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.RANGE_OVERWRITE);
+        task.setResumeKeyColumn("id");
+        task.setRangeCondition("id < 3");
+        checkpoints.failOnClear = true;
+
+        EtlRunResult first = runner.run(task, source, target, connections);
+
+        assertThat(first.success()).as("run failed: %s", first.errorMessage()).isTrue();
+        assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
+                .containsExactly("1|a", "99|keep");
+        EtlCheckpointValue marker = checkpoints.load(7L);
+        assertThat(marker).isNotNull();
+        assertThat(marker.isCompleted()).isTrue();
+
+        // The source rewrites a row after the failed clear. The next run must treat the
+        // range as a new generation, not resume past id=1 and leave the stale value behind.
+        checkpoints.failOnClear = false;
+        execute(SOURCE_URL, "UPDATE src SET name = 'fresh' WHERE id = 1");
+
+        EtlRunResult second = runner.run(task, source, target, connections);
+
+        assertThat(second.success()).as("run failed: %s", second.errorMessage()).isTrue();
+        assertThat(second.rowsRead()).isEqualTo(1);
+        assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
+                .containsExactly("1|fresh", "99|keep");
+        assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    /** A connection edited after save must not feed quotes/semicolons into target SQL. */
+    @Test
+    void anUnsafeTargetSchemaIsRefusedBeforeConnecting() {
+        DatabaseConfig unsafe = config(2L);
+        unsafe.setSchemaName("public; DROP TABLE dst");
+
+        EtlRunResult result = runner.run(
+                task("SELECT id FROM src", "dst", EtlWriteMode.OVERWRITE),
+                source, unsafe, connections);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.failureSide()).isEqualTo(EtlRunResult.Side.PROGRAM);
+        assertThat(result.errorMessage()).isEqualTo("error.etl.targetSchema.invalid");
     }
 
     @Test
@@ -1421,6 +1527,8 @@ class EtlRunnerTest {
 
     private static final class MemoryCheckpoints implements EtlCheckpointStore {
         private final Map<Long, EtlCheckpointValue> values = new HashMap<>();
+        private boolean failOnSave;
+        private boolean failOnClear;
 
         @Override
         public EtlCheckpointValue load(Long taskId) {
@@ -1429,11 +1537,17 @@ class EtlRunnerTest {
 
         @Override
         public void save(Long taskId, int jdbcType, String value) {
+            if (failOnSave) {
+                throw new IllegalStateException("checkpoint store unavailable");
+            }
             values.put(taskId, new EtlCheckpointValue(jdbcType, value));
         }
 
         @Override
         public void clear(Long taskId) {
+            if (failOnClear) {
+                throw new IllegalStateException("checkpoint store unavailable");
+            }
             values.remove(taskId);
         }
     }

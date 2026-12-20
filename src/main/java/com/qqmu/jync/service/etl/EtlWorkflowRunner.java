@@ -792,11 +792,10 @@ public class EtlWorkflowRunner {
                     break;
                 }
                 // Local click first (no query), then the shared marker written by any node.
-                // Plain WAIT timers make the loop wake ~4 times a second; throttling the
-                // metadata query to once per second keeps an idle run cheap while a
-                // cross-instance cancel is still noticed within the same one-second bound
-                // as the futures wait below.
-                boolean localCancel = cancelRequested.remove(runId);
+                // Keep the local marker until the run ends: running node loops (especially a
+                // sleeping WAIT_UNTIL) read it directly, so consuming it here would leave
+                // them waiting on the shared row alone if that write raced the run's status.
+                boolean localCancel = cancelRequested.contains(runId);
                 long cancelCheckNow = System.currentTimeMillis();
                 boolean sharedCancel = false;
                 if (localCancel || cancelCheckNow - lastSharedCancelCheck >= 1_000L) {
@@ -1042,8 +1041,12 @@ public class EtlWorkflowRunner {
                 }
                 break;
             }
-            for (CompletableFuture<Void> future : futures.values()) {
-                future.join();
+            if (leaseLost) {
+                awaitFuturesRetryingCancel(futures, state);
+            } else {
+                for (CompletableFuture<Void> future : futures.values()) {
+                    future.join();
+                }
             }
             closePendingWaits(waitStates);
             finish(runId, canceled, leaseLost || failed);
@@ -1096,6 +1099,49 @@ public class EtlWorkflowRunner {
             cancelRequested.remove(runId);
             if (!canceled && !leaseLost) {
                 startQueuedIfAny(workflowId);
+            }
+        }
+    }
+
+    /**
+     * After the workflow lease is lost, waits for already-submitted nodes while retrying the
+     * cooperative cancel. A node still opening its connection or registering its statement
+     * returns false from {@link #cancelTask}; a single attempt would let that SQL keep
+     * running beside the new lease owner until it finishes on its own.
+     */
+    private void awaitFuturesRetryingCancel(Map<Long, CompletableFuture<Void>> futures,
+                                            List<EtlWorkflowNodeRun> state) {
+        Set<Long> cancelDelivered = new HashSet<>();
+        while (!futures.isEmpty()) {
+            for (EtlWorkflowNodeRun nodeRun : state) {
+                if (nodeRun.getStatus() == EtlWorkflowNodeStatus.RUNNING
+                        && !cancelDelivered.contains(nodeRun.getId())
+                        && cancelTask(nodeRun)) {
+                    cancelDelivered.add(nodeRun.getId());
+                }
+            }
+            try {
+                CompletableFuture.anyOf(futures.values().toArray(CompletableFuture[]::new))
+                        .get(250, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                // Nothing finished yet; retry the cancel on the next tick.
+            } catch (InterruptedException e) {
+                // Mirrors the normal join path, which does not give up waiting on interrupt.
+                Thread.currentThread().interrupt();
+                for (CompletableFuture<Void> future : futures.values()) {
+                    future.join();
+                }
+                return;
+            } catch (java.util.concurrent.ExecutionException e) {
+                // A node failure is propagated by the join below after it is drained.
+            }
+            var iterator = futures.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var entry = iterator.next();
+                if (entry.getValue().isDone()) {
+                    iterator.remove();
+                    entry.getValue().join();
+                }
             }
         }
     }

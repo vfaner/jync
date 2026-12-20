@@ -459,6 +459,60 @@ class EtlWorkflowRunnerTest {
         }
     }
 
+    /**
+     * A lease lost while a SCRIPT node is still opening its connection must keep retrying
+     * the cancel while waiting for the node; otherwise that SQL runs to completion beside
+     * the new lease owner.
+     */
+    @Test
+    void aLostLeaseRetriesNodeCancellationUntilItIsDelivered() throws Exception {
+        EtlWorkflowNode script = builtin(1L, EtlWorkflowNodeKind.SCRIPT, null);
+        script.setScriptConnectionId(5L);
+        script.setScriptSql("UPDATE t SET flag = 1");
+        graph(List.of(script), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        java.util.concurrent.CountDownLatch entered =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release =
+                new java.util.concurrent.CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return new EtlWorkflowNodeActions.ScriptResult(0, 1);
+        }).when(actions).runScript(org.mockito.ArgumentMatchers.eq(script),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
+        java.util.concurrent.atomic.AtomicInteger deliveries =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(actions.cancelScript(org.mockito.ArgumentMatchers.anyLong()))
+                .thenAnswer(invocation -> deliveries.incrementAndGet() > 1);
+        AtomicBoolean lost = new AtomicBoolean();
+        when(guard.isLeaseLost("workflow:1")).thenAnswer(invocation -> lost.get());
+
+        ExecutorService nodesPool = Executors.newSingleThreadExecutor();
+        ExecutorService startThread = Executors.newSingleThreadExecutor();
+        try {
+            EtlWorkflowRunner async = runnerWith(nodesPool);
+            org.springframework.test.util.ReflectionTestUtils.setField(
+                    async, "nodeActions", actions);
+            java.util.concurrent.Future<EtlWorkflowRun> started = startThread.submit(
+                    () -> async.start(workflow(), "MANUAL"));
+
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            lost.set(true);
+
+            verify(actions, org.mockito.Mockito.timeout(5_000).atLeast(2))
+                    .cancelScript(org.mockito.ArgumentMatchers.anyLong());
+
+            release.countDown();
+            assertThat(started.get(10, java.util.concurrent.TimeUnit.SECONDS).getStatus())
+                    .isEqualTo(EtlWorkflowRunStatus.FAILED);
+        } finally {
+            release.countDown();
+            startThread.shutdownNow();
+            nodesPool.shutdownNow();
+        }
+    }
+
     @Test
     void recoveryRetriesAfterACrashedPredecessorsLeaseExpires() {
         EtlWorkflowRun orphan = runningRun(1L, 1L);

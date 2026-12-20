@@ -82,4 +82,14 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
                     @Param("batchRunId") String batchRunId);
 
     boolean existsByBatchId(Long batchId);
+
+    /**
+     * Finish a progress row only when it still belongs to the execution that created it. A
+     * stale node finishing after a lease takeover must not delete the new owner's live row
+     * (that row is also how a cross-node cancel reaches the new owner).
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("delete from EtlProgress p where p.progressKey = :key and p.runToken = :runToken")
+    int deleteByKeyAndToken(@Param("key") String key, @Param("runToken") String runToken);
 }

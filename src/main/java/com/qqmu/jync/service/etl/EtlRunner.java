@@ -171,6 +171,17 @@ public class EtlRunner {
                     && notBlank(task.getResumeKeyColumn());
             EtlCheckpointValue checkpoint = resumable
                     ? checkpointStore.load(task.getId()) : null;
+            if (checkpoint != null && checkpoint.isCompleted()) {
+                // The previous range refresh finished; clearing its checkpoint failed then,
+                // so the marker stood in for the deletion. Start a fresh generation now.
+                checkpoint = null;
+                try {
+                    checkpointStore.clear(task.getId());
+                } catch (RuntimeException e) {
+                    log.debug("ETL task {} could not clear the completed range marker; "
+                            + "the run will overwrite it: {}", task.getId(), e.toString());
+                }
+            }
             if (task.getWriteMode() == EtlWriteMode.OVERWRITE) {
                 checkpointStore.clear(task.getId());
             }
@@ -194,7 +205,8 @@ public class EtlRunner {
                 // Two containers from one image can answer with an identical weak identity
                 // (no V$DATABASE access, DB_UNIQUE_NAME both FREE). What actually loops is
                 // reading the table being written, so the overlap decides — not the identity.
-                if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable())) {
+                if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable(),
+                        sourceConfig.resolvedFamily())) {
                     throw new EtlProgramException("error.etl.same.table");
                 }
                 log.info("ETL task {} reads and writes inside one database; source query does "
@@ -405,6 +417,10 @@ public class EtlRunner {
                 // uses the batched insert instead of retrying COPY for every segment.
                 boolean etlCopyBroken = false;
                 int etlCopyFailures = 0;
+                // Same latch for SQL Server BulkCopy: a target that rejects the bulk stream
+                // should not pay a failed bulk round trip and rollback on every segment.
+                boolean mssqlBulkBroken = false;
+                int mssqlBulkFailures = 0;
                 // MySQL family: LOAD DATA LOCAL INFILE for APPEND/OVERWRITE/RANGE_OVERWRITE,
                 // and (for UPSERT) load into a key-less temporary staging table then merge
                 // with one ON DUPLICATE KEY UPDATE statement. Excludes Doris (no clause).
@@ -648,11 +664,22 @@ public class EtlRunner {
                                     }
                                 }
                             } else if (mssqlBulkEtl) {
-                                flushEtlBulkSegment(target, targetName, writeColumns,
-                                        bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
-                                        writeBlobFlags, targetDialect, lobTracker,
-                                        bulkBuffered, task,
+                                boolean attempted = !mssqlBulkBroken;
+                                boolean ok = flushEtlBulkSegment(target, targetName,
+                                        writeColumns, bulkTypeByColumn, bulkPrecisionScale,
+                                        insert, writeTypes, writeBlobFlags, targetDialect,
+                                        lobTracker, bulkBuffered, task, mssqlBulkBroken,
                                         reDeleteOnFallback && !deleteCommitted);
+                                if (attempted) {
+                                    if (ok) {
+                                        mssqlBulkFailures = 0;
+                                    } else if (++mssqlBulkFailures >= 2) {
+                                        mssqlBulkBroken = true;
+                                        log.warn("ETL task {}: SQL Server bulk copy failed twice; "
+                                                + "keeping the batched insert for the rest of the "
+                                                + "run", task.getId());
+                                    }
+                                }
                             } else if (mysqlLoadDirect || mysqlUpsertStaging) {
                                 boolean attempted = !mysqlLoadBroken;
                                 boolean ok = flushEtlMySqlSegment(target, task, targetName,
@@ -711,8 +738,8 @@ public class EtlRunner {
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
                                     bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
-                                    writeBlobFlags, targetDialect, lobTracker,
-                                    bulkBuffered, task,
+                                    writeBlobFlags, targetDialect, lobTracker, bulkBuffered,
+                                    task, mssqlBulkBroken,
                                     reDeleteOnFallback && !deleteCommitted);
                         } else if (mysqlLoadDirect || mysqlUpsertStaging) {
                             flushEtlMySqlSegment(target, task, targetName, writeColumns,
@@ -777,7 +804,7 @@ public class EtlRunner {
             // APPEND keeps its checkpoint on purpose; OVERWRITE already cleared its own
             // before the copy.
             if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE) {
-                checkpointStore.clear(task.getId());
+                clearCompletedRangeCheckpoint(task);
             }
 
             return EtlRunResult.success(rowsRead, rowsWritten, skippedColumns);
@@ -882,6 +909,13 @@ public class EtlRunner {
             // Defends the paths that bypass the form: a SQL-endpoint read-only type and the
             // native Mongo preset can never be the target of a copy.
             throw new EtlProgramException("error.etl.target.readOnly");
+        }
+        try {
+            // Re-check on every run: a connection edited or imported after the task was saved
+            // must not reach SQL construction with quotes or semicolons in its schema name.
+            EtlTaskValidation.validateTargetSchema(targetConfig);
+        } catch (IllegalArgumentException e) {
+            throw new EtlProgramException(e.getMessage());
         }
         try {
             // Connection rows can be edited after save or installed by a config import, so
@@ -1508,42 +1542,52 @@ public class EtlRunner {
     /**
      * One SQL Server bulk segment; on failure the transaction is rolled back and the buffered
      * rows replay through the prepared insert, same fallback shape as the PG COPY path.
+     *
+     * @return true when the segment was bulk-copied; false when it fell back (or was already
+     *     marked broken and replayed through the batched insert)
      */
-    private void flushEtlBulkSegment(Connection target, String qualifiedTable,
-                                     List<String> columns, Map<String, Integer> types,
-                                     Map<String, int[]> precisionScale, PreparedStatement insert,
-                                     List<Integer> writeTypes, boolean[] writeBlobFlags,
-                                     SqlDialect targetDialect, LobBinder.Tracker lobTracker,
-                                     List<Object[]> buffered,
-                                     com.qqmu.jync.model.EtlTask task,
-                                     boolean reDeleteOnFallback) throws SQLException {
+    private boolean flushEtlBulkSegment(Connection target, String qualifiedTable,
+                                        List<String> columns, Map<String, Integer> types,
+                                        Map<String, int[]> precisionScale,
+                                        PreparedStatement insert, List<Integer> writeTypes,
+                                        boolean[] writeBlobFlags, SqlDialect targetDialect,
+                                        LobBinder.Tracker lobTracker, List<Object[]> buffered,
+                                        com.qqmu.jync.model.EtlTask task, boolean bulkBroken,
+                                        boolean reDeleteOnFallback) throws SQLException {
         if (buffered.isEmpty()) {
-            return;
-        }
-        List<Map<String, Object>> rows = new ArrayList<>(buffered.size());
-        for (Object[] values : buffered) {
-            Map<String, Object> row = new java.util.LinkedHashMap<>(columns.size() * 2);
-            for (int i = 0; i < columns.size(); i++) {
-                row.put(columns.get(i), values[i]);
-            }
-            rows.add(row);
+            return true;
         }
         try {
-            SqlServerBulkCopyBridge.bulkCopyRows(target, qualifiedTable, columns, types,
-                    precisionScale, rows, properties.getCopyTimeoutSeconds(), false, false);
-        } catch (Exception e) {
-            log.warn("ETL task {} SQL Server bulk-copy segment failed; replaying {} buffered "
-                    + "row(s) through the batched insert: {}", task.getId(), buffered.size(),
-                    e.toString());
-            safeRollback(target);
-            if (reDeleteOnFallback) {
-                deleteForWriteMode(target, task, qualifiedTable, null);
+            if (!bulkBroken) {
+                List<Map<String, Object>> rows = new ArrayList<>(buffered.size());
+                for (Object[] values : buffered) {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>(columns.size() * 2);
+                    for (int i = 0; i < columns.size(); i++) {
+                        row.put(columns.get(i), values[i]);
+                    }
+                    rows.add(row);
+                }
+                try {
+                    SqlServerBulkCopyBridge.bulkCopyRows(target, qualifiedTable, columns, types,
+                            precisionScale, rows, properties.getCopyTimeoutSeconds(), false,
+                            false);
+                    return true;
+                } catch (Exception e) {
+                    log.warn("ETL task {} SQL Server bulk-copy segment failed; replaying {} "
+                            + "buffered row(s) through the batched insert: {}", task.getId(),
+                            buffered.size(), e.toString());
+                    safeRollback(target);
+                    if (reDeleteOnFallback) {
+                        deleteForWriteMode(target, task, qualifiedTable, null);
+                    }
+                }
             }
             for (Object[] row : buffered) {
                 bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
                 insert.addBatch();
             }
             insert.executeBatch();
+            return false;
         } finally {
             buffered.clear();
         }
@@ -1628,15 +1672,64 @@ public class EtlRunner {
         if (!resumable || keyValue == null) {
             return;
         }
-        try {
-            checkpointStore.save(task.getId(), keyType, keyValue);
-        } catch (RuntimeException e) {
-            // The batch is already committed to the target; losing the marker only means
-            // the next resume replays from the previous key (idempotent upsert absorbs it).
-            // Propagating would record a fully delivered run as failed in history/trends.
-            log.warn("ETL task {} checkpoint save failed; resume replays the last batch: {}",
-                    task.getId(), e.toString());
+        // Only APPEND / RANGE_OVERWRITE are resumable, and both are plain INSERTs: replaying
+        // a committed batch after losing its marker duplicates rows (and a successful-looking
+        // run with a stale marker would do so silently on the next resume). Try once more for
+        // a transient metadata blip, then stop the run instead of reporting a false success.
+        RuntimeException lastFailure = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                checkpointStore.save(task.getId(), keyType, keyValue);
+                return;
+            } catch (RuntimeException e) {
+                lastFailure = e;
+                if (attempt == 1) {
+                    log.debug("ETL task {} checkpoint save failed; retrying: {}",
+                            task.getId(), e.toString());
+                }
+            }
         }
+        log.warn("ETL task {} checkpoint save failed after the batch was committed; "
+                + "stopping the run instead of reporting success: {}",
+                task.getId(), lastFailure.toString());
+        throw new EtlProgramException("error.etl.checkpoint.save");
+    }
+
+    /**
+     * Ends a completed range generation: its high-water mark must not survive into the next
+     * run. If the delete fails transiently, retry, then replace it with a completion marker
+     * so the next run starts a fresh delete-and-reload generation instead of resuming past
+     * the last key and missing source-side updates inside the range.
+     */
+    private void clearCompletedRangeCheckpoint(EtlTask task) {
+        RuntimeException lastFailure = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                checkpointStore.clear(task.getId());
+                return;
+            } catch (RuntimeException e) {
+                lastFailure = e;
+                if (attempt == 1) {
+                    log.debug("ETL task {} range checkpoint clear failed; retrying: {}",
+                            task.getId(), e.toString());
+                }
+            }
+        }
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                checkpointStore.save(task.getId(), EtlCheckpointValue.COMPLETED,
+                        EtlCheckpointValue.COMPLETED_VALUE);
+                log.warn("ETL task {} range refresh finished but checkpoint clear failed; "
+                        + "saved a completion marker so the next run starts fresh: {}",
+                        task.getId(), lastFailure.toString());
+                return;
+            } catch (RuntimeException e) {
+                lastFailure = e;
+            }
+        }
+        log.warn("ETL task {} range refresh finished but its checkpoint could not be "
+                + "cleared or marked: {}", task.getId(), lastFailure.toString());
+        throw new EtlProgramException("error.etl.checkpoint.clear");
     }
 
     // --- helpers ------------------------------------------------------------------------

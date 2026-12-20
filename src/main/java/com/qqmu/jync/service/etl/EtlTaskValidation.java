@@ -48,6 +48,7 @@ final class EtlTaskValidation {
             // direction: no table choice can make it meaningful.
             throw new IllegalArgumentException("error.etl.same.database");
         }
+        validateTargetSchema(target);
         // Two rows for one physical endpoint are NOT refused here any more: same database,
         // different tables is a legitimate cleaning direction. The task-aware guard
         // (rejectSelfRead) asks whether the query reads the table it writes; batches, which
@@ -76,7 +77,8 @@ final class EtlTaskValidation {
         if (source == null || target == null || !sameEndpoint(source, target)) {
             return;
         }
-        if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable())) {
+        if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable(),
+                source.resolvedFamily())) {
             throw new IllegalArgumentException("error.etl.same.table");
         }
     }
@@ -186,6 +188,27 @@ final class EtlTaskValidation {
         return value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
     }
 
+    /**
+     * The target schema is concatenated into every statement; an operator-supplied
+     * quote/comment/semicolon there would be SQL injection, not just a naming error. Checked
+     * on every task/batch reference and again at run time because a connection edit or config
+     * import can bypass the form.
+     */
+    static void validateTargetSchema(DatabaseConfig target) {
+        if (target == null) {
+            return;
+        }
+        String schema = target.getSchemaName();
+        if (schema == null || schema.isBlank()) {
+            return;
+        }
+        for (String part : schema.trim().split("\\.")) {
+            if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
+                throw new IllegalArgumentException("error.etl.targetSchema.invalid");
+            }
+        }
+    }
+
     static void validateExtraction(EtlTask task, DatabaseConfigService configs) {
         DatabaseConfig source = validateConnections(configs,
                 task.getSourceDbId(), task.getTargetDbId());
@@ -223,16 +246,6 @@ final class EtlTaskValidation {
         rejectSelfRead(task, source, target);
         if (target.effectiveType() == DatabaseType.IOTDB) {
             IotdbTargetAdapter.requireSupportedWriteMode(task.getWriteModeOrDefault());
-        }
-        // The target schema is concatenated raw into every statement; an operator-supplied
-        // quote/comment/semicolon there would be SQL injection, not just a naming error.
-        String schema = target.getSchemaName();
-        if (schema != null && !schema.isBlank()) {
-            for (String part : schema.trim().split("\\.")) {
-                if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
-                    throw new IllegalArgumentException("error.etl.targetSchema.invalid");
-                }
-            }
         }
         if (target.effectiveType() == DatabaseType.TDENGINE
                 && task.getWriteMode() == EtlWriteMode.UPSERT) {

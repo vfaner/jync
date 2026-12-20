@@ -62,6 +62,20 @@ class EtlProgressStoreTest {
         verify(repository).deleteById("task:7");
     }
 
+    /**
+     * A worker that lost its lease can finish after a new owner wrote its progress row. Its
+     * finish must be a no-op then, or cross-node cancel loses the row it targets.
+     */
+    @Test
+    void finishTaskWithTokenDeletesOnlyItsOwnRow() {
+        store.finishTask(7L, "token-a");
+        store.finishBatch(5L, "token-b");
+
+        verify(repository).deleteByKeyAndToken("task:7", "token-a");
+        verify(repository).deleteByKeyAndToken("batch:5", "token-b");
+        verify(repository, never()).deleteById(any());
+    }
+
     @Test
     void activeRowsComeFromTheHeartbeatWindow() {
         Instant since = Instant.now().minusSeconds(60);

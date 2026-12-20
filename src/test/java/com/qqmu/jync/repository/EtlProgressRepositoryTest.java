@@ -52,4 +52,23 @@ class EtlProgressRepositoryTest {
         assertThat(storedBatch.getRowsRead()).isEqualTo(14L);
         assertThat(storedBatch.getRowsWritten()).isEqualTo(12L);
     }
+
+    @Test
+    void tokenScopedDeleteLeavesANewerOwnersRowAlone() {
+        EtlProgress progress = new EtlProgress();
+        progress.setProgressKey("task:7");
+        progress.setTaskId(7L);
+        progress.setRunToken("new-owner");
+        progress.setStartedAt(Instant.now());
+        progress.setHeartbeatAt(Instant.now());
+        progress.setRowsRead(0L);
+        progress.setRowsWritten(0L);
+        repository.saveAndFlush(progress);
+
+        assertThat(repository.deleteByKeyAndToken("task:7", "stale-owner")).isZero();
+        assertThat(repository.existsById("task:7")).isTrue();
+
+        assertThat(repository.deleteByKeyAndToken("task:7", "new-owner")).isEqualTo(1);
+        assertThat(repository.existsById("task:7")).isFalse();
+    }
 }

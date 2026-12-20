@@ -64,6 +64,7 @@ class EtlSchedulerTest {
 
     @Test
     void aTriggerWhileTheTaskIsAlreadyRunningDoesNotEscape() {
+        when(repository.findById(9L)).thenReturn(Optional.of(task(9L)));
         when(taskService.submit(eq(9L), any())).thenReturn(false);
 
         scheduler.trigger(9L);
@@ -73,6 +74,7 @@ class EtlSchedulerTest {
 
     @Test
     void aTriggerWithAFullQueueDoesNotEscape() {
+        when(repository.findById(9L)).thenReturn(Optional.of(task(9L)));
         when(taskService.submit(eq(9L), any())).thenThrow(new IllegalStateException("error.etl.queue.full"));
 
         scheduler.trigger(9L);
@@ -82,6 +84,7 @@ class EtlSchedulerTest {
 
     @Test
     void aTriggeredBatchSubmitsIt() {
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
         when(batchService.submit(eq(5L), any())).thenReturn(true);
 
         scheduler.triggerBatch(5L);
@@ -91,11 +94,43 @@ class EtlSchedulerTest {
 
     @Test
     void aTriggeredBatchSwallowsSubmitFailures() {
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch(5L)));
         when(batchService.submit(eq(5L), any())).thenThrow(new IllegalStateException("error.etl.queue.full"));
 
         scheduler.triggerBatch(5L);
 
         verify(batchService).submit(eq(5L), any());
+    }
+
+    @Test
+    void aStaleTriggerDoesNotRunATaskOrBatchDisabledOnAnotherNode() {
+        EtlTask disabled = task(9L);
+        disabled.setEnabled(false);
+        EtlBatch paused = batch(5L);
+        paused.setEnabled(false);
+        when(repository.findById(9L)).thenReturn(Optional.of(disabled));
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(paused));
+
+        scheduler.trigger(9L);
+        scheduler.triggerBatch(5L);
+
+        verify(taskService, never()).submit(eq(9L), any());
+        verify(batchService, never()).submit(eq(5L), any());
+    }
+
+    @Test
+    void reconcileCancelsTriggersDisabledOnAnotherNode() {
+        EtlTask enabled = task(9L);
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of(enabled));
+        when(repository.findById(9L)).thenReturn(Optional.of(enabled));
+        scheduler.scheduleAllOnStartup();
+        assertThat(scheduler.nextRun(9L)).isNotNull();
+
+        when(repository.findByEnabledTrueAndBatchIdIsNull()).thenReturn(List.of());
+
+        scheduler.reconcileSchedules();
+
+        assertThat(scheduler.nextRun(9L)).isNull();
     }
 
     /** A member's schedule belongs to its batch; registering it here would run it twice. */

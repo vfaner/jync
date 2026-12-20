@@ -1005,6 +1005,9 @@ public class EtlBatchService {
                     // Otherwise the page keeps showing the previous run as if nothing ran.
                     recordCrash(batchId, "crashed outside the member loop: " + e, trigger);
                 } finally {
+                    // Covers a crash before execute() reaches its own finally; token-scoped so
+                    // a stale worker cannot delete a newer run's live progress row.
+                    progressStore.finishBatch(batchId, queued.runToken());
                     runControl.release(queued);
                     guard.release(batchKey(batchId));
                 }
@@ -1014,16 +1017,20 @@ public class EtlBatchService {
             // Releasing matters more than the message: a held key would read as running forever.
             if (control != null) {
                 runControl.release(control);
+                progressStore.finishBatch(batchId, control.runToken());
+            } else {
+                progressStore.finishBatch(batchId);
             }
-            progressStore.finishBatch(batchId);
             recordSkipped(batchId, trigger, "queue full");
             guard.release(batchKey(batchId));
             throw new IllegalStateException("error.etl.queue.full");
         } catch (RuntimeException e) {
             if (control != null) {
                 runControl.release(control);
+                progressStore.finishBatch(batchId, control.runToken());
+            } else {
+                progressStore.finishBatch(batchId);
             }
-            progressStore.finishBatch(batchId);
             guard.release(batchKey(batchId));
             throw e;
         }
@@ -1150,7 +1157,7 @@ public class EtlBatchService {
                     skipped, rowsRead, rowsWritten,
                     leaseLost ? "ETL lease lost; another node took this batch over" : null);
         } finally {
-            progressStore.finishBatch(batchId);
+            progressStore.finishBatch(batchId, control.runToken());
             runControl.release(control);
         }
     }
