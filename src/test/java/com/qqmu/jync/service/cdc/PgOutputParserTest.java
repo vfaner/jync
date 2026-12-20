@@ -176,6 +176,36 @@ class PgOutputParserTest {
     }
 
     @Test
+    void postgisGeometryFromATypeMessageIsDecodedToEwkbBytes() throws Exception {
+        ByteArrayOutputStream relBytes = new ByteArrayOutputStream();
+        DataOutputStream rel = new DataOutputStream(relBytes);
+        rel.writeByte('R');
+        rel.writeInt(REL);
+        cstring(rel, "public");
+        cstring(rel, "shapes");
+        rel.writeByte('d');
+        rel.writeShort(2);
+        column(rel, "id", 23, true);
+        column(rel, "geom", 16385, false);
+        ByteArrayOutputStream typeBytes = new ByteArrayOutputStream();
+        DataOutputStream type = new DataOutputStream(typeBytes);
+        type.writeByte('Y');
+        type.writeInt(16385);
+        cstring(type, "public");
+        cstring(type, "geometry");
+        PgOutputParser parser = new PgOutputParser();
+        parser.parse(relBytes.toByteArray());
+        parser.parse(typeBytes.toByteArray());
+
+        PgTestDecodingParser.SlotLine line = parser.parse(insert(
+                field('t', 7), field('t', "0101000020E6100000")));
+
+        assertThat(line.change.row.get("geom"))
+                .isEqualTo(new byte[]{0x01, 0x01, 0x00, 0x00, 0x20, (byte) 0xE6,
+                        0x10, 0x00, 0x00});
+    }
+
+    @Test
     void aCustomTypeNamedLikeABuiltinIsNotCoercedAsThatBuiltin() throws Exception {
         // A user-defined enum/domain may be named "Integer" or "int4". Only OIDs in the
         // built-in table may coerce text; a custom type must keep its raw string value.

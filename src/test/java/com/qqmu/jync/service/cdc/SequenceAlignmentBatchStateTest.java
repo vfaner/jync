@@ -51,6 +51,19 @@ class SequenceAlignmentBatchStateTest {
     }
 
     @Test
+    void caseDifferingColumnNamesResolveExactlyFirst() {
+        SequenceAlignmentService.TableSequences sequences =
+                new SequenceAlignmentService.TableSequences("t", List.of(
+                        new SequenceAlignmentService.SequenceColumn("id", A_SEQ),
+                        new SequenceAlignmentService.SequenceColumn("ID", B_SEQ)));
+
+        assertThat(sequences.sequenceFor("ID")).isEqualTo(B_SEQ);
+        assertThat(sequences.sequenceFor("id")).isEqualTo(A_SEQ);
+        // Folded fallback only when no exact spelling exists.
+        assertThat(sequences.sequenceFor("Id")).isEqualTo(A_SEQ);
+    }
+
+    @Test
     void aFailedBatchFallsBackPerSequenceAndIsolatesItsError() throws Exception {
         Connection conn = mock(Connection.class);
         Statement statement = mock(Statement.class);

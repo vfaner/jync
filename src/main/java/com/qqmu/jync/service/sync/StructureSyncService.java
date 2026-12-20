@@ -312,6 +312,17 @@ public class StructureSyncService {
                 && (dialect == null || !dialect.supportsPartialIndexes(sourceType))) {
             return "it is a partial index and the target dialect cannot express its WHERE clause";
         }
+        String method = index.getAccessMethod();
+        if (method != null && !method.isBlank() && !"btree".equalsIgnoreCase(method.trim())
+                && (dialect == null || !dialect.supportsIndexAccessMethod(method.trim()))) {
+            return "it uses the " + method + " access method, which the target dialect cannot"
+                    + " recreate";
+        }
+        if (index.isNullsNotDistinct()
+                && (dialect == null || !dialect.supportsNullsNotDistinctIndexes())) {
+            return "it is a NULLS NOT DISTINCT unique index, which the target dialect cannot"
+                    + " express";
+        }
         return null;
     }
 
@@ -834,8 +845,10 @@ public class StructureSyncService {
             if (!ctx.getConfig().isAllowDrop()) {
                 return ApplyOutcome.skipped("View DROP not permitted by project settings");
             }
-            executor.execute(dialect.getDropViewSql(ctx.getTargetSchema(), view.getName()), true);
-            return ApplyOutcome.ok("Dropped view " + view.getName());
+            executor.execute(dialect.getDropViewSql(ctx.getTargetSchema(), view.getName(),
+                    view.isMaterialized()), true);
+            return ApplyOutcome.ok("Dropped "
+                    + (view.isMaterialized() ? "materialized view " : "view ") + view.getName());
         }
 
         String override = ctx.getConfig().ddlOverride("VIEW", view.getName());
@@ -868,6 +881,7 @@ public class StructureSyncService {
             ViewMeta translated = new ViewMeta();
             translated.setName(view.getName());
             translated.setSchema(ctx.getTargetSchema());
+            translated.setMaterialized(view.isMaterialized());
             String body = bodyConverter.extractViewBody(view.getDefinition());
             SqlBodyConverter.ConversionResult conversion = bodyConverter.convert(body,
                     ctx.effectiveSourceType(), ctx.effectiveTargetType());
@@ -1069,7 +1083,8 @@ public class StructureSyncService {
         if (name == null || name.isBlank()) {
             name = DdlHeader.name(override);
         }
-        return List.of(dialect.getDropViewSql(targetSchema, name), statement);
+        return List.of(dialect.getDropViewSql(targetSchema, name, view.isMaterialized()),
+                statement);
     }
 
     /** The name the override actually creates when it does not match the event's object. */

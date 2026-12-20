@@ -112,21 +112,44 @@ public final class PgCopyRenderer {
             return 2L + 2L * bytes.length;
         }
         if (value instanceof Boolean flag) {
+            if (isNumericType(jdbcType)) {
+                // MariaDB/Connector-J can report TINYINT(1) as Boolean while the PG target
+                // column is SMALLINT; the batched binder converts Boolean->1/0, and COPY
+                // must emit the same or every segment fails with "true is not a smallint".
+                line.append(flag ? '1' : '0');
+                return 1L;
+            }
             return appendBoolean(line, flag);
         }
-        if (value instanceof Integer integer) {
-            int start = line.length();
-            line.append(integer.intValue());
-            return line.length() - start;
+        if (value instanceof java.sql.Timestamp timestamp) {
+            // Timestamp.toString() is JVM-local wall time with no offset. For a
+            // timestamptz target PostgreSQL would interpret it in the session timezone,
+            // shifting the instant whenever JVM and server zones differ; emit the instant
+            // with an explicit UTC offset instead.
+            String text = jdbcType != null && jdbcType == Types.TIMESTAMP_WITH_TIMEZONE
+                    ? timestamp.toInstant().toString()
+                    : timestamp.toString();
+            line.append(text);
+            return text.length();
         }
-        if (value instanceof Long number) {
-            int start = line.length();
-            line.append(number.longValue());
-            return line.length() - start;
+        if (value instanceof Number number) {
+            if (isBooleanType(jdbcType)) {
+                return appendBoolean(line, number.doubleValue() != 0d);
+            }
+            if (number instanceof Integer || number instanceof Long
+                    || number instanceof Short || number instanceof Byte) {
+                int start = line.length();
+                line.append(number.toString());
+                return line.length() - start;
+            }
+            if (number instanceof java.math.BigDecimal || number instanceof java.math.BigInteger) {
+                String text = number.toString();
+                line.append(text);
+                return text.length();
+            }
         }
         if (value instanceof Number || value instanceof java.time.temporal.Temporal
-                || value instanceof java.sql.Date || value instanceof java.sql.Time
-                || value instanceof java.sql.Timestamp) {
+                || value instanceof java.sql.Date || value instanceof java.sql.Time) {
             // JDBC scalar toString forms (numbers, ISO temporals) are ASCII.
             String text = value.toString();
             line.append(text);
@@ -147,6 +170,22 @@ public final class PgCopyRenderer {
         }
         line.append("false");
         return 5L;
+    }
+
+    private static boolean isNumericType(Integer jdbcType) {
+        if (jdbcType == null) {
+            return false;
+        }
+        return switch (jdbcType) {
+            case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT,
+                    Types.FLOAT, Types.REAL, Types.DOUBLE, Types.NUMERIC, Types.DECIMAL -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isBooleanType(Integer jdbcType) {
+        return jdbcType != null
+                && (jdbcType == Types.BOOLEAN || jdbcType == Types.BIT);
     }
 
     /**

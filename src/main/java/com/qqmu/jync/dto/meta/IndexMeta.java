@@ -20,6 +20,15 @@ public class IndexMeta {
     /** Column names in index order. */
     private List<String> columns = new ArrayList<>();
 
+    /** Non-key INCLUDE columns (PostgreSQL covering index), in declaration order. */
+    private List<String> includeColumns = new ArrayList<>();
+
+    /** PostgreSQL index access method (gin, gist, brin, hash); null means default btree. */
+    private String accessMethod;
+
+    /** PostgreSQL 15+ unique index NULLS NOT DISTINCT semantics. */
+    private boolean nullsNotDistinct;
+
     /** True when this index backs the primary key and must not be created separately. */
     private boolean primaryKey;
 
@@ -56,6 +65,16 @@ public class IndexMeta {
         }
         if (definitionUnavailable) {
             parts.add("definition-unavailable");
+        }
+        if (includeColumns != null && !includeColumns.isEmpty()) {
+            parts.add("include=" + String.join(",", includeColumns).toUpperCase());
+        }
+        if (accessMethod != null && !accessMethod.isBlank()
+                && !"btree".equalsIgnoreCase(accessMethod.trim())) {
+            parts.add("method=" + accessMethod.trim().toLowerCase());
+        }
+        if (nullsNotDistinct) {
+            parts.add("nulls-not-distinct");
         }
         return String.join("|", parts);
     }

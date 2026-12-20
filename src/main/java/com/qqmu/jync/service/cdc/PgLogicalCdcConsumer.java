@@ -99,14 +99,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     static final int MAX_HALF_TRANSACTION_PEEKS = 3;
 
     /**
-     * How long a table's metadata is trusted after a refresh triggered by a row-shape
-     * mismatch. A binding that keeps disagreeing with the stream (a column the metadata
-     * reader does not report, say) must not turn into one source connection per row; a
-     * real DDL change is picked up by the first row it affects anyway.
-     */
-    private static final long BINDING_REFRESH_COOLDOWN_MS = 10_000L;
-
-    /**
      * How long a "this table cannot be applied" verdict is trusted. Nothing in the slot
      * stream announces DDL (logical decoding of test_decoding emits row changes only), so a
      * table that gains a primary key while the consumer runs would otherwise stay
@@ -738,7 +730,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 boolean dedicatedSource = false;
                 boolean reusedPollingSource = false;
                 try {
-                    if (recyclesSyslogicalBackend()) {
+                    // Streaming needs the setup connection only for probes/publication and
+                    // then opens its own replication connection; use the pooled connection
+                    // there instead of paying an extra unpooled open/close every cycle.
+                    if (recyclesSyslogicalBackend() && !streaming) {
                         conn = syslogicalSourceConnection();
                         dedicatedSource = true;
                     } else {
@@ -846,7 +841,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " it will be recreated on the next cycle", publicationName,
                                 projectId);
                     }
-                    if (streaming && !applyFailedThisCycle
+                    if (e instanceof PartitionHierarchyBarrierException) {
+                        log.info("PG streaming of project {} paused to refresh publication"
+                                + " after partition hierarchy change; will replay from"
+                                + " confirmed_flush", projectId);
+                        rowsDrained = 1;
+                        lastSlotValidationNs = 0L;
+                        stats.setConnected(false);
+                    } else if (streaming && !applyFailedThisCycle
                             && isStreamingTransportUnsupported(e)) {
                         // A driver/source/proxy that cannot carry the replication protocol
                         // still supports pgoutput through the polling path. Degrade once for
@@ -1104,8 +1106,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                                 + " or kingbasees jdbc driver")
                         || lower.contains("unsupported startup parameter")
                         || lower.contains("no pg_hba.conf entry")
-                        || lower.contains("max_wal_senders")
-                        || lower.contains("number of requested standby connections")
                         || (lower.contains("replication")
                                 && (lower.contains("not supported")
                                         || lower.contains("unsupported")
@@ -1690,15 +1690,35 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             CdcTableBinding stale = resolved.binding;
             resolved = supplier.refresh(tableKey);
             if (resolved.binding != null && !resolved.coversChangeValues(change)) {
-                // refresh() is cooled down to avoid metadata storms; returning the stale
-                // binding must never let the row through, or the new column's value is
-                // silently dropped until the cooldown expires. (Unchanged TOAST columns
-                // absent from the binding are not new columns and keep the partial path.)
-                stats.addSkippedUnsupported(1);
-                log.warn("PG binding for {} still does not match the change row shape after"
-                        + " a metadata refresh (source DDL in progress?); skipping this row",
-                        tableKey);
-                return;
+                // Fresh source metadata no longer carries these row columns: the row was
+                // committed before a DROP COLUMN, or a stale row is being replayed. Project
+                // them away and keep applying the remaining columns; throwing here would
+                // retry the same row forever because the source catalog will never regain
+                // the dropped column. (Rows narrower than the metadata are still guarded
+                // below by absentColumns.)
+                List<String> dropped = new ArrayList<>();
+                for (String column : new ArrayList<>(change.row.keySet())) {
+                    if (column != null
+                            && !resolved.binding.columnNames().contains(column)) {
+                        dropped.add(column);
+                        change.row.remove(column);
+                    }
+                }
+                if (change.oldImage != null) {
+                    for (String column : new ArrayList<>(change.oldImage.keySet())) {
+                        if (column != null
+                                && !resolved.binding.columnNames().contains(column)) {
+                            change.oldImage.remove(column);
+                        }
+                    }
+                }
+                if (!dropped.isEmpty()) {
+                    warnDroppedColumns(tableKey, dropped);
+                } else {
+                    throw new IllegalStateException("PG change row for " + tableKey
+                            + " does not match the refreshed source metadata; refusing"
+                            + " to skip it — the cycle will retry from the same position");
+                }
             }
             // The refreshed binding is a NEW object, and the buffer keys
             // by binding identity: a DELETE of this key buffered earlier
@@ -2200,6 +2220,16 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         idleFlushLsn = null;
                     }
                 }
+                if (rowsThisCall == 0 && idleFlushLsn != null && committedLsn != null
+                        && CdcPositionStore.compareLsn(idleFlushLsn, committedLsn) < 0) {
+                    // The local position/baseline anchor is already ahead of the captured
+                    // flush LSN: advanceLsn would reject the rewind. Do not regress the
+                    // consumer's in-memory position or the panel either.
+                    log.debug("Idle PG slot '{}' of project {} left at {}: captured flush LSN"
+                            + " {} is behind the committed position", slotName, projectId,
+                            committedLsn, idleFlushLsn);
+                    idleFlushLsn = null;
+                }
                 if (rowsThisCall == 0 && idleFlushLsn != null) {
                     try {
                         // Same invariant as the commit path: a node that lost the lease mid-
@@ -2609,14 +2639,25 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         long idleMs = properties.getCdc().getPg().getIdleFlushMs();
         long now = System.nanoTime();
         if (idleMs <= 0 || dialect == null || !dialect.canIdleFlush() || !running
+                || publishedSignature == null
                 || (lastIdleFlushAfterStreamNs != 0L
                     && now - lastIdleFlushAfterStreamNs < idleMs * 1_000_000L)) {
+            // A null publication signature means the hierarchy changed (or the publication
+            // is not yet rebuilt). Advancing the slot before refreshPublicationIfNeeded can
+            // acknowledge past changes to a partition the old publication did not publish.
             return;
         }
         lastIdleFlushAfterStreamNs = now;
         try (Connection conn = openIdleFlushConnection()) {
             String flushLsn = dialect.currentFlushLsn(conn);
             if (flushLsn == null) {
+                return;
+            }
+            if (committedLsn != null
+                    && CdcPositionStore.compareLsn(flushLsn, committedLsn) < 0) {
+                log.debug("Idle PG stream slot '{}' of project {} left at {}: captured flush"
+                        + " LSN {} is behind the committed position", slotName, projectId,
+                        committedLsn, flushLsn);
                 return;
             }
             if (!slotPeekEmpty(conn, slotName)) {
@@ -2738,12 +2779,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     int partitionVersionBefore = partitionMapVersion;
                     refreshPartitionMapIfDue(null);
                     if (partitionMapVersion != partitionVersionBefore) {
-                        if (pendingLsn != null) {
-                            flushStreamingBatch(stream, projectId, pendingLsn, tx, budget);
-                            pendingLsn = null;
-                            rowsSinceFlush = 0;
-                            messagesSinceFlush = 0;
-                        }
+                        // Do not flush/acknowledge here: the old publication may have
+                        // filtered changes of a newly attached leaf. Discard the pending
+                        // group and reconnect after the outer cycle refreshes the publication.
+                        pendingLsn = null;
+                        rowsSinceFlush = 0;
+                        messagesSinceFlush = 0;
                         break;
                     }
                     // Streaming uses its own replication connection; do not block the stream
@@ -3022,6 +3063,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * transactions.
      */
     private void noteEmptyCommit(long projectId, String commitLsn) {
+        verifyPartitionHierarchyBeforeAck();
         ctx.requireLease();
         positionStore.advanceLsn(projectId, commitLsn);
         committedLsn = commitLsn;
@@ -3030,6 +3072,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     private void flushTransaction(long projectId, String commitLsn, CdcTransactionBuffer tx)
             throws Exception {
+        verifyPartitionHierarchyBeforeAck();
         try (CdcTargetTransaction target = targetTransactions.open(project, ctx)) {
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
                     : tx.fullUpserts().entrySet()) {
@@ -3104,6 +3147,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * parent.
      */
     private Map<String, String> partitionParents = Map.of();
+    private volatile boolean partitionPreAckCheck;
     private volatile int partitionMapVersion;
     private volatile boolean partitionMapLoaded;
     private volatile long lastPartitionRefreshNs;
@@ -3200,10 +3244,36 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * only: a kernel without those catalogs keeps the previous direct-table behavior.
      */
     void refreshPartitionMap(Connection conn) {
+        Map<String, String> loaded;
+        try {
+            loaded = loadPartitionHierarchy(conn);
+        } catch (SQLException | RuntimeException e) {
+            // Keep the last known-good hierarchy: a transient catalog failure must not
+            // wipe it and silently drop rows arriving under leaf partition names. Retry
+            // after the normal interval.
+            log.debug("Could not read PG partition hierarchy on source of project {}: {}",
+                    project.getId(), e.getMessage());
+            partitionMapLoaded = true;
+            lastPartitionRefreshNs = System.nanoTime();
+            return;
+        }
+        if (!loaded.equals(partitionParents)) {
+            partitionParents = loaded;
+            partitionMapVersion++;
+            // The publication may have been expanded to leaf partitions on a server that
+            // cannot publish a partitioned parent; a newly attached/detached leaf needs the
+            // next ensurePublication pass to rebuild the table list.
+            publishedSignature = null;
+        }
+        partitionPreAckCheck = computePartitionPreAckCheck(conn, loaded);
+        partitionMapLoaded = true;
+        lastPartitionRefreshNs = System.nanoTime();
+    }
+
+    private Map<String, String> loadPartitionHierarchy(Connection conn) throws SQLException {
         String sourceSchema = ctx == null ? null : ctx.getSourceSchema();
         boolean restrictSchema = sourceSchema != null && !sourceSchema.isBlank();
         Map<String, String> direct = new HashMap<>();
-        Map<String, String> loaded = null;
         String sql = "SELECT cn.nspname, c.relname, pn.nspname, p.relname"
                 + " FROM pg_inherits i"
                 + " JOIN pg_class c ON c.oid = i.inhrelid"
@@ -3230,42 +3300,89 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     }
                 }
             }
-            Map<String, String> resolved = new HashMap<>();
-            for (String child : direct.keySet()) {
-                String current = child;
-                int depth = 0;
-                while (depth++ < 64) {
-                    String parent = direct.get(current);
-                    if (parent == null || parent.equals(current)) {
-                        break;
-                    }
-                    current = parent;
+        }
+        Map<String, String> resolved = new HashMap<>();
+        for (String child : direct.keySet()) {
+            String current = child;
+            int depth = 0;
+            while (depth++ < 64) {
+                String parent = direct.get(current);
+                if (parent == null || parent.equals(current)) {
+                    break;
                 }
-                if (!current.equals(child)) {
-                    resolved.put(child, current);
-                }
+                current = parent;
             }
-            loaded = Map.copyOf(resolved);
-        } catch (SQLException | RuntimeException e) {
-            // Keep the last known-good hierarchy: a transient catalog failure must not
-            // wipe it and silently drop rows arriving under leaf partition names. Retry
-            // after the normal interval.
-            log.debug("Could not read PG partition hierarchy on source of project {}: {}",
-                    project.getId(), e.getMessage());
-            partitionMapLoaded = true;
-            lastPartitionRefreshNs = System.nanoTime();
+            if (!current.equals(child)) {
+                resolved.put(child, current);
+            }
+        }
+        return Map.copyOf(resolved);
+    }
+
+    /**
+     * Whether a selected partitioned parent is published through an expanded leaf list on
+     * this server (KingbaseES / PG < 13). In that case a new leaf attached at runtime is not
+     * visible to the current publication until refresh, so acknowledgements must verify the
+     * hierarchy first or committed changes to the new leaf could be skipped permanently.
+     */
+    private boolean computePartitionPreAckCheck(Connection conn, Map<String, String> loaded) {
+        if (!binaryOutput || loaded == null || loaded.isEmpty() || ctx == null
+                || ctx.getConfig() == null || supportsPublishViaPartitionRoot(conn)
+                || (!ctx.getConfig().isObjectSelectionExplicit()
+                        && (ctx.getConfig().getTables() == null
+                                || ctx.getConfig().getTables().isEmpty()))) {
+            // Legacy all-tables publications already cover new leaves dynamically.
+            return false;
+        }
+        String expected = ctx.getSourceSchema();
+        for (String parent : new LinkedHashSet<>(loaded.values())) {
+            String[] parts = PgTestDecodingParser.splitQualifiedTable(parent);
+            if (schemaAllowed(parts[0], expected)
+                    && ctx.getConfig().includesTable(parts[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Refuses to acknowledge a batch when the source partition hierarchy changed since the
+     * publication was built. The caller aborts the cycle without committing/advancing; the
+     * next outer cycle refreshes the publication and replays from confirmed_flush, so the
+     * new leaf's changes are decoded under the updated publication.
+     */
+    private void verifyPartitionHierarchyBeforeAck() {
+        if (!partitionPreAckCheck) {
             return;
         }
-        if (loaded != null && !loaded.equals(partitionParents)) {
-            partitionParents = loaded;
-            partitionMapVersion++;
-            // The publication may have been expanded to leaf partitions on a server that
-            // cannot publish a partitioned parent; a newly attached/detached leaf needs the
-            // next ensurePublication pass to rebuild the table list.
-            publishedSignature = null;
+        try (Connection meta = openMetadataConnection()) {
+            if (meta == null || !hasCatalogMetadata(meta)) {
+                return;
+            }
+            Map<String, String> loaded = loadPartitionHierarchy(meta);
+            if (!loaded.equals(partitionParents)) {
+                partitionParents = loaded;
+                partitionMapVersion++;
+                publishedSignature = null;
+                partitionPreAckCheck = computePartitionPreAckCheck(meta, loaded);
+                lastPartitionRefreshNs = System.nanoTime();
+                throw new PartitionHierarchyBarrierException(
+                        "PG partition hierarchy changed while streaming; refreshing publication");
+            }
+        } catch (PartitionHierarchyBarrierException e) {
+            throw e;
+        } catch (SQLException | RuntimeException e) {
+            // Metadata verification unavailable: do not stall the stream; the periodic
+            // refresh remains the safety net.
+            log.debug("Could not verify PG partition hierarchy before ack for project {}: {}",
+                    project.getId(), e.getMessage());
         }
-        partitionMapLoaded = true;
-        lastPartitionRefreshNs = System.nanoTime();
+    }
+
+    private static final class PartitionHierarchyBarrierException extends RuntimeException {
+        PartitionHierarchyBarrierException(String message) {
+            super(message);
+        }
     }
 
     /** Periodically reloads the partition hierarchy so live ATTACH PARTITION is noticed. */
@@ -4020,8 +4137,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 inactive = Math.max(0, inactive - 1);
             }
         }
-        boolean high = count > 4 || inactive > 0
-                || (warnBytes > 0 && total > warnBytes * 2);
+        // Polling-mode slots are normally inactive between peeks, so an inactive count alone
+        // is not an alarm; require either a meaningful retained-WAL amount or a slot count
+        // above the task-consolidation hint.
+        boolean high = count > 4
+                || (warnBytes > 0 && total > warnBytes * 2)
+                || (inactive > 0 && (warnBytes <= 0 || total > warnBytes));
         stats.recordSourceSlots(count, inactive, total, high, inactiveNames);
         boolean firstHigh;
         if (high) {
@@ -4438,6 +4559,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 return;
             }
             if (exists && (!tablesSpecified || allTables)) {
+                if (kingbaseSource && PLUGIN_SYSLOGICAL_OUTPUT.equals(decodingPlugin)) {
+                    // KingbaseES syslogical_output caches the publication resolved when the
+                    // slot was created; a dropped/recreated publication has a new OID and
+                    // the slot can never resolve it again. Refuse the switch instead of
+                    // silently breaking a live slot.
+                    throw new SQLException("KingbaseES syslogical_output cannot switch existing"
+                            + " publication " + quotedPub + " between ALL TABLES and an"
+                            + " explicit table list without recreating the publication;"
+                            + " keep the current publication mode or release the replication"
+                            + " slot and rebuild the baseline");
+                }
                 // ALTER cannot turn a FOR ALL TABLES publication into an explicit table
                 // list (PostgreSQL rejects SET TABLE on it), nor reliably switch an
                 // existing publication to ALL TABLES on every supported version; recreate.
@@ -4573,13 +4705,18 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     /** Best-effort publication release; missing publications are ignored. */
     private static void dropPublicationQuietly(Connection conn, long projectId,
                                                SyncProperties properties) {
-        String name = publicationPrefix(properties) + projectId;
+        dropPublicationByName(conn, publicationPrefix(properties) + projectId);
+    }
+
+    /** Best-effort exact-name publication release; returns false when the drop failed. */
+    static boolean dropPublicationByName(Connection conn, String name) {
         try (Statement st = conn.createStatement()) {
             st.execute("DROP PUBLICATION IF EXISTS " + quotePgIdentifier(name));
-            log.info("Released PG publication '{}' of project {}", name, projectId);
+            log.info("Released PG publication '{}'", name);
+            return true;
         } catch (SQLException | RuntimeException e) {
-            log.warn("Could not release PG publication '{}' of project {}: {}",
-                    name, projectId, e.getMessage());
+            log.warn("Could not release PG publication '{}': {}", name, e.getMessage());
+            return false;
         }
     }
 
@@ -4702,6 +4839,19 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * actionable one — nothing else tells the operator why a table stopped receiving
      * changes, or which source DDL triggered it.
      */
+    private final Map<String, String> droppedColumnWarnings = new ConcurrentHashMap<>();
+
+    private void warnDroppedColumns(String table, List<String> dropped) {
+        String description = String.join(", ", dropped);
+        if (description.equals(droppedColumnWarnings.put(table, description))) {
+            return;
+        }
+        log.warn("PG slot rows on {} carry column(s) [{}] absent from fresh source metadata"
+                + " (the row was committed before a DROP COLUMN, or the reader no longer"
+                + " reports them); projecting those values away and applying the rest",
+                table, description);
+    }
+
     private void warnAbsentColumns(String table, List<String> absent) {
         String description = String.join(", ", absent);
         if (description.equals(absentColumnWarnings.put(table, description))) {
@@ -4846,7 +4996,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
          * exact storm SqlServerCdcConsumer's sentinel prevents.
          */
         private final Map<String, Resolution> cache = new ConcurrentHashMap<>();
-        private final Map<String, Long> refreshedAt = new ConcurrentHashMap<>();
         /** Tables already warned as unmappable; rechecks stay silent until mapped again. */
         private final Set<String> warnedUnmappable = ConcurrentHashMap.newKeySet();
 
@@ -4859,17 +5008,12 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return read(qualified);
         }
 
-        /** Re-read after the stream contradicted the cached column list (see the caller). */
+        /**
+         * Re-read after the stream contradicted the cached column list (see the caller).
+         * Always re-reads: the caller aborts the cycle when the fresh metadata still does
+         * not cover the row, so a per-row metadata storm is impossible.
+         */
         Resolution refresh(String qualified) {
-            long now = System.currentTimeMillis();
-            Long last = refreshedAt.get(qualified);
-            if (last != null && now - last < BINDING_REFRESH_COOLDOWN_MS) {
-                Resolution cached = cache.get(qualified);
-                if (cached != null) {
-                    return cached;
-                }
-            }
-            refreshedAt.put(qualified, now);
             return read(qualified);
         }
 

@@ -87,6 +87,18 @@ class CdcFailureClassifierTest {
     }
 
     @Test
+    void pgReplicaIdentityDecodeErrorParksInsteadOfReconnectingForever() {
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ERROR: cannot update table \"orders\" because it does not have a replica"
+                        + " identity and publishes updates", "55000")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "ERROR: cannot delete from table \"orders\" because it does not have a replica"
+                        + " identity and publishes deletes", "55000")))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+    }
+
+    @Test
     void serverIdConflictClassified() {
         assertThat(CdcFailureClassifier.classify(new IOException(
                 "A fatal error occurred while trying to connect as a slave: "

@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -89,6 +90,8 @@ public final class PgOutputParser {
     }
 
     private final Map<Integer, Relation> relations = new HashMap<>();
+    /** User-defined type OID -> lower-case type name from pgoutput's Type ('Y') message. */
+    private final Map<Integer, String> userTypeNames = new HashMap<>();
     /** One-entry cache for the overwhelmingly common same-table consecutive rows. */
     private int lastRelationId = -1;
     private Relation lastRelation;
@@ -187,9 +190,13 @@ public final class PgOutputParser {
                     return null;
                 }
                 case 'Y': {
-                    buf.getInt();                        // type id
+                    int typeId = buf.getInt();
                     cstring(buf);                        // namespace
-                    cstring(buf);                        // name
+                    String typeName = cstring(buf);
+                    if (typeName != null && !typeName.isBlank()) {
+                        userTypeNames.put(typeId,
+                                typeName.trim().toLowerCase(Locale.ROOT));
+                    }
                     return null;
                 }
                 case 'O': {
@@ -370,13 +377,20 @@ public final class PgOutputParser {
                     // through stringtype=unspecified on a PG target and lands as text on
                     // every other target, exactly like the baseline read. Dropping the
                     // row would lose every INSERT/UPDATE of a table with an array column.
-                    // Coerce only by the built-in OID table: a user-defined enum/domain
-                    // whose name happens to collide with a built-in type name must stay raw
-                    // text instead of being converted as that built-in. Text-like built-ins
-                    // (the common case) are already raw — skip the coercion lookup entirely.
-                    String builtin = column.builtinType();
-                    values.putDirect(i, builtin == null ? raw
-                            : PgTestDecodingParser.coerceNormalized(raw, builtin));
+                    // Coerce built-ins by OID; a user-defined enum/domain whose name happens
+                    // to collide with a built-in name must stay raw text. PostGIS geometry/
+                    // geography are extension types with dynamic OIDs, so resolve their
+                    // names from the Type ('Y') message and decode them like test_decoding
+                    // does (EWKB bytes), instead of storing raw hex text as a string.
+                    String typeName = column.builtinType();
+                    if (typeName == null) {
+                        String userType = userTypeNames.get(column.typeOid());
+                        if ("geometry".equals(userType) || "geography".equals(userType)) {
+                            typeName = userType;
+                        }
+                    }
+                    values.putDirect(i, typeName == null ? raw
+                            : PgTestDecodingParser.coerceNormalized(raw, typeName));
                     break;
                 }
                 case 'b': {

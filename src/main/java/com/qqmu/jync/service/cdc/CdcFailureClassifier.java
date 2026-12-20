@@ -152,6 +152,14 @@ public final class CdcFailureClassifier {
                     || message.contains("syslogical_output requires the pg_lsn")
                     || message.contains("binary logical decoding needs at least one selected table")
                     || message.contains("binary logical decoding needs a publication")
+                    // PG/Kingbase logical decoding then the table's replica identity cannot
+                    // carry an UPDATE/DELETE's old key: the walsender rejects the transaction
+                    // at the same WAL position on every reconnect. Park until a human adds a
+                    // primary key or sets REPLICA IDENTITY DEFAULT/FULL.
+                    || message.contains("does not have a replica identity and publishes")
+                    || (message.contains("replica identity")
+                            && (message.contains("cannot update table")
+                                || message.contains("cannot delete from table")))
                     // Output plugin library missing on the source (for example test_decoding
                     // is a contrib module): a reconnect cannot install it.
                     || message.contains("could not access file")

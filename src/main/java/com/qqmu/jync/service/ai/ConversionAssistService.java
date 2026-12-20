@@ -257,6 +257,7 @@ public class ConversionAssistService {
         ViewMeta translated = new ViewMeta();
         translated.setName(view.getName());
         translated.setSchema(targetSchema);
+        translated.setMaterialized(view.isMaterialized());
         String body = bodyConverter.extractViewBody(view.getDefinition());
         translated.setDefinition(bodyConverter.convert(body, sourceType, targetType).sql());
         return lastStatement(dialect.getCreateViewSql(translated, targetSchema, sourceType));

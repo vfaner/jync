@@ -10,7 +10,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -157,11 +156,28 @@ public class SequenceAlignmentService {
                 return null;
             }
             for (SequenceColumn entry : columns) {
+                if (entry.column().equals(column)) {
+                    return entry.sequence();
+                }
+            }
+            for (SequenceColumn entry : columns) {
                 if (entry.column().equalsIgnoreCase(column)) {
                     return entry.sequence();
                 }
             }
             return null;
+        }
+
+        boolean hasColumnExact(String column) {
+            if (column == null) {
+                return false;
+            }
+            for (SequenceColumn entry : columns) {
+                if (entry.column().equals(column)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -259,7 +275,7 @@ public class SequenceAlignmentService {
         Map<String, TableSequences> targetCatalog = null;
         SequenceStates sourceStates = SequenceStates.EMPTY;
         SequenceStates targetStates = SequenceStates.EMPTY;
-        Map<String, Long> targetAdvanced = new LinkedHashMap<>();
+        Map<String, long[]> targetAdvanced = new LinkedHashMap<>();
         try {
             if (!tables.isEmpty() && ctx.getTargetSchema() != null
                     && !ctx.getTargetSchema().isBlank()) {
@@ -269,14 +285,14 @@ public class SequenceAlignmentService {
                 Set<String> sourceSeqs = new LinkedHashSet<>();
                 Set<String> targetSeqs = new LinkedHashSet<>();
                 for (TableRef ref : tables) {
-                    TableSequences sourceTable = sourceCatalog.get(catalogKey(
-                            ref.schema(), ref.table()));
+                    TableSequences sourceTable = lookupCatalog(sourceCatalog,
+                            ref.schema(), ref.table());
                     if (sourceTable == null || sourceTable.columns().isEmpty()) {
                         continue;
                     }
                     String mappedTarget = config.targetTableName(sourceTable.tableName());
-                    TableSequences targetTableSequences = targetCatalog.get(catalogKey(
-                            ctx.getTargetSchema(), mappedTarget));
+                    TableSequences targetTableSequences = lookupCatalog(targetCatalog,
+                            ctx.getTargetSchema(), mappedTarget);
                     for (SequenceColumn column : sourceTable.columns()) {
                         sourceSeqs.add(column.sequence());
                         if (targetTableSequences != null) {
@@ -310,15 +326,15 @@ public class SequenceAlignmentService {
             tablesChecked++;
             try {
                 if (sourceCatalog != null) {
-                    TableSequences sourceTable = sourceCatalog.get(catalogKey(
-                            ref.schema(), ref.table()));
+                    TableSequences sourceTable = lookupCatalog(sourceCatalog,
+                            ref.schema(), ref.table());
                     if (sourceTable == null || sourceTable.columns().isEmpty()) {
                         skipped++;
                         continue;
                     }
                     String targetTable = config.targetTableName(sourceTable.tableName());
-                    TableSequences targetTableSequences = targetCatalog.get(catalogKey(
-                            ctx.getTargetSchema(), targetTable));
+                    TableSequences targetTableSequences = lookupCatalog(targetCatalog,
+                            ctx.getTargetSchema(), targetTable);
                     for (SequenceColumn column : sourceTable.columns()) {
                         String targetSequence = targetTableSequences == null ? null
                                 : targetTableSequences.sequenceFor(column.column());
@@ -406,7 +422,9 @@ public class SequenceAlignmentService {
                 table = unquote(table);
             }
             TableRef ref = new TableRef(schema, table);
-            unique.putIfAbsent(ref.qualifiedKey().toUpperCase(Locale.ROOT), ref);
+            // Exact identity: PostgreSQL allows "Orders" and "orders" side by side; folding
+            // them here would silently drop one table from the alignment pass.
+            unique.putIfAbsent(String.valueOf(ref.schema()) + "\u0000" + ref.table(), ref);
         }
         return new ArrayList<>(unique.values());
     }
@@ -433,13 +451,32 @@ public class SequenceAlignmentService {
     }
 
     private static String catalogKey(String schema, String table) {
-        return (schema == null ? "" : schema).toLowerCase(Locale.ROOT) + "."
-                + (table == null ? "" : table).toLowerCase(Locale.ROOT);
+        return (schema == null ? "" : schema) + "."
+                + (table == null ? "" : table);
+    }
+
+    /** Exact catalog key first; folded lookup only for legacy/hand-typed spellings. */
+    private static TableSequences lookupCatalog(Map<String, TableSequences> catalog,
+                                                String schema, String table) {
+        if (catalog == null) {
+            return null;
+        }
+        String key = catalogKey(schema, table);
+        TableSequences exact = catalog.get(key);
+        if (exact != null) {
+            return exact;
+        }
+        for (Map.Entry<String, TableSequences> entry : catalog.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /**
      * One catalog query per schema returns all serial/identity columns and their owned
-     * sequences, keyed by lower-case schema.table.
+     * sequences, keyed by {@code schema.table} preserving identifier case.
      */
     static Map<String, TableSequences> loadSequenceCatalog(Connection conn,
                                                            List<String> schemas)
@@ -468,8 +505,9 @@ public class SequenceAlignmentService {
                         TableSequences entry = byTable.computeIfAbsent(key,
                                 ignored -> new TableSequences(table, new ArrayList<>()));
                         // The query orders default-referenced sequences first; keep the
-                        // first candidate per column so a column is aligned once.
-                        if (entry.sequenceFor(column) == null) {
+                        // first candidate per exact column so "ID" and "id" both survive
+                        // while a duplicated spelling is aligned once.
+                        if (!entry.hasColumnExact(column)) {
                             entry.columns().add(new SequenceColumn(column, sequence));
                         }
                     }
@@ -508,7 +546,7 @@ public class SequenceAlignmentService {
                                         String targetSeq, List<String> problems,
                                         SequenceStates sourceStates,
                                         SequenceStates targetStates,
-                                        Map<String, Long> targetAdvanced) {
+                                        Map<String, long[]> targetAdvanced) {
         if (sourceSeq == null) {
             return ColumnOutcome.SKIPPED;
         }
@@ -537,33 +575,46 @@ public class SequenceAlignmentService {
                 return ColumnOutcome.FAILED;
             }
         }
-        if (sourceState == null || sourceState[1] == 0L) {
-            // Source sequence has never been called; there is no allocated value to copy.
+        if (sourceState == null) {
             return ColumnOutcome.SKIPPED;
         }
         long sourceLast = sourceState[0];
+        boolean sourceCalled = sourceState[1] != 0L;
         long targetLast = targetState == null ? Long.MIN_VALUE : targetState[0];
         boolean targetCalled = targetState != null && targetState[1] != 0L;
         if (targetAdvanced != null) {
-            Long advanced = targetAdvanced.get(targetSeq);
-            if (advanced != null && (advanced > targetLast
-                    || (advanced == targetLast && !targetCalled))) {
-                targetLast = advanced;
-                targetCalled = true;
+            long[] advanced = targetAdvanced.get(targetSeq);
+            if (advanced != null) {
+                targetLast = advanced[0];
+                targetCalled = advanced[1] != 0L;
             }
         }
-        boolean needsAdvance = sourceLast > targetLast
-                || (sourceLast == targetLast && !targetCalled);
+        boolean nextCalled = true;
+        boolean needsAdvance;
+        if (!sourceCalled) {
+            // A sequence created with START WITH N (or setval(seq, N, false)) has
+            // is_called=false: its *next* nextval() returns last_value itself, not
+            // last_value+1. The target SERIAL sequence otherwise stays at 1 and generates a
+            // different id than the source would.
+            long targetNext = targetState == null ? Long.MIN_VALUE
+                    : (targetCalled ? targetLast + 1 : targetLast);
+            needsAdvance = targetNext < sourceLast;
+            nextCalled = false;
+        } else {
+            needsAdvance = sourceLast > targetLast
+                    || (sourceLast == targetLast && !targetCalled);
+        }
         if (!needsAdvance) {
             return ColumnOutcome.CURRENT;
         }
         try {
-            setSequence(targetConn, targetSeq, sourceLast);
+            setSequence(targetConn, targetSeq, sourceLast, nextCalled);
             if (targetAdvanced != null) {
-                targetAdvanced.merge(targetSeq, sourceLast, Math::max);
+                targetAdvanced.put(targetSeq,
+                        new long[]{sourceLast, nextCalled ? 1L : 0L});
             }
-            log.debug("Aligned sequence {} of {}.{} to {}", targetSeq, ref.qualifiedKey(),
-                    column, sourceLast);
+            log.debug("Aligned sequence {} of {}.{} to {} (is_called={})", targetSeq,
+                    ref.qualifiedKey(), column, sourceLast, nextCalled);
             return ColumnOutcome.ALIGNED;
         } catch (SQLException e) {
             failedProblem(problems, ref, column, e);
@@ -725,12 +776,22 @@ public class SequenceAlignmentService {
         }
     }
 
-    /** Advances a sequence without ever moving it backwards; nextval returns value + 1. */
+    /** Advances a sequence without ever moving it backwards. */
     static void setSequence(Connection conn, String sequence, long value) throws SQLException {
+        setSequence(conn, sequence, value, true);
+    }
+
+    /**
+     * Sets a sequence position; {@code isCalled=false} makes the next {@code nextval()}
+     * return {@code value} itself (matching a source sequence that has not been called yet).
+     */
+    static void setSequence(Connection conn, String sequence, long value, boolean isCalled)
+            throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT setval(?::regclass, ?, true)")) {
+                "SELECT setval(?::regclass, ?, ?)")) {
             ps.setString(1, sequence);
             ps.setLong(2, value);
+            ps.setBoolean(3, isCalled);
             ps.execute();
         }
         if (!conn.getAutoCommit()) {

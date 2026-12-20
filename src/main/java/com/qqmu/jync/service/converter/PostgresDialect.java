@@ -431,10 +431,22 @@ public class PostgresDialect extends AbstractSqlDialect {
         // and types. Dropping, renaming or retyping a column is refused ("cannot drop columns
         // from view") and the change then fails on every cycle, never retiring. Drop-then-create
         // can express those changes; the executor tolerates a missing view, so this re-runs.
+        String kind = view.isMaterialized() ? "MATERIALIZED VIEW" : "VIEW";
         return List.of(
-                "DROP VIEW " + qualify(schema, view.getName()),
-                "CREATE VIEW " + qualify(schema, view.getName()) + " AS "
+                "DROP " + kind + " " + qualify(schema, view.getName()),
+                "CREATE " + kind + " " + qualify(schema, view.getName()) + " AS "
                         + stripSemicolon(view.getDefinition()));
+    }
+
+    @Override
+    public String getDropViewSql(String schema, String view) {
+        return getDropViewSql(schema, view, false);
+    }
+
+    @Override
+    public String getDropViewSql(String schema, String view, boolean materialized) {
+        return "DROP " + (materialized ? "MATERIALIZED " : "") + "VIEW "
+                + qualify(schema, view);
     }
 
     @Override
@@ -610,6 +622,43 @@ public class PostgresDialect extends AbstractSqlDialect {
         String sql = super.getCreateIndexSql(index, schema, table);
         String predicate = index.getPredicate();
         return predicate == null || predicate.isBlank() ? sql : sql + " WHERE " + predicate;
+    }
+
+    @Override
+    protected String indexMethodClause(IndexMeta index) {
+        String method = index.getAccessMethod();
+        if (method == null || method.isBlank() || "btree".equalsIgnoreCase(method.trim())) {
+            return "";
+        }
+        String normalized = method.trim().toLowerCase(Locale.ROOT);
+        // Access-method names are not table/column identifiers and must not receive the
+        // project's target identifier-case policy (which could turn gin into "GIN").
+        return " USING " + (normalized.matches("[a-z0-9_]+") ? normalized
+                : "\"" + normalized.replace("\"", "\"\"") + "\"");
+    }
+
+    @Override
+    protected String indexIncludeClause(IndexMeta index) {
+        if (index.getIncludeColumns() == null || index.getIncludeColumns().isEmpty()) {
+            return "";
+        }
+        return " INCLUDE (" + index.getIncludeColumns().stream()
+                .map(this::quoteIdentifier).collect(Collectors.joining(", ")) + ")";
+    }
+
+    @Override
+    protected String indexNullsDistinctClause(IndexMeta index) {
+        return index.isNullsNotDistinct() ? " NULLS NOT DISTINCT" : "";
+    }
+
+    @Override
+    public boolean supportsIndexAccessMethod(String method) {
+        return true;
+    }
+
+    @Override
+    public boolean supportsNullsNotDistinctIndexes() {
+        return true;
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -350,6 +351,34 @@ class PgLogicalCdcConsumerPluginTest {
         verify(st).execute(contains("CREATE PUBLICATION \"jync_pub_1\" FOR"));
         verify(st).execute(
                 "ALTER PUBLICATION \"jync_pub_1\" SET (publish_via_partition_root = true)");
+    }
+
+    @Test
+    void kingbaseSyslogicalRefusesToDropAndRecreateAnExistingPublication() throws Exception {
+        PgLogicalCdcConsumer consumer = consumer(DatabaseType.KINGBASE, "syslogical_output",
+                new SyncProperties());
+        SyncContext ctx = (SyncContext) org.springframework.test.util.ReflectionTestUtils
+                .getField(consumer, "ctx");
+        ctx.getConfig().setObjectSelectionExplicit(true);
+        ctx.getConfig().getTables().add("orders");
+        Connection conn = mock(Connection.class);
+        PreparedStatement pubPs = mock(PreparedStatement.class);
+        ResultSet pubRs = mock(ResultSet.class);
+        when(pubRs.next()).thenReturn(true);
+        when(pubRs.getBoolean(1)).thenReturn(true); // existing publication is FOR ALL TABLES
+        when(pubPs.executeQuery()).thenReturn(pubRs);
+        when(conn.prepareStatement(contains("puballtables"))).thenReturn(pubPs);
+        PreparedStatement treePs = mock(PreparedStatement.class);
+        ResultSet treeRs = mock(ResultSet.class);
+        when(treePs.executeQuery()).thenReturn(treeRs);
+        when(conn.prepareStatement(contains("WITH RECURSIVE roots"))).thenReturn(treePs);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+
+        assertThatThrownBy(() -> org.springframework.test.util.ReflectionTestUtils
+                .invokeMethod(consumer, "ensurePublication", conn, "jync_pub_1", ctx))
+                .hasStackTraceContaining("KingbaseES syslogical_output cannot switch existing");
+        verify(st, org.mockito.Mockito.never()).execute(contains("DROP PUBLICATION"));
     }
 
     @Test

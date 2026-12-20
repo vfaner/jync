@@ -452,13 +452,23 @@ public final class PgReplicationBridge {
             if (getReplicationApi.getDeclaringClass().isInstance(conn)) {
                 return getReplicationApi.invoke(conn);
             }
-            return conn.unwrap(Class.forName(KB_REPLICATION_CONNECTION));
+            // Unwrap to KbConnection (the class declaring getReplicationAPI), never to
+            // KBReplicationConnection: that is only the interface returned by
+            // getReplicationAPI, and KbConnection does not implement it.
+            Object kb = conn.unwrap(Class.forName(KB_CONNECTION));
+            return getReplicationApi.invoke(kb);
         }
 
         boolean matches(Connection conn) {
+            if (conn == null) {
+                return false;
+            }
             try {
-                return getReplicationApi.getDeclaringClass().isInstance(conn);
-            } catch (RuntimeException e) {
+                if (getReplicationApi.getDeclaringClass().isInstance(conn)) {
+                    return true;
+                }
+                return conn.isWrapperFor(Class.forName(KB_CONNECTION));
+            } catch (SQLException | ReflectiveOperationException | RuntimeException e) {
                 return false;
             }
         }

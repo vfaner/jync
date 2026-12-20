@@ -43,7 +43,8 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                 || type == DatabaseType.SEABOXSQL;
     }
 
-    private record IndexInfo(String predicate, boolean expression) {
+    private record IndexInfo(String predicate, boolean expression, int keyCount,
+                             String accessMethod, boolean nullsNotDistinct) {
     }
 
     private record IndexCatalog(java.util.Map<String, java.util.Map<String, IndexInfo>> byTable,
@@ -308,6 +309,23 @@ public class PostgresMetadataReader extends GenericMetadataReader {
             }
             index.setPredicate(catalogInfo.predicate());
             index.setExpression(catalogInfo.expression());
+            int keyCount = catalogInfo.keyCount();
+            if (keyCount > 0 && keyCount < index.getColumns().size()) {
+                // pgjdbc's getIndexInfo returns INCLUDE columns as ordinary key columns;
+                // splitting them keeps the unique constraint on the real key columns only.
+                index.setIncludeColumns(new java.util.ArrayList<>(
+                        index.getColumns().subList(keyCount, index.getColumns().size())));
+                index.setColumns(new java.util.ArrayList<>(
+                        index.getColumns().subList(0, keyCount)));
+            }
+            String method = catalogInfo.accessMethod();
+            if (method != null && !method.isBlank()
+                    && !"btree".equalsIgnoreCase(method.trim())) {
+                index.setAccessMethod(method.trim().toLowerCase(Locale.ROOT));
+            }
+            if (catalogInfo.nullsNotDistinct()) {
+                index.setNullsNotDistinct(true);
+            }
         }
         for (Map.Entry<String, IndexInfo> entry : info.entrySet()) {
             if (byName.containsKey(entry.getKey())) {
@@ -348,35 +366,44 @@ public class PostgresMetadataReader extends GenericMetadataReader {
     }
 
     private Map<String, Map<String, IndexInfo>> readIndexCatalog(Connection conn, String schema) {
-        try {
-            return readIndexCatalog(conn, schema, true);
-        } catch (SQLException e) {
-            // Older forks may not expose pg_index.indkey as an array. Retry without the
-            // expression flag: the predicate is what keeps a partial UNIQUE index from
-            // being recreated as a stricter full one, so losing only expression detection
-            // is far safer than losing both.
-            log.debug("Full index catalog query failed for {} ({}); retrying without the"
-                    + " expression flag", schema, e.getMessage());
+        SQLException first = null;
+        // Variant 2: full query (PG15+ / PG11+ / KingbaseES). Variant 1: without
+        // indnullsnotdistinct (PG11-14). Variant 0: without expression/key-width columns for
+        // older PG-family forks that lack castable indkey or indnkeyatts.
+        for (int variant = 2; variant >= 0; variant--) {
             try {
-                return readIndexCatalog(conn, schema, false);
-            } catch (SQLException fallbackFailure) {
-                log.warn("Could not read partial/expression index catalog for {}: {}",
-                        schema, fallbackFailure.getMessage());
-                return null;
+                return readIndexCatalog(conn, schema, variant);
+            } catch (SQLException e) {
+                if (first == null) {
+                    first = e;
+                }
+                log.debug("Index catalog query variant {} failed for {} ({}); trying a"
+                        + " narrower variant", variant, schema, e.getMessage());
             }
         }
+        log.warn("Could not read partial/expression index catalog for {}: {}",
+                schema, first == null ? "unknown error" : first.getMessage());
+        return null;
     }
 
     private Map<String, Map<String, IndexInfo>> readIndexCatalog(Connection conn, String schema,
-                                                                 boolean withExpression)
+                                                                 int variant)
             throws SQLException {
+        boolean rich = variant >= 1;
         String sql = "SELECT i.relname AS index_name, t.relname AS table_name, "
                 + "pg_get_expr(ix.indpred, ix.indrelid) AS predicate, "
-                + (withExpression
-                        ? "(0 = ANY (ix.indkey::smallint[])) AS has_expression"
+                + (rich ? "(0 = ANY (ix.indkey::smallint[])) AS has_expression"
                         : "FALSE AS has_expression")
+                + ", "
+                + (rich ? "ix.indnkeyatts AS key_count" : "0 AS key_count")
+                + ", "
+                + (rich ? "am.amname AS access_method" : "'btree' AS access_method")
+                + ", "
+                + (variant >= 2 ? "ix.indnullsnotdistinct AS nulls_not_distinct"
+                        : "FALSE AS nulls_not_distinct")
                 + " FROM pg_index ix "
                 + "JOIN pg_class i ON i.oid = ix.indexrelid "
+                + (rich ? "JOIN pg_am am ON am.oid = i.relam " : "")
                 + "JOIN pg_class t ON t.oid = ix.indrelid "
                 + "JOIN pg_namespace n ON n.oid = t.relnamespace "
                 + "WHERE n.nspname = ?";
@@ -394,7 +421,8 @@ public class PostgresMetadataReader extends GenericMetadataReader {
                     byTable.computeIfAbsent(table.toLowerCase(Locale.ROOT),
                                     ignored -> new java.util.HashMap<>())
                             .put(indexName.toLowerCase(Locale.ROOT),
-                                    new IndexInfo(rs.getString(3), rs.getBoolean(4)));
+                                    new IndexInfo(rs.getString(3), rs.getBoolean(4),
+                                            rs.getInt(5), rs.getString(6), rs.getBoolean(7)));
                 }
             }
         }
@@ -492,7 +520,7 @@ public class PostgresMetadataReader extends GenericMetadataReader {
         view.setName(viewName);
         view.setSchema(schema);
         // pg_get_viewdef reproduces the normalized body the server actually stores.
-        String sql = "SELECT pg_get_viewdef(c.oid, true) FROM pg_class c "
+        String sql = "SELECT pg_get_viewdef(c.oid, true), c.relkind FROM pg_class c "
                 + "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 + "WHERE n.nspname = ? AND c.relname = ? AND c.relkind IN ('v','m')";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -502,6 +530,7 @@ public class PostgresMetadataReader extends GenericMetadataReader {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     view.setDefinition(rs.getString(1));
+                    view.setMaterialized("m".equalsIgnoreCase(rs.getString(2)));
                 }
             }
         } catch (SQLException e) {

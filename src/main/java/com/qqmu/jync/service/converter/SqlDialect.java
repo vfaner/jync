@@ -617,6 +617,16 @@ public interface SqlDialect {
         return false;
     }
 
+    /** Whether this target dialect can recreate an index with the given access method. */
+    default boolean supportsIndexAccessMethod(String method) {
+        return false;
+    }
+
+    /** Whether this target dialect can express a UNIQUE index with NULLS NOT DISTINCT. */
+    default boolean supportsNullsNotDistinctIndexes() {
+        return false;
+    }
+
     String getDropIndexSql(IndexMeta index, String schema, String table);
 
     /** {@code CREATE OR REPLACE VIEW} where supported, otherwise a drop-and-create pair. */
@@ -651,6 +661,11 @@ public interface SqlDialect {
     String getDropTableSql(String schema, String table);
 
     String getDropViewSql(String schema, String view);
+
+    /** Drop a view, optionally a materialized view (dialects without matviews ignore it). */
+    default String getDropViewSql(String schema, String view, boolean materialized) {
+        return getDropViewSql(schema, view);
+    }
 
     String getDropProcedureSql(String schema, String procedure, boolean isFunction);
 

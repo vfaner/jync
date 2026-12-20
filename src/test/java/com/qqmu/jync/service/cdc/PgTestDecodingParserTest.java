@@ -245,6 +245,16 @@ class PgTestDecodingParserTest {
     }
 
     @Test
+    void moneyWithoutFractionDigitsTreatsSeparatorsAsGrouping() {
+        assertThat(com.qqmu.jync.util.MoneyText.parse("￥1,234"))
+                .isEqualByComparingTo("1234");
+        assertThat(com.qqmu.jync.util.MoneyText.parse("1.234,56 €"))
+                .isEqualByComparingTo("1234.56");
+        assertThat(com.qqmu.jync.util.MoneyText.parse("$1,234.56"))
+                .isEqualByComparingTo("1234.56");
+    }
+
+    @Test
     void moneyStripsLocaleDecorationsIntoBigDecimal() {
         PgTestDecodingParser.SlotLine line = parser.parse(
                 "table public.t: INSERT: a[money]:'$9.99' b[money]:'-$1,234.56'"
@@ -643,6 +653,22 @@ class PgTestDecodingParserTest {
 
         assertThat(line.change.row.get("b"))
                 .isEqualTo(new java.math.BigInteger("43690"));
+    }
+
+    @Test
+    void pgTestDecodingBitLiteralWrapperIsStripped() {
+        // PostgreSQL 16 test_decoding prints bit/varbit through B'...' (or X'...').
+        PgTestDecodingParser.SlotLine bit = parser.parse(
+                "table public.t: INSERT: id[integer]:1 b[bit(16)]:B'1010101010101010'");
+        assertThat(bit.change.row.get("b"))
+                .isEqualTo(new java.math.BigInteger("43690"));
+
+        PgTestDecodingParser.SlotLine varbit = parser.parse(
+                "table public.t: INSERT: id[integer]:1 v[varbit]:B'1010'");
+        assertThat(varbit.change.row.get("v")).isEqualTo("1010");
+
+        assertThat(PgTestDecodingParser.coerceByType("X'AF'", "bit"))
+                .isEqualTo(new java.math.BigInteger("175"));
     }
 
     @Test

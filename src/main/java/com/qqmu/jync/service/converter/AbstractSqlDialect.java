@@ -1100,7 +1100,24 @@ public abstract class AbstractSqlDialect implements SqlDialect {
                 .collect(Collectors.joining(", "));
         return "CREATE " + (index.isUnique() ? "UNIQUE " : "") + "INDEX "
                 + quoteIdentifier(indexNameFor(index, table)) + " ON "
-                + qualify(schema, table) + " (" + cols + ")";
+                + qualify(schema, table) + indexMethodClause(index)
+                + " (" + cols + ")" + indexIncludeClause(index)
+                + indexNullsDistinctClause(index);
+    }
+
+    /** Optional PostgreSQL-style {@code USING method} clause; empty elsewhere. */
+    protected String indexMethodClause(IndexMeta index) {
+        return "";
+    }
+
+    /** Optional PostgreSQL-style {@code INCLUDE (...)} clause; empty elsewhere. */
+    protected String indexIncludeClause(IndexMeta index) {
+        return "";
+    }
+
+    /** Optional {@code NULLS NOT DISTINCT} suffix for unique indexes; empty elsewhere. */
+    protected String indexNullsDistinctClause(IndexMeta index) {
+        return "";
     }
 
     /**

@@ -752,9 +752,11 @@ class PgLogicalCdcConsumerTest {
                 .isTrue();
         assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
                 "replication connections are not supported by this proxy"))).isTrue();
+        // A full pool of walsenders is a transient capacity error: retry streaming with
+        // backoff instead of permanently downgrading the rest of this run to polling.
         assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(
                 "number of requested standby connections exceeds max_wal_senders (currently 10)")))
-                .isTrue();
+                .isFalse();
         assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(
                 new java.net.ConnectException("Connection refused"))).isFalse();
         assertThat(PgLogicalCdcConsumer.isStreamingTransportUnsupported(new SQLException(

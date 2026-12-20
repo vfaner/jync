@@ -1190,11 +1190,15 @@ public final class PgTestDecodingParser {
                     // the integer the structure sync built for BIT(n>1) (BIT(1) may be
                     // boolean), and binding the string directly lets the server parse
                     // "1010" as decimal 1010 — silent corruption. Parse the bits.
+                    // test_decoding wraps the output as B'1010' (or X'...' for hex).
                     //
-                    // varbit is deliberately NOT parsed: it maps to a varbit/text target
-                    // (pgjdbc reports it as OTHER), where the literal is the faithful
-                    // representation.
-                    return parseBitString(raw);
+                    // varbit maps to a varbit/text target (pgjdbc reports it as OTHER),
+                    // so it keeps the bare bit literal rather than becoming a number —
+                    // still with the B'...' wrapper stripped.
+                    return parseBitString(unwrapBitLiteral(raw));
+                case "varbit":
+                case "bit varying":
+                    return unwrapBitLiteral(raw);
                 case "geometry":
                 case "geography":
                     // PostGIS renders the value as hex EWKB (no \x prefix). The target
@@ -1295,6 +1299,47 @@ public final class PgTestDecodingParser {
             i++;
         }
         return out.toByteArray();
+    }
+
+    /**
+     * Strips PostgreSQL's bit-string literal wrapper emitted by test_decoding
+     * ({@code B'1010'}; {@code X'...'} is accepted defensively and expanded to bits).
+     * Returns the input unchanged when it does not carry a valid literal wrapper.
+     */
+    static String unwrapBitLiteral(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = raw.trim();
+        if (s.length() < 3 || s.charAt(1) != '\''
+                || s.charAt(s.length() - 1) != '\'') {
+            return raw;
+        }
+        char prefix = s.charAt(0);
+        String body = s.substring(2, s.length() - 1);
+        if (prefix == 'B' || prefix == 'b') {
+            for (int i = 0; i < body.length(); i++) {
+                char c = body.charAt(i);
+                if (c != '0' && c != '1') {
+                    return raw;
+                }
+            }
+            return body;
+        }
+        if (prefix == 'X' || prefix == 'x') {
+            StringBuilder bits = new StringBuilder(body.length() * 4);
+            for (int i = 0; i < body.length(); i++) {
+                int digit = Character.digit(body.charAt(i), 16);
+                if (digit < 0) {
+                    return raw;
+                }
+                for (int shift = 3; shift >= 0; shift--) {
+                    bits.append((digit >> shift) & 1);
+                }
+            }
+            return bits.toString();
+        }
+        return raw;
     }
 
     /** A fixed/variable bit string ({@code 1010}) as its unsigned integer value. */

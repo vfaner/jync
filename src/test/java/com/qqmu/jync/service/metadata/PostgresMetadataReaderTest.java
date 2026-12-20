@@ -187,6 +187,42 @@ class PostgresMetadataReaderTest {
     }
 
     @Test
+    void readsIncludeColumnsAccessMethodAndNullsNotDistinctFromCatalog() throws Exception {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        when(conn.getMetaData()).thenReturn(md);
+        when(md.getURL()).thenReturn("jdbc:postgresql://test/db");
+        when(conn.getCatalog()).thenReturn("db");
+        ResultSet indexRows = mock(ResultSet.class);
+        when(indexRows.next()).thenReturn(true, true, false);
+        when(indexRows.getShort("TYPE")).thenReturn((short) DatabaseMetaData.tableIndexOther);
+        when(indexRows.getString("TABLE_NAME")).thenReturn("t");
+        when(indexRows.getString("TABLE_SCHEM")).thenReturn("public");
+        when(indexRows.getString("INDEX_NAME")).thenReturn("uq_t");
+        when(indexRows.getString("COLUMN_NAME")).thenReturn("key", "inc");
+        when(indexRows.getBoolean("NON_UNIQUE")).thenReturn(false);
+        when(md.getIndexInfo(any(), any(), eq("t"), eq(false), eq(true))).thenReturn(indexRows);
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet catalogRows = mock(ResultSet.class);
+        when(catalogRows.next()).thenReturn(true, false);
+        when(catalogRows.getString(1)).thenReturn("uq_t");
+        when(catalogRows.getString(2)).thenReturn("t");
+        when(catalogRows.getString(3)).thenReturn("deleted = false");
+        when(catalogRows.getBoolean(4)).thenReturn(false);
+        when(catalogRows.getInt(5)).thenReturn(1);
+        when(catalogRows.getString(6)).thenReturn("btree");
+        when(catalogRows.getBoolean(7)).thenReturn(true);
+        when(ps.executeQuery()).thenReturn(catalogRows);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+        IndexMeta index = reader.readIndexes(conn, "public", "t", Set.of()).get(0);
+
+        assertThat(index.getColumns()).containsExactly("key");
+        assertThat(index.getIncludeColumns()).containsExactly("inc");
+        assertThat(index.isNullsNotDistinct()).isTrue();
+    }
+
+    @Test
     void anUnreadableIndexCatalogMarksIndexesUnavailableInsteadOfDroppingThePredicate()
             throws Exception {
         Connection conn = indexedConnection(null);

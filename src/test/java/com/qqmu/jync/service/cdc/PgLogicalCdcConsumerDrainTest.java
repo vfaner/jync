@@ -293,6 +293,81 @@ class PgLogicalCdcConsumerDrainTest {
     }
 
     @Test
+    void twoSchemaChangesInARowKeepBothRowsInsteadOfSkippingTheSecond() throws Exception {
+        try (Connection c = h2conn(); Statement st = c.createStatement()) {
+            st.execute("ALTER TABLE orders ADD COLUMN note VARCHAR(64)");
+            st.execute("ALTER TABLE orders ADD COLUMN extra VARCHAR(64)");
+        }
+        TableMeta stale = new TableMeta();
+        stale.setName("orders");
+        stale.getColumns().add(column("id", Types.BIGINT, true));
+        stale.getColumns().add(column("name", Types.VARCHAR, false));
+        stale.getPrimaryKeys().add("id");
+        TableMeta widened = new TableMeta();
+        widened.setName("orders");
+        widened.getColumns().add(column("id", Types.BIGINT, true));
+        widened.getColumns().add(column("name", Types.VARCHAR, false));
+        widened.getColumns().add(column("note", Types.VARCHAR, false));
+        widened.getPrimaryKeys().add("id");
+        TableMeta widenedAgain = new TableMeta();
+        widenedAgain.setName("orders");
+        widenedAgain.getColumns().add(column("id", Types.BIGINT, true));
+        widenedAgain.getColumns().add(column("name", Types.VARCHAR, false));
+        widenedAgain.getColumns().add(column("note", Types.VARCHAR, false));
+        widenedAgain.getColumns().add(column("extra", Types.VARCHAR, false));
+        widenedAgain.getPrimaryKeys().add("id");
+        when(reader.readTable(any(), anyString(), anyString()))
+                .thenReturn(stale, widened, widenedAgain);
+
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", "table public.orders: INSERT: id[bigint]:1"
+                        + " name[text]:'a' note[text]:'n1'"},
+                new String[]{"0/1002", "table public.orders: INSERT: id[bigint]:2"
+                        + " name[text]:'b' note[text]:'n2' extra[text]:'e2'"},
+                new String[]{"0/1003", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        assertThat(targetIds()).containsExactly(1L, 2L);
+        try (Connection c = h2conn();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT extra FROM orders WHERE id = 2")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("e2");
+        }
+    }
+
+    @Test
+    void aRowCarryingAColumnDroppedFromSourceMetadataStillAppliesTheRest() throws Exception {
+        // A transaction committed before DROP COLUMN can be replayed after a restart when
+        // the fresh metadata no longer lists the column. Project the stale value away and
+        // apply the remaining columns; retrying the same row forever would stall the slot.
+        TableMeta withoutNote = new TableMeta();
+        withoutNote.setName("orders");
+        withoutNote.getColumns().add(column("id", Types.BIGINT, true));
+        withoutNote.getColumns().add(column("name", Types.VARCHAR, false));
+        withoutNote.getPrimaryKeys().add("id");
+        when(reader.readTable(any(), anyString(), anyString())).thenReturn(withoutNote);
+
+        scriptCall(
+                new String[]{"0/1000", BEGIN},
+                new String[]{"0/1001", "table public.orders: INSERT: id[bigint]:1"
+                        + " name[text]:'a' note[text]:'dropped'"},
+                new String[]{"0/1002", COMMIT});
+
+        consumer.drain(source, "jync_1");
+
+        assertThat(targetIds()).containsExactly(1L);
+        try (Connection c = h2conn();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT name FROM orders WHERE id = 1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("a");
+        }
+    }
+
+    @Test
     void insertThenDeleteOfTheSameKeyWithinOneTransactionLeavesNoRow() throws Exception {
         // 反方向:INSERT 1 → DELETE 1,净效果是行不存在(折叠后只剩 delete)。
         scriptCall(

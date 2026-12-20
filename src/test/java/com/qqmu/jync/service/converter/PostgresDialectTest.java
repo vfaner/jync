@@ -143,6 +143,37 @@ class PostgresDialectTest {
     }
 
     @Test
+    void aMaterializedViewIsRecreatedAsAMaterializedView() {
+        ViewMeta view = new ViewMeta();
+        view.setName("mv");
+        view.setDefinition("SELECT id FROM t");
+        view.setMaterialized(true);
+
+        assertThat(new PostgresDialect().getCreateViewSql(view, "s", DatabaseType.POSTGRESQL))
+                .containsExactly("DROP MATERIALIZED VIEW \"s\".\"mv\"",
+                        "CREATE MATERIALIZED VIEW \"s\".\"mv\" AS SELECT id FROM t");
+        assertThat(new PostgresDialect().getDropViewSql("s", "mv", true))
+                .isEqualTo("DROP MATERIALIZED VIEW \"s\".\"mv\"");
+    }
+
+    @Test
+    void postgresIndexSqlKeepsAccessMethodIncludeAndNullsSemantics() {
+        IndexMeta index = new IndexMeta();
+        index.setName("idx_payload");
+        index.setUnique(true);
+        index.setColumns(List.of("payload"));
+        index.setIncludeColumns(List.of("created_at"));
+        index.setAccessMethod("gin");
+        index.setNullsNotDistinct(true);
+
+        String sql = new PostgresDialect().getCreateIndexSql(index, "public", "events");
+
+        assertThat(sql).contains("USING gin")
+                .contains("INCLUDE (\"created_at\")")
+                .endsWith("NULLS NOT DISTINCT");
+    }
+
+    @Test
     void aPostgresqlDateParameterIsCastOnAssignmentButNotOnAComparison() {
         // A date 'infinity' travels as text; the assignment placeholder casts it back. A
         // comparison must not: the caller passes the SOURCE cursor type, and MySQL YEAR

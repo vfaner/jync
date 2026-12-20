@@ -40,6 +40,30 @@ class PgCopyRendererTest {
     }
 
     @Test
+    void timestamptzTargetReceivesAnInstantWithOffset() {
+        java.sql.Timestamp ts = java.sql.Timestamp.from(
+                java.time.Instant.parse("2026-12-11T01:02:03Z"));
+        String line = new String(PgCopyRenderer.renderRow(Map.of("v", ts),
+                List.of("v"), Map.of("v", Types.TIMESTAMP_WITH_TIMEZONE)),
+                StandardCharsets.UTF_8);
+        assertThat(line.trim()).endsWith("Z");
+        assertThat(java.time.Instant.parse(line.trim()))
+                .isEqualTo(java.time.Instant.parse("2026-12-11T01:02:03Z"));
+    }
+
+    @Test
+    void booleanAndNumericCellsFollowTargetTypeConversions() {
+        String boolToNumber = new String(PgCopyRenderer.renderRow(
+                Map.of("v", true), List.of("v"), Map.of("v", Types.SMALLINT)),
+                StandardCharsets.UTF_8);
+        assertThat(boolToNumber.trim()).isEqualTo("1");
+        String numberToBool = new String(PgCopyRenderer.renderRow(
+                Map.of("v", 5), List.of("v"), Map.of("v", Types.BOOLEAN)),
+                StandardCharsets.UTF_8);
+        assertThat(numberToBool.trim()).isEqualTo("true");
+    }
+
+    @Test
     void mysqlBitBytesBoundToANumericTargetGoOutAsTheNumber() {
         // MySQL BIT(n>1) is read as a big-endian byte[] and the metadata maps the target
         // column to an integer; COPY has no bind conversion, so the renderer must emit the

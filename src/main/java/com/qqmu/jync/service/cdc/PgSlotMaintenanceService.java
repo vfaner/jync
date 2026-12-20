@@ -339,12 +339,111 @@ public class PgSlotMaintenanceService {
                         }
                     }
                 }
+                cleanupOrphanPublications(conn, source, slots.values(), graceMs,
+                        maxDropsPerSweep, now, stillOrphaned);
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not scan PG slots on source '{}' ({}): {}",
                         source.getName(), source.getId(), e.getMessage());
             }
         }
         orphanSince.keySet().retainAll(stillOrphaned);
+    }
+
+    /**
+     * Drops leftover {@code <publicationPrefix><projectId>} publications whose project no
+     * longer owns a PG logical CDC task. The slot sweep already removes the publication
+     * through {@code dropSlotQuietly} when a slot row exists; this pass covers the case
+     * where the slot was already dropped by hand (or by an earlier sweep) while the
+     * publication survived, and the same ownership/grace/cap rules apply.
+     */
+    private void cleanupOrphanPublications(Connection conn, DatabaseConfig source,
+                                           java.util.Collection<Long> slotProjectIds,
+                                           long graceMs, int maxDropsPerSweep, long now,
+                                           Set<String> stillOrphaned) {
+        String prefix = properties.getCdc().getPg().getPublicationPrefix();
+        if (prefix == null || prefix.isBlank()) {
+            prefix = "jync_pub_";
+        }
+        List<String[]> candidates = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT pubname FROM pg_publication WHERE left(pubname, ?) = ?")) {
+            ps.setInt(1, prefix.length());
+            ps.setString(2, prefix);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String pubName = rs.getString(1);
+                    if (pubName == null || !pubName.startsWith(prefix)) {
+                        continue;
+                    }
+                    String suffix = pubName.substring(prefix.length());
+                    if (!suffix.matches("[0-9]+")) {
+                        continue;
+                    }
+                    long projectId;
+                    try {
+                        projectId = Long.parseLong(suffix);
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    if (slotProjectIds.contains(projectId)) {
+                        // A slot row for this id exists on this source: the slot pass owns
+                        // the cleanup (dropSlotQuietly removes the publication too).
+                        continue;
+                    }
+                    Project project = projectRepository.findById(projectId).orElse(null);
+                    if (project != null) {
+                        CaptureStrategy parsed = CaptureStrategyParser.parseOrNull(
+                                project.getSyncConfig());
+                        if (parsed == null || parsed == CaptureStrategy.PG_LOGICAL_CDC) {
+                            continue;
+                        }
+                    }
+                    String key = source.getId() + ":pub:" + pubName;
+                    stillOrphaned.add(key);
+                    long firstSeen = orphanSince.computeIfAbsent(key, k -> now);
+                    if (graceMs > 0 && now - firstSeen < graceMs) {
+                        log.info("Orphan PG publication '{}' on source '{}' deferred for {}h"
+                                + " grace period (first seen {} min ago); no drop yet",
+                                pubName, source.getName(), graceMs / 3_600_000L,
+                                Math.max(1, (now - firstSeen) / 60_000L));
+                        continue;
+                    }
+                    candidates.add(new String[] {pubName, String.valueOf(projectId)});
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not scan PG publications on source '{}' ({}): {}",
+                    source.getName(), source.getId(), e.getMessage());
+            return;
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+        if (maxDropsPerSweep <= 0) {
+            log.error("Automatic orphan PG publication cleanup is disabled by"
+                    + " sync.cdc.pg.orphan-slot-max-drops-per-sweep<=0; {} orphan"
+                    + " publication(s) left untouched on source '{}': {}", candidates.size(),
+                    source.getName(), candidates.stream().map(c -> c[0]).toList());
+            return;
+        }
+        if (candidates.size() > maxDropsPerSweep) {
+            log.error("Refusing automatic orphan PG publication cleanup on source '{}': {}"
+                    + " publications exceed the per-sweep safety cap {}: {}", source.getName(),
+                    candidates.size(), maxDropsPerSweep,
+                    candidates.stream().map(c -> c[0]).toList());
+            return;
+        }
+        for (String[] candidate : candidates) {
+            String pubName = candidate[0];
+            if (PgLogicalCdcConsumer.dropPublicationByName(conn, pubName)) {
+                orphanSince.remove(source.getId() + ":pub:" + pubName);
+                log.warn("Dropped orphan PG publication '{}' on source '{}' after grace period",
+                        pubName, source.getName());
+            } else {
+                log.warn("Could not drop orphan PG publication '{}' on source '{}' yet; it"
+                        + " will be retried on the next sweep", pubName, source.getName());
+            }
+        }
     }
 
     /**

@@ -83,7 +83,7 @@ class PgSlotMaintenanceServiceTest {
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         PreparedStatement ps = mock(PreparedStatement.class);
         Statement st = mock(Statement.class);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
         ResultSet owned = mock(ResultSet.class);
         when(owned.next()).thenReturn(true);
@@ -122,7 +122,7 @@ class PgSlotMaintenanceServiceTest {
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         PreparedStatement ps = mock(PreparedStatement.class);
         Statement st = mock(Statement.class);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
         ResultSet owned = mock(ResultSet.class);
         when(owned.next()).thenReturn(true);
@@ -161,7 +161,7 @@ class PgSlotMaintenanceServiceTest {
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         PreparedStatement ps = mock(PreparedStatement.class);
         Statement st = mock(Statement.class);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
         ResultSet rs = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(rs);
@@ -192,7 +192,7 @@ class PgSlotMaintenanceServiceTest {
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         PreparedStatement ps = mock(PreparedStatement.class);
         Statement st = mock(Statement.class);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
         ResultSet rs = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(rs);
@@ -223,7 +223,7 @@ class PgSlotMaintenanceServiceTest {
         when(dataSourceManager.getConnection(source)).thenReturn(conn);
         PreparedStatement ps = mock(PreparedStatement.class);
         Statement st = mock(Statement.class);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(ps);
         when(conn.createStatement()).thenReturn(st);
         ResultSet rs = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(rs);
@@ -236,6 +236,38 @@ class PgSlotMaintenanceServiceTest {
         service.sweep();
 
         // Six candidates exceed the default cap of 5: the whole batch is refused.
+        verify(st, never()).execute(contains("pg_drop_replication_slot"));
+    }
+
+    @Test
+    void leftoverOrphanPublicationWithoutASlotIsDropped() throws Exception {
+        properties.getCdc().getPg().setOrphanSlotGraceHours(0);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(5L);
+        source.setName("pg-source");
+        source.setRole(ConnectionRole.SOURCE);
+        source.setType(DatabaseType.POSTGRESQL);
+        when(databaseConfigRepository.findAll()).thenReturn(List.of(source));
+        Connection conn = mock(Connection.class);
+        when(dataSourceManager.getConnection(source)).thenReturn(conn);
+        PreparedStatement slotPs = mock(PreparedStatement.class);
+        ResultSet slotRs = mock(ResultSet.class);
+        when(slotRs.next()).thenReturn(false);
+        when(slotPs.executeQuery()).thenReturn(slotRs);
+        when(conn.prepareStatement(contains("FROM pg_replication_slots"))).thenReturn(slotPs);
+        PreparedStatement pubPs = mock(PreparedStatement.class);
+        ResultSet pubRs = mock(ResultSet.class);
+        when(pubRs.next()).thenReturn(true, false);
+        when(pubRs.getString(1)).thenReturn("jync_pub_9");
+        when(pubPs.executeQuery()).thenReturn(pubRs);
+        when(conn.prepareStatement(contains("FROM pg_publication"))).thenReturn(pubPs);
+        Statement st = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(st);
+        when(projectRepository.findById(9L)).thenReturn(Optional.empty());
+
+        service.sweep();
+
+        verify(st).execute(contains("DROP PUBLICATION IF EXISTS \"jync_pub_9\""));
         verify(st, never()).execute(contains("pg_drop_replication_slot"));
     }
 }
