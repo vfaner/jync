@@ -747,13 +747,61 @@ class ChangeLogDetailsLocalizerTest {
     @Test
     void uniqueConflictRemedySuffixIsTranslated() {
         String raw = "ERROR: duplicate key value violates unique constraint \"uq_code\""
+                + com.qqmu.jync.util.ErrorAdviceSuffixes.PG_UNIQUE_CONFLICT_SUFFIX;
+        assertThat(localizer.localize(raw, ZH))
+                .startsWith("目标表写入失败：违反主键或唯一约束「uq_code」")
+                .contains("重复值")
+                .contains("非主键唯一约束")
+                .contains("WHERE 谓词")
+                .doesNotContain("unique-constraint conflict")
+                .doesNotContain("ERROR: duplicate key");
+        // A non-PG target's generic suffix must not add the PostgreSQL/Kingbase note,
+        // even if its error wording came from a PostgreSQL-protocol driver.
+        String nonPg = "ERROR: duplicate key value violates unique constraint \"uq_code\""
+                + com.qqmu.jync.util.ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
+        assertThat(localizer.localize(nonPg, ZH))
+                .startsWith("目标表写入失败：违反主键或唯一约束「uq_code」")
+                .contains("重复值")
+                .doesNotContain("PostgreSQL")
+                .doesNotContain("Kingbase")
+                .doesNotContain("WHERE 谓词");
+        assertThat(localizer.localize(raw, Locale.ENGLISH)).isEqualTo(raw);
+    }
+
+    @Test
+    void damengUniqueConflictIsExplainedInChineseWithoutPostgresAdvice() {
+        String raw = "Batch write failed: Violate unique constraint on [HR_ANNUAL_DRUG]"
+                + " [HR_ANNUAL_DRUG_PK]"
                 + com.qqmu.jync.util.ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
         assertThat(localizer.localize(raw, ZH))
-                .startsWith("ERROR: duplicate key value violates unique constraint \"uq_code\"（")
-                .contains("目标唯一约束冲突")
-                .contains("WHERE 谓词")
-                .doesNotContain("unique-constraint conflict");
-        assertThat(localizer.localize(raw, Locale.ENGLISH)).isEqualTo(raw);
+                .contains("目标表「HR_ANNUAL_DRUG」写入失败")
+                .contains("「HR_ANNUAL_DRUG_PK」")
+                .contains("重复值")
+                .contains("源表没有主键")
+                .contains("无需重新全量")
+                .doesNotContain("Violate unique")
+                .doesNotContain("Batch write failed")
+                .doesNotContain("PostgreSQL")
+                .doesNotContain("Kingbase")
+                .doesNotContain("WHERE 谓词");
+    }
+
+    @Test
+    void uniqueConflictInsideFlushAndProjectSummaryIsExplainedInChinese() {
+        String raw = "Batch write failed: Violate unique constraint on [HR_ANNUAL_DRUG]"
+                + " [HR_ANNUAL_DRUG_PK]"
+                + com.qqmu.jync.util.ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
+        assertThat(localizer.localize("CDC transaction flush failed: " + raw, ZH))
+                .startsWith("CDC 事务写入失败：目标表「HR_ANNUAL_DRUG」写入失败")
+                .contains("重复值")
+                .doesNotContain("Violate unique")
+                .doesNotContain("PostgreSQL");
+        assertThat(localizer.localize(
+                "FAILED: 1 error(s) — HR_ANNUAL_DRUG: " + raw, ZH))
+                .startsWith("失败：1 项错误 — 目标表「HR_ANNUAL_DRUG」写入失败")
+                .contains("重复值")
+                .doesNotContain("Violate unique")
+                .doesNotContain("PostgreSQL");
     }
 
     @Test

@@ -54,6 +54,13 @@ public class SyncResult {
 
     private long rowsDeleted;
 
+    /**
+     * Rows handed to the target by an initial full load, including rows whose upsert found
+     * identical values and therefore reported zero changed rows. Used to stamp "last sync"
+     * even when the target already held the same data.
+     */
+    private long rowsCopied;
+
     private int tablesProcessed;
 
     private long durationMs;
@@ -89,6 +96,7 @@ public class SyncResult {
         rowsInserted += other.rowsInserted;
         rowsUpdated += other.rowsUpdated;
         rowsDeleted += other.rowsDeleted;
+        rowsCopied += other.rowsCopied;
         tablesProcessed += other.tablesProcessed;
         errors.addAll(other.errors);
         skippedTables.addAll(other.skippedTables);
@@ -104,6 +112,11 @@ public class SyncResult {
 
     public boolean hasChanges() {
         return structureChanges > 0 || totalRows() > 0;
+    }
+
+    /** Whether a run delivered rows (including an initial load over an identical target). */
+    public boolean hasLandedRows() {
+        return hasChanges() || rowsCopied > 0;
     }
 
     public String summary() {

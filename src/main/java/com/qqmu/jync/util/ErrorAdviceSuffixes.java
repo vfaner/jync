@@ -32,6 +32,24 @@ public final class ErrorAdviceSuffixes {
     public static final String SPACE_SUFFIX =
             " (out of space — not a heap issue: check disk, tablespace and temporary space).";
     public static final String UNIQUE_CONFLICT_SUFFIX =
+            " (unique-constraint conflict: the written rows duplicate a target primary key or"
+                    + " unique constraint. Jync only upserts by primary key and cannot absorb a"
+                    + " unique constraint/index outside it; if the source table has no primary"
+                    + " key and one was added on the target, duplicate values in those columns"
+                    + " are the usual cause. Clean duplicate source rows or align the source/"
+                    + "target primary key and unique indexes, then retry; a full reload is"
+                    + " usually unnecessary when only the target constraint caused it)";
+    public static final String PG_UNIQUE_CONFLICT_SUFFIX =
+            " (unique-constraint conflict: the written rows duplicate a target primary key or"
+                    + " unique constraint. Jync only upserts by primary key and cannot absorb a"
+                    + " unique constraint/index outside it; if the source table has no primary"
+                    + " key and one was added on the target, duplicate values in those columns"
+                    + " are the usual cause. On PostgreSQL/Kingbase also check partial UNIQUE"
+                    + " INDEX WHERE predicates. Clean duplicate source rows or align the source/"
+                    + "target primary key and unique indexes, then retry; a full reload is"
+                    + " usually unnecessary when only the target constraint caused it)";
+    /** Older stored rows keep this exact suffix; localization maps it to the current wording. */
+    public static final String LEGACY_UNIQUE_CONFLICT_SUFFIX =
             " (unique-constraint conflict: Jync upserts by primary key only and cannot absorb a"
                     + " unique constraint/index outside the primary key; compare the source and"
                     + " target unique indexes — on PostgreSQL/Kingbase check partial UNIQUE INDEX"
@@ -55,7 +73,8 @@ public final class ErrorAdviceSuffixes {
 
     private static final String[] ENGLISH_SUFFIXES = {
             TIMEOUT_SUFFIX, CONNECTION_RETIRED_SUFFIX, GAUSS_CONDITIONAL_SUFFIX,
-            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, UNIQUE_CONFLICT_SUFFIX,
+            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, PG_UNIQUE_CONFLICT_SUFFIX,
+            UNIQUE_CONFLICT_SUFFIX, LEGACY_UNIQUE_CONFLICT_SUFFIX,
             ETL_UNIQUE_CONFLICT_SUFFIX, DM_TRUNCATION_SUFFIX,
             DM_TRUNCATION_CONDITIONAL_SUFFIX
     };
@@ -65,7 +84,9 @@ public final class ErrorAdviceSuffixes {
             "log.detail.advice.gaussConditional",
             "log.detail.advice.gaussActual",
             "log.detail.advice.space",
+            "log.detail.advice.uniqueConflictPg",
             "log.detail.advice.uniqueConflict",
+            "log.detail.advice.uniqueConflictLegacy",
             "log.detail.advice.etlUniqueConflict",
             "log.detail.advice.dmTruncation",
             "log.detail.advice.dmTruncationConditional"

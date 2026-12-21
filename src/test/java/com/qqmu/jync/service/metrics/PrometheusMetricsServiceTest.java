@@ -21,6 +21,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.sync.FullLoadPathStats;
 
 /**
  * The Prometheus scrape body: latest stored samples, one series per project/connection, and
@@ -77,6 +78,27 @@ class PrometheusMetricsServiceTest {
                 .contains("jync_app_system_memory_ratio 0.55")
                 .contains("jync_app_disk_usage_ratio 0.61")
                 .contains("jync_app_last_sample_timestamp_seconds 1793527200");
+    }
+
+    @Test
+    void fullLoadPathDecisionsAndFallbackReasonsAreExposed() {
+        FullLoadPathStats.clear();
+        try {
+            FullLoadPathStats.record(1L, "orders",
+                    FullLoadPathStats.Path.SAME_INSTANCE_SERVER, null);
+            FullLoadPathStats.record(2L, "docs", FullLoadPathStats.Path.JDBC_COPY,
+                    FullLoadPathStats.Reason.NO_PRIMARY_KEY);
+
+            String body = service.scrape();
+
+            assertThat(body)
+                    .contains("jync_full_load_path_tables{path=\"same-instance-server\"} 1")
+                    .contains("jync_full_load_path_tables{path=\"jdbc-copy\"} 1")
+                    .contains("jync_full_load_fallback_reason_tables"
+                            + "{reason=\"NO_PRIMARY_KEY\"} 1");
+        } finally {
+            FullLoadPathStats.clear();
+        }
     }
 
     @Test

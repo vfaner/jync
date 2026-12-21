@@ -779,6 +779,13 @@ public class SyncEngine {
             if (builtTargetTable(event, outcome)) {
                 resetProgressOfCreatedTable(ctx, event.getObjectName());
             }
+            if (event.getObjectType() == ObjectType.TABLE
+                    && event.getChangeType() == ChangeType.DROP) {
+                // The source table is gone and its target was dropped: keeping its progress
+                // would permanently inflate the project's cumulative row count and leave
+                // stale resume points if a table with the same name is created later.
+                stateWriter.discardTableState(ctx.projectId(), event.getObjectName());
+            }
 
             if (affectsTableShape(event)) {
                 if (structureSync.hasPendingIndexes(ctx.projectId(), event.getObjectName())) {
@@ -2084,6 +2091,10 @@ public class SyncEngine {
         FullLoadActivity.removeLive(ctx.projectId(), table.getName());
 
         result.setTablesProcessed(result.getTablesProcessed() + 1);
+        if (tableResult.isInitialLoad()) {
+            result.setRowsCopied(result.getRowsCopied() + Math.max(0L,
+                    tableResult.getRowsCopied()));
+        }
         long changed = tableResult.getRowsChanged();
         // Gate on rows the target actually changed. A full-compare table re-upserts every row
         // on every cycle, and each of those upserts is a no-op when nothing moved — logging the

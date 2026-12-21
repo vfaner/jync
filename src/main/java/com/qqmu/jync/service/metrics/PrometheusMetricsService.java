@@ -19,6 +19,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.sync.FullLoadPathStats;
 
 /**
  * Renders the latest stored samples as a Prometheus text exposition.
@@ -64,6 +65,7 @@ public class PrometheusMetricsService {
         appendApp(out);
         appendTasks(out);
         appendConnections(out);
+        appendFullLoadPaths(out);
         return out.toString();
     }
 
@@ -188,6 +190,25 @@ public class PrometheusMetricsService {
             sample(out, "jync_connection_bytes", labels, number(sample.getBytes()));
             sample(out, "jync_connection_last_sample_timestamp_seconds", labels,
                     epochSeconds(sample.getSampledAt()));
+        }
+    }
+
+    private void appendFullLoadPaths(StringBuilder out) {
+        Map<String, Long> paths = FullLoadPathStats.pathCounts();
+        if (!paths.isEmpty()) {
+            heading(out, "jync_full_load_path_tables", "gauge",
+                    "Tables whose latest full-load write path is this path.");
+            paths.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_full_load_path_tables",
+                            label("path", entry.getKey()), number(entry.getValue())));
+        }
+        Map<String, Long> reasons = FullLoadPathStats.reasonCounts();
+        if (!reasons.isEmpty()) {
+            heading(out, "jync_full_load_fallback_reason_tables", "gauge",
+                    "Tables whose latest full-load decision carries this fallback reason.");
+            reasons.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_full_load_fallback_reason_tables",
+                            label("reason", entry.getKey()), number(entry.getValue())));
         }
     }
 

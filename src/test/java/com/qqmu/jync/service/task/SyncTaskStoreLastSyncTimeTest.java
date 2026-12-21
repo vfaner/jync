@@ -69,6 +69,17 @@ class SyncTaskStoreLastSyncTimeTest {
     }
 
     @Test
+    @DisplayName("a full load that copied identical rows still moves 上次同步")
+    void aFullLoadThatCopiedIdenticalRowsMovesTheLastSyncTime() {
+        SyncResult result = new SyncResult();
+        result.setRowsCopied(500L);
+
+        store.recordOutcome(1L, result);
+
+        assertThat(task.getLastSyncTime()).isAfter(LAST_REAL_SYNC);
+    }
+
+    @Test
     @DisplayName("a structure-only cycle counts as a change")
     void aStructureChangeMovesTheLastSyncTime() {
         SyncResult result = new SyncResult();

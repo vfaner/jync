@@ -70,9 +70,16 @@ public final class JdbcErrorAdvice {
                         || message.contains("ETL「主键更新」键冲突")
                         ? "" : ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX;
             }
-            return lower.contains("目标唯一约束冲突")
-                    || lower.contains("unique-constraint conflict")
-                    ? "" : ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
+            if (lower.contains("unique-constraint conflict")
+                    || message.contains("目标唯一约束冲突")) {
+                return "";
+            }
+            // The partial-UNIQUE-INDEX note only helps PostgreSQL-family targets; other
+            // databases must not be told to check a WHERE predicate they do not have.
+            boolean pgFamily = targetType == DatabaseType.POSTGRESQL
+                    || targetType == DatabaseType.KINGBASE;
+            return pgFamily ? ErrorAdviceSuffixes.PG_UNIQUE_CONFLICT_SUFFIX
+                    : ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
         }
         if (mentionsDmTruncation(lower, message)) {
             if (lower.contains("dameng char/nchar") || message.contains("达梦 CHAR/NCHAR")

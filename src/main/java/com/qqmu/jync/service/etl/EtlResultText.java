@@ -13,6 +13,7 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.util.ErrorAdviceSuffixes;
+import com.qqmu.jync.util.UniqueConflictMessages;
 
 /**
  * Renders an ETL task's or batch's stored run summary in the page's language.
@@ -237,8 +238,15 @@ public class EtlResultText {
         return key.startsWith("error.") ? null : localizeAdvice(error, locale);
     }
 
-    /** Translates the remedy sentence appended to a raw driver message, keeping its text. */
+    /** Rewrites recognized unique conflicts, then translates the fixed remedy sentence. */
     private String localizeAdvice(String text, Locale locale) {
+        String unique = UniqueConflictMessages.rewrite(text, locale, (key, loc, args) -> {
+            String value = messageSource.getMessage(key, args, MISSING, loc);
+            return MISSING.equals(value) ? null : value;
+        });
+        if (unique != null) {
+            return unique;
+        }
         return ErrorAdviceSuffixes.localize(text, locale, (key, loc) -> {
             String value = messageSource.getMessage(key, null, MISSING, loc);
             return MISSING.equals(value) ? null : value;

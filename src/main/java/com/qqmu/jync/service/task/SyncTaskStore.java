@@ -113,7 +113,7 @@ public class SyncTaskStore {
             // still committed the rows of the others, and freezing the timestamp for the whole
             // partial-failure period contradicted them. A cycle that moved nothing keeps the
             // previous time, success or not.
-            if (result.hasChanges()) {
+            if (result.hasLandedRows()) {
                 task.setLastSyncTime(Instant.now());
             }
             task.setLastSyncResult(truncate(result.summary()));
@@ -173,7 +173,7 @@ public class SyncTaskStore {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordStoppedOutcome(Long projectId, SyncResult result) {
         taskRepository.findByProjectId(projectId).ifPresent(task -> {
-            if (result.hasChanges()) {
+            if (result.hasLandedRows()) {
                 task.setLastSyncTime(Instant.now());
             }
             task.setLastSyncResult(truncate("Stopped before finishing"));

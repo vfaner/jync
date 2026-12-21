@@ -19,8 +19,11 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
+import com.qqmu.jync.model.ChunkCheckpoint;
 import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.SyncProgress;
+import com.qqmu.jync.repository.ChunkCheckpointRepository;
+import com.qqmu.jync.repository.FanoutProgressRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.service.metadata.MetadataSnapshotService;
 import com.qqmu.jync.service.monitor.CursorStrategy;
@@ -49,6 +52,8 @@ class SyncStateWriterLastSyncTimeTest {
 
     @Autowired private SyncStateWriter writer;
     @Autowired private SyncProgressRepository progressRepository;
+    @Autowired private ChunkCheckpointRepository checkpoints;
+    @Autowired private FanoutProgressRepository fanoutRepository;
     @Autowired private PlatformTransactionManager transactionManager;
 
     private TransactionTemplate requiresNew;
@@ -142,6 +147,20 @@ class SyncStateWriterLastSyncTimeTest {
     }
 
     @Test
+    @DisplayName("a full load that copied rows into an identical target moves 上次同步")
+    void aFullLoadThatCopiedIdenticalRowsMovesTheTablesLastSyncTime() {
+        SyncProgress progress = seededProgress(916L, "orders");
+        DataSyncService.TableSyncResult result = new DataSyncService.TableSyncResult();
+        ReflectionTestUtils.setField(result, "initialLoad", true);
+        ReflectionTestUtils.setField(result, "rowsCopied", 230L);
+
+        writer.advanceCursor(progress, result,
+                CursorStrategy.identity("id", Types.INTEGER, "test"));
+
+        assertThat(lastSyncTimeOf(916L, "orders")).isAfter(LAST_REAL_SYNC);
+    }
+
+    @Test
     @DisplayName("a delete-only cycle still counts as a change")
     void aDeleteOnlyCycleMovesTheTablesLastSyncTime() {
         SyncProgress progress = seededProgress(913L, "orders");
@@ -150,5 +169,41 @@ class SyncStateWriterLastSyncTimeTest {
                 CursorStrategy.identity("id", Types.INTEGER, "test"));
 
         assertThat(lastSyncTimeOf(913L, "orders")).isAfter(LAST_REAL_SYNC);
+    }
+
+    @Test
+    @DisplayName("CDC table progress updates even when the event table name's case differs")
+    void cdcProgressMatchesTableNamesIgnoringCase() {
+        writer.loadOrCreateProgress(917L, "ORDERS");
+
+        writer.recordCdcTableProgressBatch(917L,
+                java.util.Map.of("orders", 4L), Instant.now());
+
+        SyncProgress stored = progressRepository
+                .findByProjectIdAndObjectTypeAndObjectName(917L, ObjectType.TABLE, "ORDERS")
+                .orElseThrow(IllegalStateException::new);
+        assertThat(stored.getRowsSyncedTotal()).isEqualTo(4L);
+        assertThat(stored.getLastSyncTime()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("removing a table clears its cumulative rows, checkpoints and fan-out progress")
+    void removingATableDiscardsItsState() {
+        writer.loadOrCreateProgress(918L, "Orders");
+        checkpoints.saveAndFlush(new ChunkCheckpoint(918L, "orders", 0, 0, "[1]", 10,
+                ChunkCheckpoint.STATUS_CHUNK));
+        com.qqmu.jync.model.FanoutProgress fanout = new com.qqmu.jync.model.FanoutProgress();
+        fanout.setProjectId(918L);
+        fanout.setTargetDbId(55L);
+        fanout.setObjectType(ObjectType.TABLE);
+        fanout.setObjectName("ORDERS");
+        fanout.setRowsSyncedTotal(8L);
+        fanoutRepository.saveAndFlush(fanout);
+
+        writer.discardTableState(918L, "orders");
+
+        assertThat(progressRepository.findByProjectId(918L)).isEmpty();
+        assertThat(checkpoints.findByProjectId(918L)).isEmpty();
+        assertThat(fanoutRepository.findByProjectId(918L)).isEmpty();
     }
 }

@@ -69,10 +69,20 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
 
     /** Progress rows for one CDC change-window flush, loaded in one transaction for update. */
     @Query("select p from SyncProgress p where p.projectId = :projectId "
-            + "and p.objectType = :objectType and p.objectName in :names")
+            + "and p.objectType = :objectType and lower(p.objectName) in :names")
     List<SyncProgress> findCdcProgressRows(@Param("projectId") Long projectId,
                                            @Param("objectType") ObjectType objectType,
                                            @Param("names") java.util.Collection<String> names);
+
+    /** Drops one table's progress row when the table leaves the project's selection or source. */
+    @Transactional
+    @Modifying
+    @Query("delete from SyncProgress p where p.projectId = :projectId "
+            + "and p.objectType = :objectType and lower(p.objectName) = lower(:objectName)")
+    int deleteByProjectIdAndObjectTypeAndObjectNameIgnoreCase(
+            @Param("projectId") Long projectId,
+            @Param("objectType") ObjectType objectType,
+            @Param("objectName") String objectName);
 
     // Bulk, not a derived delete: a derived delete loads each entity before removing it.
     @Transactional

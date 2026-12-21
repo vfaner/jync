@@ -1508,6 +1508,7 @@ public class ProjectService {
         }
         project.setSyncConfig(contextFactory.serializeConfig(config));
         Project saved = projectRepository.save(project);
+        discardDeselectedTableState(saved.getId(), previousConfig, config);
         if (switching) {
             CaptureStrategy from = oldStrategy;
             CaptureStrategy to = effective;
@@ -1828,6 +1829,53 @@ public class ProjectService {
 
     public SyncConfig loadConfig(Project project) {
         return contextFactory.parseConfig(project);
+    }
+
+    /**
+     * Removes accumulated state of tables the operator just unchecked from an explicit
+     * selection. Otherwise their rows keep counting in the dashboard's "已同步行数" forever
+     * and re-adding the table later resumes from stale cursors instead of a fresh load.
+     * Progress rows are also considered as removed when the old config was the legacy
+     * "all tables" form (no explicit list to diff against).
+     */
+    private void discardDeselectedTableState(Long projectId, SyncConfig previous,
+                                             SyncConfig next) {
+        if (projectId == null || next == null || !next.isObjectSelectionExplicit()) {
+            return;
+        }
+        Set<String> selected = new HashSet<>();
+        if (next.getTables() != null) {
+            for (String table : next.getTables()) {
+                if (table != null && !table.isBlank()) {
+                    selected.add(table.trim().toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        Map<String, String> removed = new LinkedHashMap<>();
+        if (previous != null && previous.getTables() != null) {
+            for (String table : previous.getTables()) {
+                if (table != null && !table.isBlank()
+                        && !selected.contains(table.trim().toUpperCase(Locale.ROOT))) {
+                    removed.putIfAbsent(table.trim().toUpperCase(Locale.ROOT), table.trim());
+                }
+            }
+        }
+        for (SyncProgress progress : progressRepository.findByProjectId(projectId)) {
+            if (progress.getObjectType() == ObjectType.TABLE
+                    && progress.getObjectName() != null
+                    && !selected.contains(progress.getObjectName().trim()
+                            .toUpperCase(Locale.ROOT))) {
+                removed.putIfAbsent(progress.getObjectName().trim().toUpperCase(Locale.ROOT),
+                        progress.getObjectName());
+            }
+        }
+        for (String table : removed.values()) {
+            stateWriter.discardTableState(projectId, table);
+        }
+        if (!removed.isEmpty()) {
+            log.info("Project {}: cleared sync state of deselected table(s) {}",
+                    projectId, removed.values());
+        }
     }
 
     /** Enables the project and starts polling, running one cycle immediately. */

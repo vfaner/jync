@@ -25,6 +25,7 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.SyncEngine;
 import com.qqmu.jync.service.task.SyncContextFactory;
 import com.qqmu.jync.util.CryptoUtil;
@@ -109,6 +110,11 @@ class KingbaseCopyPassthroughIT {
                     "SELECT COUNT(*) FROM " + TARGET_SCHEMA + "." + TABLE
                             + " WHERE PAYLOAD IS NOT NULL AND OCTET_LENGTH(PAYLOAD) > 0"))
                     .isEqualTo("3");
+            FullLoadPathStats.Decision decision = FullLoadPathStats
+                    .snapshot(project.getId()).get(TABLE);
+            assertThat(decision).isNotNull();
+            assertThat(decision.path()).isEqualTo(FullLoadPathStats.Path.COPY_PASSTHROUGH);
+            assertThat(decision.reason()).isEqualTo(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY);
         } finally {
             try (Connection conn = DriverManager.getConnection(url, user, password);
                  Statement st = conn.createStatement()) {

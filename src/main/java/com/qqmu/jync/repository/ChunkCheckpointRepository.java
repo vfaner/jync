@@ -3,6 +3,7 @@ package com.qqmu.jync.repository;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,6 +47,14 @@ public interface ChunkCheckpointRepository extends JpaRepository<ChunkCheckpoint
 
     @Transactional
     void deleteByProjectIdAndTableName(Long projectId, String tableName);
+
+    /** Drops one table's resume points regardless of the stored spelling's case. */
+    @Transactional
+    @Modifying
+    @Query("delete from ChunkCheckpoint c where c.projectId = :projectId "
+            + "and lower(c.tableName) = lower(:tableName)")
+    int deleteByProjectIdAndTableNameIgnoreCase(@Param("projectId") Long projectId,
+                                                @Param("tableName") String tableName);
 
     /**
      * Drops one parallel range's resume rows. Used when the range is about to be reloaded

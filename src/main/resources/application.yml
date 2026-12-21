@@ -301,6 +301,11 @@ sync:
   adaptive-chunk-size: true
   chunk-target-bytes: 67108864
   min-adaptive-chunk-size: 1000
+  # Same-instance PostgreSQL/Kingbase server-side full load (INSERT ... SELECT) page caps:
+  # keep one server-side statement short so cancellation/lease checks stay responsive and
+  # target locks are released promptly. 0 disables the respective cap.
+  same-instance-chunk-max-rows: 20000
+  same-instance-chunk-target-bytes: 33554432
   # Worker threads for one chunked initial full load. Requires a single-column integer primary
   # key (MIN/MAX range split); other tables stay sequential. Workers borrow their own
   # connections per chunk, so parallelism above max-pool-size just queues on the pool. Clamped

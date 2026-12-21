@@ -272,6 +272,20 @@ class CdcBaselineServiceTest {
     }
 
     @Test
+    void aBaselineThatCopiedIdenticalRowsStillAdvancesLastSync() throws SQLException {
+        Connection sourceConn = stubSource("mysql-bin.000003", 154L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);
+        SyncResult loaded = new SyncResult();
+        loaded.setRowsCopied(800L);
+        when(engine.runCycle(any(SyncContext.class))).thenReturn(loaded);
+
+        service.runBaseline(ctx(7L), () -> true);
+
+        verify(taskStore).markCdcDataApplied(7L);
+        verify(positionStore).markBaselineDone(7L);
+    }
+
+    @Test
     void aBaselineThatMovedNothingKeepsThePreviousLastSync() throws SQLException {
         Connection sourceConn = stubSource("mysql-bin.000003", 154L, "OFF", null);
         when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);

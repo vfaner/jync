@@ -15,6 +15,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -41,6 +42,7 @@ import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.ChunkCheckpoint;
+import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChunkCheckpointRepository;
@@ -101,6 +103,7 @@ public class DataSyncService {
     private static final java.util.HexFormat HEX_FORMAT = java.util.HexFormat.of();
 
     private final SyncProperties properties;
+    private final com.qqmu.jync.config.I18nConfig.MessageSourceAccessorHolder messages;
 
     /**
      * Intra-table resume points of chunked full loads. Null only in hand-built instances
@@ -972,7 +975,7 @@ public class DataSyncService {
     private final java.util.Set<String> knownNonEmptyTargets =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    /** Tables already logged once as using the same-product COPY OUT -> COPY IN passthrough. */
+    /** Tables already logged once as using the PG/Kingbase COPY OUT -> COPY IN passthrough. */
     private final java.util.Set<String> pgCopyPassthroughNotices =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -980,8 +983,16 @@ public class DataSyncService {
     private final java.util.Set<String> pgCopyPassthroughFallbackNotices =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Tables already logged once with their selected full-load path and fallback reason. */
+    private final java.util.Set<String> fullLoadPathNotices =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /** Per-table COPY passthrough plans (column mapping/type validation) cached across chunks. */
     private final Map<String, CachedSameProductCopyPlan> sameProductCopyPlans =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Tables whose same-instance server-side SQL attempt failed; skip retrying per chunk. */
+    private final Map<String, Long> sameInstanceServerCopyBlocked =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private record SameProductCopyPlan(String projection, List<String> targetNames,
@@ -1009,7 +1020,10 @@ public class DataSyncService {
         knownNonEmptyTargets.removeIf(key -> key.startsWith(prefix));
         pgCopyPassthroughNotices.removeIf(key -> key.startsWith(prefix));
         pgCopyPassthroughFallbackNotices.removeIf(key -> key.startsWith(prefix));
+        fullLoadPathNotices.removeIf(key -> key.startsWith(prefix));
         sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(prefix));
+        FullLoadPathStats.evictProject(projectId);
+        sameInstanceServerCopyBlocked.keySet().removeIf(key -> key.startsWith(prefix));
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
         nullCursorOverCap.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -1040,13 +1054,19 @@ public class DataSyncService {
     }
 
     public DataSyncService(SyncProperties properties) {
-        this(properties, null);
+        this(properties, null, null);
+    }
+
+    public DataSyncService(SyncProperties properties, ChunkCheckpointRepository checkpoints) {
+        this(properties, checkpoints, null);
     }
 
     @Autowired
-    public DataSyncService(SyncProperties properties, ChunkCheckpointRepository checkpoints) {
+    public DataSyncService(SyncProperties properties, ChunkCheckpointRepository checkpoints,
+                           com.qqmu.jync.config.I18nConfig.MessageSourceAccessorHolder messages) {
         this.properties = properties;
         this.checkpoints = checkpoints;
+        this.messages = messages;
     }
 
     /** Outcome of synchronizing one table. */
@@ -3764,6 +3784,40 @@ public class DataSyncService {
         return (int) Math.max(floor, bySize);
     }
 
+    /**
+     * Same-instance server-side pages are single SQL statements that hold target locks and
+     * cannot observe cancellation/lease checks until they return. Cap their row and estimated
+     * byte size separately from the general adaptive floor, which is allowed to go down to 1.
+     */
+    int serverSideChunkSize(int chunkSize, long rowBytes) {
+        if (chunkSize <= 0) {
+            return chunkSize;
+        }
+        int capped = chunkSize;
+        int maxRows = properties.getSameInstanceChunkMaxRows();
+        if (maxRows > 0) {
+            capped = Math.min(capped, maxRows);
+        }
+        long targetBytes = properties.getSameInstanceChunkTargetBytes();
+        if (targetBytes > 0 && rowBytes > 0) {
+            long byBytes = Math.max(1L, targetBytes / rowBytes);
+            capped = (int) Math.min(capped, Math.min(Integer.MAX_VALUE, byBytes));
+        }
+        return Math.max(1, capped);
+    }
+
+    private boolean sameInstancePageCapApplies(TableMeta table, String targetTable,
+                                               SyncContext ctx) {
+        return ctx != null && table != null
+                && ctx.getConfig() != null
+                && ctx.effectiveSourceType() == ctx.effectiveTargetType()
+                && pgCopyProduct(ctx.effectiveSourceType())
+                && sameInstanceCandidate(ctx)
+                && serverSidePkOrderingSafe(table)
+                && !sourceAndTargetSameTable(ctx, table, targetTable)
+                && ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp();
+    }
+
     private long actualRowBytes(TableMeta table, Connection sourceConn, SyncContext ctx) {
         MetadataReader.TableStat stat = tableStat(table, sourceConn, ctx);
         if (stat == null || stat.rows() == null || stat.bytes() == null
@@ -3903,46 +3957,135 @@ public class DataSyncService {
         }
     }
 
+    /** Per-copy-pass choice recorded once per full-load table in {@link FullLoadPathStats}. */
+    private static final class FullLoadPathChoice {
+        private FullLoadPathStats.Path path;
+        private FullLoadPathStats.Reason reason;
+        private String detail;
+
+        private void hit(FullLoadPathStats.Path selected) {
+            this.path = selected;
+        }
+
+        private void skip(FullLoadPathStats.Reason why, String info) {
+            this.reason = why;
+            this.detail = info;
+        }
+    }
+
+    private static String shortError(Throwable e) {
+        if (e == null) {
+            return null;
+        }
+        String text = e.toString().replaceAll("\\s+", " ").trim();
+        return text.length() <= 200 ? text : text.substring(0, 197) + "...";
+    }
+
+    private void recordFullLoadPath(SyncContext ctx, TableMeta table,
+                                    FullLoadPathChoice choice, boolean fullLoad) {
+        if (!fullLoad || ctx == null || table == null || choice == null) {
+            return;
+        }
+        FullLoadPathStats.Path path = choice.path == null
+                ? FullLoadPathStats.Path.JDBC_COPY : choice.path;
+        FullLoadPathStats.Reason reason = choice.reason;
+        if (path == FullLoadPathStats.Path.JDBC_COPY && reason == null) {
+            reason = FullLoadPathStats.Reason.STANDARD_PATH;
+        }
+        FullLoadPathStats.record(cacheProjectId(ctx), table.getName(), path, reason);
+        String key = projectScope(ctx) + ":path:" + table.getName() + "|" + path.code()
+                + "|" + (reason == null ? "" : reason.code());
+        if (!fullLoadPathNotices.add(key)) {
+            return;
+        }
+        String reasonText = reasonDescription(reason);
+        String reasonLabel = reason == null ? "" : reasonText == null
+                ? reason.code() : reason.code() + " - " + reasonText;
+        if (path == FullLoadPathStats.Path.JDBC_COPY) {
+            log.info("Full load of {} uses standard JDBC/COPY path ({}){}", table.getName(),
+                    reasonLabel, choice.detail == null ? "" : ": " + choice.detail);
+        } else if (reason != null) {
+            log.debug("Full load of {} uses {} (preferred path skipped: {}){}",
+                    table.getName(), path.code(), reasonLabel,
+                    choice.detail == null ? "" : ": " + choice.detail);
+        }
+    }
+
     /**
-     * Same-product PostgreSQL/Kingbase full-load fast path: stream source
+     * Resolves a path fallback reason through Spring's message bundle (Chinese for backend
+     * logs, matching the product's default locale). Hand-built service instances without a
+     * MessageSource fall back to the stable code alone.
+     */
+    private String reasonDescription(FullLoadPathStats.Reason reason) {
+        if (reason == null || messages == null) {
+            return null;
+        }
+        String key = reason.messageKey();
+        try {
+            String text = messages.get(key, java.util.Locale.SIMPLIFIED_CHINESE);
+            if (text != null && !text.isBlank() && !key.equals(text)) {
+                return text;
+            }
+        } catch (RuntimeException ignored) {
+            // A missing/corrupt bundle must never break a full load.
+        }
+        return null;
+    }
+
+    /**
+     * PostgreSQL-family (PostgreSQL / Kingbase) full-load fast path: stream source
      * {@code COPY (SELECT ...) TO STDOUT CSV} bytes directly into target {@code COPY ...
      * FROM STDIN CSV}. For a non-empty target the bytes land in the same UNLOGGED staging
      * table the normal writer uses and are merged with one ON CONFLICT statement. The source
      * server produces the wire text and the target server parses it, so Java never decodes or
      * re-renders each row (the dominant cost in the JDBC path).
      *
-     * <p>Eligibility is deliberately strict: exact same effective product (PostgreSQL or
-     * Kingbase), both live drivers expose the COPY API, no column cleansing rules, matching
-     * column types/names, common scalar types whose COPY text is locale/session-independent,
-     * and PK types the CSV boundary tracker can decode for checkpointing. Anything else
-     * returns {@code null} with no side effects and falls back to the normal JDBC/COPY writer.
+     * <p>Eligibility is deliberately strict: both products are PostgreSQL-family and both
+     * live drivers expose the COPY API, no column cleansing rules, matching canonical column
+     * types/names, common scalar types whose COPY text is locale/session-independent, and PK
+     * types the CSV boundary tracker can decode for checkpointing. Same-product and
+     * cross-product PG/Kingbase both use this path; anything else returns {@code null} with
+     * no side effects and falls back to the normal JDBC/COPY writer.
      */
     private WriteStats trySameProductPgCopy(Connection sourceConn, Connection targetConn,
                                             String selectSql, List<Object> params,
                                             TableMeta table, String targetTable, SyncContext ctx,
                                             List<String> pkColumns, boolean insertFirst,
                                             boolean bulkMergeEligible, PkCursor sink,
-                                            ThroughputMeter throughput) throws SQLException {
+                                            ThroughputMeter throughput,
+                                            FullLoadPathChoice pathChoice) throws SQLException {
         if (sourceConn == null || targetConn == null || table == null || ctx == null
                 || ctx.getConfig() == null || ctx.getSourceConfig() == null
-                || ctx.getTargetConfig() == null || !properties.isPgCopyBaseline()
-                || !table.hasPrimaryKey() || pkColumns == null || pkColumns.isEmpty()
-                || sink == null || selectSql == null
-                || !selectSql.regionMatches(true, 0, "SELECT *", 0, 8)) {
+                || ctx.getTargetConfig() == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.UNSUPPORTED_DATABASE, null);
+            return null;
+        }
+        if (!properties.isPgCopyBaseline()) {
+            pathChoice.skip(FullLoadPathStats.Reason.PG_COPY_DISABLED, null);
+            return null;
+        }
+        if (!table.hasPrimaryKey() || pkColumns == null || pkColumns.isEmpty()
+                || sink == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.NO_PRIMARY_KEY, null);
+            return null;
+        }
+        if (selectSql == null || !selectSql.regionMatches(true, 0, "SELECT *", 0, 8)) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
             return null;
         }
         DatabaseType sourceType = ctx.effectiveSourceType();
         DatabaseType targetType = ctx.effectiveTargetType();
-        if (sourceType != targetType
-                || (sourceType != DatabaseType.KINGBASE
-                    && sourceType != DatabaseType.POSTGRESQL)) {
+        if (!pgCopyProduct(sourceType) || !pgCopyProduct(targetType)) {
+            pathChoice.skip(FullLoadPathStats.Reason.UNSUPPORTED_DATABASE, null);
             return null;
         }
         if (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
                 || !PgCopyBridge.available(targetConn, targetType)) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_DRIVER_UNAVAILABLE, null);
             return null;
         }
         if (!ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()) {
+            pathChoice.skip(FullLoadPathStats.Reason.COLUMN_CLEANSER, null);
             return null;
         }
         String planKey = sameProductCopyPlanKey(ctx, table, targetTable, pkColumns,
@@ -3959,6 +4102,7 @@ public class DataSyncService {
             plan = built;
         }
         if (plan == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_PLAN_UNSUPPORTED, null);
             return null;
         }
         List<String> targetNames = plan.targetNames();
@@ -3966,10 +4110,6 @@ public class DataSyncService {
         List<Integer> pkTypes = plan.pkTypes();
         List<String> pkTypeNames = plan.pkTypeNames();
         String projected = "SELECT " + plan.projection() + selectSql.substring(8);
-        String sourceSelect = inlinePgCopyParams(projected, params);
-        if (sourceSelect == null) {
-            return null;
-        }
         String stagingTable = null;
         if (!insertFirst) {
             // Non-empty target: the normal writer stages the chunk in an UNLOGGED clone and
@@ -3981,11 +4121,13 @@ public class DataSyncService {
                         && table.getApproximateRowCount() != null
                         && table.getApproximateRowCount() < properties.getBulkMergeMinRows())
                     || stagingLatch(ctx, targetTable).broken()) {
+                pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
                 return null;
             }
             String stagingKey = stagingReuseKey(ctx, targetTable);
             Long blockedUntil = stagingUnavailableUntil.get(stagingKey);
             if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+                pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
                 return null;
             }
             String reusable = reusableStagingTables.get(stagingKey);
@@ -4000,6 +4142,7 @@ public class DataSyncService {
                 if (stagingTable == null) {
                     stagingUnavailableUntil.put(stagingKey,
                             System.currentTimeMillis() + STAGING_UNAVAILABLE_TTL_MS);
+                    pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
                     return null;
                 }
                 reusableStagingTables.put(stagingKey, stagingTable);
@@ -4007,9 +4150,24 @@ public class DataSyncService {
             }
         }
         String writeTable = stagingTable == null ? targetTable : stagingTable;
+        // Same database instance on both ends: a server-side INSERT ... SELECT avoids moving
+        // the row payloads through this JVM at all. It is strictly optional and falls back to
+        // the streamed COPY path below on any pre-commit failure.
+        WriteStats serverSide = trySameInstancePgCopy(sourceConn, targetConn, projected, params,
+                table, targetTable, writeTable, stagingTable, ctx, targetNames, pkTargetNames,
+                sink, throughput, pathChoice);
+        if (serverSide != null) {
+            return serverSide;
+        }
+        String sourceSelect = inlinePgCopyParams(projected, params);
+        if (sourceSelect == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_PARAM_UNSUPPORTED, null);
+            return null;
+        }
         String targetCopySql = ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(),
                 writeTable, targetNames);
         if (targetCopySql == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
             return null;
         }
         String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT CSV";
@@ -4071,10 +4229,15 @@ public class DataSyncService {
             stats.read = copied;
             stats.inserted = copied;
             throughput.logSummary(stats.changedRows());
+            pathChoice.hit(FullLoadPathStats.Path.COPY_PASSTHROUGH);
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
-                log.info("Full load of {} streams {} COPY OUT -> COPY IN directly",
-                        table.getName(), sourceType);
+                String skipText = reasonDescription(pathChoice.reason);
+                String skipReason = pathChoice.reason == null ? ""
+                        : skipText == null ? " [" + pathChoice.reason.code() + "]"
+                        : " [" + pathChoice.reason.code() + ": " + skipText + "]";
+                log.info("Full load of {} streams {} COPY OUT -> {} COPY IN directly{}",
+                        table.getName(), sourceType, targetType, skipReason);
             }
             return stats;
         } catch (Exception e) {
@@ -4094,6 +4257,7 @@ public class DataSyncService {
                 // expression or target constraint can never fail a table that would have
                 // loaded through the normal path.
                 rollbackQuietly(targetConn);
+                pathChoice.skip(FullLoadPathStats.Reason.COPY_PRE_COMMIT_FALLBACK, shortError(e));
                 String fallbackKey = projectScope(ctx) + ":" + table.getName();
                 if (pgCopyPassthroughFallbackNotices.add(fallbackKey)) {
                     log.warn("Same-family COPY passthrough failed for {} ({}); falling back"
@@ -4123,6 +4287,354 @@ public class DataSyncService {
     private static void closeQuietly(PgCopyBridge.CopyOutStream stream) {
         if (stream != null) {
             stream.close();
+        }
+    }
+
+    /**
+     * Same-database server-side fast path: when source and target are the same
+     * PostgreSQL/Kingbase database instance (same cluster + current_database), run one
+     * {@code INSERT ... SELECT ... LIMIT n RETURNING pk} on the target connection. No row
+     * payload crosses the network or passes through Java; only the last primary key (for the
+     * chunk checkpoint) comes back. A savepoint isolates any failure so the caller can fall
+     * back to the streamed COPY path without losing the surrounding transaction.
+     */
+    private WriteStats trySameInstancePgCopy(Connection sourceConn, Connection targetConn,
+                                             String projected, List<Object> params,
+                                             TableMeta table, String targetTable,
+                                             String writeTable, String stagingTable,
+                                             SyncContext ctx, List<String> targetNames,
+                                             List<String> pkTargetNames, PkCursor sink,
+                                             ThroughputMeter throughput,
+                                             FullLoadPathChoice pathChoice) throws SQLException {
+        if (sourceConn == null || targetConn == null || ctx == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK, "no connection");
+            return null;
+        }
+        if (ctx.effectiveSourceType() != ctx.effectiveTargetType()) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_TYPE_MISMATCH, null);
+            return null;
+        }
+        if (!pgCopyProduct(ctx.effectiveSourceType())) {
+            pathChoice.skip(FullLoadPathStats.Reason.UNSUPPORTED_DATABASE, null);
+            return null;
+        }
+        FullLoadPathStats.Reason endpointSkip = sameInstanceEndpointSkipReason(ctx);
+        if (endpointSkip != null) {
+            pathChoice.skip(endpointSkip, null);
+            return null;
+        }
+        if (!serverSidePkOrderingSafe(table)) {
+            pathChoice.skip(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY, null);
+            return null;
+        }
+        if (sourceAndTargetSameTable(ctx, table, targetTable)) {
+            pathChoice.skip(FullLoadPathStats.Reason.SAME_TABLE, null);
+            return null;
+        }
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + String.valueOf(writeTable).toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        if (!sameDatabaseInstance(sourceConn, targetConn, ctx)) {
+            pathChoice.skip(FullLoadPathStats.Reason.INSTANCE_MISMATCH, null);
+            return null;
+        }
+        SqlDialect targetDialect = ctx.getTargetDialect();
+        String targetQualified = targetDialect.qualify(ctx.getTargetSchema(), writeTable);
+        String insertColumns = targetNames.stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String returning = pkTargetNames.stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String descending = pkTargetNames.stream()
+                .map(column -> targetDialect.quoteIdentifier(column) + " DESC")
+                .collect(java.util.stream.Collectors.joining(", "));
+        String serverSql = "WITH jync_inserted AS (INSERT INTO " + targetQualified + " ("
+                + insertColumns + ") " + projected + " RETURNING " + returning
+                + ") SELECT COUNT(*) OVER(), " + returning + " FROM jync_inserted ORDER BY "
+                + descending + " LIMIT 1";
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_copy");
+            long start = System.nanoTime();
+            long rows = 0L;
+            List<Object> lastPk = null;
+            try (PreparedStatement ps = targetConn.prepareStatement(serverSql)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        rows = rs.getLong(1);
+                        ResultSetMetaData md = rs.getMetaData();
+                        lastPk = new ArrayList<>(pkTargetNames.size());
+                        for (int i = 0; i < pkTargetNames.size(); i++) {
+                            int column = i + 2;
+                            lastPk.add(JdbcRowMapper.readValue(rs, column,
+                                    md.getColumnType(column), md.getColumnTypeName(column),
+                                    ctx.effectiveSourceType()));
+                        }
+                    }
+                }
+            }
+            if (stagingTable != null) {
+                mergeStagingTable(targetConn, ctx, targetTable, stagingTable, targetNames,
+                        pkTargetNames);
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hit(FullLoadPathStats.Path.SAME_INSTANCE_SERVER);
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
+                        + " directly ({} -> {})", table.getName(), ctx.effectiveSourceType(),
+                        ctx.effectiveTargetType());
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK, shortError(e));
+                log.debug("Same-instance server-side load of {} unavailable ({}); falling back"
+                        + " to streamed COPY", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("same-instance server-side load failed: " + e, e);
+        }
+    }
+
+    /**
+     * Server-side ordering/checkpoint comes back through the target PK columns; text key
+     * ordering can differ from the source column's collation, so keep text-keyed tables on
+     * the streamed COPY path where the boundary comes from source-ordered rows.
+     */
+    private static boolean serverSidePkOrderingSafe(TableMeta table) {
+        if (table == null || !table.hasPrimaryKey()) {
+            return false;
+        }
+        for (String pk : table.getPrimaryKeys()) {
+            int type = table.column(pk).map(ColumnMeta::getJdbcType).orElse(Types.OTHER);
+            if (type == Types.CHAR || type == Types.VARCHAR || type == Types.LONGVARCHAR
+                    || type == Types.NCHAR || type == Types.NVARCHAR
+                    || type == Types.LONGNVARCHAR || type == Types.CLOB
+                    || type == Types.NCLOB) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean sameInstanceCandidate(SyncContext ctx) {
+        return sameInstanceEndpointSkipReason(ctx) == null;
+    }
+
+    private static FullLoadPathStats.Reason sameInstanceEndpointSkipReason(SyncContext ctx) {
+        String source = endpointKey(ctx.getSourceConfig(), ctx.effectiveSourceType());
+        String target = endpointKey(ctx.getTargetConfig(), ctx.effectiveTargetType());
+        if (source == null || target == null) {
+            return FullLoadPathStats.Reason.ENDPOINT_UNKNOWN;
+        }
+        return source.equals(target) ? null : FullLoadPathStats.Reason.CROSS_INSTANCE;
+    }
+
+    private static String endpointKey(DatabaseConfig config, DatabaseType type) {
+        if (config == null) {
+            return null;
+        }
+        String host = config.getHost();
+        int port = config.getPort() != null && config.getPort() > 0
+                ? config.getPort() : (type == null ? 5432 : type.getDefaultPort());
+        String database = config.getDatabaseName();
+        String custom = config.getCustomUrl();
+        if (custom != null && !custom.isBlank()) {
+            String trimmed = custom.trim();
+            int scheme = trimmed.indexOf("://");
+            if (scheme < 0 || !trimmed.regionMatches(true, 0, "jdbc:", 0, 5)) {
+                return null;
+            }
+            String rest = trimmed.substring(scheme + 3);
+            int end = rest.length();
+            for (char delimiter : new char[]{'/', '?', ';'}) {
+                int at = rest.indexOf(delimiter);
+                if (at >= 0 && at < end) {
+                    end = at;
+                }
+            }
+            String authority = rest.substring(0, end);
+            int atSign = authority.lastIndexOf('@');
+            if (atSign >= 0) {
+                authority = authority.substring(atSign + 1);
+            }
+            if (authority.isEmpty() || authority.indexOf(',') >= 0
+                    || authority.indexOf('(') >= 0 || authority.indexOf('=') >= 0) {
+                return null;
+            }
+            if (authority.startsWith("[")) {
+                int close = authority.indexOf(']');
+                if (close <= 1) {
+                    return null;
+                }
+                host = authority.substring(1, close);
+                if (close + 1 < authority.length()) {
+                    if (authority.charAt(close + 1) != ':') {
+                        return null;
+                    }
+                    Integer parsed = parseEndpointPort(authority.substring(close + 2), port);
+                    if (parsed == null) {
+                        return null;
+                    }
+                    port = parsed;
+                }
+            } else {
+                int colon = authority.lastIndexOf(':');
+                if (colon >= 0 && authority.indexOf(':') == colon) {
+                    host = authority.substring(0, colon);
+                    Integer parsed = parseEndpointPort(authority.substring(colon + 1), port);
+                    if (parsed == null) {
+                        return null;
+                    }
+                    port = parsed;
+                } else {
+                    host = authority;
+                }
+            }
+            int slash = rest.indexOf('/');
+            if (slash >= 0) {
+                int query = rest.indexOf('?', slash + 1);
+                database = rest.substring(slash + 1, query < 0 ? rest.length() : query);
+            }
+        }
+        if (host == null || host.isBlank() || database == null || database.isBlank()) {
+            return null;
+        }
+        return type + "|" + host.trim().toLowerCase(java.util.Locale.ROOT) + ":" + port
+                + "/" + database.trim();
+    }
+
+    private static Integer parseEndpointPort(String text, int fallback) {
+        if (text == null || text.isBlank()) {
+            return fallback;
+        }
+        try {
+            int parsed = Integer.parseInt(text.trim());
+            return parsed >= 1 && parsed <= 65535 ? parsed : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private boolean sameDatabaseInstance(Connection sourceConn, Connection targetConn,
+                                         SyncContext ctx) {
+        ServerDatabase source = serverDatabase(sourceConn);
+        if (source == null) {
+            return false;
+        }
+        Savepoint savepoint = null;
+        try {
+            savepoint = targetConn.setSavepoint("jync_identity");
+            ServerDatabase target = serverDatabase(targetConn);
+            boolean same = target != null && source.equals(target);
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            return same;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not compare source/target database identity: {}", e.toString());
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            return false;
+        }
+    }
+
+    private ServerDatabase serverDatabase(Connection conn) {
+        try (Statement st = conn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getMetadataQueryTimeoutSeconds());
+            try (ResultSet rs = st.executeQuery(
+                    "SELECT system_identifier::text, current_database()"
+                            + " FROM pg_control_system()")) {
+                if (rs.next()) {
+                    String system = rs.getString(1);
+                    String database = rs.getString(2);
+                    if (system != null && database != null) {
+                        return new ServerDatabase(system, database);
+                    }
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read PostgreSQL/Kingbase server identity: {}", e.toString());
+        }
+        return null;
+    }
+
+    private record ServerDatabase(String systemIdentifier, String database) {
+    }
+
+    private static boolean sourceAndTargetSameTable(SyncContext ctx, TableMeta table,
+                                                    String targetTable) {
+        if (table == null || targetTable == null
+                || !table.getName().equalsIgnoreCase(targetTable)) {
+            return false;
+        }
+        String sourceSchema = ctx.getSourceSchema();
+        String targetSchema = ctx.getTargetSchema();
+        if (sourceSchema == null || sourceSchema.isBlank()
+                || targetSchema == null || targetSchema.isBlank()) {
+            return true;
+        }
+        return sourceSchema.equalsIgnoreCase(targetSchema);
+    }
+
+    private void rollbackToSavepointQuietly(Connection targetConn, Savepoint savepoint) {
+        try {
+            targetConn.rollback(savepoint);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not roll back to savepoint: {}", e.toString());
+        }
+    }
+
+    private void releaseSavepointQuietly(Connection targetConn, Savepoint savepoint) {
+        if (savepoint == null) {
+            return;
+        }
+        try {
+            targetConn.releaseSavepoint(savepoint);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not release savepoint: {}", e.toString());
         }
     }
 
@@ -4273,6 +4785,10 @@ public class DataSyncService {
                     "timestamp", "timestamptz", "uuid", "json", "jsonb" -> true;
             default -> false;
         };
+    }
+
+    private static boolean pgCopyProduct(DatabaseType type) {
+        return type == DatabaseType.KINGBASE || type == DatabaseType.POSTGRESQL;
     }
 
     private static String canonicalCopyType(String typeName) {
@@ -4473,20 +4989,29 @@ public class DataSyncService {
         // output straight into the target COPY input, avoiding JDBC row mapping and CSV
         // rendering entirely. Only an empty-target direct load (plain COPY INSERT) qualifies;
         // every unsupported shape returns null and continues on the established path.
+        FullLoadPathChoice pathChoice = new FullLoadPathChoice();
         WriteStats direct;
         try {
             direct = trySameProductPgCopy(sourceConn, targetConn, selectSql, params,
                     table, targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
-                    throughput);
+                    throughput, pathChoice);
         } catch (SQLException | RuntimeException e) {
             rollbackQuietly(targetConn);
             restoreTargetAutoCommit(targetConn, originalAutoCommit);
             throw e;
         }
         if (direct != null) {
+            recordFullLoadPath(ctx, table, pathChoice, bulkMergeEligible);
             restoreTargetAutoCommit(targetConn, originalAutoCommit);
             return direct;
         }
+        if (pathChoice.path == null) {
+            pathChoice.hit(FullLoadPathStats.Path.JDBC_COPY);
+        }
+        if (pathChoice.reason == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.STANDARD_PATH, null);
+        }
+        recordFullLoadPath(ctx, table, pathChoice, bulkMergeEligible);
         long queryStarted = System.nanoTime();
         try (PreparedStatement select = sourceConn.prepareStatement(selectSql)) {
             sourceRead = SourceReadSession.begin(sourceConn, needsSourceTransaction(ctx));
@@ -7162,6 +7687,13 @@ public class DataSyncService {
         boolean insertFirst = useInsertFirst(targetConn, ctx, targetTable,
                 table.getPrimaryKeys());
         int chunkSize = chunkSizeFor(table, sourceConn, ctx);
+        if (sameInstancePageCapApplies(table, targetTable, ctx)) {
+            long rowBytes = actualRowBytes(table, sourceConn, ctx);
+            if (rowBytes <= 0) {
+                rowBytes = estimatedRowBytes(table);
+            }
+            chunkSize = serverSideChunkSize(chunkSize, rowBytes);
+        }
         boolean done = parallelism > 1
                 ? parallelChunkedLoad(sourceConn, targetConn, table, targetTable, strategy,
                         watermark, upperBound, ctx, chunkSize, result, saved, parallelism,

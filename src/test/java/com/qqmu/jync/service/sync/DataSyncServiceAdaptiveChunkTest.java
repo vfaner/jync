@@ -63,6 +63,23 @@ class DataSyncServiceAdaptiveChunkTest {
     }
 
     @Test
+    void serverSidePagesAreCappedByRowsAndBytes() {
+        SyncProperties properties = new SyncProperties();
+        properties.setSameInstanceChunkMaxRows(20_000);
+        properties.setSameInstanceChunkTargetBytes(32L * 1024 * 1024);
+        DataSyncService service = new DataSyncService(properties);
+
+        assertThat(service.serverSideChunkSize(100_000, 100)).isEqualTo(20_000);
+        assertThat(service.serverSideChunkSize(100_000, 64L * 1024)).isEqualTo(512);
+        assertThat(service.serverSideChunkSize(100_000, 64L * 1024 * 1024)).isEqualTo(1);
+        assertThat(service.serverSideChunkSize(100, 100)).isEqualTo(100);
+
+        properties.setSameInstanceChunkMaxRows(0);
+        properties.setSameInstanceChunkTargetBytes(0);
+        assertThat(service.serverSideChunkSize(100_000, 64L * 1024)).isEqualTo(100_000);
+    }
+
+    @Test
     void wideTablesAreNotSmallTablesAndUseASmallerFetchBuffer() {
         SyncProperties properties = new SyncProperties();
         properties.setSmallTableFastPathMaxBytes(1L * 1024 * 1024);

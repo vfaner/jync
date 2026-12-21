@@ -1416,6 +1416,23 @@ class ProjectServiceTest {
     }
 
     @Test
+    void deselectedTablesLoseTheirAccumulatedSyncState() {
+        Project existing = storedProject(1L, false);
+        existing.setSyncConfig("{\"tables\":[\"A\",\"B\"],\"objectSelectionExplicit\":true}");
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(existing));
+        when(contextFactory.serializeConfig(any())).thenReturn("{}");
+        when(projectRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        SyncConfig config = new SyncConfig();
+        config.setObjectSelectionExplicit(true);
+        config.setTables(new java.util.LinkedHashSet<>(java.util.List.of("A")));
+
+        service.saveConfig(1L, config, AccessGuard.system());
+
+        verify(stateWriter).discardTableState(1L, "B");
+        verify(stateWriter, never()).discardTableState(1L, "A");
+    }
+
+    @Test
     void anUnchangedMappingStillSavesWhileEnabled() {
         Project existing = storedProject(1L, true);
         existing.setSyncConfig("{\"tables\":[\"A\"]}");

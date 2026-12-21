@@ -1317,7 +1317,7 @@ public class CdcBaselineService {
             // days old, right next to a position that had just been written. Only the
             // timestamp: status and the result summary belong to the consumer's lifecycle
             // (see SyncTaskStore.markCdcDataApplied).
-            if (result.hasChanges()) {
+            if (result.hasLandedRows()) {
                 try {
                     taskStore.markCdcDataApplied(projectId);
                 } catch (RuntimeException e) {

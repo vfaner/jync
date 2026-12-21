@@ -27,6 +27,8 @@ public class SyncProperties {
         fullLoadBatchSize = clamp(fullLoadBatchSize, 1, 20_000);
         fullLoadFetchSize = clamp(fullLoadFetchSize, 1, 100_000);
         chunkSize = Math.max(0, chunkSize);
+        sameInstanceChunkMaxRows = clamp(sameInstanceChunkMaxRows, 0, 1_000_000);
+        sameInstanceChunkTargetBytes = Math.max(0L, sameInstanceChunkTargetBytes);
         fullLoadParallelism = clamp(fullLoadParallelism, 1, 8);
         maxPoolSize = clamp(maxPoolSize, 1, 100);
         metadataSharedInstanceParallelismCap = clamp(
@@ -235,6 +237,22 @@ public class SyncProperties {
 
     /** Set false to use {@link #chunkSize} verbatim for every table. */
     private volatile boolean adaptiveChunkSize = true;
+
+    /**
+     * Row ceiling for one same-instance server-side full-load page ({@code INSERT ... SELECT
+     * ... LIMIT n RETURNING}). A single server-side statement holds target locks and cannot
+     * observe cancellation or lease checks until it returns, so chunked pages are kept short
+     * even when the table is narrow. 0 disables the row cap.
+     */
+    private volatile int sameInstanceChunkMaxRows = 20_000;
+
+    /**
+     * Estimated-byte ceiling for one same-instance server-side full-load page. Wide-row/LOB
+     * tables are reduced to fit; unlike the general adaptive floor this cap is allowed to go
+     * down to one row so a huge row cannot create one multi-second lock-holding statement.
+     * 0 disables the byte cap.
+     */
+    private volatile long sameInstanceChunkTargetBytes = 32L * 1024 * 1024;
 
     /**
      * Worker threads for one chunked initial full load; 1 keeps the load fully sequential.

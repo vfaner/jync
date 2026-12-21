@@ -17,9 +17,11 @@ import com.qqmu.jync.model.ObjectType;
 import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChangeLogRepository;
 import com.qqmu.jync.repository.ChunkCheckpointRepository;
+import com.qqmu.jync.repository.FanoutProgressRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.service.metadata.MetadataSnapshotService;
 import com.qqmu.jync.service.monitor.CursorStrategy;
+import com.qqmu.jync.service.task.SyncTaskStore;
 import com.qqmu.jync.util.DigestUtil;
 
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +47,18 @@ public class SyncStateWriter {
     private final ChangeLogRepository changeLogRepository;
     private final MetadataSnapshotService snapshotService;
     private final ChunkCheckpointRepository checkpointRepository;
+    /** Throttles the live project-list timestamp during a long multi-table initial load. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> lastTaskSyncMarkAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long TASK_SYNC_MARK_MIN_INTERVAL_MS = 1_000L;
+
+    /** Optional: keeps the project-list "last sync" live as tables land rows. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SyncTaskStore taskStore;
+
+    /** Optional: per-target fan-out progress rows are cleaned when a table is removed. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FanoutProgressRepository fanoutProgress;
 
     public SyncStateWriter(SyncProgressRepository progressRepository,
                            ChangeLogRepository changeLogRepository,
@@ -118,9 +132,11 @@ public class SyncStateWriter {
                 FullLoadActivity.removeLive(advance.progress().getProjectId(),
                         advance.progress().getObjectName());
             }
+            markProjectLanded(drained);
         } catch (org.springframework.dao.OptimisticLockingFailureException e) {
             log.warn("Batched progress save clashed with a concurrent write ({}); retrying"
                     + " {} row(s) individually", e.getMessage(), drained.size());
+            boolean landed = false;
             for (PendingAdvance advance : drained) {
                 try {
                     SyncProgress fresh = progressRepository
@@ -128,6 +144,7 @@ public class SyncStateWriter {
                     if (fresh != null && applyCursor(fresh, advance.result(), advance.strategy())) {
                         progressRepository.save(fresh);
                     }
+                    landed |= initialLoadLanded(advance.result());
                     FullLoadActivity.removeLive(advance.progress().getProjectId(),
                             advance.progress().getObjectName());
                 } catch (org.springframework.dao.OptimisticLockingFailureException again) {
@@ -136,6 +153,50 @@ public class SyncStateWriter {
                             advance.progress().getObjectName());
                 }
             }
+            if (landed) {
+                markTaskLastSync(drained.get(0).progress().getProjectId());
+            }
+        }
+    }
+
+    private void markProjectLanded(java.util.List<PendingAdvance> advances) {
+        for (PendingAdvance advance : advances) {
+            if (initialLoadLanded(advance.result())) {
+                markTaskLastSync(advance.progress().getProjectId());
+                return;
+            }
+        }
+    }
+
+    /**
+     * A finished initial full load stamps the project's 上次同步 as soon as its rows commit,
+     * rather than waiting for the rest of a long sequential cycle or CDC baseline. Incremental
+     * cycles are stamped once by {@code SyncTaskStore.recordOutcome} / the CDC window logger.
+     */
+    private static boolean initialLoadLanded(DataSyncService.TableSyncResult result) {
+        return result != null && result.isInitialLoad()
+                && (result.getRowsCopied() > 0 || result.getRowsChanged() > 0
+                        || result.getRowsDeleted() > 0);
+    }
+
+    private void markTaskLastSync(Long projectId) {
+        if (taskStore == null || projectId == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long previous = lastTaskSyncMarkAt.get(projectId);
+        if (previous != null && now - previous < TASK_SYNC_MARK_MIN_INTERVAL_MS) {
+            return;
+        }
+        lastTaskSyncMarkAt.put(projectId, now);
+        try {
+            // The same stamp the end-of-cycle outcome and CDC window logger use: once a table
+            // has committed rows, the project list must not keep saying "never" while the rest
+            // of a long cycle or baseline is still running.
+            taskStore.markCdcDataApplied(projectId);
+        } catch (RuntimeException e) {
+            log.warn("Could not advance last-sync for project {} after a table commit: {}",
+                    projectId, e.getMessage());
         }
     }
 
@@ -206,7 +267,8 @@ public class SyncStateWriter {
         // forward is exactly what stops an idle table re-reading the same window, so the
         // timestamp cannot ride along with it. Same rule as the project's 上次同步: it marks the
         // last cycle that delivered a change (deletes included; getRowsChanged() omits them).
-        if (result.getRowsChanged() > 0 || result.getRowsDeleted() > 0) {
+        if (result.getRowsChanged() > 0 || result.getRowsDeleted() > 0
+                || (result.isInitialLoad() && result.getRowsCopied() > 0)) {
             progress.setLastSyncTime(Instant.now());
             changed = true;
         }
@@ -289,6 +351,10 @@ public class SyncStateWriter {
         progress.setFullLoadWithoutCursor(false);
         progress.setFullLoadTotalRows(null);
         progress.setFullLoadCompletedAt(null);
+        // The target table no longer holds the rows this counter described; a rebuilt table
+        // starts its cumulative sync count from zero rather than inheriting the deleted one.
+        progress.setRowsSyncedTotal(0L);
+        progress.setLastSyncTime(null);
         return progressRepository.save(progress);
     }
 
@@ -603,8 +669,14 @@ public class SyncStateWriter {
             return;
         }
         Collection<String> names = rowsByTable.keySet();
+        java.util.List<String> foldedNames = new java.util.ArrayList<>(names.size());
+        for (String name : names) {
+            if (name != null) {
+                foldedNames.add(name.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
         List<SyncProgress> rows = progressRepository.findCdcProgressRows(projectId,
-                ObjectType.TABLE, names);
+                ObjectType.TABLE, foldedNames);
         for (SyncProgress progress : rows) {
             Long add = rowsByTable.get(progress.getObjectName());
             if (add == null) {
@@ -639,6 +711,26 @@ public class SyncStateWriter {
         return progressRepository.save(progress);
     }
 
+    /**
+     * Drops one table's accumulated state when it leaves the project selection or is dropped
+     * at the source: progress (including the cumulative row count), chunk resume points and
+     * fan-out projection progress. Live status hints are cleared too. Joins an enclosing
+     * configuration transaction when one exists.
+     */
+    @Transactional
+    public void discardTableState(Long projectId, String tableName) {
+        if (projectId == null || tableName == null || tableName.isBlank()) {
+            return;
+        }
+        progressRepository.deleteByProjectIdAndObjectTypeAndObjectNameIgnoreCase(
+                projectId, ObjectType.TABLE, tableName);
+        checkpointRepository.deleteByProjectIdAndTableNameIgnoreCase(projectId, tableName);
+        if (fanoutProgress != null) {
+            fanoutProgress.deleteByProjectIdAndObjectNameIgnoreCase(projectId, tableName);
+        }
+        FullLoadActivity.removeLive(projectId, tableName);
+    }
+
     /** Clears every cursor and snapshot for a project, forcing a full reload next run. */
     @Transactional
     public void resetProject(Long projectId) {
@@ -648,6 +740,7 @@ public class SyncStateWriter {
         // reset may also have truncated, or a source whose rows have since changed.
         checkpointRepository.deleteByProjectId(projectId);
         FullLoadActivity.removeProject(projectId);
+        lastTaskSyncMarkAt.remove(projectId);
         snapshotService.deleteAllForProject(projectId);
         log.info("Reset sync state for project {}; the next run performs a full reload", projectId);
     }

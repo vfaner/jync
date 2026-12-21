@@ -66,6 +66,8 @@ class SyncStateWriterResetProjectTest {
         SyncProgress orders = writer.loadOrCreateProgress(7L, "ORDERS");
         orders.setLastSyncValue("42");
         orders.setInitialLoadDone(true);
+        orders.setRowsSyncedTotal(12345L);
+        orders.setLastSyncTime(java.time.Instant.now());
         orders = progressRepository.saveAndFlush(orders);
         // Flush: the clear runs in its own REQUIRES_NEW transaction, which must be able to
         // see these rows.
@@ -82,6 +84,10 @@ class SyncStateWriterResetProjectTest {
                         + " its cursor: a table with no incremental strategy is skipped when"
                         + " initialLoadDone is set")
                 .isFalse();
+        assertThat(cleared.getRowsSyncedTotal())
+                .as("a rebuilt table's cumulative count starts from zero")
+                .isZero();
+        assertThat(cleared.getLastSyncTime()).isNull();
         assertThat(checkpointRepository.findByProjectIdAndTableName(7L, "ORDERS")).isEmpty();
         assertThat(checkpointRepository.findByProjectIdAndTableName(7L, "CUSTOMERS"))
                 .hasSize(1);

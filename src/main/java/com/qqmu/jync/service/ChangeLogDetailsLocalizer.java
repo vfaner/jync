@@ -3,6 +3,7 @@ package com.qqmu.jync.service;
 import com.qqmu.jync.util.DatabaseConnectionErrors;
 import com.qqmu.jync.util.DbErrorHints;
 import com.qqmu.jync.util.ErrorAdviceSuffixes;
+import com.qqmu.jync.util.UniqueConflictMessages;
 
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -549,7 +550,7 @@ public class ChangeLogDetailsLocalizer {
         if (localized != null) {
             return localized;
         }
-        return localizeAdviceSuffixes(details, effective);
+        return localizeCauseText(details, effective);
     }
 
     /**
@@ -638,7 +639,7 @@ public class ChangeLogDetailsLocalizer {
         }
         String nested = leadingErrorKey(rest, locale);
         return localized + " " + (nested != null ? nested
-                : localizeAdviceSuffixes(rest, locale));
+                : localizeCauseText(rest, locale));
     }
 
     /** CDC/LogMiner/PG/SQLServer/YStream consumer lifecycle lines. */
@@ -1292,8 +1293,9 @@ public class ChangeLogDetailsLocalizer {
             }
         }
         if ("APPLY_STRIKE_OUT".equals(label) && isUniqueConstraintText(cause)
-                && !cause.contains("目标唯一约束冲突")
-                && !cause.contains("unique-constraint conflict")) {
+                && !causeText.contains("主键或唯一约束")
+                && !causeText.contains("primary key or unique constraint")
+                && !causeText.contains("unique-constraint conflict")) {
             // 目标表的主键之外还有唯一约束时，ON CONFLICT (主键) 管不到它。
             // 这不是程序能安全自动处理的冲突（更新哪一行业务上并不确定），
             // 但至少要把排查方向直接写在用户看得到的地方。
@@ -1378,7 +1380,7 @@ public class ChangeLogDetailsLocalizer {
         String sentence = sentence(cause, locale);
         if (sentence == null) {
             String iotdb = iotdbError(cause, locale);
-            return localizeAdviceSuffixes(iotdb == null ? cause : iotdb, locale);
+            return localizeCauseText(iotdb == null ? cause : iotdb, locale);
         }
         return sentence;
     }
@@ -1897,6 +1899,16 @@ public class ChangeLogDetailsLocalizer {
         };
     }
 
+    /** Rewrites a recognizable raw unique-conflict error, then translates fixed remedies. */
+    private String localizeCauseText(String text, Locale locale) {
+        String unique = UniqueConflictMessages.rewrite(text, locale,
+                (key, loc, args) -> get(loc, key, args));
+        if (unique != null) {
+            return unique;
+        }
+        return localizeAdviceSuffixes(text, locale);
+    }
+
     /** Translates fixed remedy suffixes appended to raw driver messages. */
     private String localizeAdviceSuffixes(String text, Locale locale) {
         return ErrorAdviceSuffixes.localize(text, locale,
@@ -1909,7 +1921,7 @@ public class ChangeLogDetailsLocalizer {
             Object[] localized = null;
             for (int i = 0; i < args.length; i++) {
                 if (args[i] instanceof String value) {
-                    String translated = localizeAdviceSuffixes(value, locale);
+                    String translated = localizeCauseText(value, locale);
                     if (!translated.equals(value)) {
                         if (localized == null) {
                             localized = args.clone();

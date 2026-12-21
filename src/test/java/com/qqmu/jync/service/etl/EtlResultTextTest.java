@@ -88,10 +88,11 @@ class EtlResultTextTest {
                 + com.qqmu.jync.util.ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX;
         String shown = text.display(raw, ZH);
         assertThat(shown)
-                .startsWith("失败 · 端：目标端 · 错误：Violate unique constraint on"
-                        + " [HR_ANNUAL_EXAM] [D_PK_HR_ANNUAL_EXAM]")
-                .contains("ETL「主键更新」键冲突")
-                .contains("任务配置的主键列")
+                .startsWith("失败 · 端：目标端 · 错误：目标表「HR_ANNUAL_EXAM」写入失败")
+                .contains("「D_PK_HR_ANNUAL_EXAM」")
+                .contains("重复值")
+                .contains("无需重新全量")
+                .doesNotContain("Violate unique")
                 .doesNotContain("ETL upsert key conflict");
     }
 

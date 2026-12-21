@@ -46,11 +46,15 @@ class JdbcErrorAdviceTest {
         assertThat(JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE))
                 .contains("unique-constraint conflict")
                 .contains("WHERE predicates")
-                .contains("duplicate rows");
+                .contains("duplicate values");
         assertThat(JdbcErrorAdvice.hintFor("Duplicate entry '1' for key 'PRIMARY'",
-                DatabaseType.MYSQL)).contains("unique-constraint conflict");
+                DatabaseType.MYSQL))
+                .contains("unique-constraint conflict")
+                .doesNotContain("WHERE predicates", "PostgreSQL", "Kingbase");
         assertThat(JdbcErrorAdvice.hintFor("ORA-00001: unique constraint (APP.UQ) violated",
-                DatabaseType.ORACLE)).contains("unique-constraint conflict");
+                DatabaseType.ORACLE))
+                .contains("unique-constraint conflict")
+                .doesNotContain("WHERE predicates", "PostgreSQL", "Kingbase");
         String advised = pgMessage + JdbcErrorAdvice.hintFor(pgMessage, DatabaseType.KINGBASE);
         assertThat(JdbcErrorAdvice.hintFor(advised, DatabaseType.KINGBASE)).isEmpty();
     }
@@ -72,7 +76,8 @@ class JdbcErrorAdviceTest {
                 .contains("upsert key columns")
                 .contains("primary key/unique constraint");
         assertThat(JdbcErrorAdvice.hintFor(dm, DatabaseType.DM))
-                .contains("unique-constraint conflict");
+                .contains("unique-constraint conflict")
+                .doesNotContain("WHERE predicates", "PostgreSQL", "Kingbase");
         String advised = dm + etl;
         assertThat(JdbcErrorAdvice.etlHintFor(advised, DatabaseType.DM)).isEmpty();
         assertThat(JdbcErrorAdvice.etlHintFor("违反唯一约束 [T] [PK_T]", DatabaseType.DM))
