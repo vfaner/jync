@@ -3820,11 +3820,40 @@ public class DataSyncService {
         return ctx != null && table != null
                 && ctx.getConfig() != null
                 && ctx.effectiveSourceType() == ctx.effectiveTargetType()
-                && pgCopyProduct(ctx.effectiveSourceType())
+                && sameInstanceFamilySupported(ctx.effectiveSourceType())
                 && properties.isSameInstanceServerBaseline()
                 && sameInstanceCandidate(ctx)
                 && !sourceAndTargetSameTable(ctx, table, targetTable)
                 && ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp();
+    }
+
+    private static boolean sameInstanceFamilySupported(DatabaseType type) {
+        if (type == null) {
+            return false;
+        }
+        return switch (type.getFamily()) {
+            case POSTGRES, MYSQL, ORACLE, SQLSERVER -> true;
+            default -> false;
+        };
+    }
+
+    private static final java.util.regex.Pattern SELECT_STAR = java.util.regex.Pattern.compile(
+            "(?is)\\A\\s*SELECT\\s+(?:TOP\\s*\\(\\s*\\d+\\s*\\)\\s+)?\\*");
+
+    /** Replaces the SELECT's {@code *} with an explicit projection (TOP/Oracle wrappers kept). */
+    static String projectSelectStar(String selectSql, String projection) {
+        if (selectSql == null || projection == null) {
+            return null;
+        }
+        java.util.regex.Matcher matcher = SELECT_STAR.matcher(selectSql);
+        if (!matcher.find()) {
+            return null;
+        }
+        int star = selectSql.indexOf('*', matcher.start());
+        if (star < 0) {
+            return null;
+        }
+        return selectSql.substring(0, star) + projection + selectSql.substring(star + 1);
     }
 
     private long actualRowBytes(TableMeta table, Connection sourceConn, SyncContext ctx) {
@@ -3988,6 +4017,12 @@ public class DataSyncService {
             this.path = selected;
         }
 
+        private void hitServer() {
+            this.path = FullLoadPathStats.Path.SAME_INSTANCE_SERVER;
+            this.reason = null;
+            this.detail = null;
+        }
+
         private void skip(FullLoadPathStats.Reason why, String info) {
             this.reason = why;
             this.detail = info;
@@ -4109,19 +4144,8 @@ public class DataSyncService {
             pathChoice.skip(FullLoadPathStats.Reason.COLUMN_CLEANSER, null);
             return null;
         }
-        String planKey = sameProductCopyPlanKey(ctx, table, targetTable, pkColumns,
-                sourceType, targetType);
-        long now = System.currentTimeMillis();
-        CachedSameProductCopyPlan cached = sameProductCopyPlans.get(planKey);
-        SameProductCopyPlan plan;
-        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
-            plan = cached.plan();
-        } else {
-            SameProductCopyPlan built = buildSameProductCopyPlan(targetConn, table, targetTable,
-                    ctx, pkColumns, sourceType, targetType);
-            sameProductCopyPlans.put(planKey, new CachedSameProductCopyPlan(built, now));
-            plan = built;
-        }
+        SameProductCopyPlan plan = cachedServerCopyPlan(targetConn, table, targetTable, ctx,
+                pkColumns, sourceType, targetType, false);
         if (plan == null) {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_PLAN_UNSUPPORTED, null);
             return null;
@@ -4427,7 +4451,7 @@ public class DataSyncService {
             stats.read = rows;
             stats.inserted = rows;
             throughput.logSummary(stats.changedRows());
-            pathChoice.hit(FullLoadPathStats.Path.SAME_INSTANCE_SERVER);
+            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -4471,13 +4495,616 @@ public class DataSyncService {
      * is ordered on the source table and the RETURNING boundary is ordered on the write table;
      * differing collations could pick a different last row and corrupt the checkpoint.
      */
+    /**
+     * Same-instance server-side full-load dispatch for the non-PostgreSQL families. All row
+     * payloads stay inside the database; only the page's row count and last PK boundary come
+     * back to Java for the chunk checkpoint.
+     */
+    private WriteStats trySameInstanceFamilyServerCopy(Connection sourceConn,
+                                                       Connection targetConn, String selectSql,
+                                                       List<Object> params, TableMeta table,
+                                                       String targetTable, SyncContext ctx,
+                                                       List<String> pkColumns,
+                                                       boolean insertFirst,
+                                                       boolean bulkMergeEligible, PkCursor sink,
+                                                       ThroughputMeter throughput,
+                                                       FullLoadPathChoice pathChoice,
+                                                       String identityOn) throws SQLException {
+        if (sourceConn == null || targetConn == null || table == null || ctx == null
+                || ctx.getConfig() == null || ctx.getSourceConfig() == null
+                || ctx.getTargetConfig() == null || sink == null || selectSql == null
+                || pkColumns == null || pkColumns.isEmpty() || !table.hasPrimaryKey()) {
+            return null;
+        }
+        DatabaseType sourceType = ctx.effectiveSourceType();
+        DatabaseType targetType = ctx.effectiveTargetType();
+        if (sourceType == DatabaseType.POSTGRESQL || sourceType == DatabaseType.KINGBASE) {
+            return null; // existing PG/Kingbase path owns these products
+        }
+        if (!sameInstanceFamilySupported(targetType)) {
+            return null;
+        }
+        if (sourceType != targetType) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_TYPE_MISMATCH, null);
+            return null;
+        }
+        if (!properties.isSameInstanceServerBaseline()) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_DISABLED, null);
+            return null;
+        }
+        if (!ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()) {
+            pathChoice.skip(FullLoadPathStats.Reason.COLUMN_CLEANSER, null);
+            return null;
+        }
+        if (sourceAndTargetSameTable(ctx, table, targetTable)) {
+            pathChoice.skip(FullLoadPathStats.Reason.SAME_TABLE, null);
+            return null;
+        }
+        FullLoadPathStats.Reason endpointSkip = sameInstanceEndpointSkipReason(ctx);
+        if (endpointSkip != null) {
+            pathChoice.skip(endpointSkip, null);
+            return null;
+        }
+        if (!sameDatabaseInstance(sourceConn, targetConn, ctx)) {
+            pathChoice.skip(FullLoadPathStats.Reason.INSTANCE_MISMATCH, null);
+            return null;
+        }
+        if (targetType.getFamily() == DatabaseType.DialectFamily.SQLSERVER) {
+            return trySameInstanceSqlServerOutput(sourceConn, targetConn, selectSql, params,
+                    table, targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
+                    throughput, pathChoice, identityOn);
+        }
+        return trySameInstanceStagedServerCopy(sourceConn, targetConn, selectSql, params, table,
+                targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
+                throughput, pathChoice);
+    }
+
+    private SameProductCopyPlan serverCopyPlanForFamily(Connection targetConn, TableMeta table,
+                                                        String targetTable, SyncContext ctx,
+                                                        List<String> pkColumns,
+                                                        DatabaseType sourceType,
+                                                        DatabaseType targetType,
+                                                        FullLoadPathChoice pathChoice) {
+        boolean generic = targetType.getFamily() != DatabaseType.DialectFamily.POSTGRES;
+        SameProductCopyPlan plan = cachedServerCopyPlan(targetConn, table, targetTable, ctx,
+                pkColumns, sourceType, targetType, generic);
+        if (plan == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_PLAN_UNSUPPORTED, null);
+        }
+        return plan;
+    }
+
+    private String prepareSameInstanceStagingTable(Connection targetConn, TableMeta table,
+                                                   String targetTable, SyncContext ctx,
+                                                   List<String> targetNames, boolean insertFirst,
+                                                   boolean bulkMergeEligible,
+                                                   FullLoadPathChoice pathChoice) {
+        if (!insertFirst && (!bulkMergeEligible || !bulkMergeEnabled(ctx)
+                || (properties.getBulkMergeMinRows() > 0
+                    && table.getApproximateRowCount() != null
+                    && table.getApproximateRowCount() < properties.getBulkMergeMinRows())
+                || stagingLatch(ctx, targetTable).broken())) {
+            pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
+            return null;
+        }
+        String stagingKey = stagingReuseKey(ctx, targetTable);
+        Long blockedUntil = stagingUnavailableUntil.get(stagingKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
+            return null;
+        }
+        String reusable = reusableStagingTables.get(stagingKey);
+        if (reusable != null && truncateStagingTable(targetConn, ctx, reusable)) {
+            return reusable;
+        }
+        if (reusable != null) {
+            reusableStagingTables.remove(stagingKey);
+            dropStagingTableQuietly(targetConn, ctx, reusable);
+        }
+        String stagingTable = createStagingTable(targetConn, ctx, targetTable, targetNames);
+        if (stagingTable == null) {
+            stagingUnavailableUntil.put(stagingKey,
+                    System.currentTimeMillis() + STAGING_UNAVAILABLE_TTL_MS);
+            pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
+            return null;
+        }
+        reusableStagingTables.put(stagingKey, stagingTable);
+        stagingUnavailableUntil.remove(stagingKey);
+        return stagingTable;
+    }
+
+    /**
+     * Oracle/DM/Yashan, MySQL-family and non-PG PostgreSQL-family products use a private
+     * staging table for every page: INSERT ... SELECT lands the source page server-side,
+     * COUNT/MAX-PK reads back the checkpoint boundary from that private table, then a plain
+     * INSERT (empty target) or set-based merge (non-empty target) moves it into the target.
+     * This uses only plain INSERT ... SELECT supported by MySQL 5.7 and 8, Oracle, DM and
+     * Yashan, with no RETURNING, CTE or OUTPUT dependency.
+     */
+    private WriteStats trySameInstanceStagedServerCopy(Connection sourceConn,
+                                                       Connection targetConn, String selectSql,
+                                                       List<Object> params, TableMeta table,
+                                                       String targetTable, SyncContext ctx,
+                                                       List<String> pkColumns,
+                                                       boolean insertFirst,
+                                                       boolean bulkMergeEligible, PkCursor sink,
+                                                       ThroughputMeter throughput,
+                                                       FullLoadPathChoice pathChoice)
+            throws SQLException {
+        DatabaseType sourceType = ctx.effectiveSourceType();
+        DatabaseType targetType = ctx.effectiveTargetType();
+        SameProductCopyPlan plan = serverCopyPlanForFamily(targetConn, table, targetTable, ctx,
+                pkColumns, sourceType, targetType, pathChoice);
+        if (plan == null) {
+            return null;
+        }
+        String projected = projectSelectStar(selectSql, plan.projection());
+        if (projected == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
+            return null;
+        }
+        String stagingTable = prepareSameInstanceStagingTable(targetConn, table, targetTable,
+                ctx, plan.targetNames(), insertFirst, bulkMergeEligible, pathChoice);
+        if (stagingTable == null) {
+            return null;
+        }
+        if (hasTextPrimaryKey(table)) {
+            if (targetType.getFamily() == DatabaseType.DialectFamily.ORACLE
+                    || !sameInstanceTextPkCollationSafe(targetConn, table, targetTable,
+                            stagingTable, stagingTable, ctx, plan.pkTargetNames())) {
+                pathChoice.skip(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY, null);
+                return null;
+            }
+        }
+        SqlDialect targetDialect = ctx.getTargetDialect();
+        String stageQualified = targetDialect.qualify(ctx.getTargetSchema(), stagingTable);
+        String targetQualified = targetDialect.qualify(ctx.getTargetSchema(), targetTable);
+        String columnList = plan.targetNames().stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkList = plan.pkTargetNames().stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkDescending = plan.pkTargetNames().stream()
+                .map(column -> targetDialect.quoteIdentifier(column) + " DESC")
+                .collect(java.util.stream.Collectors.joining(", "));
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_copy");
+            long start = System.nanoTime();
+            String stageInsert = "INSERT INTO " + stageQualified + " (" + columnList + ") "
+                    + projected;
+            try (PreparedStatement ps = targetConn.prepareStatement(stageInsert)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                }
+                ps.executeUpdate();
+            }
+            long rows = 0L;
+            try (Statement st = targetConn.createStatement()) {
+                JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+                try (ResultSet rs = st.executeQuery(
+                        "SELECT COUNT(*) FROM " + stageQualified)) {
+                    if (rs.next()) {
+                        rows = rs.getLong(1);
+                    }
+                }
+            }
+            List<Object> lastPk = null;
+            if (rows > 0) {
+                String boundary = "SELECT " + pkList + " FROM " + stageQualified
+                        + " ORDER BY " + pkDescending;
+                boundary = targetDialect.getPaginationSql(boundary, 0, 1);
+                try (PreparedStatement ps = targetConn.prepareStatement(boundary);
+                     ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        ResultSetMetaData md = rs.getMetaData();
+                        lastPk = new ArrayList<>(plan.pkTargetNames().size());
+                        for (int i = 0; i < plan.pkTargetNames().size(); i++) {
+                            lastPk.add(JdbcRowMapper.readValue(rs, i + 1,
+                                    md.getColumnType(i + 1), md.getColumnTypeName(i + 1),
+                                    ctx.effectiveSourceType()));
+                        }
+                    }
+                }
+            }
+            if (insertFirst) {
+                String insertTarget = "INSERT INTO " + targetQualified + " (" + columnList
+                        + ") SELECT " + columnList + " FROM " + stageQualified;
+                try (Statement st = targetConn.createStatement()) {
+                    JdbcUtil.applyQueryTimeout(st, properties.getCopyTimeoutSeconds());
+                    st.executeUpdate(insertTarget);
+                }
+            } else {
+                mergeStagingTable(targetConn, ctx, targetTable, stagingTable,
+                        plan.targetNames(), plan.pkTargetNames());
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
+                        + " directly ({} -> {})", table.getName(), sourceType,
+                        ctx.effectiveTargetType());
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK,
+                        shortError(e));
+                log.debug("Same-instance server-side load of {} unavailable ({}); falling back"
+                        + " to standard writer", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("same-instance server-side load failed: " + e, e);
+        }
+    }
+
+    /**
+     * SQL Server same-instance full-load path using INSERT/MERGE ... OUTPUT INTO a private
+     * temp table. The temp table is cloned from the target PK columns (preserving exact
+     * types/collations), then COUNT(*) OVER() plus TOP (1) ORDER BY PK returns only the
+     * boundary to Java. Empty targets use INSERT; non-empty targets use MERGE.
+     */
+    private WriteStats trySameInstanceSqlServerOutput(Connection sourceConn,
+                                                      Connection targetConn, String selectSql,
+                                                      List<Object> params, TableMeta table,
+                                                      String targetTable, SyncContext ctx,
+                                                      List<String> pkColumns,
+                                                      boolean insertFirst,
+                                                      boolean bulkMergeEligible, PkCursor sink,
+                                                      ThroughputMeter throughput,
+                                                      FullLoadPathChoice pathChoice,
+                                                      String identityOn) throws SQLException {
+        if (!insertFirst && (!bulkMergeEligible || !bulkMergeEnabled(ctx)
+                || (properties.getBulkMergeMinRows() > 0
+                    && table.getApproximateRowCount() != null
+                    && table.getApproximateRowCount() < properties.getBulkMergeMinRows()))) {
+            pathChoice.skip(FullLoadPathStats.Reason.STAGING_UNAVAILABLE, null);
+            return null;
+        }
+        DatabaseType targetType = ctx.effectiveTargetType();
+        SameProductCopyPlan plan = serverCopyPlanForFamily(targetConn, table, targetTable, ctx,
+                pkColumns, ctx.effectiveSourceType(), targetType, pathChoice);
+        if (plan == null) {
+            return null;
+        }
+        String projected = projectSelectStar(selectSql,
+                projectionWithTargetAliases(table, ctx, plan.targetNames()));
+        if (projected == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
+            return null;
+        }
+        if (hasTextPrimaryKey(table)
+                && !sameInstanceTextPkCollationSafe(targetConn, table, targetTable, targetTable,
+                        null, ctx, plan.pkTargetNames())) {
+            pathChoice.skip(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY, null);
+            return null;
+        }
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        SqlDialect targetDialect = ctx.getTargetDialect();
+        String targetQualified = targetDialect.qualify(ctx.getTargetSchema(), targetTable);
+        String columnList = plan.targetNames().stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkList = plan.pkTargetNames().stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkDescending = plan.pkTargetNames().stream()
+                .map(column -> targetDialect.quoteIdentifier(column) + " DESC")
+                .collect(java.util.stream.Collectors.joining(", "));
+        String outputList = plan.pkTargetNames().stream()
+                .map(column -> "INSERTED." + targetDialect.quoteIdentifier(column))
+                .collect(java.util.stream.Collectors.joining(", "));
+        String temp = "#jync_pk_" + Long.toHexString(
+                System.nanoTime() ^ Thread.currentThread().getId());
+        String tempTableSql = sqlServerTempPkTableSql(targetConn, ctx, targetTable,
+                plan.pkTargetNames(), temp);
+        if (tempTableSql == null) {
+            pathChoice.skip(FullLoadPathStats.Reason.COPY_PLAN_UNSUPPORTED, null);
+            return null;
+        }
+        StringBuilder batch = new StringBuilder("SET NOCOUNT ON;\n");
+        batch.append(tempTableSql).append(";\n");
+        if (insertFirst) {
+            batch.append("INSERT INTO ").append(targetQualified).append(" (")
+                    .append(columnList).append(") OUTPUT ").append(outputList)
+                    .append(" INTO ").append(temp).append(' ').append(projected).append(";\n");
+        } else {
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            for (String pk : plan.pkTargetNames()) {
+                keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+            }
+            String on = plan.pkTargetNames().stream()
+                    .map(column -> "t." + targetDialect.quoteIdentifier(column) + " = s."
+                            + targetDialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(" AND "));
+            String updates = plan.targetNames().stream()
+                    .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                    .map(column -> "t." + targetDialect.quoteIdentifier(column) + " = s."
+                            + targetDialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String insertValues = plan.targetNames().stream()
+                    .map(column -> "s." + targetDialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            batch.append("MERGE INTO ").append(targetQualified).append(" AS t USING (")
+                    .append(projected).append(") AS s ON (").append(on).append(')');
+            if (!updates.isEmpty()) {
+                batch.append(" WHEN MATCHED THEN UPDATE SET ").append(updates);
+            }
+            batch.append(" WHEN NOT MATCHED THEN INSERT (").append(columnList)
+                    .append(") VALUES (").append(insertValues).append(')');
+            batch.append(" OUTPUT ").append(outputList).append(" INTO ").append(temp)
+                    .append(";\n");
+        }
+        batch.append("SELECT TOP (1) COUNT(*) OVER(), ").append(pkList).append(" FROM ")
+                .append(temp).append(" ORDER BY ").append(pkDescending).append(";\n");
+        batch.append("DROP TABLE ").append(temp).append(';');
+        String identityOff = null;
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            if (identityOn != null) {
+                try (Statement idStmt = targetConn.createStatement()) {
+                    idStmt.execute(identityOn);
+                }
+                identityOff = targetDialect.getSetIdentityInsertSql(ctx.getTargetSchema(),
+                        targetTable, false);
+            }
+            savepoint = targetConn.setSavepoint("jync_srv_copy");
+            long start = System.nanoTime();
+            long rows = 0L;
+            List<Object> lastPk = null;
+            try (PreparedStatement ps = targetConn.prepareStatement(batch.toString())) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                }
+                boolean hasRs = ps.execute();
+                boolean found = false;
+                while (true) {
+                    if (hasRs) {
+                        ResultSet rs = ps.getResultSet();
+                        if (rs != null) {
+                            try (rs) {
+                                ResultSetMetaData md = rs.getMetaData();
+                                if (md.getColumnCount() >= 1
+                                        + plan.pkTargetNames().size()) {
+                                    if (rs.next()) {
+                                        rows = rs.getLong(1);
+                                        lastPk = new ArrayList<>(plan.pkTargetNames().size());
+                                        for (int i = 0; i < plan.pkTargetNames().size(); i++) {
+                                            int column = i + 2;
+                                            lastPk.add(JdbcRowMapper.readValue(rs, column,
+                                                    md.getColumnType(column),
+                                                    md.getColumnTypeName(column),
+                                                    ctx.effectiveSourceType()));
+                                        }
+                                    }
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if (found) {
+                        break;
+                    }
+                    hasRs = ps.getMoreResults();
+                    if (!hasRs && ps.getUpdateCount() == -1) {
+                        break;
+                    }
+                }
+                if (!found) {
+                    throw new SQLException("SQL Server same-instance OUTPUT batch produced no"
+                            + " result set");
+                }
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
+                        + " directly ({} -> {})", table.getName(), ctx.effectiveSourceType(),
+                        targetType);
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK,
+                        shortError(e));
+                log.debug("Same-instance server-side load of {} unavailable ({}); falling back"
+                        + " to standard writer", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("same-instance server-side load failed: " + e, e);
+        } finally {
+            if (identityOff != null) {
+                try (Statement idStmt = targetConn.createStatement()) {
+                    idStmt.execute(identityOff);
+                } catch (SQLException | RuntimeException e) {
+                    log.debug("Could not disable IDENTITY_INSERT for {}: {}", targetTable,
+                            e.toString());
+                }
+            }
+        }
+    }
+
+    /**
+     * Creates the private SQL Server temp table used by OUTPUT INTO. SELECT ... INTO would
+     * copy an IDENTITY property from the target PK and then reject OUTPUT values; building
+     * the DDL from sys.columns keeps exact types, lengths and collations without identity.
+     */
+    private String sqlServerTempPkTableSql(Connection targetConn, SyncContext ctx,
+                                           String targetTable, List<String> pkNames,
+                                           String tempName) throws SQLException {
+        String qualified = mssqlQualified(ctx, targetTable);
+        Map<String, String> definitions = new HashMap<>();
+        String sql = "SELECT c.name, t.name, c.max_length, c.precision, c.scale,"
+                + " c.collation_name FROM sys.columns c"
+                + " JOIN sys.types t ON c.user_type_id = t.user_type_id"
+                + " WHERE c.object_id = OBJECT_ID(?)";
+        try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
+            ps.setString(1, qualified);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String type = rs.getString(2).toLowerCase(java.util.Locale.ROOT);
+                    int maxLength = rs.getInt(3);
+                    int precision = rs.getInt(4);
+                    int scale = rs.getInt(5);
+                    String collation = rs.getString(6);
+                    StringBuilder ddl = new StringBuilder(type);
+                    if ("char".equals(type) || "varchar".equals(type)
+                            || "nchar".equals(type) || "nvarchar".equals(type)
+                            || "binary".equals(type) || "varbinary".equals(type)) {
+                        int length = maxLength;
+                        if (("nchar".equals(type) || "nvarchar".equals(type))
+                                && maxLength > 0) {
+                            length = maxLength / 2;
+                        }
+                        ddl.append('(').append(length < 0 ? "max" : length).append(')');
+                        if (collation != null && !collation.isBlank()
+                                && (type.startsWith("char") || type.startsWith("nchar")
+                                    || type.startsWith("varchar") || type.startsWith("nvarchar"))) {
+                            ddl.append(" COLLATE ").append(collation);
+                        }
+                    } else if ("decimal".equals(type) || "numeric".equals(type)) {
+                        ddl.append('(').append(precision).append(',').append(scale).append(')');
+                    } else if ("datetime2".equals(type) || "datetimeoffset".equals(type)
+                            || "time".equals(type)) {
+                        ddl.append('(').append(scale).append(')');
+                    }
+                    if (name != null) {
+                        definitions.put(name.toUpperCase(java.util.Locale.ROOT),
+                                ddl.toString());
+                    }
+                }
+            }
+        }
+        StringBuilder table = new StringBuilder("CREATE TABLE ").append(tempName).append(" (");
+        for (int i = 0; i < pkNames.size(); i++) {
+            String definition = definitions.get(pkNames.get(i).toUpperCase(java.util.Locale.ROOT));
+            if (definition == null) {
+                return null;
+            }
+            if (i > 0) {
+                table.append(", ");
+            }
+            table.append(ctx.getTargetDialect().quoteIdentifier(pkNames.get(i))).append(' ')
+                    .append(definition);
+        }
+        return table.append(')').toString();
+    }
+
+    private static String projectionWithTargetAliases(TableMeta table, SyncContext ctx,
+                                                      List<String> targetNames) {
+        if (table == null || table.getColumns() == null || targetNames == null
+                || table.getColumns().size() != targetNames.size()) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>(targetNames.size());
+        for (int i = 0; i < targetNames.size(); i++) {
+            ColumnMeta source = table.getColumns().get(i);
+            if (source == null || source.getName() == null || targetNames.get(i) == null) {
+                return null;
+            }
+            parts.add(ctx.getSourceDialect().quoteIdentifier(source.getName()) + " AS "
+                    + ctx.getSourceDialect().quoteIdentifier(targetNames.get(i)));
+        }
+        return String.join(", ", parts);
+    }
+
     private boolean sameInstanceTextPkCollationSafe(Connection targetConn, TableMeta table,
                                                     String targetTable, String writeTable,
                                                     String stagingTable, SyncContext ctx,
                                                     List<String> pkTargetNames) {
+        DatabaseType targetType = ctx.effectiveTargetType();
+        if (targetType.getFamily() == DatabaseType.DialectFamily.ORACLE) {
+            // Oracle-family text comparison depends on session NLS_SORT/NLS_COMP, so keep
+            // text keys on the established writer rather than risk a boundary mismatch.
+            return false;
+        }
         String sourceSchema = ctx.getSourceSchema();
         String targetSchema = ctx.getTargetSchema();
-        String key = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+        String key = projectScope(ctx) + "|" + targetDbId(ctx) + "|" + targetType + "|"
                 + sourceSchema + "." + table.getName() + "|"
                 + targetSchema + "." + targetTable + "|" + writeTable;
         long now = System.currentTimeMillis();
@@ -4495,19 +5122,18 @@ public class DataSyncService {
                     && pkTargetNames != null && pkColumns.size() == pkTargetNames.size()) {
                 safe = true;
                 for (int i = 0; i < pkColumns.size() && safe; i++) {
-                    Long sourceCollation = columnCollation(targetConn, sourceSchema,
-                            table.getName(), pkColumns.get(i));
-                    Long targetCollation = columnCollation(targetConn, targetSchema,
-                            targetTable, pkTargetNames.get(i));
+                    String sourceCollation = serverColumnCollation(targetConn, targetType,
+                            sourceSchema, table.getName(), pkColumns.get(i));
+                    String targetCollation = serverColumnCollation(targetConn, targetType,
+                            targetSchema, targetTable, pkTargetNames.get(i));
                     if (sourceCollation == null || targetCollation == null
-                            || sourceCollation == 0L
                             || !sourceCollation.equals(targetCollation)) {
                         safe = false;
                         break;
                     }
                     if (stagingTable != null) {
-                        Long stagingCollation = columnCollation(targetConn, targetSchema,
-                                stagingTable, pkTargetNames.get(i));
+                        String stagingCollation = serverColumnCollation(targetConn, targetType,
+                                targetSchema, stagingTable, pkTargetNames.get(i));
                         if (stagingCollation == null
                                 || !stagingCollation.equals(sourceCollation)) {
                             safe = false;
@@ -4529,26 +5155,72 @@ public class DataSyncService {
         return safe;
     }
 
-    private Long columnCollation(Connection conn, String schema, String table, String column)
+    /** Collation identity of one character column, or null when it cannot be verified. */
+    private String serverColumnCollation(Connection conn, DatabaseType targetType,
+                                         String schema, String table, String column)
             throws SQLException {
-        String sql = "SELECT a.attcollation FROM pg_attribute a"
-                + " JOIN pg_class c ON c.oid = a.attrelid"
-                + " JOIN pg_namespace n ON n.oid = c.relnamespace"
-                + " WHERE n.nspname = ? AND c.relname = ? AND a.attname = ?"
-                + " AND a.attnum > 0 AND NOT a.attisdropped";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
-            ps.setString(1, schema);
-            ps.setString(2, table);
-            ps.setString(3, column);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return null;
+        return switch (targetType.getFamily()) {
+            case POSTGRES -> {
+                String sql = "SELECT a.attcollation::text FROM pg_attribute a"
+                        + " JOIN pg_class c ON c.oid = a.attrelid"
+                        + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                        + " WHERE n.nspname = ? AND c.relname = ? AND a.attname = ?"
+                        + " AND a.attnum > 0 AND NOT a.attisdropped";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
+                    ps.setString(1, schema);
+                    ps.setString(2, table);
+                    ps.setString(3, column);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            yield null;
+                        }
+                        String value = rs.getString(1);
+                        yield value == null || "0".equals(value.trim()) ? null : value.trim();
+                    }
                 }
-                long value = rs.getLong(1);
-                return rs.wasNull() ? null : value;
             }
-        }
+            case MYSQL -> {
+                String sql = "SELECT CHARACTER_SET_NAME, COLLATION_NAME"
+                        + " FROM information_schema.columns"
+                        + " WHERE table_schema = ? AND table_name = ? AND column_name = ?";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
+                    ps.setString(1, schema);
+                    ps.setString(2, table);
+                    ps.setString(3, column);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            yield null;
+                        }
+                        String charset = rs.getString(1);
+                        String collation = rs.getString(2);
+                        if (charset == null || collation == null || collation.isBlank()) {
+                            yield null;
+                        }
+                        yield charset + "|" + collation;
+                    }
+                }
+            }
+            case SQLSERVER -> {
+                String sql = "SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, properties.getMetadataQueryTimeoutSeconds());
+                    ps.setString(1, schema);
+                    ps.setString(2, table);
+                    ps.setString(3, column);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            yield null;
+                        }
+                        String collation = rs.getString(1);
+                        yield collation == null || collation.isBlank() ? null : collation;
+                    }
+                }
+            }
+            default -> null;
+        };
     }
 
     /**
@@ -4562,11 +5234,8 @@ public class DataSyncService {
             return false;
         }
         for (String pk : table.getPrimaryKeys()) {
-            int type = table.column(pk).map(ColumnMeta::getJdbcType).orElse(Types.OTHER);
-            if (type == Types.CHAR || type == Types.VARCHAR || type == Types.LONGVARCHAR
-                    || type == Types.NCHAR || type == Types.NVARCHAR
-                    || type == Types.LONGNVARCHAR || type == Types.CLOB
-                    || type == Types.NCLOB) {
+            if (!table.column(pk).isPresent()
+                    || isTextPkColumn(table.column(pk).get())) {
                 return false;
             }
         }
@@ -4586,10 +5255,23 @@ public class DataSyncService {
         return source.equals(target) ? null : FullLoadPathStats.Reason.CROSS_INSTANCE;
     }
 
+    /** MySQL-family and DM can sync across schemas on the same server; database name is not
+     * part of the endpoint identity there. */
+    private static boolean endpointKeyIncludesDatabase(DatabaseType type) {
+        if (type == null) {
+            return true;
+        }
+        if (type.getFamily() == DatabaseType.DialectFamily.MYSQL) {
+            return false;
+        }
+        return type != DatabaseType.DM;
+    }
+
     private static String endpointKey(DatabaseConfig config, DatabaseType type) {
         if (config == null) {
             return null;
         }
+        boolean includeDatabase = endpointKeyIncludesDatabase(type);
         String host = config.getHost();
         int port = config.getPort() != null && config.getPort() > 0
                 ? config.getPort() : (type == null ? 5432 : type.getDefaultPort());
@@ -4597,67 +5279,135 @@ public class DataSyncService {
         String custom = config.getCustomUrl();
         if (custom != null && !custom.isBlank()) {
             String trimmed = custom.trim();
-            int scheme = trimmed.indexOf("://");
-            if (scheme < 0 || !trimmed.regionMatches(true, 0, "jdbc:", 0, 5)) {
+            if (!trimmed.regionMatches(true, 0, "jdbc:", 0, 5)) {
                 return null;
             }
-            String rest = trimmed.substring(scheme + 3);
-            int end = rest.length();
-            for (char delimiter : new char[]{'/', '?', ';'}) {
-                int at = rest.indexOf(delimiter);
-                if (at >= 0 && at < end) {
-                    end = at;
-                }
-            }
-            String authority = rest.substring(0, end);
-            int atSign = authority.lastIndexOf('@');
-            if (atSign >= 0) {
-                authority = authority.substring(atSign + 1);
-            }
-            if (authority.isEmpty() || authority.indexOf(',') >= 0
-                    || authority.indexOf('(') >= 0 || authority.indexOf('=') >= 0) {
-                return null;
-            }
-            if (authority.startsWith("[")) {
-                int close = authority.indexOf(']');
-                if (close <= 1) {
+            boolean oracleFamily = trimmed.regionMatches(true, 0, "jdbc:oracle", 0, 11);
+            String rest = null;
+            if (oracleFamily) {
+                int at = trimmed.indexOf('@');
+                if (at < 0) {
                     return null;
                 }
-                host = authority.substring(1, close);
-                if (close + 1 < authority.length()) {
-                    if (authority.charAt(close + 1) != ':') {
+                String after = trimmed.substring(at + 1);
+                if (after.startsWith("//")) {
+                    rest = after.substring(2);
+                } else if (after.indexOf('(') >= 0 || after.indexOf('=') >= 0) {
+                    return null;          // TNS descriptor or unknown form
+                } else {
+                    // @host:port:SID
+                    int firstColon = after.indexOf(':');
+                    if (firstColon <= 0) {
                         return null;
                     }
-                    Integer parsed = parseEndpointPort(authority.substring(close + 2), port);
+                    host = after.substring(0, firstColon);
+                    int secondColon = after.indexOf(':', firstColon + 1);
+                    if (secondColon < 0) {
+                        return null;
+                    }
+                    Integer parsed = parseEndpointPort(
+                            after.substring(firstColon + 1, secondColon), port);
                     if (parsed == null) {
                         return null;
                     }
                     port = parsed;
+                    String sid = after.substring(secondColon + 1);
+                    if (!sid.isBlank()) {
+                        database = sid;
+                    }
                 }
             } else {
-                int colon = authority.lastIndexOf(':');
-                if (colon >= 0 && authority.indexOf(':') == colon) {
-                    host = authority.substring(0, colon);
-                    Integer parsed = parseEndpointPort(authority.substring(colon + 1), port);
-                    if (parsed == null) {
+                int scheme = trimmed.indexOf("://");
+                if (scheme < 0) {
+                    return null;
+                }
+                rest = trimmed.substring(scheme + 3);
+            }
+            if (rest != null) {
+                int end = rest.length();
+                for (char delimiter : new char[]{'/', '?', ';'}) {
+                    int at = rest.indexOf(delimiter);
+                    if (at >= 0 && at < end) {
+                        end = at;
+                    }
+                }
+                String authority = rest.substring(0, end);
+                int atSign = authority.lastIndexOf('@');
+                if (atSign >= 0) {
+                    authority = authority.substring(atSign + 1);
+                }
+                if (authority.isEmpty() || authority.indexOf(',') >= 0
+                        || authority.indexOf('(') >= 0 || authority.indexOf('=') >= 0) {
+                    return null;
+                }
+                if (authority.startsWith("[")) {
+                    int close = authority.indexOf(']');
+                    if (close <= 1) {
                         return null;
                     }
-                    port = parsed;
+                    host = authority.substring(1, close);
+                    if (close + 1 < authority.length()) {
+                        if (authority.charAt(close + 1) != ':') {
+                            return null;
+                        }
+                        Integer parsed = parseEndpointPort(
+                                authority.substring(close + 2), port);
+                        if (parsed == null) {
+                            return null;
+                        }
+                        port = parsed;
+                    }
                 } else {
-                    host = authority;
+                    int colon = authority.lastIndexOf(':');
+                    if (colon >= 0 && authority.indexOf(':') == colon) {
+                        host = authority.substring(0, colon);
+                        Integer parsed = parseEndpointPort(authority.substring(colon + 1),
+                                port);
+                        if (parsed == null) {
+                            return null;
+                        }
+                        port = parsed;
+                    } else {
+                        host = authority;
+                    }
+                }
+                int slash = rest.indexOf('/');
+                if (slash >= 0) {
+                    int dbEnd = rest.length();
+                    for (char delimiter : new char[]{'?', ';'}) {
+                        int at = rest.indexOf(delimiter, slash + 1);
+                        if (at >= 0 && at < dbEnd) {
+                            dbEnd = at;
+                        }
+                    }
+                    String pathDatabase = rest.substring(slash + 1, dbEnd);
+                    if (!pathDatabase.isBlank()) {
+                        database = pathDatabase;
+                    }
+                }
+                String paramDatabase = urlDatabaseParameter(trimmed);
+                if (paramDatabase != null && !paramDatabase.isBlank()) {
+                    database = paramDatabase;
                 }
             }
-            int slash = rest.indexOf('/');
-            if (slash >= 0) {
-                int query = rest.indexOf('?', slash + 1);
-                database = rest.substring(slash + 1, query < 0 ? rest.length() : query);
-            }
         }
-        if (host == null || host.isBlank() || database == null || database.isBlank()) {
+        if (host == null || host.isBlank()) {
             return null;
         }
-        return type + "|" + host.trim().toLowerCase(java.util.Locale.ROOT) + ":" + port
-                + "/" + database.trim();
+        if (includeDatabase && (database == null || database.isBlank())) {
+            return null;
+        }
+        String key = String.valueOf(type) + "|"
+                + host.trim().toLowerCase(java.util.Locale.ROOT) + ":" + port;
+        return includeDatabase ? key + "/" + database.trim() : key;
+    }
+
+    private static String urlDatabaseParameter(String url) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("(?i)[?&;](?:databaseName|database)=([^;&?]+)")
+                .matcher(url);
+        return matcher.find() ? java.net.URLDecoder.decode(matcher.group(1),
+                java.nio.charset.StandardCharsets.UTF_8) : null;
     }
 
     private static Integer parseEndpointPort(String text, int fallback) {
@@ -4674,60 +5424,148 @@ public class DataSyncService {
 
     private boolean sameDatabaseInstance(Connection sourceConn, Connection targetConn,
                                          SyncContext ctx) {
-        ServerDatabase source = serverDatabase(sourceConn);
+        ServerDatabase source = serverDatabase(sourceConn, ctx.effectiveSourceType());
         if (source == null) {
             return false;
         }
-        ServerDatabase target = serverDatabaseCache.get(targetConn);
-        if (target != null) {
-            return source.equals(target);
-        }
-        Savepoint savepoint = null;
-        try {
-            savepoint = targetConn.setSavepoint("jync_identity");
-            target = serverDatabase(targetConn);
-            if (target == null) {
-                // A failed identity query can leave PostgreSQL's transaction aborted; roll
-                // back to the savepoint before the caller falls back to COPY.
-                rollbackToSavepointQuietly(targetConn, savepoint);
-                return false;
-            }
-            releaseSavepointQuietly(targetConn, savepoint);
-            savepoint = null;
-            return source.equals(target);
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not compare source/target database identity: {}", e.toString());
-            if (savepoint != null) {
-                rollbackToSavepointQuietly(targetConn, savepoint);
-            }
-            return false;
-        }
+        ServerDatabase target = serverDatabase(targetConn, ctx.effectiveTargetType());
+        return target != null && source.equals(target);
     }
 
-    private ServerDatabase serverDatabase(Connection conn) {
+    private ServerDatabase serverDatabase(Connection conn, DatabaseType type) {
+        if (conn == null || type == null) {
+            return null;
+        }
         ServerDatabase cached = serverDatabaseCache.get(conn);
         if (cached != null) {
             return cached;
         }
-        try (Statement st = conn.createStatement()) {
-            JdbcUtil.applyQueryTimeout(st, properties.getMetadataQueryTimeoutSeconds());
-            try (ResultSet rs = st.executeQuery(
-                    "SELECT system_identifier::text, current_database()"
-                            + " FROM pg_control_system()")) {
-                if (rs.next()) {
-                    String system = rs.getString(1);
-                    String database = rs.getString(2);
-                    if (system != null && database != null) {
-                        ServerDatabase identity = new ServerDatabase(system, database);
-                        serverDatabaseCache.put(conn, identity);
-                        return identity;
+        ServerDatabase identity = switch (type.getFamily()) {
+            case POSTGRES -> postgresServerDatabase(conn);
+            case ORACLE -> oracleFamilyServerDatabase(conn);
+            case MYSQL -> mysqlFamilyServerDatabase(conn);
+            case SQLSERVER -> sqlServerDatabase(conn);
+            default -> null;
+        };
+        if (identity != null) {
+            serverDatabaseCache.put(conn, identity);
+        }
+        return identity;
+    }
+
+    @FunctionalInterface
+    private interface IdentityMapper {
+        ServerDatabase map(ResultSet rs) throws SQLException;
+    }
+
+    /**
+     * Runs identity probes in order, isolating each failed statement in a savepoint when the
+     * connection is inside a transaction (a failed PostgreSQL-family SELECT would otherwise
+     * leave the target transaction aborted before the fallback can run).
+     */
+    private ServerDatabase probeServerDatabase(Connection conn, List<String> queries,
+                                               IdentityMapper mapper) {
+        boolean transactional = false;
+        try {
+            transactional = !conn.getAutoCommit();
+        } catch (SQLException | RuntimeException ignored) {
+            // autocommit state unknown; probes run without a savepoint
+        }
+        for (String sql : queries) {
+            Savepoint savepoint = null;
+            try {
+                if (transactional) {
+                    try {
+                        savepoint = conn.setSavepoint("jync_identity_probe");
+                    } catch (SQLException | RuntimeException ignored) {
+                        savepoint = null;
                     }
                 }
+                try (Statement st = conn.createStatement()) {
+                    JdbcUtil.applyQueryTimeout(st, properties.getMetadataQueryTimeoutSeconds());
+                    try (ResultSet rs = st.executeQuery(sql)) {
+                        if (rs.next()) {
+                            ServerDatabase identity = mapper.map(rs);
+                            if (identity != null) {
+                                if (savepoint != null) {
+                                    releaseSavepointQuietly(conn, savepoint);
+                                }
+                                return identity;
+                            }
+                        }
+                    }
+                }
+                if (savepoint != null) {
+                    releaseSavepointQuietly(conn, savepoint);
+                }
+            } catch (SQLException | RuntimeException e) {
+                if (savepoint != null) {
+                    rollbackToSavepointQuietly(conn, savepoint);
+                }
+                log.debug("Server identity probe failed for {} ({})", sql, e.toString());
             }
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not read PostgreSQL/Kingbase server identity: {}", e.toString());
         }
         return null;
+    }
+
+    private ServerDatabase postgresServerDatabase(Connection conn) {
+        return probeServerDatabase(conn, List.of(
+                "SELECT system_identifier::text, current_database()"
+                        + " FROM pg_control_system()",
+                "SELECT pg_system_identifier()::text, current_database()",
+                "SELECT pg_postmaster_start_time()::text, current_database()"), rs -> {
+            String system = rs.getString(1);
+            String database = rs.getString(2);
+            return system == null || database == null
+                    ? null : new ServerDatabase(system, database);
+        });
+    }
+
+    private ServerDatabase oracleFamilyServerDatabase(Connection conn) {
+        return probeServerDatabase(conn, List.of(
+                "SELECT SYS_CONTEXT('USERENV','DB_NAME'),"
+                        + " SYS_CONTEXT('USERENV','CON_NAME') FROM dual",
+                "SELECT SYS_CONTEXT('USERENV','DB_NAME') FROM dual"), rs -> {
+            String database = rs.getString(1);
+            if (database == null) {
+                return null;
+            }
+            String container = rs.getMetaData().getColumnCount() >= 2
+                    ? rs.getString(2) : null;
+            return new ServerDatabase(database + "|" + (container == null ? "" : container),
+                    "");
+        });
+    }
+
+    private ServerDatabase mysqlFamilyServerDatabase(Connection conn) {
+        return probeServerDatabase(conn, List.of(
+                "SELECT @@server_uuid, @@hostname, @@datadir",
+                "SELECT @@hostname, @@port, @@datadir"), rs -> {
+            StringBuilder id = new StringBuilder();
+            int columns = Math.min(3, rs.getMetaData().getColumnCount());
+            for (int i = 1; i <= columns; i++) {
+                String value = rs.getString(i);
+                if (value == null || value.isBlank()) {
+                    return null;
+                }
+                if (i > 1) {
+                    id.append('|');
+                }
+                id.append(value);
+            }
+            return id.length() == 0 ? null : new ServerDatabase(id.toString(), "");
+        });
+    }
+
+    private ServerDatabase sqlServerDatabase(Connection conn) {
+        return probeServerDatabase(conn, List.of(
+                "SELECT CAST(SERVERPROPERTY('ServerName') AS NVARCHAR(128)), DB_NAME()"),
+                rs -> {
+                    String server = rs.getString(1);
+                    String database = rs.getString(2);
+                    return server == null || database == null
+                            ? null : new ServerDatabase(server, database);
+                });
     }
 
     private record ServerDatabase(String systemIdentifier, String database) {
@@ -4765,6 +5603,209 @@ public class DataSyncService {
         } catch (SQLException | RuntimeException e) {
             log.debug("Could not release savepoint: {}", e.toString());
         }
+    }
+
+    private SameProductCopyPlan cachedServerCopyPlan(Connection targetConn, TableMeta table,
+                                                     String targetTable, SyncContext ctx,
+                                                     List<String> pkColumns,
+                                                     DatabaseType sourceType,
+                                                     DatabaseType targetType,
+                                                     boolean generic) {
+        String planKey = sameProductCopyPlanKey(ctx, table, targetTable, pkColumns,
+                sourceType, targetType);
+        long now = System.currentTimeMillis();
+        CachedSameProductCopyPlan cached = sameProductCopyPlans.get(planKey);
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            return cached.plan();
+        }
+        SameProductCopyPlan built = generic
+                ? buildGenericServerCopyPlan(targetConn, table, targetTable, ctx, pkColumns,
+                        sourceType, targetType)
+                : buildSameProductCopyPlan(targetConn, table, targetTable, ctx, pkColumns,
+                        sourceType, targetType);
+        sameProductCopyPlans.put(planKey, new CachedSameProductCopyPlan(built, now));
+        return built;
+    }
+
+    /**
+     * Plan for non-PostgreSQL families: target catalog columns and source columns must match
+     * by normalized scalar type and JDBC type, no generated target column may be involved,
+     * and the PK columns must be boundary-decodable. Keeping this strict means an unusual or
+     * mismatched target shape returns null and keeps the established row writer.
+     */
+    private SameProductCopyPlan buildGenericServerCopyPlan(Connection targetConn,
+                                                           TableMeta table,
+                                                           String targetTable,
+                                                           SyncContext ctx,
+                                                           List<String> pkColumns,
+                                                           DatabaseType sourceType,
+                                                           DatabaseType targetType) {
+        List<ColumnMeta> sourceColumns = table.getColumns();
+        if (sourceColumns == null || sourceColumns.isEmpty()) {
+            return null;
+        }
+        Map<String, ColumnMeta> sourceByUpper = new HashMap<>();
+        for (ColumnMeta column : sourceColumns) {
+            if (column == null || column.getName() == null
+                    || sourceByUpper.put(column.getName().toUpperCase(java.util.Locale.ROOT),
+                            column) != null) {
+                return null;
+            }
+        }
+        Map<String, TargetTableVerifier.TargetColumnSnapshot> targetColumns;
+        try {
+            targetColumns = TargetTableVerifier.columnsSnapshot(targetConn,
+                    ctx.getTargetSchema(), targetTable, targetType,
+                    ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            return null;
+        }
+        if (targetColumns == null || targetColumns.isEmpty()) {
+            return null;
+        }
+        for (TargetTableVerifier.TargetColumnSnapshot snapshot : targetColumns.values()) {
+            if (snapshot.generated()) {
+                return null;
+            }
+        }
+        StringBuilder projection = new StringBuilder();
+        List<String> targetNames = new ArrayList<>(sourceColumns.size());
+        Map<String, String> targetNameBySource = new HashMap<>();
+        for (ColumnMeta column : sourceColumns) {
+            String targetName = ctx.getConfig().targetColumnName(column.getName());
+            if (targetName == null) {
+                return null;
+            }
+            TargetTableVerifier.TargetColumnSnapshot targetColumn =
+                    targetColumns.get(targetName.toUpperCase(java.util.Locale.ROOT));
+            if (targetColumn == null || targetColumn.generated()
+                    || !serverCopyCompatibleType(column, targetColumn)) {
+                return null;
+            }
+            if (targetNames.size() > 0) {
+                projection.append(", ");
+            }
+            projection.append(ctx.getSourceDialect().quoteIdentifier(column.getName()));
+            String actualTargetName = targetColumn.name() == null
+                    ? targetName : targetColumn.name();
+            targetNames.add(actualTargetName);
+            targetNameBySource.put(column.getName().toUpperCase(java.util.Locale.ROOT),
+                    actualTargetName);
+        }
+        List<String> pkTargetNames = new ArrayList<>(pkColumns.size());
+        List<Integer> pkTypes = new ArrayList<>(pkColumns.size());
+        List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
+        Set<String> seenTargetPks = new HashSet<>();
+        for (String pk : pkColumns) {
+            ColumnMeta column = sourceByUpper.get(pk.toUpperCase(java.util.Locale.ROOT));
+            if (column == null) {
+                return null;
+            }
+            if (!supportsServerCopyPkColumn(column.getJdbcType(), column.getTypeName(),
+                    targetType)) {
+                return null;
+            }
+            String mapped = targetNameBySource.get(pk.toUpperCase(java.util.Locale.ROOT));
+            if (mapped == null
+                    || !seenTargetPks.add(mapped.toUpperCase(java.util.Locale.ROOT))) {
+                return null;
+            }
+            pkTargetNames.add(mapped);
+            pkTypes.add(column.getJdbcType());
+            pkTypeNames.add(column.getTypeName());
+        }
+        return new SameProductCopyPlan(projection.toString(),
+                List.copyOf(targetNames), List.copyOf(pkTargetNames),
+                List.copyOf(pkTypes), List.copyOf(pkTypeNames));
+    }
+
+    private static boolean serverCopyCompatibleType(ColumnMeta source,
+                                                    TargetTableVerifier.TargetColumnSnapshot target) {
+        if (source.getJdbcType() != target.jdbcType()) {
+            return false;
+        }
+        String sourceType = canonicalServerCopyType(source.getTypeName());
+        String targetTypeName = canonicalServerCopyType(target.typeName());
+        if (sourceType.isEmpty() || !sourceType.equals(targetTypeName)) {
+            return false;
+        }
+        return switch (source.getJdbcType()) {
+            case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT,
+                    Types.NUMERIC, Types.DECIMAL, Types.REAL, Types.FLOAT, Types.DOUBLE,
+                    Types.BOOLEAN, Types.BIT, Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
+                    Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR, Types.DATE, Types.TIME,
+                    Types.TIMESTAMP, Types.TIME_WITH_TIMEZONE,
+                    Types.TIMESTAMP_WITH_TIMEZONE, Types.BINARY, Types.VARBINARY,
+                    Types.LONGVARBINARY, Types.BLOB, Types.CLOB, Types.NCLOB -> true;
+            default -> false;
+        };
+    }
+
+    private static String canonicalServerCopyType(String typeName) {
+        if (typeName == null) {
+            return "";
+        }
+        String type = typeName.trim().toLowerCase(java.util.Locale.ROOT);
+        int paren = type.indexOf('(');
+        if (paren >= 0) {
+            type = type.substring(0, paren);
+        }
+        type = type.replaceAll("\\s+", " ").trim();
+        // SQL Server's driver reports an identity column type as "bigint identity".
+        if (type.endsWith(" identity")) {
+            type = type.substring(0, type.length() - " identity".length()).trim();
+        }
+        return switch (type) {
+            case "character varying", "varchar2" -> "varchar";
+            case "character", "bpchar" -> "char";
+            case "decimal" -> "numeric";
+            case "int2" -> "smallint";
+            case "int4", "integer" -> "integer";
+            case "int8" -> "bigint";
+            case "float4" -> "real";
+            case "float8" -> "double";
+            case "bool" -> "boolean";
+            case "long varchar" -> "longvarchar";
+            default -> type;
+        };
+    }
+
+    static boolean supportsServerCopyPkColumn(int jdbcType, String typeName,
+                                              DatabaseType targetType) {
+        String normalized = typeName == null ? ""
+                : typeName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (targetType == DatabaseType.SQLSERVER && "uniqueidentifier".equals(normalized)) {
+            return true;
+        }
+        return PgCopyCsvTracker.supportsPkColumn(jdbcType, typeName);
+    }
+
+    private static boolean isTextPkColumn(ColumnMeta column) {
+        if (column == null) {
+            return false;
+        }
+        String typeName = column.getTypeName() == null ? ""
+                : column.getTypeName().trim().toLowerCase(java.util.Locale.ROOT);
+        if ("uniqueidentifier".equals(typeName) || "uuid".equals(typeName)) {
+            return false;
+        }
+        int type = column.getJdbcType();
+        return type == Types.CHAR || type == Types.VARCHAR || type == Types.LONGVARCHAR
+                || type == Types.NCHAR || type == Types.NVARCHAR
+                || type == Types.LONGNVARCHAR || type == Types.CLOB
+                || type == Types.NCLOB;
+    }
+
+    private static boolean hasTextPrimaryKey(TableMeta table) {
+        if (table == null || !table.hasPrimaryKey()) {
+            return false;
+        }
+        for (String pk : table.getPrimaryKeys()) {
+            if (table.column(pk).map(DataSyncService::isTextPkColumn).orElse(false)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String sameProductCopyPlanKey(SyncContext ctx, TableMeta table,
@@ -5125,6 +6166,11 @@ public class DataSyncService {
             direct = trySameProductPgCopy(sourceConn, targetConn, selectSql, params,
                     table, targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
                     throughput, pathChoice);
+            if (direct == null) {
+                direct = trySameInstanceFamilyServerCopy(sourceConn, targetConn, selectSql,
+                        params, table, targetTable, ctx, pkColumns, insertFirst,
+                        bulkMergeEligible, sink, throughput, pathChoice, identityOn);
+            }
         } catch (SQLException | RuntimeException e) {
             rollbackQuietly(targetConn);
             restoreTargetAutoCommit(targetConn, originalAutoCommit);

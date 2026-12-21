@@ -549,9 +549,11 @@ public class SyncProperties {
     private boolean pgCopyBaseline = true;
 
     /**
-     * Enables the same-instance PostgreSQL/Kingbase server-side full-load path
-     * ({@code INSERT ... SELECT ... RETURNING}) when source and target share one cluster
-     * and database. Disable to force the streamed COPY or standard writer for diagnostics.
+     * Enables same-instance server-side full loads when source and target share one database
+     * instance: PostgreSQL/Kingbase direct INSERT ... SELECT ... RETURNING, SQL Server
+     * INSERT/MERGE ... OUTPUT, and staged INSERT ... SELECT for Oracle/DM/Yashan, MySQL-family
+     * and other PostgreSQL-family products. Disable to force COPY or the standard writer for
+     * diagnostics.
      */
     private boolean sameInstanceServerBaseline = true;
 
