@@ -78,20 +78,38 @@ class EtlColumnTypesTest {
     }
 
     @Test
+    void binaryAndBitStringSourcesAreNotSilentlyConvertedToNumbersOrBooleans() {
+        EtlSourceColumn binary = new EtlSourceColumn("payload", Types.VARBINARY,
+                "VARBINARY", 8, 0, true);
+        assertThat(EtlColumnTypes.supportsConversion(binary,
+                new EtlTargetColumn("payload", Types.INTEGER, "INTEGER", 10, 0))).isFalse();
+        assertThat(EtlColumnTypes.supportsConversion(binary,
+                new EtlTargetColumn("payload", Types.BOOLEAN, "BOOLEAN", 1, 0))).isFalse();
+        // Bit strings wider than one bit are not Booleans.
+        assertThat(EtlColumnTypes.kind(Types.BIT, "BIT(4)"))
+                .isEqualTo(EtlColumnTypes.Kind.OTHER);
+        assertThat(EtlColumnTypes.kind(Types.VARBINARY, "BIT VARYING"))
+                .isEqualTo(EtlColumnTypes.Kind.OTHER);
+        assertThat(EtlColumnTypes.kind(Types.BIT, "BIT(1)"))
+                .isEqualTo(EtlColumnTypes.Kind.BOOLEAN);
+    }
+
+    @Test
     void diagnosticsNameTheObviousProblemWithoutRejectingValues() {
         EtlTargetColumn date = new EtlTargetColumn("birth", Types.DATE, "DATE", 10, 0);
         EtlTargetColumn number = new EtlTargetColumn("amount", Types.INTEGER, "INTEGER", 10, 0);
         EtlTargetColumn text = new EtlTargetColumn("name", Types.VARCHAR, "VARCHAR", 3, 0);
 
-        assertThat(EtlColumnTypes.problem("2026/01/02", date))
-                .contains("日期");
-        assertThat(EtlColumnTypes.problem("abc", date))
-                .contains("日期");
-        assertThat(EtlColumnTypes.problem("abc", number))
-                .contains("数字");
-        assertThat(EtlColumnTypes.problem("9999999999", number))
-                .contains("超出");
-        assertThat(EtlColumnTypes.problem("abcd", text))
-                .contains("长度");
+        assertThat(EtlColumnTypes.problem("2026/01/02", date).key())
+                .isEqualTo("etl.diag.dateFormat");
+        assertThat(EtlColumnTypes.problem("abc", date).key())
+                .isEqualTo("etl.diag.dateFormat");
+        assertThat(EtlColumnTypes.problem("abc", number).key())
+                .isEqualTo("etl.diag.notNumber");
+        assertThat(EtlColumnTypes.problem("9999999999", number).key())
+                .isEqualTo("etl.diag.integerRange");
+        assertThat(EtlColumnTypes.problem("abcd", text).key())
+                .isEqualTo("etl.diag.textTooLong");
+        assertThat(EtlColumnTypes.problem("abcd", text).arg()).isEqualTo("3");
     }
 }

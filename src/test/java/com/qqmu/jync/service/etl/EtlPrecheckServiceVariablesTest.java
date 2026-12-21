@@ -148,8 +148,7 @@ class EtlPrecheckServiceVariablesTest {
         assertThat(upsertResult.passed()).isTrue();
         assertThat(upsertResult.checks()).extracting(EtlPrecheckResult.Check::code)
                 .doesNotContain("etl.precheck.lastSuccessStart.append",
-                        "etl.precheck.lastSuccessStart.overwrite",
-                        "etl.precheck.lastSuccessStart.timezone");
+                        "etl.precheck.lastSuccessStart.overwrite");
     }
 
     @Test

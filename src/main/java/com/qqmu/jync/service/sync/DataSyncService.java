@@ -3904,16 +3904,18 @@ public class DataSyncService {
     }
 
     /**
-     * Same-product PostgreSQL/Kingbase empty-target full-load fast path: stream source
+     * Same-product PostgreSQL/Kingbase full-load fast path: stream source
      * {@code COPY (SELECT ...) TO STDOUT CSV} bytes directly into target {@code COPY ...
-     * FROM STDIN CSV}. The source server produces the wire text and the target server parses
-     * it, so Java never decodes or re-renders each row (the dominant cost in the JDBC path).
+     * FROM STDIN CSV}. For a non-empty target the bytes land in the same UNLOGGED staging
+     * table the normal writer uses and are merged with one ON CONFLICT statement. The source
+     * server produces the wire text and the target server parses it, so Java never decodes or
+     * re-renders each row (the dominant cost in the JDBC path).
      *
      * <p>Eligibility is deliberately strict: exact same effective product (PostgreSQL or
-     * Kingbase), both live drivers expose the COPY API, direct insert-first target, no column
-     * cleansing rules, matching column types/names, and PK types the CSV boundary tracker can
-     * decode for checkpointing. Anything else returns {@code null} with no side effects and
-     * falls back to the normal JDBC/COPY writer.
+     * Kingbase), both live drivers expose the COPY API, no column cleansing rules, matching
+     * column types/names, common scalar types whose COPY text is locale/session-independent,
+     * and PK types the CSV boundary tracker can decode for checkpointing. Anything else
+     * returns {@code null} with no side effects and falls back to the normal JDBC/COPY writer.
      */
     private WriteStats trySameProductPgCopy(Connection sourceConn, Connection targetConn,
                                             String selectSql, List<Object> params,
@@ -4075,10 +4077,18 @@ public class DataSyncService {
                         table.getName(), sourceType);
             }
             return stats;
-        } catch (SQLException | RuntimeException e) {
+        } catch (Exception e) {
             closeQuietly(targetCopy);
             closeQuietly(sourceCopy);
             if (!commitAttempted) {
+                if (e instanceof StopRequestedException
+                        || e instanceof LockLostException
+                        || e instanceof PoolContentionException) {
+                    // Never downgrade a stop/lease/pool-control signal into an ordinary
+                    // fallback: the standard writer would continue past the abort/lease loss.
+                    rollbackQuietly(targetConn);
+                    throw (RuntimeException) e;
+                }
                 // Nothing has been committed: roll the target transaction back and let the
                 // established JDBC/COPY writer handle this page, so an unsupported source
                 // expression or target constraint can never fail a table that would have
@@ -4091,18 +4101,11 @@ public class DataSyncService {
                 }
                 return null;
             }
-            throw e;
-        } catch (Exception e) {
-            closeQuietly(targetCopy);
-            closeQuietly(sourceCopy);
-            if (!commitAttempted) {
-                rollbackQuietly(targetConn);
-                String fallbackKey = projectScope(ctx) + ":" + table.getName();
-                if (pgCopyPassthroughFallbackNotices.add(fallbackKey)) {
-                    log.warn("Same-family COPY passthrough failed for {} ({}); falling back"
-                            + " to the standard writer", table.getName(), e.toString());
-                }
-                return null;
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
             }
             throw new SQLException("same-family COPY passthrough failed: " + e, e);
         } finally {
@@ -4253,7 +4256,23 @@ public class DataSyncService {
         }
         String sourceType = canonicalCopyType(source.getTypeName());
         String targetType = canonicalCopyType(target.typeName());
-        return !sourceType.isEmpty() && sourceType.equals(targetType);
+        return !sourceType.isEmpty() && sourceType.equals(targetType)
+                && safeSameProductCopyType(sourceType);
+    }
+
+    /**
+     * Only types whose PostgreSQL/Kingbase text form is canonical across servers. Locale- or
+     * session-driven forms (money/cash, interval styles, exotic extension types) keep the
+     * JDBC writer that renders normalized values; the common scalar types below cover normal
+     * business tables without risking a locale-dependent COPY parse.
+     */
+    private static boolean safeSameProductCopyType(String canonicalType) {
+        return switch (canonicalType) {
+            case "smallint", "integer", "bigint", "numeric", "real", "double precision",
+                    "boolean", "char", "varchar", "text", "bytea", "date", "time", "timetz",
+                    "timestamp", "timestamptz", "uuid", "json", "jsonb" -> true;
+            default -> false;
+        };
     }
 
     private static String canonicalCopyType(String typeName) {

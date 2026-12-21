@@ -170,7 +170,6 @@ public final class PgCopyBridge {
         final Method readFromCopy;
         final Method copyOutCancel;
         final Method copyOutIsActive;
-        final Method copyOutRows;
 
         Handles(String prefix) throws ReflectiveOperationException {
             baseConnection = Class.forName(prefix + ".core.BaseConnection");
@@ -188,14 +187,12 @@ public final class PgCopyBridge {
             Method read = null;
             Method outCancel = null;
             Method outActive = null;
-            Method outRows = null;
             try {
                 out = managerType.getMethod("copyOut", String.class);
                 Class<?> copyOutType = Class.forName(prefix + ".copy.CopyOut");
                 read = copyOutType.getMethod("readFromCopy");
                 outCancel = copyOutType.getMethod("cancelCopy");
                 outActive = copyOutType.getMethod("isActive");
-                outRows = copyOutType.getMethod("getHandledRowCount");
             } catch (ReflectiveOperationException | LinkageError ignored) {
                 // Copy-in is the baseline capability; COPY-out support is probed separately
                 // by availableForCopyOut so a fork with only copyIn keeps its existing path.
@@ -203,13 +200,11 @@ public final class PgCopyBridge {
                 read = null;
                 outCancel = null;
                 outActive = null;
-                outRows = null;
             }
             copyOut = out;
             readFromCopy = read;
             copyOutCancel = outCancel;
             copyOutIsActive = outActive;
-            copyOutRows = outRows;
         }
     }
 
@@ -244,11 +239,6 @@ public final class PgCopyBridge {
                 ended = true;
             }
             return chunk;
-        }
-
-        /** Source-side rows handled by COPY, when the driver reports it. */
-        public long rows() throws Exception {
-            return (Long) invoke(handles.copyOutRows, copyOut);
         }
 
         @Override

@@ -86,6 +86,13 @@ final class EtlColumnTypes {
                 || base.equals("BINARY DOUBLE PRECISION")) {
             return Kind.NUMBER;
         }
+        // Bit strings wider than one bit (and varying bit strings) are not Booleans: treating
+        // BIT(4) as a boolean let values like 5 collapse to TRUE or be re-rendered as 0001.
+        // Keep them out of the implicit-conversion path; the database handles them.
+        if (base.equals("BIT VARYING") || base.startsWith("VARBIT")
+                || fixedBitWidth(typeName) > 1) {
+            return Kind.OTHER;
+        }
         String[] tokens = base.split(" ");
         for (String token : tokens) {
             if (token.equals("JSON") || token.equals("JSONB") || token.equals("UUID")
@@ -179,6 +186,48 @@ final class EtlColumnTypes {
         // Boolean <-> integer 0/1 is the one cross-family pair Jync treats as compatible.
         return (src == Kind.BOOLEAN && dst == Kind.NUMBER)
                 || (src == Kind.NUMBER && dst == Kind.BOOLEAN);
+    }
+
+    /** Width from {@code BIT(n)}; 0 when absent or unparsable. */
+    private static int fixedBitWidth(String typeName) {
+        if (typeName == null) {
+            return 0;
+        }
+        String upper = typeName.trim().toUpperCase(Locale.ROOT);
+        if (!upper.startsWith("BIT")) {
+            return 0;
+        }
+        int open = upper.indexOf('(');
+        int close = upper.indexOf(')', open + 1);
+        if (open < 0 || close < 0) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(upper.substring(open + 1, close).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Whether a source/target pair may use the target column's bind type and the narrow
+     * conversions in {@link #convert}. Binary/OTHER sources are never converted — binding
+     * their byte[] with a numeric/boolean target type would make the shared binder read
+     * the bytes as BIT integers or booleans, silently changing the value instead of failing.
+     */
+    static boolean supportsConversion(EtlSourceColumn source, EtlTargetColumn target) {
+        if (source == null || target == null
+                || !convertibleTarget(target.jdbcType(), target.typeName())) {
+            return false;
+        }
+        Kind src = kind(source.jdbcType(), source.typeName());
+        Kind dst = kind(target.jdbcType(), target.typeName());
+        return switch (dst) {
+            case NUMBER -> src == Kind.TEXT || src == Kind.NUMBER || src == Kind.BOOLEAN;
+            case TEMPORAL -> src == Kind.TEXT || src == Kind.TEMPORAL;
+            case BOOLEAN -> src == Kind.BOOLEAN || src == Kind.NUMBER;
+            default -> false;
+        };
     }
 
     private static boolean otherAlias(String left, String right) {
@@ -361,7 +410,9 @@ final class EtlColumnTypes {
                     yield OffsetDateTime.parse(normalized,
                             DateTimeFormatter.ISO_OFFSET_DATE_TIME);
                 }
-                case TIME_WITH_ZONE -> null;
+                // convertTemporal() rejects TIME_WITH_ZONE before calling here; keep the
+                // enum switch exhaustive without a dead branch.
+                default -> null;
             };
         } catch (DateTimeParseException | ArithmeticException e) {
             return null;
@@ -394,7 +445,11 @@ final class EtlColumnTypes {
      * obvious is wrong. Used only to make an already-failed target write point at a column; it
      * never rejects a value before the database sees it.
      */
-    static String problem(Object value, EtlTargetColumn target) {
+    /** A localizable diagnostic reason: message key plus an optional single argument. */
+    record Problem(String key, String arg) {
+    }
+
+    static Problem problem(Object value, EtlTargetColumn target) {
         if (value == null || target == null) {
             return null;
         }
@@ -409,21 +464,21 @@ final class EtlColumnTypes {
         };
     }
 
-    private static String numberProblem(Object value, EtlTargetColumn target) {
+    private static Problem numberProblem(Object value, EtlTargetColumn target) {
         BigDecimal decimal;
         if (value instanceof CharSequence text) {
             decimal = parseDecimal(text.toString());
             if (decimal == null) {
-                return "不是有效数字";
+                return new Problem("etl.diag.notNumber", null);
             }
         } else if (value instanceof Boolean) {
             return null;
         } else if (value instanceof Number number) {
             if (number instanceof Double d && (d.isNaN() || d.isInfinite())) {
-                return "不是有限数字";
+                return new Problem("etl.diag.notFinite", null);
             }
             if (number instanceof Float f && (f.isNaN() || f.isInfinite())) {
-                return "不是有限数字";
+                return new Problem("etl.diag.notFinite", null);
             }
             try {
                 decimal = new BigDecimal(number.toString());
@@ -431,25 +486,24 @@ final class EtlColumnTypes {
                 return null;
             }
         } else {
-            return "值类型无法写入数值列";
+            return new Problem("etl.diag.notNumericValue", null);
         }
         if (target.precision() > 0) {
             BigDecimal significant = decimal.stripTrailingZeros();
             int integerDigits = significant.precision() - significant.scale();
             int maxIntegerDigits = target.precision() - target.scale();
             if (maxIntegerDigits >= 0 && integerDigits > maxIntegerDigits) {
-                return "整数位超过目标列精度 " + target.precision() + ","
-                        + target.scale();
+                return new Problem("etl.diag.integerDigits",
+                        target.precision() + "," + target.scale());
             }
             if (target.scale() >= 0 && significant.scale() > target.scale()) {
-                return "小数位超过目标列标度 " + target.scale();
+                return new Problem("etl.diag.scale", String.valueOf(target.scale()));
             }
         }
-        String range = integerRangeProblem(decimal, target);
-        return range;
+        return integerRangeProblem(decimal, target);
     }
 
-    private static String integerRangeProblem(BigDecimal decimal, EtlTargetColumn target) {
+    private static Problem integerRangeProblem(BigDecimal decimal, EtlTargetColumn target) {
         BigDecimal normalized = decimal.stripTrailingZeros();
         if (normalized.scale() > 0) {
             return null;
@@ -491,52 +545,53 @@ final class EtlColumnTypes {
         }
         BigInteger integer = normalized.toBigIntegerExact();
         if (integer.compareTo(min) < 0 || integer.compareTo(max) > 0) {
-            return "超出目标整数列范围 " + target.jdbcType();
+            return new Problem("etl.diag.integerRange", String.valueOf(target.jdbcType()));
         }
         return null;
     }
 
-    private static String temporalProblem(Object value, EtlTargetColumn target) {
+    private static Problem temporalProblem(Object value, EtlTargetColumn target) {
         Temporal shape = temporalShape(target.jdbcType(), target.typeName());
         if (value instanceof CharSequence text) {
             if (shape == null || shape == Temporal.TIME_WITH_ZONE) {
                 return null;
             }
             return parseTemporal(text.toString(), shape) == null
-                    ? "不是标准日期/时间格式" : null;
+                    ? new Problem("etl.diag.dateFormat", null) : null;
         }
         if (value instanceof java.util.Date
                 || value instanceof java.time.temporal.Temporal) {
             return null;
         }
-        return "值类型无法写入日期时间列";
+        return new Problem("etl.diag.notTemporalValue", null);
     }
 
-    private static String booleanProblem(Object value) {
+    private static Problem booleanProblem(Object value) {
         if (value instanceof Boolean) {
             return null;
         }
         if (value instanceof Number number) {
-            return zeroOrOne(number) == null ? "布尔列只接受 0/1" : null;
+            return zeroOrOne(number) == null
+                    ? new Problem("etl.diag.booleanOnly01", null) : null;
         }
         if (value instanceof CharSequence text) {
             String normalized = text.toString().trim().toLowerCase(Locale.ROOT);
             return switch (normalized) {
                 case "true", "false", "0", "1", "t", "f", "yes", "no", "on", "off" ->
                         null;
-                default -> "不是标准布尔值";
+                default -> new Problem("etl.diag.notBoolean", null);
             };
         }
         return null;
     }
 
-    private static String textProblem(Object value, EtlTargetColumn target) {
+    private static Problem textProblem(Object value, EtlTargetColumn target) {
         if (value instanceof byte[] || value instanceof java.sql.Blob) {
-            return "二进制值无法写入字符列";
+            return new Problem("etl.diag.binaryToText", null);
         }
         if (value instanceof CharSequence text && boundedText(target)
                 && text.length() > target.precision()) {
-            return "长度超过目标列上限 " + target.precision();
+            return new Problem("etl.diag.textTooLong", String.valueOf(target.precision()));
         }
         return null;
     }
@@ -550,16 +605,17 @@ final class EtlColumnTypes {
                 && !base.contains("XML");
     }
 
-    private static String binaryProblem(Object value, EtlTargetColumn target) {
+    private static Problem binaryProblem(Object value, EtlTargetColumn target) {
         if (value instanceof byte[] bytes) {
             if (target.precision() > 0 && target.precision() < 1_000_000_000
                     && bytes.length > target.precision()) {
-                return "长度超过目标列上限 " + target.precision();
+                return new Problem("etl.diag.textTooLong",
+                        String.valueOf(target.precision()));
             }
             return null;
         }
         if (value instanceof CharSequence) {
-            return "字符值无法写入二进制列";
+            return new Problem("etl.diag.textToBinary", null);
         }
         return null;
     }

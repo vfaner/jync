@@ -16,9 +16,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import java.text.MessageFormat;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
@@ -70,6 +74,10 @@ public class EtlRunner {
     private final EtlCheckpointStore checkpointStore;
     private final EtlSourceFactory sourceFactory;
     private final Clock clock;
+
+    /** Optional Spring message bundle for localized target-write diagnostics. */
+    @Autowired(required = false)
+    MessageSource messageSource;
 
     /** Test-friendly constructor: every source is read through JDBC, as before. */
     public EtlRunner(SqlDialectFactory dialectFactory, EtlCheckpointStore checkpointStore) {
@@ -334,8 +342,10 @@ public class EtlRunner {
                 for (int i = 0; i < writeColumns.size(); i++) {
                     EtlTargetColumn info = plan.targetColumns()
                             .get(writeColumns.get(i).toLowerCase(Locale.ROOT));
-                    if (info == null || !EtlColumnTypes.convertibleTarget(info.jdbcType(),
-                            info.typeName())) {
+                    EtlSourceColumn sourceInfo = i < writeSources.size()
+                            ? writeSources.get(i) : null;
+                    if (info == null || sourceInfo == null
+                            || !EtlColumnTypes.supportsConversion(sourceInfo, info)) {
                         continue;
                     }
                     // The existing target column decides the bind type for these families:
@@ -438,7 +448,8 @@ public class EtlRunner {
                     }
                 }
                 WriteFailureContext writeContext = new WriteFailureContext(targetName,
-                        writeColumns, writeSources, plan.targetColumns(), typeRisk);
+                        writeColumns, writeSources, plan.targetColumns(), typeRisk,
+                        new DiagnosticText(messageSource, diagnosticLocale()));
                 // Rows of the transaction being written. Only the emulation needs them: its
                 // UPDATEs are queued, and their counts alone cannot tell a missing key from an
                 // unchanged row, so the values are kept until the batch has been sent.
@@ -642,6 +653,15 @@ public class EtlRunner {
                                         convertNamesArray[c]);
                                 if (converted != value) {
                                     row[index] = converted;
+                                } else if (convertKindsArray[c]
+                                        == EtlColumnTypes.Kind.BOOLEAN
+                                        && value instanceof Number) {
+                                    // A numeric value other than 0/1 cannot become a Boolean;
+                                    // the target BOOLEAN bind type would otherwise coerce any
+                                    // non-zero number to TRUE in the binder.
+                                    throw new EtlProgramException(
+                                            "error.etl.target.booleanNot01:"
+                                                    + writeColumns.get(index) + "=" + value);
                                 }
                             }
                         }
@@ -1994,12 +2014,7 @@ public class EtlRunner {
             }
         }
         if (failedIndex < 0) {
-            for (int i = 0; i < rows.size(); i++) {
-                if (!context.columnProblems(rows.get(i)).isEmpty()) {
-                    failedIndex = i;
-                    break;
-                }
-            }
+            failedIndex = firstProblemRowIndex(context, rows);
         }
         SQLException primary = rowError != null ? rowError : original;
         if (rowError != null && rowError != original) {
@@ -2011,16 +2026,20 @@ public class EtlRunner {
                 primary);
     }
 
+    private static int firstProblemRowIndex(WriteFailureContext context,
+                                            List<Object[]> rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            if (!context.columnProblems(rows.get(i)).isEmpty()) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private SQLException describeBufferedFailure(WriteFailureContext context, long startRow,
                                                  int batchSize, List<Object[]> rows,
                                                  SQLException error) {
-        int failedIndex = -1;
-        for (int i = 0; i < rows.size(); i++) {
-            if (!context.columnProblems(rows.get(i)).isEmpty()) {
-                failedIndex = i;
-                break;
-            }
-        }
+        int failedIndex = firstProblemRowIndex(context, rows);
         if (failedIndex < 0 && rows.size() == 1) {
             failedIndex = 0;
         }
@@ -2048,10 +2067,75 @@ public class EtlRunner {
         }
     }
 
+    private static java.util.Locale diagnosticLocale() {
+        java.util.Locale locale = LocaleContextHolder.getLocale();
+        return locale == null || locale.getLanguage().isEmpty()
+                ? java.util.Locale.getDefault() : locale;
+    }
+
+    /**
+     * Localizes target-write diagnostics through Spring's message bundle; hand-built test
+     * runners without a MessageSource use the Chinese fallback so their expected wording is
+     * stable. Every phrase is a message key so English and Chinese pages never mix languages.
+     */
+    private static final class DiagnosticText {
+        private static final Map<String, String> FALLBACK = Map.ofEntries(
+                Map.entry("etl.diag.notNumber", "不是有效数字"),
+                Map.entry("etl.diag.notFinite", "不是有限数字"),
+                Map.entry("etl.diag.notNumericValue", "值类型无法写入数值列"),
+                Map.entry("etl.diag.integerDigits", "整数位超过目标列精度 {0}"),
+                Map.entry("etl.diag.scale", "小数位超过目标列标度 {0}"),
+                Map.entry("etl.diag.integerRange", "超出目标整数列范围 {0}"),
+                Map.entry("etl.diag.dateFormat", "不是标准日期/时间格式"),
+                Map.entry("etl.diag.notTemporalValue", "值类型无法写入日期时间列"),
+                Map.entry("etl.diag.booleanOnly01", "布尔列只接受 0/1"),
+                Map.entry("etl.diag.notBoolean", "不是标准布尔值"),
+                Map.entry("etl.diag.binaryToText", "二进制值无法写入字符列"),
+                Map.entry("etl.diag.textTooLong", "长度超过目标列上限 {0}"),
+                Map.entry("etl.diag.textToBinary", "字符值无法写入二进制列"),
+                Map.entry("etl.diag.write.row",
+                        "表 {0}，第 {1} 行，疑似 {2}；原始错误：{3}"),
+                Map.entry("etl.diag.write.rowBatch",
+                        "表 {0}，第 {1} 行（本批 {2} 行），疑似 {3}；原始错误：{4}"),
+                Map.entry("etl.diag.write.rowNoProblems",
+                        "表 {0}，第 {1} 行；{2}；原始错误：{3}"),
+                Map.entry("etl.diag.write.batchRange",
+                        "表 {0}，本批 {1} 行（第 {2}-{3} 行）；{4}；原始错误：{5}"),
+                Map.entry("etl.diag.write.noBatch", "表 {0}；{1}；原始错误：{2}"),
+                Map.entry("etl.diag.write.problem", "列 {0}{1}，值 {2}，{3}"),
+                Map.entry("etl.diag.write.problemMapping", "（取数 {0} -> 目标 {1}）"),
+                Map.entry("etl.diag.write.problemSep", "；"),
+                Map.entry("etl.diag.write.columns", "列映射：{0}"),
+                Map.entry("etl.diag.write.column", "{0}({1} -> {2})"),
+                Map.entry("etl.diag.write.columnSep", ", "),
+                Map.entry("etl.diag.write.none", "无"));
+
+        private final MessageSource source;
+        private final java.util.Locale locale;
+
+        private DiagnosticText(MessageSource source, java.util.Locale locale) {
+            this.source = source;
+            this.locale = locale;
+        }
+
+        String text(String key, Object... args) {
+            Object[] values = args == null || args.length == 0 ? null : args;
+            if (source != null) {
+                try {
+                    return source.getMessage(key, values, locale);
+                } catch (RuntimeException e) {
+                    // Fall through to the bundled default below.
+                }
+            }
+            String fallback = FALLBACK.getOrDefault(key, key);
+            return values == null ? fallback : MessageFormat.format(fallback, values);
+        }
+    }
+
     private record WriteFailureContext(String targetName, List<String> columns,
                                        List<EtlSourceColumn> sources,
                                        Map<String, EtlTargetColumn> targetColumns,
-                                       boolean risk) {
+                                       boolean risk, DiagnosticText text) {
 
         EtlTargetColumn target(int index) {
             if (index < 0 || index >= columns.size()) {
@@ -2075,17 +2159,20 @@ public class EtlRunner {
                 if (target == null) {
                     continue;
                 }
-                String reason = EtlColumnTypes.problem(value, target);
-                if (reason == null) {
+                EtlColumnTypes.Problem problem = EtlColumnTypes.problem(value, target);
+                if (problem == null) {
                     continue;
                 }
                 EtlSourceColumn source = i < sources.size() ? sources.get(i) : null;
                 String mapping = source == null ? ""
-                        : "（取数 " + EtlColumnTypes.label(source.jdbcType(),
-                                source.typeName()) + " -> 目标 "
-                        + EtlColumnTypes.label(target.jdbcType(), target.typeName()) + "）";
-                problems.add("列 " + columns.get(i) + mapping + "，值 " + preview(value)
-                        + "，" + reason);
+                        : text.text("etl.diag.write.problemMapping",
+                                EtlColumnTypes.label(source.jdbcType(), source.typeName()),
+                                EtlColumnTypes.label(target.jdbcType(), target.typeName()));
+                String reason = problem.arg() == null
+                        ? text.text(problem.key())
+                        : text.text(problem.key(), problem.arg());
+                problems.add(text.text("etl.diag.write.problem", columns.get(i), mapping,
+                        preview(value), reason));
                 if (problems.size() >= 4) {
                     break;
                 }
@@ -2095,31 +2182,25 @@ public class EtlRunner {
 
         String describe(int failedIndex, long startRow, int batchSize, Object[] row,
                         SQLException error) {
-            StringBuilder detail = new StringBuilder();
-            detail.append("表 ").append(targetName);
-            if (failedIndex >= 0 && row != null) {
-                detail.append("，第 ").append(startRow + failedIndex).append(" 行");
-                if (batchSize > 1) {
-                    detail.append("（本批 ").append(batchSize).append(" 行）");
-                }
-                List<String> problems = columnProblems(row);
-                if (!problems.isEmpty()) {
-                    detail.append("，疑似 ").append(String.join("；", problems));
-                } else {
-                    detail.append("；").append(columnSummary());
-                }
-            } else {
-                if (batchSize > 0) {
-                    detail.append("，本批 ").append(batchSize).append(" 行（第 ")
-                            .append(startRow).append("-")
-                            .append(startRow + batchSize - 1).append(" 行）");
-                }
-                detail.append("；").append(columnSummary());
-            }
             String raw = error == null ? null : error.getMessage();
-            detail.append("；原始错误：")
-                    .append(raw == null || raw.isBlank() ? "unknown" : raw);
-            return detail.toString();
+            String rawError = raw == null || raw.isBlank() ? "unknown" : raw;
+            String summary = columnSummary();
+            if (failedIndex >= 0 && row != null) {
+                List<String> problems = columnProblems(row);
+                String detail = problems.isEmpty() ? summary
+                        : String.join(text.text("etl.diag.write.problemSep"), problems);
+                if (batchSize > 1) {
+                    return text.text("etl.diag.write.rowBatch", targetName,
+                            startRow + failedIndex, batchSize, detail, rawError);
+                }
+                return text.text("etl.diag.write.row", targetName, startRow + failedIndex,
+                        detail, rawError);
+            }
+            if (batchSize > 0) {
+                return text.text("etl.diag.write.batchRange", targetName, batchSize, startRow,
+                        startRow + batchSize - 1, summary, rawError);
+            }
+            return text.text("etl.diag.write.noBatch", targetName, summary, rawError);
         }
 
         private String columnSummary() {
@@ -2132,7 +2213,8 @@ public class EtlRunner {
                         : EtlColumnTypes.label(source.jdbcType(), source.typeName());
                 String targetLabel = target == null ? "?"
                         : EtlColumnTypes.label(target.jdbcType(), target.typeName());
-                String item = columns.get(i) + "(" + sourceLabel + " -> " + targetLabel + ")";
+                String item = text.text("etl.diag.write.column", columns.get(i),
+                        sourceLabel, targetLabel);
                 if (all.size() < 12) {
                     all.add(item);
                 }
@@ -2142,12 +2224,12 @@ public class EtlRunner {
                 }
             }
             List<String> shown = mismatched.isEmpty() ? all : mismatched;
-            StringBuilder text = new StringBuilder("列映射：");
-            text.append(shown.isEmpty() ? "无" : String.join(", ", shown));
+            String joined = shown.isEmpty()
+                    ? text.text("etl.diag.write.none") : String.join(", ", shown);
             if (mismatched.isEmpty() && columns.size() > all.size()) {
-                text.append(" ...");
+                joined += " ...";
             }
-            return text.toString();
+            return text.text("etl.diag.write.columns", joined);
         }
 
         private static String preview(Object value) {

@@ -111,8 +111,12 @@ public class EtlPrecheckService {
         Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
         List<EtlPrecheckResult.Check> checks = new ArrayList<>();
         List<EtlPrecheckResult.ColumnInfo> columns = new ArrayList<>();
-        EtlTask task = EtlSqlVariables.resolve(form,
-                !EtlTaskValidation.isNativeMongo(source), clock, null);
+        boolean sqlSource = !EtlTaskValidation.isNativeMongo(source);
+        if (EtlSqlVariables.references(form, sqlSource, "lastSuccessStart")
+                && form.getWriteModeOrDefault() == EtlWriteMode.APPEND) {
+            checks.add(warn("etl.precheck.lastSuccessStart.append", null));
+        }
+        EtlTask task = EtlSqlVariables.resolve(form, sqlSource, clock, null);
         try {
             Long topicProjectId = task.getBatchId() != null ? task.getBatchId() : task.getId();
             String topicTemplate = target.getTopicTemplate();

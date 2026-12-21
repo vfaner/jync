@@ -116,6 +116,62 @@ class EtlRunnerTypeConversionTest {
                 .contains("不是标准布尔值");
     }
 
+    @Test
+    void binarySourceIsNotCoercedIntoANumericTarget() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, payload VARBINARY(8))",
+                "INSERT INTO src VALUES (1, X'0102')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT, payload INT)");
+
+        EtlRunResult result = runner.run(task("SELECT id, payload FROM src", "dst"),
+                source, target, connections);
+
+        assertThat(result.success()).isFalse();
+        assertThat(rows()).isEmpty();
+        assertThat(result.errorMessage()).containsIgnoringCase("payload");
+    }
+
+    @Test
+    void numericValueOtherThanZeroOrOneCannotBecomeBoolean() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, active INT)",
+                "INSERT INTO src VALUES (1, 5)");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT, active BOOLEAN)");
+
+        EtlRunResult result = runner.run(task("SELECT id, active FROM src", "dst"),
+                source, target, connections);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage())
+                .startsWith("error.etl.target.booleanNot01:")
+                .containsIgnoringCase("active=5");
+        assertThat(rows()).isEmpty();
+    }
+
+    @Test
+    void englishLocaleLocalizesWriteFailureDetails() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, birth VARCHAR(20))",
+                "INSERT INTO src VALUES (1, '2026/01/03')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT, birth DATE)");
+        org.springframework.context.support.ResourceBundleMessageSource messages =
+                new org.springframework.context.support.ResourceBundleMessageSource();
+        messages.setBasename("i18n/messages");
+        messages.setDefaultEncoding("UTF-8");
+        messages.setFallbackToSystemLocale(false);
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.ENGLISH);
+        runner.messageSource = messages;
+        try {
+            EtlRunResult result = runner.run(task("SELECT id, birth FROM src", "dst"),
+                    source, target, connections);
+            assertThat(result.success()).isFalse();
+            assertThat(result.errorMessage())
+                    .contains("Table dst", "row 1", "not a standard date/time format")
+                    .containsIgnoringCase("birth")
+                    .doesNotContain("不是标准");
+        } finally {
+            runner.messageSource = null;
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+    }
+
     private static EtlTask task(String sql, String table) {
         EtlTask task = new EtlTask();
         task.setId(7L);
