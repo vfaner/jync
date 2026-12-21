@@ -787,6 +787,17 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void h2UniqueIndexViolationIsAlsoExplainedInChinese() {
+        String raw = "Batch write failed: Unique index or primary key violation:"
+                + " \"PUBLIC.PK_ORDERS_INDEX_4 ON PUBLIC.ORDERS(ID) VALUES (1)\"";
+        assertThat(localizer.localize(raw, ZH))
+                .startsWith("目标表写入失败：违反主键或唯一约束「PUBLIC.PK_ORDERS_INDEX_4」")
+                .contains("重复值")
+                .doesNotContain("Unique index or primary key violation")
+                .doesNotContain("PostgreSQL");
+    }
+
+    @Test
     void uniqueConflictInsideFlushAndProjectSummaryIsExplainedInChinese() {
         String raw = "Batch write failed: Violate unique constraint on [HR_ANNUAL_DRUG]"
                 + " [HR_ANNUAL_DRUG_PK]"

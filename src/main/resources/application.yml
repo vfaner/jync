@@ -555,6 +555,9 @@ sync:
   # 一次性值直接读源流）；超过上限的值落盘后让该表余下的行走批量 upsert，
   # 不会为捷径把大值整块读进堆内存。
   pg-copy-baseline: true
+  # PG/金仓同实例（同一数据库集群和库）全量走服务端 INSERT ... SELECT ... RETURNING；
+  # 关闭后回退流式 COPY 直通或标准写入，用于排障。
+  same-instance-server-baseline: true
   # COPY 单个流式值最多物化多少字节；0 = 流式字段一律不物化（大字段表回落批量）。
   pg-copy-stream-lob-max-bytes: 8388608
   # COPY 段渲染出的 CSV 达到该字节数就提前提交；0 = 只按批次行数切段。

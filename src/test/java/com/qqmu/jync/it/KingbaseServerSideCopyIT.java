@@ -10,7 +10,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -51,6 +54,8 @@ import com.qqmu.jync.util.CryptoUtil;
 class KingbaseServerSideCopyIT {
 
     private static final String TABLE = "KB_SRV_COPY";
+    private static final String UUID_TABLE = "KB_UUID_COPY";
+    private static final String UUID_STR_TABLE = "KB_UUID_STR_COPY";
     private static final String SOURCE_SCHEMA = "kb_srv_src";
     private static final String TARGET_SCHEMA = "kb_srv_dst";
 
@@ -151,15 +156,149 @@ class KingbaseServerSideCopyIT {
         }
     }
 
+    @Test
+    void nativeRandomUuidPrimaryKeyUsesServerSideCopyAcrossPagesAndStagingMerge()
+            throws Exception {
+        String url = System.getenv("JYNC_KINGBASE_IT_URL");
+        String user = System.getenv("JYNC_KINGBASE_IT_USER");
+        String password = System.getenv("JYNC_KINGBASE_IT_PASSWORD");
+        String ddl = " (ID UUID NOT NULL, NAME TEXT, CREATED_AT TIMESTAMP NOT NULL,"
+                + " PRIMARY KEY (ID))";
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(UUID.randomUUID().toString());
+        }
+        String keepId = UUID.randomUUID().toString();
+        try (Connection conn = DriverManager.getConnection(url, user, password);
+             Statement st = conn.createStatement()) {
+            st.execute("DROP SCHEMA IF EXISTS " + SOURCE_SCHEMA + " CASCADE");
+            st.execute("DROP SCHEMA IF EXISTS " + TARGET_SCHEMA + " CASCADE");
+            st.execute("CREATE SCHEMA " + SOURCE_SCHEMA);
+            st.execute("CREATE SCHEMA " + TARGET_SCHEMA);
+            st.execute("CREATE TABLE " + SOURCE_SCHEMA + "." + UUID_TABLE + ddl);
+            st.execute("CREATE TABLE " + TARGET_SCHEMA + "." + UUID_TABLE + ddl);
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + SOURCE_SCHEMA
+                    + "." + UUID_TABLE + " (ID, NAME, CREATED_AT)"
+                    + " VALUES (CAST(? AS uuid), ?, ?)")) {
+                for (int i = 0; i < ids.size(); i++) {
+                    ps.setString(1, ids.get(i));
+                    ps.setString(2, "uuid-" + i);
+                    ps.setTimestamp(3, Timestamp.valueOf("2026-01-01 00:00:0" + (i + 1)));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + TARGET_SCHEMA
+                    + "." + UUID_TABLE + " (ID, NAME, CREATED_AT)"
+                    + " VALUES (CAST(? AS uuid), ?, ?)")) {
+                ps.setString(1, keepId);
+                ps.setString(2, "keep-me");
+                ps.setTimestamp(3, Timestamp.valueOf("2025-01-01 00:00:00"));
+                ps.executeUpdate();
+            }
+        }
+        Project project = savedProject(url, user, password, UUID_TABLE, "kingbase-uuid-it");
+        try {
+            SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+            assertThat(result.isSuccess()).as("errors: %s", result.getErrors()).isTrue();
+            assertThat(count(url, user, password, UUID_TABLE)).isEqualTo(6);
+            for (int i = 0; i < ids.size(); i++) {
+                assertThat(queryString(url, user, password,
+                        "SELECT NAME FROM " + TARGET_SCHEMA + "." + UUID_TABLE
+                                + " WHERE ID = CAST('" + ids.get(i) + "' AS uuid)"))
+                        .isEqualTo("uuid-" + i);
+            }
+            assertThat(queryString(url, user, password,
+                    "SELECT NAME FROM " + TARGET_SCHEMA + "." + UUID_TABLE
+                            + " WHERE ID = CAST('" + keepId + "' AS uuid)"))
+                    .isEqualTo("keep-me");
+            FullLoadPathStats.Decision decision = FullLoadPathStats
+                    .snapshot(project.getId()).get(UUID_TABLE);
+            assertThat(decision).isNotNull();
+            assertThat(decision.path()).isEqualTo(FullLoadPathStats.Path.SAME_INSTANCE_SERVER);
+            assertThat(decision.reason()).isNull();
+        } finally {
+            dropSchemas(url, user, password);
+        }
+    }
+
+    @Test
+    void stringUuidPrimaryKeyUsesServerSideCopyWhenCollationsMatch() throws Exception {
+        String url = System.getenv("JYNC_KINGBASE_IT_URL");
+        String user = System.getenv("JYNC_KINGBASE_IT_USER");
+        String password = System.getenv("JYNC_KINGBASE_IT_PASSWORD");
+        String ddl = " (ID VARCHAR(36) NOT NULL, NAME TEXT, CREATED_AT TIMESTAMP NOT NULL,"
+                + " PRIMARY KEY (ID))";
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(UUID.randomUUID().toString());
+        }
+        String keepId = UUID.randomUUID().toString();
+        try (Connection conn = DriverManager.getConnection(url, user, password);
+             Statement st = conn.createStatement()) {
+            st.execute("DROP SCHEMA IF EXISTS " + SOURCE_SCHEMA + " CASCADE");
+            st.execute("DROP SCHEMA IF EXISTS " + TARGET_SCHEMA + " CASCADE");
+            st.execute("CREATE SCHEMA " + SOURCE_SCHEMA);
+            st.execute("CREATE SCHEMA " + TARGET_SCHEMA);
+            st.execute("CREATE TABLE " + SOURCE_SCHEMA + "." + UUID_STR_TABLE + ddl);
+            st.execute("CREATE TABLE " + TARGET_SCHEMA + "." + UUID_STR_TABLE + ddl);
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + SOURCE_SCHEMA
+                    + "." + UUID_STR_TABLE + " (ID, NAME, CREATED_AT) VALUES (?, ?, ?)")) {
+                for (int i = 0; i < ids.size(); i++) {
+                    ps.setString(1, ids.get(i));
+                    ps.setString(2, "str-uuid-" + i);
+                    ps.setTimestamp(3, Timestamp.valueOf("2026-01-01 00:00:0" + (i + 1)));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + TARGET_SCHEMA
+                    + "." + UUID_STR_TABLE + " (ID, NAME, CREATED_AT) VALUES (?, ?, ?)")) {
+                ps.setString(1, keepId);
+                ps.setString(2, "keep-me");
+                ps.setTimestamp(3, Timestamp.valueOf("2025-01-01 00:00:00"));
+                ps.executeUpdate();
+            }
+        }
+        Project project = savedProject(url, user, password, UUID_STR_TABLE,
+                "kingbase-uuid-str-it");
+        try {
+            SyncResult result = syncEngine.runCycle(contextFactory.build(project, "it-lock", null));
+            assertThat(result.isSuccess()).as("errors: %s", result.getErrors()).isTrue();
+            assertThat(count(url, user, password, UUID_STR_TABLE)).isEqualTo(6);
+            for (int i = 0; i < ids.size(); i++) {
+                assertThat(queryString(url, user, password,
+                        "SELECT NAME FROM " + TARGET_SCHEMA + "." + UUID_STR_TABLE
+                                + " WHERE ID = '" + ids.get(i) + "'"))
+                        .isEqualTo("str-uuid-" + i);
+            }
+            assertThat(queryString(url, user, password,
+                    "SELECT NAME FROM " + TARGET_SCHEMA + "." + UUID_STR_TABLE
+                            + " WHERE ID = '" + keepId + "'")).isEqualTo("keep-me");
+            FullLoadPathStats.Decision decision = FullLoadPathStats
+                    .snapshot(project.getId()).get(UUID_STR_TABLE);
+            assertThat(decision).isNotNull();
+            assertThat(decision.path()).isEqualTo(FullLoadPathStats.Path.SAME_INSTANCE_SERVER);
+            assertThat(decision.reason()).isNull();
+        } finally {
+            dropSchemas(url, user, password);
+        }
+    }
+
     private Project savedProject(String url, String user, String password) {
+        return savedProject(url, user, password, TABLE, "kingbase-server-side-it");
+    }
+
+    private Project savedProject(String url, String user, String password, String table,
+                                 String name) {
         DatabaseConfig source = savedConfig("kb-srv-src", url, SOURCE_SCHEMA, user, password,
                 ConnectionRole.SOURCE);
         DatabaseConfig target = savedConfig("kb-srv-dst", url, TARGET_SCHEMA, user, password,
                 ConnectionRole.TARGET);
         SyncConfig config = new SyncConfig();
-        config.setCursorColumns(Map.of(TABLE, "CREATED_AT"));
+        config.setCursorColumns(Map.of(table, "CREATED_AT"));
         Project project = new Project();
-        project.setName("kingbase-server-side-it");
+        project.setName(name);
         project.setSourceDbId(source.getId());
         project.setTargetDbId(target.getId());
         project.setSyncConfig(contextFactory.serializeConfig(config));
@@ -181,10 +320,14 @@ class KingbaseServerSideCopyIT {
     }
 
     private long count(String url, String user, String password) throws Exception {
+        return count(url, user, password, TABLE);
+    }
+
+    private long count(String url, String user, String password, String table) throws Exception {
         try (Connection conn = DriverManager.getConnection(url, user, password);
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + TARGET_SCHEMA + "."
-                     + TABLE)) {
+                     + table)) {
             return rs.next() ? rs.getLong(1) : -1L;
         }
     }

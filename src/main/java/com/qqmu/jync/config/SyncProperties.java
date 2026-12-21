@@ -549,6 +549,13 @@ public class SyncProperties {
     private boolean pgCopyBaseline = true;
 
     /**
+     * Enables the same-instance PostgreSQL/Kingbase server-side full-load path
+     * ({@code INSERT ... SELECT ... RETURNING}) when source and target share one cluster
+     * and database. Disable to force the streamed COPY or standard writer for diagnostics.
+     */
+    private boolean sameInstanceServerBaseline = true;
+
+    /**
      * COPY 渲染 CSV 时单个流式值允许物化的最大字节数（TEXT 按字符计）。超过上限的值
      * 不会为了让 COPY 成功而整块读进堆内存：当前批次余下的行走批量 upsert，继续用可
      * 重放的落盘值写入。0 表示流式字段一律不物化（等价于旧行为，只对大字段表回落批量）。

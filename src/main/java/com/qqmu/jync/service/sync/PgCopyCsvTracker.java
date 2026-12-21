@@ -83,6 +83,13 @@ final class PgCopyCsvTracker {
             case Types.DATE:
             case Types.TIMESTAMP:
                 break;
+            case Types.OTHER:
+                // PostgreSQL/Kingbase native uuid has a deterministic byte-wise order and
+                // COPY emits its canonical text, so it is safe as a keyset boundary too.
+                if (!isUuidTypeName(typeName)) {
+                    return false;
+                }
+                break;
             default:
                 return false;
         }
@@ -96,6 +103,10 @@ final class PgCopyCsvTracker {
             }
         }
         return true;
+    }
+
+    private static boolean isUuidTypeName(String typeName) {
+        return typeName != null && "uuid".equalsIgnoreCase(typeName.trim());
     }
 
     /** Feeds one source COPY chunk; arbitrary chunk boundaries are supported. */
@@ -226,6 +237,12 @@ final class PgCopyCsvTracker {
                 case Types.NVARCHAR:
                 case Types.LONGNVARCHAR:
                     return text;
+                case Types.OTHER:
+                    if (isUuidTypeName(pkTypeNames[index])) {
+                        return text;
+                    }
+                    throw malformed("unsupported primary-key type " + pkJdbcTypes[index]
+                            + " (" + pkTypeNames[index] + ")");
                 default:
                     throw malformed("unsupported primary-key type " + pkJdbcTypes[index]
                             + " (" + pkTypeNames[index] + ")");

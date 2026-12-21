@@ -731,6 +731,13 @@ public class SyncStateWriter {
         FullLoadActivity.removeLive(projectId, tableName);
     }
 
+    /** Drops node-local bookkeeping for a deleted/forgotten project. */
+    public void evictProject(Long projectId) {
+        if (projectId != null) {
+            lastTaskSyncMarkAt.remove(projectId);
+        }
+    }
+
     /** Clears every cursor and snapshot for a project, forcing a full reload next run. */
     @Transactional
     public void resetProject(Long projectId) {

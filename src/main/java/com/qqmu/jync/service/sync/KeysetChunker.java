@@ -81,6 +81,22 @@ public final class KeysetChunker {
                                  List<Object> upperKey,
                                  CursorStrategy strategy, Object upperBound,
                                  int limit, List<Object> paramsOut) {
+        return pageSql(dialect, schema, table, pkColumns, lastPk, upperKey, strategy,
+                upperBound, limit, paramsOut, null);
+    }
+
+    /**
+     * Type-aware variant: a PostgreSQL/Kingbase native {@code uuid} primary key needs an
+     * explicit cast on its bound boundary value, because the driver binds the string as
+     * varchar and PostgreSQL has no implicit {@code uuid > varchar} operator. Other key types
+     * keep the plain placeholder.
+     */
+    public static String pageSql(SqlDialect dialect, String schema, String table,
+                                 List<String> pkColumns, List<Object> lastPk,
+                                 List<Object> upperKey,
+                                 CursorStrategy strategy, Object upperBound,
+                                 int limit, List<Object> paramsOut,
+                                 List<String> pkTypeNames) {
         if (pkColumns == null || pkColumns.isEmpty()) {
             throw new IllegalArgumentException("Keyset paging requires a primary key");
         }
@@ -102,14 +118,14 @@ public final class KeysetChunker {
             // "AND upper-edge" would bind only to the chain's last term, letting a page read
             // past its range whenever the leading column alone matched. A single term is
             // already parenthesized by the builder itself.
-            String lower = keysetWhere(dialect, pkColumns, lastPk, paramsOut);
+            String lower = keysetWhere(dialect, pkColumns, lastPk, paramsOut, pkTypeNames);
             where.append(lastPk.size() > 1 ? "(" + lower + ")" : lower);
         }
         if (upperKey != null) {
             if (where.length() > 0) {
                 where.append(" AND ");
             }
-            String upper = upperWhere(dialect, pkColumns, upperKey, paramsOut);
+            String upper = upperWhere(dialect, pkColumns, upperKey, paramsOut, pkTypeNames);
             where.append(upperKey.size() > 1 ? "(" + upper + ")" : upper);
         }
         if (upperBound != null && strategy != null && strategy.getColumn() != null) {
@@ -325,14 +341,14 @@ public final class KeysetChunker {
         }
         StringBuilder where = new StringBuilder();
         if (lowerExclusive != null) {
-            String lower = keysetWhere(dialect, pkColumns, lowerExclusive, paramsOut);
+            String lower = keysetWhere(dialect, pkColumns, lowerExclusive, paramsOut, null);
             where.append(lowerExclusive.size() > 1 ? "(" + lower + ")" : lower);
         }
         if (upperInclusive != null) {
             if (where.length() > 0) {
                 where.append(" AND ");
             }
-            String upper = upperWhere(dialect, pkColumns, upperInclusive, paramsOut);
+            String upper = upperWhere(dialect, pkColumns, upperInclusive, paramsOut, null);
             where.append(upperInclusive.size() > 1 ? "(" + upper + ")" : upper);
         }
         appendCursorBound(where, dialect, strategy, upperBound, paramsOut);
@@ -375,7 +391,8 @@ public final class KeysetChunker {
      * AND c > ?)}. Parameter order matches the textual order of the placeholders.
      */
     private static String keysetWhere(SqlDialect dialect, List<String> pkColumns,
-                                      List<Object> lastPk, List<Object> paramsOut) {
+                                      List<Object> lastPk, List<Object> paramsOut,
+                                      List<String> pkTypeNames) {
         StringBuilder sb = new StringBuilder();
         // A prefix boundary stops at its own last column; the columns it does not name are
         // free, which is what makes "leading column > lo" a correct range edge.
@@ -385,13 +402,27 @@ public final class KeysetChunker {
             }
             sb.append('(');
             for (int j = 0; j < i; j++) {
-                sb.append(dialect.quoteIdentifier(pkColumns.get(j))).append(" = ? AND ");
+                sb.append(dialect.quoteIdentifier(pkColumns.get(j))).append(" = ")
+                        .append(placeholder(dialect, j, pkTypeNames)).append(" AND ");
                 paramsOut.add(lastPk.get(j));
             }
-            sb.append(dialect.quoteIdentifier(pkColumns.get(i))).append(" > ?)");
+            sb.append(dialect.quoteIdentifier(pkColumns.get(i))).append(" > ")
+                    .append(placeholder(dialect, i, pkTypeNames)).append(')');
             paramsOut.add(lastPk.get(i));
         }
         return sb.toString();
+    }
+
+    private static String placeholder(SqlDialect dialect, int index, List<String> pkTypeNames) {
+        if (dialect != null
+                && dialect.family() == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES
+                && pkTypeNames != null && index < pkTypeNames.size()) {
+            String typeName = pkTypeNames.get(index);
+            if (typeName != null && "uuid".equalsIgnoreCase(typeName.trim())) {
+                return "CAST(? AS uuid)";
+            }
+        }
+        return "?";
     }
 
     /**
@@ -400,7 +431,8 @@ public final class KeysetChunker {
      * {@code a <= ?} used by numeric range splits.
      */
     private static String upperWhere(SqlDialect dialect, List<String> pkColumns,
-                                     List<Object> upperKey, List<Object> paramsOut) {
+                                     List<Object> upperKey, List<Object> paramsOut,
+                                     List<String> pkTypeNames) {
         StringBuilder sb = new StringBuilder();
         boolean last = false;
         for (int i = 0; i < upperKey.size(); i++) {
@@ -410,11 +442,13 @@ public final class KeysetChunker {
             last = i == upperKey.size() - 1;
             sb.append('(');
             for (int j = 0; j < i; j++) {
-                sb.append(dialect.quoteIdentifier(pkColumns.get(j))).append(" = ? AND ");
+                sb.append(dialect.quoteIdentifier(pkColumns.get(j))).append(" = ")
+                        .append(placeholder(dialect, j, pkTypeNames)).append(" AND ");
                 paramsOut.add(upperKey.get(j));
             }
             sb.append(dialect.quoteIdentifier(pkColumns.get(i)))
-                    .append(last ? " <= ?)" : " < ?)");
+                    .append(last ? " <= " : " < ")
+                    .append(placeholder(dialect, i, pkTypeNames)).append(')');
             paramsOut.add(upperKey.get(i));
         }
         return sb.toString();

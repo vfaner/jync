@@ -2532,6 +2532,9 @@ public class SyncEngine {
         rowAuditThisCycle.remove(projectId);
         structureSync.evictProject(projectId);
         dataSync.evictProject(projectId);
+        if (stateWriter != null) {
+            stateWriter.evictProject(projectId);
+        }
         if (contentAudit != null) {
             contentAudit.evictProject(projectId);
         }

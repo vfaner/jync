@@ -53,6 +53,7 @@ public final class FullLoadPathStats {
         COPY_SQL_UNSUPPORTED,
         COPY_PRE_COMMIT_FALLBACK,
         SERVER_SIDE_TYPE_MISMATCH,
+        SERVER_SIDE_DISABLED,
         CROSS_INSTANCE,
         ENDPOINT_UNKNOWN,
         TEXT_PRIMARY_KEY,

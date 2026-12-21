@@ -39,6 +39,7 @@ import com.qqmu.jync.util.CryptoUtil;
         "app.update-check.enabled=false",
         "sync.small-table-fast-path-rows=0",
         "sync.chunk-size=1",
+        "sync.same-instance-server-baseline=false",
         "sync.full-load-parallelism=2"
 })
 class KingbaseCopyPassthroughIT {
@@ -114,7 +115,8 @@ class KingbaseCopyPassthroughIT {
                     .snapshot(project.getId()).get(TABLE);
             assertThat(decision).isNotNull();
             assertThat(decision.path()).isEqualTo(FullLoadPathStats.Path.COPY_PASSTHROUGH);
-            assertThat(decision.reason()).isEqualTo(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY);
+            assertThat(decision.reason())
+                    .isEqualTo(FullLoadPathStats.Reason.SERVER_SIDE_DISABLED);
         } finally {
             try (Connection conn = DriverManager.getConnection(url, user, password);
                  Statement st = conn.createStatement()) {

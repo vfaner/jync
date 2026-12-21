@@ -88,6 +88,19 @@ class PgCopyCsvTrackerTest {
     }
 
     @Test
+    void nativeUuidPrimaryKeyIsTrackedAsItsCanonicalText() throws Exception {
+        assertThat(PgCopyCsvTracker.supportsPkColumn(Types.OTHER, "uuid")).isTrue();
+        assertThat(PgCopyCsvTracker.supportsPkColumn(Types.OTHER, "jsonb")).isFalse();
+        String uuid = "550e8400-e29b-41d4-a716-446655440000";
+        PgCopyCsvTracker tracker = new PgCopyCsvTracker(
+                List.of(Types.OTHER), List.of("uuid"));
+        byte[] bytes = (uuid + "\n").getBytes(StandardCharsets.UTF_8);
+        tracker.feed(bytes, bytes.length);
+        tracker.finish();
+        assertThat(tracker.lastPk()).containsExactly(uuid);
+    }
+
+    @Test
     void trailingRowWithoutNewlineIsFinalized() throws Exception {
         PgCopyCsvTracker tracker = new PgCopyCsvTracker(
                 List.of(Types.BIGINT), List.of("int8"));

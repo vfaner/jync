@@ -40,6 +40,19 @@ class KeysetChunkerTest {
     }
 
     @Test
+    void postgresUuidBoundaryUsesAnExplicitUuidCast() {
+        List<Object> params = new ArrayList<>();
+        String uuid = "550e8400-e29b-41d4-a716-446655440000";
+        String sql = KeysetChunker.pageSql(new PostgresDialect(), "public", "EVENTS",
+                List.of("ID"), List.of(uuid), null, IDENTITY, null, 50, params,
+                List.of("uuid"));
+
+        assertThat(sql).contains("WHERE (\"ID\" > CAST(? AS uuid))")
+                .contains("ORDER BY \"ID\" LIMIT 50 OFFSET 0");
+        assertThat(params).containsExactly(uuid);
+    }
+
+    @Test
     void aParallelRangePageIsBoundedOnBothKeyEdges() {
         List<Object> params = new ArrayList<>();
         String sql = KeysetChunker.pageSql(new MySqlDialect(), null, "ITEMS",

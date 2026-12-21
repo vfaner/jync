@@ -43,6 +43,10 @@ public final class UniqueConflictMessages {
             "^" + WRITE_PREFIX + "ORA-00001: unique constraint \\(([^)]+)\\) violated.*$",
             Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern H2 = Pattern.compile(
+            "^" + WRITE_PREFIX + "Unique index or primary key violation: \"([^\"]+)\".*$",
+            Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+
     private static final Pattern SQLSERVER = Pattern.compile(
             "^" + WRITE_PREFIX
                     + "Violation of (?:UNIQUE KEY|PRIMARY KEY) constraint '([^']+)'\\..*$",
@@ -97,6 +101,13 @@ public final class UniqueConflictMessages {
         if (m.matches()) {
             return lookup.get("log.detail.error.uniqueConflictConstraint", locale, m.group(1));
         }
+        m = H2.matcher(trimmed);
+        if (m.matches()) {
+            String detail = m.group(1);
+            int on = detail.toUpperCase(Locale.ROOT).indexOf(" ON ");
+            String constraint = on > 0 ? detail.substring(0, on).trim() : detail;
+            return lookup.get("log.detail.error.uniqueConflictConstraint", locale, constraint);
+        }
         if (isUniqueViolation(trimmed)) {
             return lookup.get("log.detail.error.uniqueConflict", locale);
         }
@@ -120,6 +131,7 @@ public final class UniqueConflictMessages {
                 || (lower.contains("unique constraint (") && lower.contains("violated"))
                 || (lower.contains("duplicate entry") && lower.contains("for key"))
                 || lower.contains("ora-00001")
+                || lower.contains("unique index or primary key violation")
                 || lower.contains("违反唯一约束")
                 || (lower.contains("duplicate key") && lower.contains("already exists"));
     }
