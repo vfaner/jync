@@ -50,8 +50,14 @@ public class SyncProperties {
         }
         incrementalBulkMinRowsByTarget.replaceAll((key, value) ->
                 value == null ? 0 : Math.max(0, value));
+        if (incrementalParallelMinRowsByTarget == null) {
+            incrementalParallelMinRowsByTarget = new LinkedHashMap<>();
+        }
+        incrementalParallelMinRowsByTarget.replaceAll((key, value) ->
+                value == null ? 0 : Math.max(0, value));
         misfireCatchupHours = Math.max(0, Math.min(168, misfireCatchupHours));
         etlPoolSize = clamp(etlPoolSize, 1, 32);
+        etl.batchParallelism = clamp(etl.batchParallelism, 1, 8);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
         etl.workflowRetryDelayMs = Math.max(0L,
                 Math.min(60_000L, etl.workflowRetryDelayMs));
@@ -130,8 +136,19 @@ public class SyncProperties {
          */
         private volatile int bulkBatchSize = 2000;
 
+        /**
+         * Maximum ETL batch members executed concurrently. Default 1 keeps the historical
+         * strictly sequential order; values 2..8 opt into bounded member parallelism with
+         * dedicated connection pools. Clamped to 1..8.
+         */
+        private volatile int batchParallelism = 1;
+
         public void setBulkBatchSize(int value) {
             this.bulkBatchSize = value <= 0 ? 0 : clamp(value, 100, 20_000);
+        }
+
+        public void setBatchParallelism(int value) {
+            this.batchParallelism = clamp(value, 1, 8);
         }
     }
 
@@ -702,6 +719,13 @@ public class SyncProperties {
      */
     private volatile int incrementalParallelMinRows = 0;
 
+    /**
+     * Per-target overrides for the parallel incremental threshold, keyed by
+     * {@link DatabaseType} name. A missing key falls back to
+     * {@link #incrementalParallelMinRows}; 0 disables parallel windows for that target.
+     */
+    private Map<String, Integer> incrementalParallelMinRowsByTarget = new LinkedHashMap<>();
+
     /** Effective incremental staging-bulk row threshold for one target type; 0 disables it. */
     public int incrementalBulkMinRowsFor(DatabaseType type) {
         if (type == null) {
@@ -721,6 +745,24 @@ public class SyncProperties {
         }
         return 0;
     }
+    /** Effective parallel incremental row threshold for one target type; 0 disables it. */
+    public int incrementalParallelMinRowsFor(DatabaseType type) {
+        if (type == null) {
+            return 0;
+        }
+        if (incrementalParallelMinRowsByTarget != null) {
+            Integer per = incrementalParallelMinRowsByTarget.get(type.name());
+            if (per == null) {
+                per = incrementalParallelMinRowsByTarget.get(
+                        type.name().toLowerCase(java.util.Locale.ROOT));
+            }
+            if (per != null) {
+                return Math.max(0, per);
+            }
+        }
+        return Math.max(0, incrementalParallelMinRows);
+    }
+
     /**
      * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
      * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是

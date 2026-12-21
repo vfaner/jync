@@ -466,6 +466,7 @@ public class DataSourceManager {
         }
         url = disableTinyIntBooleanCollapse(appendExtraParams(url, config));
         url = enableBatchRewrites(url);
+        url = configureOpenGaussBatchMode(url);
         url = enableSqlServerStatementPooling(url);
         url = disableGaussDbBlobMode(url);
         url = forceUnspecifiedStrings(url);
@@ -538,8 +539,51 @@ public class DataSourceManager {
         if (hasUrlParameter(url, key)) {
             return url;
         }
+        // openGauss's driver enables its native batchMode by default and rejects the
+        // combination batchMode=on + reWriteBatchedInserts=true. Respect an explicit
+        // batchMode setting; otherwise force batchMode=off and keep the rewrite flag.
+        if (lower.startsWith("jdbc:opengauss:") || lower.startsWith("jdbc:vastbase:")) {
+            String batchMode = urlParameterValue(url, "batchMode");
+            if (batchMode != null && !"off".equalsIgnoreCase(batchMode)
+                    && !"false".equalsIgnoreCase(batchMode)) {
+                return url;
+            }
+        }
         String separator = url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?");
         return url + separator + key + "=true";
+    }
+
+    /**
+     * openGauss 5.0's driver defaults its proprietary {@code batchMode} to on; combining it
+     * with the {@code reWriteBatchedInserts=true} Jync adds throws at the first executeBatch.
+     * Jync's batch rewrite path is the verified one, so force {@code batchMode=off} unless
+     * the operator set batchMode explicitly (or explicitly disabled the rewrite, where the
+     * driver-native batch can remain active).
+     */
+    private String configureOpenGaussBatchMode(String url) {
+        String lower = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
+        if (url == null || !(lower.startsWith("jdbc:opengauss:")
+                || lower.startsWith("jdbc:vastbase:"))) {
+            return url;
+        }
+        if (hasUrlParameter(url, "batchMode")) {
+            return url;
+        }
+        String rewrite = urlParameterValue(url, "reWriteBatchedInserts");
+        if (rewrite != null && rewrite.equalsIgnoreCase("false")) {
+            return url;
+        }
+        return appendGaussDbParam(url, "batchMode=off");
+    }
+
+    private static String urlParameterValue(String url, String key) {
+        for (String token : url.split("[?&;]")) {
+            int eq = token.indexOf('=');
+            if (eq > 0 && token.substring(0, eq).trim().equalsIgnoreCase(key)) {
+                return token.substring(eq + 1).trim();
+            }
+        }
+        return null;
     }
 
     private static boolean hasUrlParameter(String url, String key) {

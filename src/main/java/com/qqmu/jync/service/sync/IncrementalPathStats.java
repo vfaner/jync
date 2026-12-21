@@ -19,6 +19,7 @@ public final class IncrementalPathStats {
         SAME_INSTANCE_SERVER("same-instance-server"),
         COPY_PASSTHROUGH("copy-passthrough"),
         STAGING_BULK("staging-bulk"),
+        PARALLEL_COPY("parallel-copy"),
         PARALLEL_BATCH("parallel-batch"),
         DIRECT_BATCH("direct-batch");
 
@@ -65,9 +66,14 @@ public final class IncrementalPathStats {
     public record PathTotals(long batches, long rowsRead, long rowsChanged, long durationNanos) {
     }
 
+    /** Cumulative parallel COPY phase timings, keyed by setup/copy/merge. */
+    public record PhaseTotals(long runs, long durationNanos) {
+    }
+
     private static final Map<Long, Map<String, Decision>> BY_PROJECT = new ConcurrentHashMap<>();
     private static final Map<String, PathTotals> TOTALS = new ConcurrentHashMap<>();
     private static final Map<String, Long> REASON_TOTALS = new ConcurrentHashMap<>();
+    private static final Map<String, PhaseTotals> COPY_PHASES = new ConcurrentHashMap<>();
 
     private IncrementalPathStats() {
     }
@@ -128,6 +134,20 @@ public final class IncrementalPathStats {
         return Collections.unmodifiableMap(new TreeMap<>(TOTALS));
     }
 
+    public static void recordCopyPhase(String phase, long durationNanos) {
+        if (phase == null || phase.isBlank()) {
+            return;
+        }
+        long nanos = Math.max(0L, durationNanos);
+        COPY_PHASES.compute(phase, (ignored, previous) -> previous == null
+                ? new PhaseTotals(1L, nanos)
+                : new PhaseTotals(previous.runs() + 1L, previous.durationNanos() + nanos));
+    }
+
+    public static Map<String, PhaseTotals> copyPhaseTotals() {
+        return Collections.unmodifiableMap(new TreeMap<>(COPY_PHASES));
+    }
+
     /** Cumulative fallback decisions keyed by stable reason code. */
     public static Map<String, Long> reasonTotals() {
         return Collections.unmodifiableMap(new TreeMap<>(REASON_TOTALS));
@@ -143,5 +163,6 @@ public final class IncrementalPathStats {
         BY_PROJECT.clear();
         TOTALS.clear();
         REASON_TOTALS.clear();
+        COPY_PHASES.clear();
     }
 }

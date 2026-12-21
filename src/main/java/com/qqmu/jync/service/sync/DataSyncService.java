@@ -715,7 +715,9 @@ public class DataSyncService {
                     .append(") VALUES (").append(insertValues).append(");");
             return merge.toString();
         }
-        if (dialect.family() == DatabaseType.DialectFamily.ORACLE) {
+        if (dialect.family() == DatabaseType.DialectFamily.ORACLE
+                || (dialect.family() == DatabaseType.DialectFamily.POSTGRES
+                    && !dialect.supportsOnConflictUpsert())) {
             String on = pkColumns.stream()
                     .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
                             + dialect.quoteIdentifier(column))
@@ -772,7 +774,7 @@ public class DataSyncService {
                         + dialect.quoteIdentifier(column))
                 .collect(java.util.stream.Collectors.joining(", "));
         if (guardUnchanged && dialect.family() == DatabaseType.DialectFamily.POSTGRES
-                && !updatable.isEmpty()) {
+                && dialect.supportsUpsertGuard() && !updatable.isEmpty()) {
             String guard = updatable.stream()
                     .map(column -> "jync_t." + dialect.quoteIdentifier(column)
                             + " IS DISTINCT FROM EXCLUDED."
@@ -1076,6 +1078,10 @@ public class DataSyncService {
     private final Map<String, Long> sameInstanceDirectEmptyBlocked =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Tables where a parallel incremental attempt failed recently; retry sequentially. */
+    private final Map<String, Long> parallelIncrementalBlocked =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Cached result of verifying source/target/staging text-PK collations match. */
     private final Map<String, CachedGuardVerdict> sameInstanceTextPkCollation =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -1118,6 +1124,7 @@ public class DataSyncService {
         IncrementalPathStats.evictProject(projectId);
         sameInstanceServerCopyBlocked.keySet().removeIf(key -> key.startsWith(prefix));
         sameInstanceDirectEmptyBlocked.keySet().removeIf(key -> key.startsWith(prefix));
+        parallelIncrementalBlocked.keySet().removeIf(key -> key.startsWith(projectId + "|"));
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
         incrementalPgCopyBlocked.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -2085,6 +2092,54 @@ public class DataSyncService {
         return true;
     }
 
+    /** One window's exact COUNT(*) result, shared by all incremental path decisions. */
+    private static final class IncrementalWindowCount {
+        private boolean attempted;
+        private Long rows;
+    }
+
+    /**
+     * Exact row count of one incremental window, evaluated at most once per polling cycle.
+     * Path decisions (PG COPY, staging bulk, parallel incremental) share this probe so a
+     * window that misses the first threshold does not pay another full count scan.
+     */
+    private Long incrementalWindowCount(Connection sourceConn, TableMeta table,
+                                        CursorStrategy strategy, SyncContext ctx,
+                                        String windowSql, List<Object> params,
+                                        IncrementalWindowCount probe) {
+        if (probe == null) {
+            return null;
+        }
+        if (probe.attempted) {
+            return probe.rows;
+        }
+        probe.attempted = true;
+        if (sourceConn == null || table == null || strategy == null || ctx == null
+                || windowSql == null || !windowSql.startsWith("SELECT * ") || params == null) {
+            return null;
+        }
+        if (bookkeepingCountWouldScan(sourceConn, table, strategy, ctx,
+                "incremental window count")) {
+            return null;
+        }
+        String countSql = "SELECT COUNT(*) " + windowSql.substring(8);
+        try (PreparedStatement ps = sourceConn.prepareStatement(countSql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            for (int i = 0; i < params.size(); i++) {
+                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    probe.rows = rs.getLong(1);
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not count incremental window of {}: {}",
+                    table.getName(), e.toString());
+        }
+        return probe.rows;
+    }
+
     /**
      * Decides whether an incremental window is large enough for the staging + native bulk
      * target writer path. Only PostgreSQL/Kingbase and MySQL-family targets are eligible;
@@ -2094,7 +2149,8 @@ public class DataSyncService {
     private boolean shouldUseIncrementalBulkStaging(Connection sourceConn, TableMeta table,
                                                     CursorStrategy strategy, SyncContext ctx,
                                                     String windowSql, List<Object> params,
-                                                    int threshold) {
+                                                    int threshold,
+                                                    IncrementalWindowCount windowCount) {
         if (threshold <= 0 || sourceConn == null || table == null || strategy == null
                 || ctx == null || windowSql == null || !table.hasPrimaryKey()
                 || strategy.isPseudoColumn() || strategy.getColumn() == null
@@ -2127,44 +2183,54 @@ public class DataSyncService {
         if (approximate == null && !Boolean.TRUE.equals(indexed) && !indexMetadataUnreliable) {
             return false;
         }
-        if (bookkeepingCountWouldScan(sourceConn, table, strategy, ctx,
-                "incremental bulk window count")) {
-            return false;
-        }
-        String countSql = "SELECT COUNT(*) " + windowSql.substring(8);
-        try (PreparedStatement ps = sourceConn.prepareStatement(countSql)) {
-            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            for (int i = 0; i < params.size(); i++) {
-                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    long rows = rs.getLong(1);
-                    if (rows >= threshold) {
-                        log.debug("Incremental window of {} has {} row(s) >= threshold {};"
-                                + " staging bulk load eligible", table.getName(), rows,
-                                threshold);
-                        return true;
-                    }
-                }
-            }
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not count incremental window of {} for bulk decision: {}",
-                    table.getName(), e.toString());
+        Long windowRows = incrementalWindowCount(sourceConn, table, strategy, ctx, windowSql,
+                params, windowCount);
+        if (windowRows != null && windowRows >= threshold) {
+            log.debug("Incremental window of {} has {} row(s) >= threshold {};"
+                    + " staging bulk load eligible", table.getName(), windowRows, threshold);
+            return true;
         }
         return false;
+    }
+
+    private boolean parallelIncrementalBlocked(SyncContext ctx, TableMeta table) {
+        if (ctx == null || table == null) {
+            return false;
+        }
+        String key = cacheProjectId(ctx) + "|"
+                + table.getName().toUpperCase(java.util.Locale.ROOT);
+        Long until = parallelIncrementalBlocked.get(key);
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            parallelIncrementalBlocked.remove(key, until);
+            return false;
+        }
+        return true;
+    }
+
+    private void blockParallelIncremental(SyncContext ctx, TableMeta table) {
+        if (ctx == null || table == null) {
+            return;
+        }
+        parallelIncrementalBlocked.put(cacheProjectId(ctx) + "|"
+                        + table.getName().toUpperCase(java.util.Locale.ROOT),
+                System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
     }
 
     private int incrementalParallelWorkers(Connection sourceConn, TableMeta table,
                                             CursorStrategy strategy, SyncContext ctx,
                                             String windowSql, List<Object> params,
-                                            boolean nullCursorTargetable, PendingNullScan pending) {
-        int threshold = properties.getIncrementalParallelMinRows();
+                                            boolean nullCursorBranch, PendingNullScan pending,
+                                            IncrementalWindowCount windowCount) {
+        int threshold = properties.incrementalParallelMinRowsFor(ctx == null ? null
+                : ctx.effectiveTargetType());
         if (threshold <= 0 || sourceConn == null || table == null || strategy == null
                 || ctx == null || ctx.getConnectionProvider() == null || params == null
                 || !table.hasPrimaryKey()
                 || strategy.isPseudoColumn() || strategy.getColumn() == null
-                || nullCursorTargetable || pending != null || params.size() != 2
+                || nullCursorBranch || pending != null || params.size() != 2
                 || windowSql == null || !windowSql.startsWith("SELECT * ")) {
             return 0;
         }
@@ -2172,6 +2238,9 @@ public class DataSyncService {
                 ? ctx.getFullLoadParallelism() : properties.getFullLoadParallelism();
         int workers = Math.min(8, Math.max(1, configured));
         if (workers <= 1) {
+            return 0;
+        }
+        if (parallelIncrementalBlocked(ctx, table)) {
             return 0;
         }
         Long approximate = table.getApproximateRowCount();
@@ -2186,33 +2255,26 @@ public class DataSyncService {
         if (approximate == null && !Boolean.TRUE.equals(indexed) && !indexUnreliable) {
             return 0;
         }
-        if (bookkeepingCountWouldScan(sourceConn, table, strategy, ctx,
-                "incremental parallel window count")) {
-            return 0;
-        }
-        String countSql = "SELECT COUNT(*) " + windowSql.substring(8);
-        try (PreparedStatement ps = sourceConn.prepareStatement(countSql)) {
-            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            for (int i = 0; i < params.size(); i++) {
-                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next() && rs.getLong(1) >= threshold) {
-                    return workers;
-                }
-            }
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not count incremental window of {} for parallel decision: {}",
-                    table.getName(), e.toString());
-        }
-        return 0;
+        Long windowRows = incrementalWindowCount(sourceConn, table, strategy, ctx, windowSql,
+                params, windowCount);
+        return windowRows != null && windowRows >= threshold ? workers : 0;
     }
 
-    private WriteStats parallelIncrementalCopy(Connection sourceConn, Connection targetConn,
-                                               String windowSql, List<Object> params,
-                                               TableMeta table, String targetTable,
-                                               CursorStrategy strategy, Object upperBound,
-                                               SyncContext ctx, int workers) throws SQLException {
+    private record IncrementalRangeSql(String sql, List<Object> params) {
+    }
+
+    /**
+     * Splits an incremental window into disjoint PK ranges and builds each range's query and
+     * bind list. Arithmetic split for a single integral leading key; sampled NTILE boundaries
+     * for text/UUID/composite keys. Returns null when the window cannot be split safely.
+     */
+    private List<IncrementalRangeSql> incrementalParallelRanges(Connection sourceConn,
+                                                                TableMeta table,
+                                                                String windowSql,
+                                                                List<Object> params,
+                                                                CursorStrategy strategy,
+                                                                Object upperBound, SyncContext ctx,
+                                                                int workers) {
         List<String> pkColumns = table.getPrimaryKeys();
         List<String> pkTypeNames = pkTypeNames(table, pkColumns);
         List<KeyRange> ranges = null;
@@ -2241,8 +2303,6 @@ public class DataSyncService {
             }
         }
         if (ranges == null) {
-            // Text, UUID, composite or fractional numeric keys cannot be cut arithmetically.
-            // Reuse the full-load NTILE boundary sampling over the exact incremental window.
             List<List<Object>> boundaries;
             try {
                 boundaries = sampleIncrementalKeyBoundaries(sourceConn, table, ctx, windowSql,
@@ -2263,29 +2323,230 @@ public class DataSyncService {
         SqlDialect sourceDialect = ctx.getSourceDialect();
         String cursorCol = KeysetChunker.sqlRef(sourceDialect, strategy);
         String orderBy = " ORDER BY " + cursorCol;
+        List<IncrementalRangeSql> out = new ArrayList<>(ranges.size());
+        for (KeyRange range : ranges) {
+            List<Object> rangeParams = new ArrayList<>(params);
+            String predicate = KeysetChunker.rangePredicate(sourceDialect, pkColumns,
+                    range.lower, range.upper, rangeParams, pkTypeNames);
+            String rangeSql = windowSql + (predicate.isEmpty() ? "" : " AND (" + predicate
+                    + ")") + orderBy;
+            out.add(new IncrementalRangeSql(rangeSql, rangeParams));
+        }
+        return out;
+    }
+
+    private WriteStats parallelIncrementalCopy(Connection sourceConn, Connection targetConn,
+                                               String windowSql, List<Object> params,
+                                               TableMeta table, String targetTable,
+                                               CursorStrategy strategy, Object upperBound,
+                                               SyncContext ctx, int workers) throws SQLException {
+        List<IncrementalRangeSql> ranges = incrementalParallelRanges(sourceConn, table, windowSql,
+                params, strategy, upperBound, ctx, workers);
+        if (ranges == null || ranges.size() <= 1) {
+            return null;
+        }
+        return runParallelIncrementalRanges(table, targetTable, ctx, ranges,
+                "jync-inc-parallel-", (src, tgt, range) -> copyRows(src, tgt, range.sql(),
+                        range.params(), table, targetTable, ctx, null, null, ctx.getBatchSize(),
+                        adaptiveFetchSize(properties.getFetchSize(), table, src, ctx), false,
+                        true));
+    }
+
+    private WriteStats parallelIncrementalPgCopy(Connection sourceConn, Connection targetConn,
+                                                 String windowSql, List<Object> params,
+                                                 TableMeta table, String targetTable,
+                                                 CursorStrategy strategy, Object upperBound,
+                                                 SyncContext ctx, int workers)
+            throws SQLException {
+        List<IncrementalRangeSql> ranges = incrementalParallelRanges(sourceConn, table, windowSql,
+                params, strategy, upperBound, ctx, workers);
+        if (ranges == null || ranges.size() <= 1) {
+            return null;
+        }
+        DatabaseType sourceType = ctx.effectiveSourceType();
+        DatabaseType targetType = ctx.effectiveTargetType();
+        if (!properties.isPgCopyBaseline() || !pgCopyProduct(sourceType)
+                || !pgCopyProduct(targetType)
+                || !ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()
+                || sourceAndTargetSameTable(ctx, table, targetTable)
+                || (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
+                    && !(sourceType == targetType
+                        && PgCopyBridge.availableForBinaryCopy(sourceConn, sourceType)))) {
+            return null;
+        }
+        Connection admin = null;
+        String stagingTable = null;
+        long setupStart = System.nanoTime();
+        try {
+            admin = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig());
+            boolean binary = pgBinaryCopyPair(sourceConn, admin, sourceType, targetType);
+            if (!binary && !PgCopyBridge.available(admin, targetType)) {
+                return null;
+            }
+            SameProductCopyPlan plan = cachedServerCopyPlan(admin, table, targetTable, ctx,
+                    table.getPrimaryKeys(), sourceType, targetType, false);
+            if (plan == null) {
+                return null;
+            }
+            admin.setAutoCommit(true);
+            stagingTable = createStagingTable(admin, ctx, targetTable, plan.targetNames());
+            if (stagingTable == null) {
+                return null;
+            }
+            String targetCopySql = PgCopyBridge.copyInSqlWithFormat(
+                    ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(), stagingTable,
+                            plan.targetNames()), binary);
+            if (targetCopySql == null) {
+                return null;
+            }
+            long setupNanos = System.nanoTime() - setupStart;
+            long copyStart = System.nanoTime();
+            final String stage = stagingTable;
+            final SameProductCopyPlan copyPlan = plan;
+            final boolean binaryCopy = binary;
+            WriteStats total = runParallelIncrementalRanges(table, targetTable, ctx, ranges,
+                    "jync-inc-pgcopy-", (src, tgt, range) -> {
+                        long copied = copyIncrementalRangeToPgStaging(src, tgt, range, copyPlan,
+                                stage, targetCopySql, binaryCopy, ctx);
+                        WriteStats part = new WriteStats();
+                        part.read = copied;
+                        return part;
+                    });
+            long copyNanos = System.nanoTime() - copyStart;
+            long mergeStart = System.nanoTime();
+            boolean guard = canGuardUnchangedRows(admin, ctx, targetTable, plan.targetNames(),
+                    plan.pkTargetNames());
+            admin.setAutoCommit(false);
+            int merged;
+            try {
+                merged = mergeStagingTable(admin, ctx, targetTable, stagingTable,
+                        plan.targetNames(), plan.pkTargetNames(), guard);
+                admin.commit();
+            } catch (Exception e) {
+                rollbackQuietly(admin);
+                if (e instanceof SQLException sql) {
+                    throw sql;
+                }
+                if (e instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new SQLException("parallel incremental COPY merge failed: " + e, e);
+            }
+            total.unclassified = Math.min(total.read, Math.max(0L, merged));
+            long mergeNanos = System.nanoTime() - mergeStart;
+            IncrementalPathStats.recordCopyPhase("setup", setupNanos);
+            IncrementalPathStats.recordCopyPhase("copy", copyNanos);
+            IncrementalPathStats.recordCopyPhase("merge", mergeNanos);
+            String noticeKey = projectScope(ctx) + ":incpgpar:" + table.getName();
+            if (incrementalPgCopyNotices.add(noticeKey)) {
+                log.info("Incremental window of {} uses parallel COPY OUT -> COPY IN passthrough"
+                        + " directly ({} -> {}, {} worker(s), {} row(s); setup {} ms, copy {} ms,"
+                        + " merge {} ms)", table.getName(), sourceType, targetType,
+                        ranges.size(), total.read, setupNanos / 1_000_000L,
+                        copyNanos / 1_000_000L, mergeNanos / 1_000_000L);
+            }
+            return total;
+        } finally {
+            if (admin != null) {
+                try {
+                    admin.setAutoCommit(true);
+                } catch (SQLException | RuntimeException ignored) {
+                    // Closing the borrowed connection below returns it to the pool.
+                }
+                if (stagingTable != null) {
+                    dropStagingTableQuietly(admin, ctx, stagingTable);
+                }
+                closeQuietly(admin);
+            }
+        }
+    }
+
+    /**
+     * One worker's range: stream source COPY OUT bytes into the shared staging table. The
+     * worker commits its COPY-IN transaction so the final single merge on the admin
+     * connection can see every range's rows.
+     */
+    private long copyIncrementalRangeToPgStaging(Connection sourceConn, Connection targetConn,
+                                                 IncrementalRangeSql range,
+                                                 SameProductCopyPlan plan, String stagingTable,
+                                                 String targetCopySql, boolean binary,
+                                                 SyncContext ctx)
+            throws SQLException {
+        String projected = projectSelectStar(range.sql(), plan.projection());
+        if (projected == null) {
+            throw new SQLException("incremental COPY projection could not be built");
+        }
+        String sourceSelect = inlinePgCopyParams(projected, range.params());
+        if (sourceSelect == null) {
+            throw new SQLException("incremental COPY parameters cannot be inlined");
+        }
+        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT "
+                + (binary ? "BINARY" : "CSV");
+        boolean originalAutoCommit = targetConn.getAutoCommit();
+        PgCopyBridge.CopyOutStream sourceCopy = null;
+        PgCopyBridge.CopyStream targetCopy = null;
+        try {
+            targetConn.setAutoCommit(false);
+            sourceCopy = PgCopyBridge.copyOutCsv(sourceConn, sourceCopySql);
+            targetCopy = PgCopyBridge.openCsv(targetConn, targetCopySql);
+            byte[] chunk;
+            while ((chunk = sourceCopy.read()) != null) {
+                if (chunk.length == 0) {
+                    continue;
+                }
+                targetCopy.write(chunk, 0, chunk.length);
+                ctx.requireLease();
+            }
+            long copied = targetCopy.end();
+            closeQuietly(targetCopy);
+            targetCopy = null;
+            closeQuietly(sourceCopy);
+            sourceCopy = null;
+            targetConn.commit();
+            return copied;
+        } catch (Exception e) {
+            closeQuietly(targetCopy);
+            closeQuietly(sourceCopy);
+            rollbackQuietly(targetConn);
+            if (e instanceof SQLException sql) {
+                throw sql;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("parallel incremental COPY range failed: " + e, e);
+        } finally {
+            restoreTargetAutoCommit(targetConn, originalAutoCommit);
+        }
+    }
+
+    @FunctionalInterface
+    private interface IncrementalRangeWorker {
+        WriteStats copy(Connection src, Connection tgt, IncrementalRangeSql range)
+                throws SQLException;
+    }
+
+    private WriteStats runParallelIncrementalRanges(TableMeta table, String targetTable,
+                                                    SyncContext ctx,
+                                                    List<IncrementalRangeSql> ranges,
+                                                    String threadPrefix,
+                                                    IncrementalRangeWorker worker)
+            throws SQLException {
         ExecutorService pool = Executors.newFixedThreadPool(ranges.size(), r -> {
-            Thread thread = new Thread(r, "jync-inc-parallel-" + table.getName());
+            Thread thread = new Thread(r, threadPrefix + table.getName());
             thread.setDaemon(true);
             return thread;
         });
         try {
             List<Future<WriteStats>> futures = new ArrayList<>(ranges.size());
-            for (KeyRange range : ranges) {
-                List<Object> rangeParams = new ArrayList<>(params);
-                String predicate = KeysetChunker.rangePredicate(sourceDialect, pkColumns,
-                        range.lower, range.upper, rangeParams, pkTypeNames);
-                String rangeSql = windowSql + (predicate.isEmpty() ? "" : " AND (" + predicate
-                        + ")") + orderBy;
+            for (IncrementalRangeSql range : ranges) {
                 futures.add(pool.submit(() -> {
                     Connection src = null;
                     Connection tgt = null;
                     try {
                         src = ctx.getConnectionProvider().openWaiting(ctx.getSourceConfig());
                         tgt = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig());
-                        return copyRows(src, tgt, rangeSql, rangeParams, table, targetTable, ctx,
-                                null, null, ctx.getBatchSize(),
-                                adaptiveFetchSize(properties.getFetchSize(), table, src, ctx),
-                                false, true);
+                        return worker.copy(src, tgt, range);
                     } finally {
                         closeQuietly(src);
                         closeQuietly(tgt);
@@ -2455,6 +2716,7 @@ public class DataSyncService {
         String cursorCol = KeysetChunker.sqlRef(sourceDialect, strategy);
         java.util.List<Object> nullCursorParams = java.util.List.of();
         PendingNullScan pendingNullScan = null;
+        boolean nullCursorBranch = false;
         // Value-aware: a special literal bound (-infinity / zero date) needs its cast.
         String lowerPlaceholder = sourceDialect.comparisonPlaceholder(
                 strategy.getJdbcType(), lastCursor);
@@ -2482,6 +2744,7 @@ public class DataSyncService {
                     selectSql += plan.clause();
                     nullCursorParams = plan.params();
                     pendingNullScan = plan.pending();
+                    nullCursorBranch = plan.clause() != null && !plan.clause().isEmpty();
                 }
             }
         } else {
@@ -2502,17 +2765,37 @@ public class DataSyncService {
         // Same-instance incremental windows can execute source SELECT + target upsert as one
         // server-side statement, avoiding the JVM row loop and network transfer entirely.
         long incrementalStart = System.nanoTime();
+        IncrementalWindowCount windowCount = new IncrementalWindowCount();
         IncrementalPathStats.Path incrementalPath =
                 IncrementalPathStats.Path.SAME_INSTANCE_SERVER;
         IncrementalPathStats.Reason incrementalReason = null;
         WriteStats stats = trySameInstanceIncrementalServerCopy(sourceConn, targetConn, windowSql,
                 params, table, targetTable, ctx);
-        if (stats == null && shouldUseIncrementalPgCopyPassthrough(sourceConn, table, strategy,
-                ctx, windowSql, params)) {
-            stats = tryIncrementalPgCopyPassthrough(sourceConn, targetConn, windowSql, params,
-                    table, targetTable, ctx);
-            if (stats != null) {
-                incrementalPath = IncrementalPathStats.Path.COPY_PASSTHROUGH;
+        if (stats == null && shouldUseIncrementalPgCopyPassthrough(sourceConn, targetConn, table,
+                strategy, ctx, windowSql, params, windowCount)) {
+            int copyWorkers = incrementalParallelWorkers(sourceConn, table, strategy, ctx,
+                    windowSql, params, nullCursorBranch, pendingNullScan, windowCount);
+            if (copyWorkers > 1) {
+                WriteStats parallelCopy = null;
+                try {
+                    parallelCopy = parallelIncrementalPgCopy(sourceConn, targetConn, windowSql,
+                            params, table, targetTable, strategy, upperBound, ctx, copyWorkers);
+                } catch (SQLException e) {
+                    blockParallelIncremental(ctx, table);
+                    log.warn("Parallel incremental COPY for {} failed ({}); retrying with one"
+                            + " COPY stream", table.getName(), e.getMessage());
+                }
+                if (parallelCopy != null) {
+                    stats = parallelCopy;
+                    incrementalPath = IncrementalPathStats.Path.PARALLEL_COPY;
+                }
+            }
+            if (stats == null) {
+                stats = tryIncrementalPgCopyPassthrough(sourceConn, targetConn, windowSql,
+                        params, table, targetTable, ctx);
+                if (stats != null) {
+                    incrementalPath = IncrementalPathStats.Path.COPY_PASSTHROUGH;
+                }
             }
         }
         if (stats == null) {
@@ -2522,7 +2805,7 @@ public class DataSyncService {
             int incrementalBulkThreshold =
                     properties.incrementalBulkMinRowsFor(ctx.effectiveTargetType());
             boolean incrementalBulk = shouldUseIncrementalBulkStaging(sourceConn, table, strategy,
-                    ctx, windowSql, params, incrementalBulkThreshold);
+                    ctx, windowSql, params, incrementalBulkThreshold, windowCount);
             if (incrementalBulk) {
                 incrementalPath = IncrementalPathStats.Path.STAGING_BULK;
                 String noticeKey = projectScope(ctx) + ":incbulk:" + table.getName();
@@ -2550,7 +2833,7 @@ public class DataSyncService {
                 incrementalPath = IncrementalPathStats.Path.DIRECT_BATCH;
                 incrementalReason = directIncrementalReason(table, strategy, ctx);
                 int parallelWorkers = incrementalParallelWorkers(sourceConn, table, strategy, ctx,
-                        windowSql, params, nullCursorTargetable, pendingNullScan);
+                        windowSql, params, nullCursorBranch, pendingNullScan, windowCount);
                 if (parallelWorkers > 1) {
                     WriteStats parallel = null;
                     try {
@@ -2561,6 +2844,7 @@ public class DataSyncService {
                         // Workers commit idempotent upserts independently; replaying the whole
                         // window sequentially is safe and avoids failing the cycle on a
                         // transient range failure.
+                        blockParallelIncremental(ctx, table);
                         log.warn("Parallel incremental window of {} failed ({}); retrying"
                                 + " sequentially", table.getName(), e.getMessage());
                     }
@@ -4605,6 +4889,24 @@ public class DataSyncService {
      * cross-product PG/Kingbase both use this path; anything else returns {@code null} with
      * no side effects and falls back to the normal JDBC/COPY writer.
      */
+    private static boolean pgBinaryCopyPair(Connection sourceConn, Connection targetConn,
+                                            DatabaseType sourceType, DatabaseType targetType) {
+        if (sourceType == null || targetType == null
+                || !PgCopyBridge.familySupported(sourceType)
+                || !PgCopyBridge.familySupported(targetType)
+                || !PgCopyBridge.availableForBinaryCopy(sourceConn, sourceType)
+                || !PgCopyBridge.availableForBinaryCopy(targetConn, targetType)) {
+            return false;
+        }
+        if (sourceType == targetType) {
+            return true;
+        }
+        // Kingbase's binary COPY output carries a vendor-specific file signature that
+        // PostgreSQL/Vastbase/openGauss reject; Kingbase itself accepts the standard
+        // PostgreSQL signature, so keep it on CSV as a cross-product source.
+        return sourceType != DatabaseType.KINGBASE;
+    }
+
     private WriteStats trySameProductPgCopy(Connection sourceConn, Connection targetConn,
                                             String selectSql, List<Object> params,
                                             TableMeta table, String targetTable, SyncContext ctx,
@@ -4637,8 +4939,9 @@ public class DataSyncService {
             pathChoice.skip(FullLoadPathStats.Reason.UNSUPPORTED_DATABASE, null);
             return null;
         }
-        if (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
-                || !PgCopyBridge.available(targetConn, targetType)) {
+        boolean binary = pgBinaryCopyPair(sourceConn, targetConn, sourceType, targetType);
+        if (!binary && (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
+                || !PgCopyBridge.available(targetConn, targetType))) {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_DRIVER_UNAVAILABLE, null);
             return null;
         }
@@ -4659,6 +4962,12 @@ public class DataSyncService {
         String projected = "SELECT " + plan.projection() + selectSql.substring(8);
         String stagingTable = null;
         if (!insertFirst) {
+            WriteStats directUpsert = trySameInstancePgDirectUpsert(sourceConn, targetConn,
+                    projected, params, table, targetTable, ctx, plan, sink, throughput,
+                    pathChoice);
+            if (directUpsert != null) {
+                return directUpsert;
+            }
             // Non-empty target: the normal writer stages the chunk in an UNLOGGED clone and
             // merges it with one ON CONFLICT statement. Stream the source COPY straight into
             // that same staging table so the Java row mapping/rendering is still skipped;
@@ -4711,13 +5020,15 @@ public class DataSyncService {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_PARAM_UNSUPPORTED, null);
             return null;
         }
-        String targetCopySql = ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(),
-                writeTable, targetNames);
+        String targetCopySql = PgCopyBridge.copyInSqlWithFormat(
+                ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(), writeTable,
+                        targetNames), binary);
         if (targetCopySql == null) {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
             return null;
         }
-        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT CSV";
+        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT "
+                + (binary ? "BINARY" : "CSV");
 
         long queryStart = System.nanoTime();
         PgCopyBridge.CopyOutStream sourceCopy = null;
@@ -4727,7 +5038,8 @@ public class DataSyncService {
             sourceCopy = PgCopyBridge.copyOutCsv(sourceConn, sourceCopySql);
             throughput.recordQuery(System.nanoTime() - queryStart);
             targetCopy = PgCopyBridge.openCsv(targetConn, targetCopySql);
-            PgCopyCsvTracker tracker = new PgCopyCsvTracker(pkTypes, pkTypeNames);
+            PgCopyTracker tracker = binary ? new PgCopyBinaryTracker(pkTypes, pkTypeNames)
+                    : new PgCopyCsvTracker(pkTypes, pkTypeNames);
             byte[] chunk;
             long writeNanos = 0L;
             while ((chunk = sourceCopy.read()) != null) {
@@ -4834,6 +5146,158 @@ public class DataSyncService {
     private static void closeQuietly(PgCopyBridge.CopyOutStream stream) {
         if (stream != null) {
             stream.close();
+        }
+    }
+
+    /**
+     * Same-instance non-empty-target full load: run the page as one server-side
+     * {@code INSERT ... SELECT ... ON CONFLICT (pk) DO UPDATE ... RETURNING pk}. On PostgreSQL,
+     * Kingbase and HighGo this removes the staging table plus second merge entirely while
+     * returning the page's row count and maximum primary key for the checkpoint.
+     */
+    private WriteStats trySameInstancePgDirectUpsert(Connection sourceConn,
+                                                     Connection targetConn, String projected,
+                                                     List<Object> params, TableMeta table,
+                                                     String targetTable, SyncContext ctx,
+                                                     SameProductCopyPlan plan, PkCursor sink,
+                                                     ThroughputMeter throughput,
+                                                     FullLoadPathChoice pathChoice)
+            throws SQLException {
+        DatabaseType targetType = ctx.effectiveTargetType();
+        SqlDialect targetDialect = ctx.getTargetDialect();
+        if (!properties.isSameInstanceServerBaseline()
+                || targetDialect == null || !targetDialect.supportsOnConflictUpsert()
+                || !sameInstanceFamilySupported(targetType)) {
+            return null;
+        }
+        if (sourceAndTargetSameTable(ctx, table, targetTable)
+                || sameInstanceEndpointSkipReason(ctx) != null
+                || !sameDatabaseInstance(sourceConn, targetConn, ctx)) {
+            return null;
+        }
+        if (!serverSidePkOrderingSafe(table)
+                && !sameInstanceTextPkCollationSafe(targetConn, table, targetTable, targetTable,
+                        null, ctx, plan.pkTargetNames())) {
+            pathChoice.skip(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY, null);
+            return null;
+        }
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        String targetQualified = targetDialect.qualify(ctx.getTargetSchema(), targetTable);
+        List<String> targetNames = plan.targetNames();
+        List<String> pkTargetNames = plan.pkTargetNames();
+        String insertColumns = targetNames.stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String returning = pkTargetNames.stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String conflict = pkTargetNames.stream().map(targetDialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String descending = pkTargetNames.stream()
+                .map(column -> targetDialect.quoteIdentifier(column) + " DESC")
+                .collect(java.util.stream.Collectors.joining(", "));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String pk : pkTargetNames) {
+            keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+        }
+        List<String> updatable = targetNames.stream()
+                .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                .toList();
+        String updates = updatable.isEmpty()
+                ? targetDialect.quoteIdentifier(pkTargetNames.get(0)) + " = EXCLUDED."
+                        + targetDialect.quoteIdentifier(pkTargetNames.get(0))
+                : updatable.stream()
+                        .map(column -> targetDialect.quoteIdentifier(column) + " = EXCLUDED."
+                                + targetDialect.quoteIdentifier(column))
+                        .collect(java.util.stream.Collectors.joining(", "));
+        String sql = "WITH jync_upserted AS (INSERT INTO " + targetQualified + " ("
+                + insertColumns + ") " + projected + " ON CONFLICT (" + conflict
+                + ") DO UPDATE SET " + updates + " RETURNING " + returning
+                + ") SELECT COUNT(*) OVER(), " + returning + " FROM jync_upserted ORDER BY "
+                + descending + " LIMIT 1";
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_upsert");
+            long start = System.nanoTime();
+            long rows = 0L;
+            List<Object> lastPk = null;
+            try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        rows = rs.getLong(1);
+                        if (rows > 0) {
+                            ResultSetMetaData md = rs.getMetaData();
+                            lastPk = new ArrayList<>(pkTargetNames.size());
+                            for (int i = 0; i < pkTargetNames.size(); i++) {
+                                int column = i + 2;
+                                lastPk.add(JdbcRowMapper.readValue(rs, column,
+                                        md.getColumnType(column), md.getColumnTypeName(column),
+                                        ctx.effectiveSourceType()));
+                            }
+                        }
+                    }
+                }
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
+                        + " directly ({} -> {})", table.getName(), ctx.effectiveSourceType(),
+                        ctx.effectiveTargetType());
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK,
+                        shortError(e));
+                log.debug("Same-instance direct upsert of {} unavailable ({}); falling back"
+                        + " to streamed COPY", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sqlError) {
+                throw sqlError;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("same-instance direct upsert failed: " + e, e);
         }
     }
 
@@ -5002,10 +5466,13 @@ public class DataSyncService {
      * OUT -> target COPY IN staging passthrough. The count probe follows the same guards as
      * the staging-bulk decision so an unindexed/unknown source is not scanned twice.
      */
-    private boolean shouldUseIncrementalPgCopyPassthrough(Connection sourceConn, TableMeta table,
+    private boolean shouldUseIncrementalPgCopyPassthrough(Connection sourceConn,
+                                                          Connection targetConn,
+                                                          TableMeta table,
                                                           CursorStrategy strategy,
                                                           SyncContext ctx, String windowSql,
-                                                          List<Object> params) {
+                                                          List<Object> params,
+                                                          IncrementalWindowCount windowCount) {
         int threshold = properties.getIncrementalPgCopyMinRows();
         DatabaseType sourceType = ctx.effectiveSourceType();
         DatabaseType targetType = ctx.effectiveTargetType();
@@ -5017,7 +5484,8 @@ public class DataSyncService {
                 || !pgCopyProduct(targetType)
                 || !ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()
                 || !windowSql.startsWith("SELECT * ")
-                || !PgCopyBridge.availableForCopyOut(sourceConn, sourceType)) {
+                || !(PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
+                    || pgBinaryCopyPair(sourceConn, targetConn, sourceType, targetType))) {
             return false;
         }
         Long approximate = table.getApproximateRowCount();
@@ -5031,30 +5499,12 @@ public class DataSyncService {
         if (approximate == null && !Boolean.TRUE.equals(indexed)) {
             return false;
         }
-        if (bookkeepingCountWouldScan(sourceConn, table, strategy, ctx,
-                "incremental PG COPY window count")) {
-            return false;
-        }
-        String countSql = "SELECT COUNT(*) " + windowSql.substring(8);
-        try (PreparedStatement ps = sourceConn.prepareStatement(countSql)) {
-            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            for (int i = 0; i < params.size(); i++) {
-                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    long rows = rs.getLong(1);
-                    if (rows >= threshold) {
-                        log.debug("Incremental window of {} has {} row(s) >= threshold {};"
-                                + " PG COPY passthrough eligible", table.getName(), rows,
-                                threshold);
-                        return true;
-                    }
-                }
-            }
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not count incremental window of {} for PG COPY decision: {}",
-                    table.getName(), e.toString());
+        Long windowRows = incrementalWindowCount(sourceConn, table, strategy, ctx, windowSql,
+                params, windowCount);
+        if (windowRows != null && windowRows >= threshold) {
+            log.debug("Incremental window of {} has {} row(s) >= threshold {};"
+                    + " PG COPY passthrough eligible", table.getName(), windowRows, threshold);
+            return true;
         }
         return false;
     }
@@ -5077,12 +5527,13 @@ public class DataSyncService {
         }
         DatabaseType sourceType = ctx.effectiveSourceType();
         DatabaseType targetType = ctx.effectiveTargetType();
+        boolean binary = pgBinaryCopyPair(sourceConn, targetConn, sourceType, targetType);
         if (!properties.isPgCopyBaseline() || !pgCopyProduct(sourceType)
                 || !pgCopyProduct(targetType)
                 || !ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()
                 || sourceAndTargetSameTable(ctx, table, targetTable)
-                || !PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
-                || !PgCopyBridge.available(targetConn, targetType)) {
+                || (!binary && (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
+                    || !PgCopyBridge.available(targetConn, targetType)))) {
             return null;
         }
         String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
@@ -5110,14 +5561,16 @@ public class DataSyncService {
             return null;
         }
         String stagingKey = stagingReuseKey(ctx, targetTable);
-        String targetCopySql = ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(),
-                stagingTable, plan.targetNames());
+        String targetCopySql = PgCopyBridge.copyInSqlWithFormat(
+                ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(), stagingTable,
+                        plan.targetNames()), binary);
         if (targetCopySql == null) {
             dropStagingTableQuietly(targetConn, ctx, stagingTable);
             reusableStagingTables.remove(stagingKey);
             return null;
         }
-        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT CSV";
+        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT "
+                + (binary ? "BINARY" : "CSV");
         boolean guard = canGuardUnchangedRows(targetConn, ctx, targetTable, plan.targetNames(),
                 plan.pkTargetNames());
         boolean originalAutoCommit = targetConn.getAutoCommit();
@@ -5225,6 +5678,306 @@ public class DataSyncService {
         reusableStagingTables.put(stagingKey, staging);
         stagingUnavailableUntil.remove(stagingKey);
         return staging;
+    }
+
+    /**
+     * Oracle non-empty-target same-instance full load: one PL/SQL block runs a page
+     * {@code MERGE INTO target USING (source page) ... RETURNING pk BULK COLLECT} and
+     * returns only the affected row count and maximum PK boundary. This removes the staging
+     * table and second target write for Oracle full reloads.
+     */
+    private WriteStats trySameInstanceOracleMergeReturning(Connection targetConn,
+                                                           List<Object> params, TableMeta table,
+                                                           String targetTable,
+                                                           SameProductCopyPlan plan,
+                                                           String projected, SyncContext ctx,
+                                                           PkCursor sink,
+                                                           ThroughputMeter throughput,
+                                                           FullLoadPathChoice pathChoice)
+            throws SQLException {
+        if (table == null || plan == null || ctx == null
+                || ctx.effectiveTargetType() != DatabaseType.ORACLE
+                || plan.pkTargetNames().size() != 1 || plan.targetNames().isEmpty()
+                || hasTextPrimaryKey(table)) {
+            return null;
+        }
+        String pkTarget = plan.pkTargetNames().get(0);
+        ColumnMeta pkColumn = table.column(table.getPrimaryKeys().get(0)).orElse(null);
+        if (pkColumn == null) {
+            return null;
+        }
+        int pkJdbcType = pkColumn.getJdbcType();
+        if (pkJdbcType != Types.TINYINT && pkJdbcType != Types.SMALLINT
+                && pkJdbcType != Types.INTEGER && pkJdbcType != Types.BIGINT
+                && pkJdbcType != Types.NUMERIC && pkJdbcType != Types.DECIMAL
+                && pkJdbcType != Types.DATE && pkJdbcType != Types.TIMESTAMP) {
+            return null;
+        }
+        SqlDialect dialect = ctx.getTargetDialect();
+        String targetQualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
+        String columnList = plan.targetNames().stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkQuoted = dialect.quoteIdentifier(pkTarget);
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String pk : plan.pkTargetNames()) {
+            keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+        }
+        List<String> updatable = plan.targetNames().stream()
+                .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                .toList();
+        String updates = updatable.isEmpty()
+                ? "t." + pkQuoted + " = s." + pkQuoted
+                : updatable.stream()
+                        .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                                + dialect.quoteIdentifier(column))
+                        .collect(java.util.stream.Collectors.joining(", "));
+        String insertValues = plan.targetNames().stream()
+                .map(column -> "s." + dialect.quoteIdentifier(column))
+                .collect(java.util.stream.Collectors.joining(", "));
+        String block = "DECLARE TYPE jync_pk_t IS TABLE OF " + targetQualified + "." + pkQuoted
+                + "%TYPE; jync_pk jync_pk_t; jync_cnt NUMBER; jync_max " + targetQualified + "."
+                + pkQuoted + "%TYPE; BEGIN MERGE INTO " + targetQualified + " t USING ("
+                + projected + ") s ON (t." + pkQuoted + " = s." + pkQuoted + ") WHEN MATCHED"
+                + " THEN UPDATE SET " + updates + " WHEN NOT MATCHED THEN INSERT ("
+                + columnList + ") VALUES (" + insertValues + ") RETURNING " + pkQuoted
+                + " BULK COLLECT INTO jync_pk; jync_cnt := jync_pk.COUNT;"
+                + " FOR jync_i IN 1..jync_cnt LOOP IF jync_max IS NULL OR jync_pk(jync_i) >"
+                + " jync_max THEN jync_max := jync_pk(jync_i); END IF; END LOOP;"
+                + " ? := jync_cnt; ? := jync_max; END;";
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        int countParam = params.size() + 1;
+        int maxParam = countParam + 1;
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_ora_merge");
+            long start = System.nanoTime();
+            long rows;
+            Object maxPk;
+            try (java.sql.CallableStatement cs = targetConn.prepareCall(block)) {
+                JdbcUtil.applyQueryTimeout(cs, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(cs, i + 1, params.get(i), dialect);
+                }
+                cs.registerOutParameter(countParam, Types.BIGINT);
+                switch (pkJdbcType) {
+                    case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT ->
+                            cs.registerOutParameter(maxParam, Types.BIGINT);
+                    case Types.NUMERIC, Types.DECIMAL ->
+                            cs.registerOutParameter(maxParam, Types.NUMERIC);
+                    case Types.DATE -> cs.registerOutParameter(maxParam, Types.DATE);
+                    default -> cs.registerOutParameter(maxParam, Types.TIMESTAMP);
+                }
+                cs.execute();
+                rows = cs.getLong(countParam);
+                maxPk = switch (pkJdbcType) {
+                    case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT ->
+                            cs.getLong(maxParam);
+                    case Types.NUMERIC, Types.DECIMAL -> cs.getBigDecimal(maxParam);
+                    case Types.DATE -> cs.getDate(maxParam);
+                    default -> cs.getTimestamp(maxParam);
+                };
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (rows > 0 && maxPk != null) {
+                sink.values.add(maxPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side MERGE ... RETURNING"
+                        + " directly ({} -> {})", table.getName(), ctx.effectiveSourceType(),
+                        ctx.effectiveTargetType());
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK,
+                        shortError(e));
+                log.debug("Oracle server-side MERGE RETURNING load of {} unavailable ({});"
+                        + " falling back", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sqlError) {
+                throw sqlError;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("Oracle same-instance MERGE RETURNING failed: " + e, e);
+        }
+    }
+
+    /**
+     * MariaDB non-empty-target same-instance full load: MariaDB supports multi-row
+     * {@code INSERT ... SELECT ... ON DUPLICATE KEY UPDATE ... RETURNING}, so the page can
+     * upsert directly into the target and return its PK boundary without a staging table.
+     */
+    private WriteStats trySameInstanceMariaDbReturning(Connection targetConn,
+                                                       List<Object> params, TableMeta table,
+                                                       String targetTable,
+                                                       SameProductCopyPlan plan,
+                                                       String projected, SyncContext ctx,
+                                                       PkCursor sink,
+                                                       ThroughputMeter throughput,
+                                                       FullLoadPathChoice pathChoice)
+            throws SQLException {
+        if (table == null || plan == null || ctx == null
+                || ctx.effectiveTargetType() != DatabaseType.MARIADB
+                || plan.pkTargetNames().size() != 1 || plan.targetNames().isEmpty()
+                || hasTextPrimaryKey(table)) {
+            return null;
+        }
+        ColumnMeta pkColumn = table.column(table.getPrimaryKeys().get(0)).orElse(null);
+        if (pkColumn == null) {
+            return null;
+        }
+        int pkJdbcType = pkColumn.getJdbcType();
+        if (pkjdbcTypeUnsupported(pkJdbcType)) {
+            return null;
+        }
+        SqlDialect dialect = ctx.getTargetDialect();
+        String targetQualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
+        String columnList = plan.targetNames().stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String pkQuoted = dialect.quoteIdentifier(plan.pkTargetNames().get(0));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String pk : plan.pkTargetNames()) {
+            keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+        }
+        List<String> updatable = plan.targetNames().stream()
+                .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                .toList();
+        String updates = updatable.isEmpty()
+                ? pkQuoted + " = VALUES(" + pkQuoted + ")"
+                : updatable.stream()
+                        .map(column -> dialect.quoteIdentifier(column) + " = VALUES("
+                                + dialect.quoteIdentifier(column) + ")")
+                        .collect(java.util.stream.Collectors.joining(", "));
+        String sql = "INSERT INTO " + targetQualified + " (" + columnList + ") " + projected
+                + " ON DUPLICATE KEY UPDATE " + updates + " RETURNING " + pkQuoted;
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_maria");
+            long start = System.nanoTime();
+            long rows = 0L;
+            Object maxPk = null;
+            try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    ResultSetMetaData md = rs.getMetaData();
+                    while (rs.next()) {
+                        rows++;
+                        Object value = JdbcRowMapper.readValue(rs, 1, md.getColumnType(1),
+                                md.getColumnTypeName(1), ctx.effectiveSourceType());
+                        if (value != null && (maxPk == null || comparePk(value, maxPk) > 0)) {
+                            maxPk = value;
+                        }
+                    }
+                }
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (rows > 0 && maxPk != null) {
+                sink.values.add(maxPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... ON DUPLICATE"
+                        + " KEY UPDATE ... RETURNING directly ({} -> {})", table.getName(),
+                        ctx.effectiveSourceType(), ctx.effectiveTargetType());
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                log.debug("MariaDB direct upsert of {} unavailable ({}); falling back",
+                        table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sqlError) {
+                throw sqlError;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("MariaDB same-instance direct upsert failed: " + e, e);
+        }
+    }
+
+    private static boolean pkjdbcTypeUnsupported(int jdbcType) {
+        return jdbcType != Types.TINYINT && jdbcType != Types.SMALLINT
+                && jdbcType != Types.INTEGER && jdbcType != Types.BIGINT
+                && jdbcType != Types.NUMERIC && jdbcType != Types.DECIMAL
+                && jdbcType != Types.DATE && jdbcType != Types.TIMESTAMP;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int comparePk(Object left, Object right) {
+        if (left instanceof Number ln && right instanceof Number rn) {
+            return new java.math.BigDecimal(ln.toString())
+                    .compareTo(new java.math.BigDecimal(rn.toString()));
+        }
+        if (left instanceof Comparable comparable && right != null
+                && left.getClass().isInstance(right)) {
+            return comparable.compareTo(right);
+        }
+        return String.valueOf(left).compareTo(String.valueOf(right));
     }
 
     /**
@@ -5597,7 +6350,8 @@ public class DataSyncService {
                 .toList();
         String sql;
         boolean mysqlFamily = targetDialect.family() == DatabaseType.DialectFamily.MYSQL;
-        if (targetDialect.family() == DatabaseType.DialectFamily.POSTGRES) {
+        if (targetDialect.family() == DatabaseType.DialectFamily.POSTGRES
+                && targetDialect.supportsOnConflictUpsert()) {
             String updates = updatable.stream()
                     .map(column -> targetDialect.quoteIdentifier(column) + " = EXCLUDED."
                             + targetDialect.quoteIdentifier(column))
@@ -5610,9 +6364,11 @@ public class DataSyncService {
                         "EXCLUDED");
                 sql = "INSERT INTO " + targetQualified + " AS jync_inc_t (" + columnList + ") "
                         + projected + " ON CONFLICT (" + pkList + ") DO UPDATE SET " + updates
-                        + " WHERE " + guard;
+                        + (targetDialect.supportsUpsertGuard() && guard != null
+                                ? " WHERE " + guard : "");
             }
-        } else if (targetDialect.family() == DatabaseType.DialectFamily.ORACLE) {
+        } else if (targetDialect.family() == DatabaseType.DialectFamily.ORACLE
+                || targetDialect.family() == DatabaseType.DialectFamily.POSTGRES) {
             String on = plan.pkTargetNames().stream()
                     .map(column -> "t." + targetDialect.quoteIdentifier(column) + " = s."
                             + targetDialect.quoteIdentifier(column))
@@ -5951,6 +6707,18 @@ public class DataSyncService {
         if (dmDirect != null) {
             return dmDirect;
         }
+        if (!insertFirst) {
+            WriteStats oracleMerge = trySameInstanceOracleMergeReturning(targetConn, params,
+                    table, targetTable, plan, projected, ctx, sink, throughput, pathChoice);
+            if (oracleMerge != null) {
+                return oracleMerge;
+            }
+            WriteStats mariaDirect = trySameInstanceMariaDbReturning(targetConn, params, table,
+                    targetTable, plan, projected, ctx, sink, throughput, pathChoice);
+            if (mariaDirect != null) {
+                return mariaDirect;
+            }
+        }
         WriteStats emptyDirect = trySameInstanceEmptyTargetDirect(targetConn, params, table,
                 targetTable, plan, projected, ctx, insertFirst, sink, throughput, pathChoice,
                 pageScope);
@@ -5994,20 +6762,26 @@ public class DataSyncService {
             long start = System.nanoTime();
             String stageInsert = "INSERT INTO " + stageQualified + " (" + columnList + ") "
                     + projected;
+            int insertedCount;
             try (PreparedStatement ps = targetConn.prepareStatement(stageInsert)) {
                 JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
                 for (int i = 0; i < params.size(); i++) {
                     JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
                 }
-                ps.executeUpdate();
+                insertedCount = ps.executeUpdate();
             }
-            long rows = 0L;
-            try (Statement st = targetConn.createStatement()) {
-                JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
-                try (ResultSet rs = st.executeQuery(
-                        "SELECT COUNT(*) FROM " + stageQualified)) {
-                    if (rs.next()) {
-                        rows = rs.getLong(1);
+            long rows;
+            if (insertedCount >= 0) {
+                rows = insertedCount;
+            } else {
+                rows = 0L;
+                try (Statement st = targetConn.createStatement()) {
+                    JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+                    try (ResultSet rs = st.executeQuery(
+                            "SELECT COUNT(*) FROM " + stageQualified)) {
+                        if (rs.next()) {
+                            rows = rs.getLong(1);
+                        }
                     }
                 }
             }
@@ -7851,7 +8625,12 @@ public class DataSyncService {
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
                 // for the batched fallback. The LOB policy stays as before.
-                String copyStatement = properties.isPgCopyBaseline() && insertFirstWrite
+                boolean pgBinaryCopy = properties.isPgCopyBaseline()
+                        && ctx.getTargetConfig() != null
+                        && PgCopyBridge.availableForBinaryCopy(targetConn,
+                                ctx.getTargetConfig().getType())
+                        && PgCopyBinaryRenderer.supportsAll(typeByColumn, sqlColumns);
+                String baseCopyStatement = properties.isPgCopyBaseline() && insertFirstWrite
                         && !emulated && commitEachBatch && blobColumns.isEmpty()
                         // A table whose streamed values cannot be materialized (the knob is
                         // 0) must keep the native writer: buffering its one-shot streams and
@@ -7864,10 +8643,13 @@ public class DataSyncService {
                         && ctx.getTargetConfig() != null
                         && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())
                         && (ctx.getTargetConfig().effectiveType() == DatabaseType.POSTGRESQL
-                                || !PgCopyBridge.hasBinaryType(jdbcTypes))
-                        && PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
-                        ? targetDialect.getCopyInSql(ctx.getTargetSchema(), writeTable, sqlColumns)
+                                || pgBinaryCopy || !PgCopyBridge.hasBinaryType(jdbcTypes))
+                        && (PgCopyBridge.available(targetConn, ctx.getTargetConfig().getType())
+                                || pgBinaryCopy)
+                        ? PgCopyBridge.copyInSqlWithFormat(targetDialect.getCopyInSql(
+                                ctx.getTargetSchema(), writeTable, sqlColumns), pgBinaryCopy)
                         : null;
+                String copyStatement = baseCopyStatement;
                 try {
                     // The same comparability rule the native guard follows: a target column
                     // whose values cannot be compared would make the conditioned UPDATE fail
@@ -7968,7 +8750,7 @@ public class DataSyncService {
                                     bindOrder,
                                     typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
                                     throughput, bulkRows, spillSession, commitEachBatch,
-                                    copyLatch(ctx, targetTable))
+                                    copyLatch(ctx, targetTable), pgBinaryCopy)
                             : mssqlBulk
                                 ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder, sqlPkColumns,
                                         typeByColumn, precisionScaleByColumn, rs, readPlan, ctx,
@@ -9696,15 +10478,19 @@ public class DataSyncService {
                                        ColumnCleanser cleanser, List<String> pkTrack,
                                        PkCursor sink, ThroughputMeter throughput, int batchSize,
                                        LobSpillSession spillSession, boolean commitEachBatch,
-                                       CopyLatch copyLatch)
+                                       CopyLatch copyLatch, boolean binaryCopy)
             throws SQLException {
         WriteStats stats = new WriteStats();
         boolean applyCleanser = !cleanser.isNoOp();
         // One segment buffer instead of a per-row byte[] list; the UTF-8 encoder writes
         // directly into it from a reusable char[].
         ReusableByteArrayOutputStream rendered = new ReusableByteArrayOutputStream(64 * 1024);
-        java.io.OutputStreamWriter renderedWriter = new java.io.OutputStreamWriter(
-                rendered, java.nio.charset.StandardCharsets.UTF_8);
+        java.io.OutputStreamWriter renderedWriter = binaryCopy ? null
+                : new java.io.OutputStreamWriter(rendered,
+                        java.nio.charset.StandardCharsets.UTF_8);
+        if (binaryCopy) {
+            rendered.write(PgCopyBinaryRenderer.HEADER, 0, PgCopyBinaryRenderer.HEADER.length);
+        }
         StringBuilder line = new StringBuilder(256);
         char[] lineChars = new char[512];
         List<Map<String, Object>> buffered = new ArrayList<>(batchSize);
@@ -9759,16 +10545,33 @@ public class DataSyncService {
             }
             if (!latch.broken()) {
                 if (materialized) {
-                    long rowBytes = PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
-                    int length = line.length();
-                    if (lineChars.length < length) {
-                        lineChars = new char[Math.max(length, lineChars.length * 2)];
-                    }
-                    line.getChars(0, length, lineChars, 0);
-                    try {
-                        renderedWriter.write(lineChars, 0, length);
-                    } catch (java.io.IOException e) {
-                        throw new SQLException("Failed to render a PG COPY row", e);
+                    long rowBytes;
+                    if (binaryCopy) {
+                        try {
+                            rowBytes = PgCopyBinaryRenderer.writeRow(rendered, row,
+                                    copyColumns, copyTypes);
+                        } catch (SQLException e) {
+                            latch.breakCopy("binary COPY row could not be encoded: "
+                                    + e.getMessage());
+                            renderedBytes = 0L;
+                            stats.notice = "PG COPY was disabled for the rest of this table ("
+                                    + latch.breakReason() + "); rows fall back to batched upsert";
+                            log.warn("PG COPY disabled for project {}: {}", ctx.projectId(),
+                                    latch.breakReason());
+                            rowBytes = 0L;
+                        }
+                    } else {
+                        rowBytes = PgCopyRenderer.renderRow(row, copyColumns, copyTypes, line);
+                        int length = line.length();
+                        if (lineChars.length < length) {
+                            lineChars = new char[Math.max(length, lineChars.length * 2)];
+                        }
+                        line.getChars(0, length, lineChars, 0);
+                        try {
+                            renderedWriter.write(lineChars, 0, length);
+                        } catch (java.io.IOException e) {
+                            throw new SQLException("Failed to render a PG COPY row", e);
+                        }
                     }
                     // The budget is bytes on the wire; the renderer counts UTF-8 bytes in
                     // the same pass that builds/quote-checks the line (a second full-line
@@ -9799,10 +10602,17 @@ public class DataSyncService {
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)
                     || heapPressure(buffered.size())) {
-                try {
-                    renderedWriter.flush();
-                } catch (java.io.IOException e) {
-                    throw new SQLException("Failed to flush a PG COPY segment", e);
+                if (binaryCopy) {
+                    if (!latch.broken()) {
+                        rendered.write(PgCopyBinaryRenderer.TRAILER, 0,
+                                PgCopyBinaryRenderer.TRAILER.length);
+                    }
+                } else {
+                    try {
+                        renderedWriter.flush();
+                    } catch (java.io.IOException e) {
+                        throw new SQLException("Failed to flush a PG COPY segment", e);
+                    }
                 }
                 boolean attempted = !latch.broken();
                 boolean ok = flushCopySegment(targetConn, copySql, upsertSql,
@@ -9810,6 +10620,10 @@ public class DataSyncService {
                         spare, bindOrder, typeByColumn, stats, ctx, throughput, commitEachBatch,
                         latch.broken());
                 rendered.reset();
+                if (binaryCopy) {
+                    rendered.write(PgCopyBinaryRenderer.HEADER, 0,
+                            PgCopyBinaryRenderer.HEADER.length);
+                }
                 renderedBytes = 0L;
                 bufferedBytes = 0L;
                 if (attempted) {
@@ -9827,10 +10641,17 @@ public class DataSyncService {
             mark = System.nanoTime();
         }
         if (!buffered.isEmpty()) {
-            try {
-                renderedWriter.flush();
-            } catch (java.io.IOException e) {
-                throw new SQLException("Failed to flush a PG COPY segment", e);
+            if (binaryCopy) {
+                if (!latch.broken()) {
+                    rendered.write(PgCopyBinaryRenderer.TRAILER, 0,
+                            PgCopyBinaryRenderer.TRAILER.length);
+                }
+            } else {
+                try {
+                    renderedWriter.flush();
+                } catch (java.io.IOException e) {
+                    throw new SQLException("Failed to flush a PG COPY segment", e);
+                }
             }
             boolean attempted = !latch.broken();
             boolean ok = flushCopySegment(targetConn, copySql, upsertSql,

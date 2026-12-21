@@ -51,6 +51,11 @@ public class PostgresDialect extends AbstractSqlDialect {
      * server's text and the server infers the column type. The shared family dialect
      * (Vastbase, OSCAR) keeps the portable landing.
      */
+    @Override
+    public boolean supportsOnConflictUpsert() {
+        return true;
+    }
+
     protected boolean preservesPgOnlyTypes() {
         return false;
     }

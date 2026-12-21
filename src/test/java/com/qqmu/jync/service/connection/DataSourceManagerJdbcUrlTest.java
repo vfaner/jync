@@ -213,7 +213,7 @@ class DataSourceManagerJdbcUrlTest {
                 .isEqualTo("jdbc:postgresql://h:5432/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.OPENGAUSS, "h", 5432)))
-                .isEqualTo("jdbc:opengauss://h:5432/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified")
+                .isEqualTo("jdbc:opengauss://h:5432/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&batchMode=off&stringtype=unspecified")
                 .doesNotContain("blobMode");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.KINGBASE, "h", 54321)))
                 .isEqualTo("jdbc:kingbase8://h:54321/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified")
@@ -223,9 +223,26 @@ class DataSourceManagerJdbcUrlTest {
                 .isEqualTo("jdbc:gaussdb://h:8000/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&blobMode=off&stringtype=unspecified");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.HIGHGO, "h", 5866)))
                 .isEqualTo("jdbc:highgo://h:5866/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified");
-        // Vastbase was not verified locally; its URL stays untouched.
+        // Vastbase uses the openGauss-derived driver: batchMode must be off when rewrite is on.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.VASTBASE, "h", 5432)))
+                .contains("reWriteBatchedInserts=true")
+                .contains("batchMode=off")
                 .doesNotContain("stringtype");
+    }
+
+    @Test
+    void anExplicitOpenGaussBatchModeIsRespectedAndAvoidsTheRewriteConflict() {
+        DatabaseConfig on = config(DatabaseType.OPENGAUSS, "h", 5432);
+        on.setCustomUrl("jdbc:opengauss://h:5432/db?batchMode=on&stringtype=unspecified");
+        assertThat(manager.buildJdbcUrl(on))
+                .contains("batchMode=on")
+                .doesNotContain("reWriteBatchedInserts=true");
+
+        DatabaseConfig off = config(DatabaseType.OPENGAUSS, "h", 5432);
+        off.setCustomUrl("jdbc:opengauss://h:5432/db?batchMode=off&stringtype=unspecified");
+        assertThat(manager.buildJdbcUrl(off))
+                .contains("batchMode=off")
+                .contains("reWriteBatchedInserts=true");
     }
 
     @Test

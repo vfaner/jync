@@ -46,6 +46,24 @@ public final class PgCopyRenderer {
         return renderRow(row, bindOrder, types);
     }
 
+    /**
+     * Positional row into a reusable builder; returns the rendered UTF-8 byte count. Used
+     * by ETL COPY segments to avoid one byte[] allocation per row.
+     */
+    public static long renderRow(Object[] values, List<Integer> types, StringBuilder line) {
+        line.setLength(0);
+        long bytes = 0L;
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                line.append(',');
+                bytes++;
+            }
+            bytes += appendField(line, values[i], types.get(i));
+        }
+        line.append('\n');
+        return bytes + 1L;
+    }
+
     /** As above with the per-column JDBC types resolved once for the whole segment. */
     public static byte[] renderRow(Map<String, Object> row, List<String> bindOrder,
                                    Integer[] types) {

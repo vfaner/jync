@@ -8,6 +8,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.service.converter.MySqlDialect;
+import com.qqmu.jync.service.converter.OpenGaussDialect;
 import com.qqmu.jync.service.converter.OracleDialect;
 import com.qqmu.jync.service.converter.PostgresqlDialect;
 import com.qqmu.jync.service.converter.SqlServerDialect;
@@ -120,6 +121,21 @@ class DataSyncServiceBulkMergeSqlTest {
 
         assertThat(sql).doesNotContain("WHEN MATCHED");
         assertThat(sql).contains("WHEN NOT MATCHED THEN INSERT (\"ID\") VALUES (s.\"ID\")");
+    }
+
+    @Test
+    void openGaussMergesWithMergeIntoAndGuardedUpdate() {
+        OpenGaussDialect og = new OpenGaussDialect();
+        String sql = DataSyncService.stagingMergeSql(og, "public", "orders", "stage",
+                List.of("id", "name"), List.of("id"), true);
+
+        assertThat(sql).startsWith("MERGE INTO \"public\".\"orders\" t USING (SELECT"
+                + " \"id\", \"name\" FROM \"public\".\"stage\") s ON (t.\"id\" = s.\"id\")"
+                + " WHEN MATCHED THEN UPDATE SET t.\"name\" = s.\"name\" WHERE");
+        assertThat(sql).contains("t.\"name\" <> s.\"name\"")
+                .contains("WHEN NOT MATCHED THEN INSERT (\"id\", \"name\") VALUES"
+                        + " (s.\"id\", s.\"name\")")
+                .doesNotContain("ON CONFLICT");
     }
 
     @Test

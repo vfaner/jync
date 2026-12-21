@@ -21,6 +21,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.etl.EtlPathStats;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
 
@@ -110,6 +111,7 @@ class PrometheusMetricsServiceTest {
                     IncrementalPathStats.Path.SAME_INSTANCE_SERVER, null);
             IncrementalPathStats.record(2L, "docs", IncrementalPathStats.Path.DIRECT_BATCH,
                     IncrementalPathStats.Reason.TARGET_NOT_ENABLED, 25L, 10L, 1_500_000_000L);
+            IncrementalPathStats.recordCopyPhase("copy", 2_000_000_000L);
 
             String body = service.scrape();
 
@@ -126,9 +128,35 @@ class PrometheusMetricsServiceTest {
                     .contains("jync_incremental_path_duration_seconds_total"
                             + "{path=\"direct-batch\"} 1.5")
                     .contains("jync_incremental_fallback_total"
-                            + "{reason=\"TARGET_NOT_ENABLED\"} 1");
+                            + "{reason=\"TARGET_NOT_ENABLED\"} 1")
+                    .contains("jync_incremental_copy_phase_runs_total"
+                            + "{phase=\"copy\"} 1")
+                    .contains("jync_incremental_copy_phase_seconds_total"
+                            + "{phase=\"copy\"} 2");
         } finally {
             IncrementalPathStats.clear();
+        }
+    }
+
+    @Test
+    void etlPathDecisionsAndFallbackCountersAreExposed() {
+        EtlPathStats.clear();
+        try {
+            EtlPathStats.record(7L, EtlPathStats.Path.PG_COPY, EtlPathStats.Reason.FALLBACK,
+                    40L, 35L, 2_000_000_000L);
+
+            String body = service.scrape();
+
+            assertThat(body)
+                    .contains("jync_etl_path_tasks{path=\"pg-copy\"} 1")
+                    .contains("jync_etl_fallback_reason_tasks{reason=\"FALLBACK\"} 1")
+                    .contains("jync_etl_path_runs_total{path=\"pg-copy\"} 1")
+                    .contains("jync_etl_path_rows_read_total{path=\"pg-copy\"} 40")
+                    .contains("jync_etl_path_rows_written_total{path=\"pg-copy\"} 35")
+                    .contains("jync_etl_path_duration_seconds_total{path=\"pg-copy\"} 2")
+                    .contains("jync_etl_fallback_total{reason=\"FALLBACK\"} 1");
+        } finally {
+            EtlPathStats.clear();
         }
     }
 

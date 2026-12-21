@@ -4,10 +4,14 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.qqmu.jync.model.DatabaseType;
@@ -23,13 +27,13 @@ import com.qqmu.jync.model.DatabaseType;
  * verified against a live V9R1C1B25 instance (NULL vs empty string, quotes, embedded newline,
  * decimal).
  *
- * <p>HighGo 6.0.1 passed the same round-trip probe and is bridged. openGauss 5.0 was
- * probed in both compatibility modes: its PG-compatibility database passes CSV, but its
- * default A-compatibility database turns empty strings into NULL on COPY input even though
- * the JDBC layer can store real empty strings (both CSV and text formats were probed), and
- * the non-empty staging merge emits ON CONFLICT syntax openGauss rejects. It therefore stays
- * off until a dedicated merge dialect is implemented. Vastbase, RaseSQL and SeaboxSQL expose
- * the same API surface but have not yet passed the probe, so they remain off too.
+ * <p>HighGo 6.0.1, Vastbase G100 and openGauss 5.0 are bridged. Vastbase passed the COPY CSV
+ * probe with its bundled driver. openGauss PG-compatibility databases pass
+ * the CSV probe; its default A-compatibility database turns empty strings into NULL on COPY
+ * input even though the JDBC layer can store real empty strings (CSV and text were both
+ * probed), so {@link #available(Connection, DatabaseType)} gates openGauss COPY on the live
+ * database compatibility mode and keeps A-mode databases on the batch path. Vastbase,
+ * RaseSQL and SeaboxSQL expose the same API surface but have not passed the probe yet.
  *
  * <p>Everything here is discovery, not proof for a future fork: the writer keeps its
  * per-segment fallback, and after two consecutive COPY failures disables COPY for the rest
@@ -54,6 +58,10 @@ public final class PgCopyBridge {
 
     private static final Map<String, Object> HANDLES = new ConcurrentHashMap<>();
 
+    /** Per-connection openGauss database compatibility mode, keyed by the base connection. */
+    private static final Map<Object, String> OPEN_GAUSS_MODE =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private PgCopyBridge() {
     }
 
@@ -70,7 +78,7 @@ public final class PgCopyBridge {
             return false;
         }
         return switch (type) {
-            case POSTGRESQL, KINGBASE, HIGHGO -> true;
+            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE -> true;
             default -> false;
         };
     }
@@ -98,7 +106,77 @@ public final class PgCopyBridge {
         if (expected == null || !isWrapper(conn, baseClass(expected))) {
             return false;
         }
-        return handlesFor(expected) != null;
+        return handlesFor(expected) != null && copySemanticsSafe(conn, declaredType);
+    }
+
+    /**
+     * openGauss A-compatibility databases collapse real empty strings to NULL on COPY input;
+     * only PG-compatibility databases preserve NULL vs empty through COPY. Probe the live
+     * database mode once per base connection and keep A-mode databases on the batch path.
+     */
+    private static boolean copySemanticsSafe(Connection conn, DatabaseType declaredType) {
+        if (declaredType != DatabaseType.OPENGAUSS) {
+            return true;
+        }
+        String mode = openGaussMode(conn);
+        return mode != null && mode.equalsIgnoreCase("PG");
+    }
+
+    private static String openGaussMode(Connection conn) {
+        Object key = conn;
+        try {
+            Object base = conn.unwrap(Class.forName("org.opengauss.core.BaseConnection"));
+            if (base != null) {
+                key = base;
+            }
+        } catch (Exception ignored) {
+            // Fall back to the JDBC wrapper as the cache key.
+        }
+        String cached = OPEN_GAUSS_MODE.get(key);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        String mode = null;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT datcompatibility FROM pg_database"
+                     + " WHERE datname = current_database()")) {
+            if (rs.next()) {
+                mode = rs.getString(1);
+                if (mode != null) {
+                    mode = mode.trim();
+                }
+            }
+        } catch (Exception e) {
+            mode = null;
+        }
+        OPEN_GAUSS_MODE.put(key, mode == null ? "" : mode);
+        return mode;
+    }
+
+    /**
+     * openGauss A-compatibility COPY BINARY preserves NULL vs empty string (verified on
+     * 5.0.0), so the incremental passthrough may use binary COPY there even though CSV is
+     * unsafe. Only the openGauss driver with both COPY-IN and COPY-OUT handles qualifies.
+     */
+    public static boolean availableForBinaryCopy(Connection conn, DatabaseType declaredType) {
+        if (!familySupported(declaredType)) {
+            return false;
+        }
+        String expected = driverPrefix(declaredType);
+        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+            return false;
+        }
+        Handles handles = handlesFor(expected);
+        return handles != null && handles.copyIn != null && handles.copyOut != null
+                && handles.readFromCopy != null;
+    }
+
+    /** Converts a PostgreSQL-family {@code COPY ... FROM STDIN CSV} to the BINARY variant. */
+    public static String copyInSqlWithFormat(String copyInSql, boolean binary) {
+        if (!binary || copyInSql == null || !copyInSql.endsWith(" CSV")) {
+            return copyInSql;
+        }
+        return copyInSql.substring(0, copyInSql.length() - 4) + " BINARY";
     }
 
     private static String driverPrefix(DatabaseType type) {
@@ -109,6 +187,8 @@ public final class PgCopyBridge {
             case POSTGRESQL -> "org.postgresql";
             case KINGBASE -> "com.kingbase8";
             case HIGHGO -> "com.highgo.jdbc";
+            case OPENGAUSS -> "org.opengauss";
+            case VASTBASE -> "cn.com.vastbase";
             default -> null;
         };
     }
@@ -222,7 +302,8 @@ public final class PgCopyBridge {
             return false;
         }
         Handles handles = handlesFor(expected);
-        return handles != null && handles.copyOut != null && handles.readFromCopy != null;
+        return handles != null && handles.copyOut != null && handles.readFromCopy != null
+                && copySemanticsSafe(conn, declaredType);
     }
 
     /** An open COPY-out stream from the source; read chunks until {@code read()} returns null. */

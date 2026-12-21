@@ -10,8 +10,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +29,7 @@ import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.auth.Ownership;
 import com.qqmu.jync.model.DatabaseConfig;
@@ -45,8 +54,9 @@ import com.qqmu.jync.service.metadata.ConnectionCatalogService;
  * CRUD and execution for ETL batches.
  *
  * <p>A batch owns the connection pair and the cron; its member tasks keep the per-table
- * extraction and load settings. Batch execution creates one {@link EtlConnections} and runs the
- * members sequentially, so a whole database costs one pair of connection pools per run.
+ * extraction and load settings. Batch execution creates one {@link EtlConnections}; by default
+ * members run sequentially, while {@code sync.etl.batch-parallelism} (1..8, default 1) can
+ * opt into bounded parallel members with dedicated per-run connection pools.
  */
 @Service
 public class EtlBatchService {
@@ -66,6 +76,9 @@ public class EtlBatchService {
     /** Optional for hand-built service tests; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
+    /** Optional for hand-built service tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SyncProperties properties;
     private final ConnectionCatalogService catalogService;
     private final SqlDialectFactory dialectFactory;
     private final Executor executor;
@@ -1102,58 +1115,183 @@ public class EtlBatchService {
             if (!control.isCancelled()) {
                 progressStore.startBatch(batchId, trigger, members.size(), startedAt,
                         control.runToken(), batchRunId);
-                try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
-                    for (EtlTask member : members) {
-                        if (guard.isLeaseLost(batchKey(batchId))) {
-                            // Another node owns the batch now; stop before writing beside it.
-                            leaseLost = true;
-                            break;
-                        }
-                        if (control.isCancelled()
-                                || progressStore.isBatchCancelRequested(batchId, batchRunId)) {
-                            break;
-                        }
-                        Long memberId = member.getId();
-                        progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
-                                rowsRead, rowsWritten);
-                        if (!guard.tryAcquire(memberId)) {
-                            skipped++;
-                            log.info("ETL batch {} skipped task {}: it is already running",
-                                    batchId, memberId);
-                            continue;
-                        }
-                        try {
-                            if (guard.isTaskLeaseLost(memberId)) {
-                                failed++;
-                                log.warn("ETL task {} inside batch {} lost its lease; skipped",
-                                        memberId, batchId);
-                                continue;
+                int configuredParallelism = properties == null ? 1
+                        : properties.getEtl().getBatchParallelism();
+                int parallelism = Math.min(8, Math.max(1, configuredParallelism));
+                if (parallelism <= 1 || members.size() <= 1) {
+                    try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
+                        for (EtlTask member : members) {
+                            if (guard.isLeaseLost(batchKey(batchId))) {
+                                // Another node owns the batch now; stop before writing beside it.
+                                leaseLost = true;
+                                break;
                             }
                             if (control.isCancelled()
                                     || progressStore.isBatchCancelRequested(batchId, batchRunId)) {
                                 break;
                             }
-                            EtlRunResult result = taskService.executeWithin(
-                                    memberId, connections, trigger, batchRunId);
-                            rowsRead += result.rowsRead();
-                            rowsWritten += result.rowsWritten();
-                            if (result.canceled()) {
-                                break;
-                            } else if (result.success()) {
-                                ok++;
-                            } else {
-                                failed++;
+                            Long memberId = member.getId();
+                            progressStore.updateBatch(batchId, memberId, ok + failed + skipped,
+                                    rowsRead, rowsWritten);
+                            if (!guard.tryAcquire(memberId)) {
+                                skipped++;
+                                log.info("ETL batch {} skipped task {}: it is already running",
+                                        batchId, memberId);
+                                continue;
                             }
-                        } catch (RuntimeException e) {
-                            failed++;
-                            taskService.recordFailure(memberId, e.getMessage(), trigger,
-                                    batchRunId);
-                            log.warn("ETL task {} failed inside batch {}: {}",
-                                    memberId, batchId, e.getMessage());
-                        } finally {
-                            guard.release(memberId);
+                            try {
+                                if (guard.isTaskLeaseLost(memberId)) {
+                                    failed++;
+                                    log.warn("ETL task {} inside batch {} lost its lease; skipped",
+                                            memberId, batchId);
+                                    continue;
+                                }
+                                if (control.isCancelled()
+                                        || progressStore.isBatchCancelRequested(batchId,
+                                                batchRunId)) {
+                                    break;
+                                }
+                                EtlRunResult result = taskService.executeWithin(
+                                        memberId, connections, trigger, batchRunId);
+                                rowsRead += result.rowsRead();
+                                rowsWritten += result.rowsWritten();
+                                if (result.canceled()) {
+                                    break;
+                                } else if (result.success()) {
+                                    ok++;
+                                } else {
+                                    failed++;
+                                }
+                            } catch (RuntimeException e) {
+                                failed++;
+                                taskService.recordFailure(memberId, e.getMessage(), trigger,
+                                        batchRunId);
+                                log.warn("ETL task {} failed inside batch {}: {}",
+                                        memberId, batchId, e.getMessage());
+                            } finally {
+                                guard.release(memberId);
+                            }
                         }
                     }
+                } else {
+                    AtomicInteger okCount = new AtomicInteger();
+                    AtomicInteger failedCount = new AtomicInteger();
+                    AtomicInteger skippedCount = new AtomicInteger();
+                    AtomicInteger completedCount = new AtomicInteger();
+                    AtomicLong readCount = new AtomicLong();
+                    AtomicLong writtenCount = new AtomicLong();
+                    AtomicBoolean leaseLostFlag = new AtomicBoolean();
+                    AtomicBoolean canceledFlag = new AtomicBoolean();
+                    int poolSize = Math.max(2, parallelism + 1);
+                    try (EtlConnections connections = new EtlConnections(dataSourceManager,
+                            poolSize)) {
+                        ExecutorService memberPool = Executors.newFixedThreadPool(parallelism, r -> {
+                            Thread thread = new Thread(r, "etl-batch-" + batchId);
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+                        List<Future<?>> futures = new ArrayList<>();
+                        try {
+                            for (EtlTask member : members) {
+                                futures.add(memberPool.submit(() -> {
+                                    if (leaseLostFlag.get() || canceledFlag.get()) {
+                                        return;
+                                    }
+                                    if (guard.isLeaseLost(batchKey(batchId))) {
+                                        leaseLostFlag.set(true);
+                                        return;
+                                    }
+                                    if (control.isCancelled()
+                                            || progressStore.isBatchCancelRequested(batchId,
+                                                    batchRunId)) {
+                                        canceledFlag.set(true);
+                                        return;
+                                    }
+                                    Long memberId = member.getId();
+                                    progressStore.updateBatch(batchId, memberId,
+                                            completedCount.get(), readCount.get(),
+                                            writtenCount.get());
+                                    if (!guard.tryAcquire(memberId)) {
+                                        skippedCount.incrementAndGet();
+                                        completedCount.incrementAndGet();
+                                        log.info("ETL batch {} skipped task {}: it is already"
+                                                + " running", batchId, memberId);
+                                        return;
+                                    }
+                                    try {
+                                        if (guard.isTaskLeaseLost(memberId)) {
+                                            failedCount.incrementAndGet();
+                                            log.warn("ETL task {} inside batch {} lost its lease;"
+                                                    + " skipped", memberId, batchId);
+                                            return;
+                                        }
+                                        if (control.isCancelled()
+                                                || progressStore.isBatchCancelRequested(batchId,
+                                                        batchRunId)) {
+                                            canceledFlag.set(true);
+                                            return;
+                                        }
+                                        EtlRunResult result = taskService.executeWithin(
+                                                memberId, connections, trigger, batchRunId);
+                                        readCount.addAndGet(result.rowsRead());
+                                        writtenCount.addAndGet(result.rowsWritten());
+                                        if (result.canceled()) {
+                                            canceledFlag.set(true);
+                                        } else if (result.success()) {
+                                            okCount.incrementAndGet();
+                                        } else {
+                                            failedCount.incrementAndGet();
+                                        }
+                                    } catch (RuntimeException e) {
+                                        failedCount.incrementAndGet();
+                                        taskService.recordFailure(memberId, e.getMessage(),
+                                                trigger, batchRunId);
+                                        log.warn("ETL task {} failed inside batch {}: {}",
+                                                memberId, batchId, e.getMessage());
+                                    } finally {
+                                        guard.release(memberId);
+                                        completedCount.incrementAndGet();
+                                        progressStore.updateBatch(batchId, memberId,
+                                                completedCount.get(), readCount.get(),
+                                                writtenCount.get());
+                                    }
+                                }));
+                            }
+                            for (Future<?> future : futures) {
+                                try {
+                                    future.get();
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    leaseLostFlag.set(true);
+                                } catch (ExecutionException e) {
+                                    log.warn("ETL batch {} member worker crashed: {}", batchId,
+                                            e.getCause() == null ? e.toString()
+                                                    : e.getCause().toString());
+                                }
+                            }
+                        } finally {
+                            memberPool.shutdownNow();
+                            boolean interrupted = Thread.interrupted();
+                            try {
+                                if (!memberPool.awaitTermination(30, TimeUnit.SECONDS)) {
+                                    log.warn("ETL batch {} member workers did not stop within"
+                                            + " 30s", batchId);
+                                }
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            } finally {
+                                if (interrupted) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            }
+                        }
+                    }
+                    ok = okCount.get();
+                    failed = failedCount.get();
+                    skipped = skippedCount.get();
+                    rowsRead = readCount.get();
+                    rowsWritten = writtenCount.get();
+                    leaseLost = leaseLostFlag.get();
                 }
             }
 

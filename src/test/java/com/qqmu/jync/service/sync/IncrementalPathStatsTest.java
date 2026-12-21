@@ -50,6 +50,18 @@ class IncrementalPathStatsTest {
         assertThat(properties.incrementalBulkMinRowsFor(DatabaseType.POSTGRESQL)).isEqualTo(5_000);
         assertThat(properties.incrementalBulkMinRowsFor(DatabaseType.ORACLE)).isZero();
         assertThat(properties.incrementalBulkMinRowsFor(DatabaseType.DM)).isEqualTo(1_000);
+
+        assertThat(properties.incrementalParallelMinRowsFor(DatabaseType.POSTGRESQL)).isZero();
+        properties.setIncrementalParallelMinRows(10_000);
+        assertThat(properties.incrementalParallelMinRowsFor(DatabaseType.POSTGRESQL))
+                .isEqualTo(10_000);
+        properties.getIncrementalParallelMinRowsByTarget().put("POSTGRESQL", 50_000);
+        properties.getIncrementalParallelMinRowsByTarget().put("MYSQL", 0);
+        assertThat(properties.incrementalParallelMinRowsFor(DatabaseType.POSTGRESQL))
+                .isEqualTo(50_000);
+        assertThat(properties.incrementalParallelMinRowsFor(DatabaseType.MYSQL)).isZero();
+        assertThat(properties.incrementalParallelMinRowsFor(DatabaseType.ORACLE))
+                .isEqualTo(10_000);
     }
 
     @Test
@@ -73,5 +85,18 @@ class IncrementalPathStatsTest {
                         new IncrementalPathStats.PathTotals(1L, 5L, 5L, 100_000_000L));
         IncrementalPathStats.clear();
         assertThat(IncrementalPathStats.pathTotals()).isEmpty();
+        assertThat(IncrementalPathStats.copyPhaseTotals()).isEmpty();
+    }
+
+    @Test
+    void accumulatesParallelCopyPhaseTimings() {
+        IncrementalPathStats.recordCopyPhase("setup", 1_000_000L);
+        IncrementalPathStats.recordCopyPhase("copy", 5_000_000L);
+        IncrementalPathStats.recordCopyPhase("merge", 2_000_000L);
+        IncrementalPathStats.recordCopyPhase("copy", 3_000_000L);
+        assertThat(IncrementalPathStats.copyPhaseTotals())
+                .containsEntry("setup", new IncrementalPathStats.PhaseTotals(1L, 1_000_000L))
+                .containsEntry("copy", new IncrementalPathStats.PhaseTotals(2L, 8_000_000L))
+                .containsEntry("merge", new IncrementalPathStats.PhaseTotals(1L, 2_000_000L));
     }
 }

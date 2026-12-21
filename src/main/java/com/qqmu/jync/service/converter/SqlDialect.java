@@ -477,6 +477,15 @@ public interface SqlDialect {
      * bridged bulk protocol. PostgreSQL is the only family with one today (pgjdbc's
      * CopyManager over the COPY wire protocol); everyone else keeps batched writes.
      */
+    /**
+     * Whether this dialect's PostgreSQL-family parser accepts {@code INSERT ... ON CONFLICT}.
+     * openGauss does not (it uses MERGE / ON DUPLICATE KEY UPDATE), while PostgreSQL,
+     * Kingbase and HighGo do.
+     */
+    default boolean supportsOnConflictUpsert() {
+        return false;
+    }
+
     default String getCopyInSql(String schema, String table, List<String> columns) {
         return null;
     }

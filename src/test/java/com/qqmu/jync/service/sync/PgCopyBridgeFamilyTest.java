@@ -6,6 +6,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -21,14 +23,15 @@ class PgCopyBridgeFamilyTest {
 
     @Test
     void onlyTheValidatedPostgresFamilyPresetsMayUseCopy() {
-        assertThat(List.of(DatabaseType.POSTGRESQL, DatabaseType.KINGBASE, DatabaseType.HIGHGO))
+        assertThat(List.of(DatabaseType.POSTGRESQL, DatabaseType.KINGBASE, DatabaseType.HIGHGO,
+                        DatabaseType.OPENGAUSS, DatabaseType.VASTBASE))
                 .allMatch(PgCopyBridge::familySupported);
-        // openGauss A-compat corrupts empty strings on COPY input and its staged merge needs
-        // a different upsert dialect; Vastbase/RaseSQL/SeaboxSQL are not validated yet.
-        assertThat(List.of(DatabaseType.OPENGAUSS, DatabaseType.VASTBASE, DatabaseType.RASESQL,
-                        DatabaseType.SEABOXSQL, DatabaseType.MYSQL, DatabaseType.MARIADB,
-                        DatabaseType.ORACLE, DatabaseType.SQLSERVER, DatabaseType.DB2,
-                        DatabaseType.DM, DatabaseType.OCEANBASE, DatabaseType.MONGODB_NATIVE))
+        // RaseSQL/SeaboxSQL and the other families have not passed the live probe yet,
+        // so they must stay off until validated.
+        assertThat(List.of(DatabaseType.RASESQL, DatabaseType.SEABOXSQL,
+                        DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.ORACLE,
+                        DatabaseType.SQLSERVER, DatabaseType.DB2, DatabaseType.DM,
+                        DatabaseType.OCEANBASE, DatabaseType.MONGODB_NATIVE))
                 .noneMatch(PgCopyBridge::familySupported);
         assertThat(PgCopyBridge.familySupported(null)).isFalse();
     }
@@ -60,18 +63,50 @@ class PgCopyBridgeFamilyTest {
         Connection openGauss = mock(Connection.class);
         when(openGauss.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))
                 .getName().equals("org.opengauss.core.BaseConnection"));
+        stubOpenGaussMode(openGauss, "PG");
 
         assertThat(PgCopyBridge.available(openGauss)).isTrue();
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.POSTGRESQL)).isFalse();
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.KINGBASE)).isFalse();
-        assertThat(PgCopyBridge.available(openGauss, DatabaseType.OPENGAUSS)).isFalse();
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.OPENGAUSS)).isTrue();
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.HIGHGO)).isFalse();
+        assertThat(PgCopyBridge.availableForBinaryCopy(openGauss, DatabaseType.OPENGAUSS))
+                .isTrue();
 
         Connection pg = mock(Connection.class);
         when(pg.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))
                 .getName().equals("org.postgresql.core.BaseConnection"));
         assertThat(PgCopyBridge.available(pg, DatabaseType.POSTGRESQL)).isTrue();
         assertThat(PgCopyBridge.available(pg, DatabaseType.KINGBASE)).isFalse();
+    }
+
+    @Test
+    void openGaussACompatibilityKeepsTheBatchPath() throws Exception {
+        Connection openGauss = mock(Connection.class);
+        when(openGauss.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))
+                .getName().equals("org.opengauss.core.BaseConnection"));
+        stubOpenGaussMode(openGauss, "A");
+
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.OPENGAUSS)).isFalse();
+        assertThat(PgCopyBridge.availableForCopyOut(openGauss, DatabaseType.OPENGAUSS))
+                .isFalse();
+        assertThat(PgCopyBridge.availableForBinaryCopy(openGauss, DatabaseType.OPENGAUSS))
+                .isTrue();
+        assertThat(PgCopyBridge.copyInSqlWithFormat(
+                "COPY t (a) FROM STDIN CSV", true))
+                .isEqualTo("COPY t (a) FROM STDIN BINARY");
+        assertThat(PgCopyBridge.copyInSqlWithFormat(
+                "COPY t (a) FROM STDIN CSV", false))
+                .isEqualTo("COPY t (a) FROM STDIN CSV");
+    }
+
+    private static void stubOpenGaussMode(Connection conn, String mode) throws Exception {
+        Statement stmt = mock(Statement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(stmt.executeQuery(any())).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getString(1)).thenReturn(mode);
+        when(conn.createStatement()).thenReturn(stmt);
     }
 
     @Test

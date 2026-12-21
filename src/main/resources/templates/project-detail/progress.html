@@ -49,6 +49,22 @@
              th:if="${tableStatuses != null and !#lists.isEmpty(tableStatuses)}">
             <th:block th:replace="~{project-detail/table-progress-summary :: panels}"/>
         </div>
+        <div class="small muted" style="margin:4px 0 8px"
+             th:if="${copyPhaseTotals != null and !#maps.isEmpty(copyPhaseTotals)}">
+            <span th:text="#{incremental.copyPhase.title}">Parallel COPY phases</span>:
+            <span th:if="${copyPhaseTotals.containsKey('setup')}">
+                <span th:text="#{incremental.copyPhase.setup}">setup</span>
+                <span class="mono" th:text="|${#numbers.formatDecimal(copyPhaseTotals.get('setup').durationNanos() / 1000000.0, 1, 0)} ms|">0 ms</span>
+            </span>
+            <span th:if="${copyPhaseTotals.containsKey('copy')}">
+                <span th:text="#{incremental.copyPhase.copy}">copy</span>
+                <span class="mono" th:text="|${#numbers.formatDecimal(copyPhaseTotals.get('copy').durationNanos() / 1000000.0, 1, 0)} ms|">0 ms</span>
+            </span>
+            <span th:if="${copyPhaseTotals.containsKey('merge')}">
+                <span th:text="#{incremental.copyPhase.merge}">merge</span>
+                <span class="mono" th:text="|${#numbers.formatDecimal(copyPhaseTotals.get('merge').durationNanos() / 1000000.0, 1, 0)} ms|">0 ms</span>
+            </span>
+        </div>
         <div th:if="${#lists.isEmpty(tableStatuses)}" class="empty">
             <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hourglass'"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>

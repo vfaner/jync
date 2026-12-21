@@ -275,6 +275,7 @@
                         <th th:text="#{common.name}">Name</th>
                         <th th:text="#{etl.targetTable}">Target table</th>
                         <th th:text="#{etl.writeMode}">Write mode</th>
+                        <th th:text="#{etl.writePath}">Write path</th>
                         <th th:text="#{etl.lastRun}">Last run</th>
                     </tr>
                     </thead>
@@ -289,6 +290,17 @@
                         <td class="small mono" th:text="${member.targetTable}">orders</td>
                         <td>
                             <span class="chip" th:text="#{${'etl.mode.' + member.writeModeOrDefault.name()}}">Overwrite</span>
+                        </td>
+                        <td>
+                            <th:block th:with="etlPath=${etlPaths != null ? etlPaths.get(member.id) : null}">
+                                <div class="small" th:if="${etlPath != null}"
+                                     th:attr="data-etl-path=${etlPath.path().code()}">
+                                    <span th:text="#{'etl.path.' + ${etlPath.path().name()}}">path</span>
+                                    <span class="muted" th:if="${etlPath.reason() != null}"
+                                          th:text="#{'etl.path.reason.' + ${etlPath.reason().name()}}"></span>
+                                </div>
+                                <span class="muted small" th:if="${etlPath == null}">—</span>
+                            </th:block>
                         </td>
                         <td>
                             <div class="small muted nowrap"

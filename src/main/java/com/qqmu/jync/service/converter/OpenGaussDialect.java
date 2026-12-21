@@ -29,6 +29,11 @@ public class OpenGaussDialect extends PostgresDialect {
     }
 
     @Override
+    public boolean supportsOnConflictUpsert() {
+        return false;
+    }
+
+    @Override
     protected boolean preservesPgOnlyTypes() {
         return true;
     }

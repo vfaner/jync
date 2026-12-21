@@ -28,6 +28,7 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlPathStats;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
 import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlScheduler;
@@ -153,6 +154,14 @@ public class EtlBatchController {
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("memberNames", memberNames);
+        Map<Long, EtlPathStats.Decision> etlPaths = new HashMap<>();
+        for (EtlTask member : members) {
+            EtlPathStats.Decision decision = EtlPathStats.snapshot(member.getId());
+            if (decision != null) {
+                etlPaths.put(member.getId(), decision);
+            }
+        }
+        model.addAttribute("etlPaths", etlPaths);
         EtlProgress progress = etlBatchService.progress(id).orElse(null);
         model.addAttribute("running", etlBatchService.isRunning(id) || progress != null
                 || anyMemberRunning);

@@ -25,9 +25,10 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * JYNC_PGFAMILY_IT_URL / USER / PASSWORD / TYPE (or PREFIX) and optional SCHEMA.
  * The probe verifies NULL vs empty string, commas/quotes/newlines, unicode, numeric,
  * timestamp and bytea round-trip before a product may be added to PgCopyBridge's allowlist.
- * Validated: PostgreSQL 16, KingbaseES V9, HighGo 6.0.1. openGauss 5.0 PG-compatibility
- * passes; its default A-compatibility fails because COPY input turns stored empty strings
- * into NULL, which is why openGauss remains off in PgCopyBridge for now.
+ * Validated: PostgreSQL 16, KingbaseES V9, HighGo 6.0.1, Vastbase G100 (A and PG
+ * compatibility) and openGauss 5.0 in PG-compatibility mode. openGauss A-compatibility
+ * fails CSV because COPY input turns stored empty strings into NULL; PgCopyBridge gates
+ * openGauss CSV COPY on the live database compatibility mode.
  */
 @EnabledIfEnvironmentVariable(named = "JYNC_PGFAMILY_IT_URL", matches = ".+")
 class PgFamilyCopyCompatibilityIT {
@@ -105,42 +106,15 @@ class PgFamilyCopyCompatibilityIT {
                     + " FROM " + src + " ORDER BY id) TO STDOUT CSV");
             copyIn(c, prefix, "COPY " + dst
                     + " (id, txt, vc, amount, ts, flag, raw) FROM STDIN CSV", csv);
-            try (Statement st = c.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT id, txt, vc, amount, ts, flag, raw"
-                         + " FROM " + dst + " ORDER BY id")) {
-                assertThat(rs.next()).isTrue();
-                assertThat(rs.getInt(1)).isEqualTo(1);
-                assertThat(rs.getString(2)).isNull();
-                assertThat(rs.getString(3)).isNull();
-                assertThat(rs.getBigDecimal(4)).isNull();
-                assertThat(rs.getTimestamp(5)).isNull();
-                assertThat(rs.getObject(6)).isNull();
-                assertThat(rs.getBytes(7)).isNull();
-
-                assertThat(rs.next()).isTrue();
-                assertThat(rs.getInt(1)).isEqualTo(2);
-                // openGauss A-compatibility stores '' as NULL before COPY ever runs; what
-                // must round-trip is whatever the source actually holds. PG-compatible
-                // databases (and PG/KB/HighGo) store an empty string and must get "" back.
-                assertThat(rs.getString(2)).isEqualTo(sourceEmpty);
-                assertThat(rs.getString(3)).isEqualTo("empty");
-                assertThat(rs.getBigDecimal(4)).isEqualByComparingTo(BigDecimal.ZERO);
-                assertThat(rs.getTimestamp(5))
-                        .isEqualTo(Timestamp.valueOf("2026-01-02 03:04:05.123456"));
-                assertThat(rs.getBoolean(6)).isFalse();
-                assertThat(rs.getBytes(7)).isEmpty();
-
-                assertThat(rs.next()).isTrue();
-                assertThat(rs.getInt(1)).isEqualTo(3);
-                assertThat(rs.getString(2)).isEqualTo("comma,quote\"line\n第二行");
-                assertThat(rs.getString(3)).isEqualTo("中文");
-                assertThat(rs.getBigDecimal(4)).isEqualByComparingTo("-123.456");
-                assertThat(rs.getTimestamp(5))
-                        .isEqualTo(Timestamp.valueOf("2026-12-31 23:59:59.5"));
-                assertThat(rs.getBoolean(6)).isTrue();
-                assertThat(rs.getBytes(7)).containsExactly(0, 1, 0x7f, (byte) 0xff);
-                assertThat(rs.next()).isFalse();
+            verifyCopiedRows(c, dst, sourceEmpty);
+            try (Statement st = c.createStatement()) {
+                st.execute("DELETE FROM " + dst);
             }
+            byte[] binary = copyOut(c, prefix, "COPY (SELECT id, txt, vc, amount, ts, flag,"
+                    + " raw FROM " + src + " ORDER BY id) TO STDOUT BINARY");
+            copyIn(c, prefix, "COPY " + dst
+                    + " (id, txt, vc, amount, ts, flag, raw) FROM STDIN BINARY", binary);
+            verifyCopiedRows(c, dst, sourceEmpty);
             System.out.println("PG_COPY_COMPAT PASS " + type + " (" + prefix + ")");
         } finally {
             try (Connection c = DriverManager.getConnection(url, user, pass);
@@ -148,6 +122,45 @@ class PgFamilyCopyCompatibilityIT {
                 dropQuietly(st, src);
                 dropQuietly(st, dst);
             }
+        }
+    }
+
+    private static void verifyCopiedRows(Connection c, String dst, String sourceEmpty)
+            throws Exception {
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, txt, vc, amount, ts, flag, raw"
+                     + " FROM " + dst + " ORDER BY id")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+            assertThat(rs.getString(2)).isNull();
+            assertThat(rs.getString(3)).isNull();
+            assertThat(rs.getBigDecimal(4)).isNull();
+            assertThat(rs.getTimestamp(5)).isNull();
+            assertThat(rs.getObject(6)).isNull();
+            assertThat(rs.getBytes(7)).isNull();
+
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(2);
+            // openGauss/Vastbase A-compatibility stores '' as NULL before COPY ever runs;
+            // what must round-trip is whatever the source actually holds.
+            assertThat(rs.getString(2)).isEqualTo(sourceEmpty);
+            assertThat(rs.getString(3)).isEqualTo("empty");
+            assertThat(rs.getBigDecimal(4)).isEqualByComparingTo(BigDecimal.ZERO);
+            assertThat(rs.getTimestamp(5))
+                    .isEqualTo(Timestamp.valueOf("2026-01-02 03:04:05.123456"));
+            assertThat(rs.getBoolean(6)).isFalse();
+            assertThat(rs.getBytes(7)).isEmpty();
+
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(3);
+            assertThat(rs.getString(2)).isEqualTo("comma,quote\"line\n第二行");
+            assertThat(rs.getString(3)).isEqualTo("中文");
+            assertThat(rs.getBigDecimal(4)).isEqualByComparingTo("-123.456");
+            assertThat(rs.getTimestamp(5))
+                    .isEqualTo(Timestamp.valueOf("2026-12-31 23:59:59.5"));
+            assertThat(rs.getBoolean(6)).isTrue();
+            assertThat(rs.getBytes(7)).containsExactly(0, 1, 0x7f, (byte) 0xff);
+            assertThat(rs.next()).isFalse();
         }
     }
 

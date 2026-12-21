@@ -22,7 +22,7 @@ import java.util.Locale;
  * is still inspected so quoted newlines/commas cannot split a row, but only the PK prefix is
  * buffered and only the final row is converted to typed values.
  */
-final class PgCopyCsvTracker {
+final class PgCopyCsvTracker implements PgCopyTracker {
 
     private static final int INITIAL_PK_FIELD_BYTES = 32;
 
@@ -110,7 +110,7 @@ final class PgCopyCsvTracker {
     }
 
     /** Feeds one source COPY chunk; arbitrary chunk boundaries are supported. */
-    void feed(byte[] data, int length) throws SQLException {
+    public void feed(byte[] data, int length) throws SQLException {
         for (int i = 0; i < length; i++) {
             byte b = data[i];
             if (inQuotes) {
@@ -177,7 +177,7 @@ final class PgCopyCsvTracker {
      * Finishes the stream and decodes the last row's PK values. COPY emits a trailing
      * newline; a final row without one is completed here as well.
      */
-    void finish() throws SQLException {
+    public void finish() throws SQLException {
         if (pendingQuote) {
             pendingQuote = false;
             inQuotes = false;
@@ -192,12 +192,12 @@ final class PgCopyCsvTracker {
         }
     }
 
-    long rows() {
+    public long rows() {
         return rows;
     }
 
     /** Typed PK values of the last consumed row, or null when the stream had no rows. */
-    List<Object> lastPk() throws SQLException {
+    public List<Object> lastPk() throws SQLException {
         if (!lastRowPresent) {
             return null;
         }

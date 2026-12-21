@@ -17,13 +17,18 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import com.qqmu.jync.config.SyncProperties;
 
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlBatchRun;
@@ -82,6 +87,29 @@ class EtlBatchRunTest {
         assertThat(ids.getAllValues()).containsExactly(1L, 2L, 3L);
         EtlConnectionProvider first = providers.getAllValues().get(0);
         assertThat(providers.getAllValues()).allMatch(provider -> provider == first);
+    }
+
+    @Test
+    void optedInBatchParallelismRunsMembersConcurrently() throws Exception {
+        SyncProperties properties = new SyncProperties();
+        properties.getEtl().setBatchParallelism(2);
+        ReflectionTestUtils.setField(service, "properties", properties);
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        CountDownLatch bothStarted = new CountDownLatch(2);
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenAnswer(inv -> {
+            bothStarted.countDown();
+            return bothStarted.await(5, TimeUnit.SECONDS)
+                    ? EtlRunResult.success(1, 1) : EtlRunResult.success(1, 1);
+        });
+
+        service.execute(5L);
+
+        verify(taskService, times(2)).executeWithin(anyLong(), any(), any(), any());
+        ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(saved.capture());
+        assertThat(saved.getValue().getLastRunSuccess()).isTrue();
+        assertThat(saved.getValue().getLastRunResult())
+                .isEqualTo("SUCCESS members=2 read=2 written=2");
     }
 
     @Test

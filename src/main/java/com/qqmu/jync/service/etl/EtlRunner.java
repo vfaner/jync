@@ -40,6 +40,7 @@ import java.util.Map;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.service.sync.SqlServerBulkCopyBridge;
 import com.qqmu.jync.service.sync.PgCopyBridge;
+import com.qqmu.jync.service.sync.PgCopyBinaryRenderer;
 import com.qqmu.jync.service.sync.PgCopyRenderer;
 import com.qqmu.jync.service.sync.JdbcRowMapper;
 import com.qqmu.jync.service.sync.UniqueViolations;
@@ -157,6 +158,8 @@ public class EtlRunner {
         EtlSource source = null;
         Connection target = null;
         Side stage = Side.PROGRAM;
+        EtlPathStats.Selection pathSelection = new EtlPathStats.Selection();
+        long runStartedNanos = System.nanoTime();
 
         try {
             if (task == null) {
@@ -461,7 +464,7 @@ public class EtlRunner {
                 // PG COPY 快路径（ETL 版）：仅 APPEND + 不可续跑 + 非模拟 upsert + 无流式
                 // LOB 列 + 原生 PG 目标。续跑任务保持批量 INSERT——COPY 段提交后无法
                 // 按行回退到检查点语义。段失败回落批量（同连接回滚后重放缓冲行）。
-                String etlCopySql = task.getWriteMode() == EtlWriteMode.APPEND
+                String baseEtlCopySql = task.getWriteMode() == EtlWriteMode.APPEND
                         && !resumable && !emulatedUpsert
                         && !PgCopyBridge.hasStreamLobType(writeTypes)
                         && PgCopyBridge.familySupported(targetConfig.getType())
@@ -471,8 +474,14 @@ public class EtlRunner {
                                 || !PgCopyBridge.hasBinaryType(writeTypes))
                         ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
                         : null;
+                boolean etlBinaryCopy = baseEtlCopySql != null
+                        && PgCopyBridge.availableForBinaryCopy(target, targetConfig.getType())
+                        && PgCopyBinaryRenderer.supportsAll(writeTypes);
+                String etlCopySql = PgCopyBridge.copyInSqlWithFormat(baseEtlCopySql,
+                        etlBinaryCopy);
                 boolean pgCopyEtl = etlCopySql != null
-                        && PgCopyBridge.available(target, targetConfig.getType());
+                        && (etlBinaryCopy
+                            || PgCopyBridge.available(target, targetConfig.getType()));
                 // SQL Server BulkCopy（ETL 版）：同一套门槛（APPEND、不可续跑、非模拟
                 // upsert、无流式 LOB、原生 mssql 连接）；额外要求列未被裁剪——precision/
                 // scale 按源结果集序号取，裁剪后的行与元数据对不上，宁可留在批量路径。
@@ -546,6 +555,48 @@ public class EtlRunner {
                 if (mysqlUpsertStaging) {
                     mysqlStagingTable = EtlMySqlLoadData.newStagingName(task.getId());
                 }
+                EtlPathStats.Path selectedPath;
+                EtlPathStats.Reason selectedReason = null;
+                if (emulatedUpsert) {
+                    selectedPath = EtlPathStats.Path.EMULATED_UPSERT;
+                } else if (pgCopyEtl) {
+                    selectedPath = EtlPathStats.Path.PG_COPY;
+                } else if (mssqlBulkEtl) {
+                    selectedPath = EtlPathStats.Path.MSSQL_BULK_COPY;
+                } else if (mysqlLoadDirect) {
+                    selectedPath = EtlPathStats.Path.MYSQL_LOAD_DATA;
+                } else if (mysqlUpsertStaging) {
+                    selectedPath = EtlPathStats.Path.MYSQL_STAGING_UPSERT;
+                } else if (iotdbMultiRow) {
+                    selectedPath = EtlPathStats.Path.IOTDB_MULTI_ROW;
+                } else if (nativeUpsertSql != null) {
+                    selectedPath = EtlPathStats.Path.NATIVE_UPSERT;
+                } else {
+                    selectedPath = EtlPathStats.Path.BATCH_INSERT;
+                    if (task.getWriteMode() == EtlWriteMode.APPEND) {
+                        if (resumable) {
+                            selectedReason = EtlPathStats.Reason.RESUMABLE;
+                        } else if (PgCopyBridge.hasStreamLobType(writeTypes)) {
+                            selectedReason = EtlPathStats.Reason.STREAM_LOB;
+                        } else if (targetConfig.effectiveType() != null
+                                && targetConfig.effectiveType().getFamily()
+                                        == DatabaseType.DialectFamily.POSTGRES
+                                && targetConfig.effectiveType() != DatabaseType.POSTGRESQL
+                                && PgCopyBridge.hasBinaryType(writeTypes)) {
+                            selectedReason = EtlPathStats.Reason.BINARY_COLUMNS;
+                        } else if (targetConfig.effectiveType() == DatabaseType.SQLSERVER
+                                && !properties.isMssqlBulkBaseline()) {
+                            selectedReason = EtlPathStats.Reason.BULK_DISABLED;
+                        } else {
+                            selectedReason = EtlPathStats.Reason.STANDARD_PATH;
+                        }
+                    } else if (task.getWriteMode() == EtlWriteMode.UPSERT) {
+                        selectedReason = EtlPathStats.Reason.STANDARD_PATH;
+                    } else {
+                        selectedReason = EtlPathStats.Reason.WRITE_MODE;
+                    }
+                }
+                pathSelection.select(selectedPath, selectedReason);
                 // Bulk paths use the larger segment budget; the historical batch size otherwise.
                 int flushLimit = iotdbMultiRow
                         ? IotdbTargetAdapter.segmentRowLimit(bulkBatchLimit(),
@@ -582,6 +633,10 @@ public class EtlRunner {
                             safeRollback(target);
                             mysqlUpsertStaging = false;
                             mysqlStagingTable = null;
+                            pathSelection.fallback(nativeUpsertSql != null
+                                    ? EtlPathStats.Path.NATIVE_UPSERT
+                                    : EtlPathStats.Path.BATCH_INSERT,
+                                    EtlPathStats.Reason.STAGING_UNAVAILABLE);
                         }
                     }
                     if (mssqlBulkEtl) {
@@ -600,6 +655,8 @@ public class EtlRunner {
                                     + "inserts: {}", e.getMessage());
                             mssqlBulkEtl = false;
                             bulkPrecisionScale = null;
+                            pathSelection.fallback(EtlPathStats.Path.BATCH_INSERT,
+                                    EtlPathStats.Reason.FALLBACK);
                         }
                     }
                     int pending = 0;
@@ -623,12 +680,16 @@ public class EtlRunner {
                     while (true) {
                         if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
                             safeRollback(target);
-                            return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
-                                    "ETL lease lost; another node took this task over");
+                            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                                    rowsWritten, EtlRunResult.failure(rowsRead, rowsWritten,
+                                            Side.PROGRAM,
+                                            "ETL lease lost; another node took this task over"));
                         }
                         if (control != null && control.isCancelled()) {
                             safeRollback(target);
-                            return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                                    rowsWritten, EtlRunResult.canceled(rowsRead, rowsWritten,
+                                            control.cancelReason()));
                         }
                         // Set before the fetch: the loop leaves the stage at TARGET after each
                         // row's insert, so a next() that throws was blamed on the target.
@@ -768,13 +829,15 @@ public class EtlRunner {
                                 boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
                                         insert, writeTypes, writeBlobFlags, targetDialect,
                                         lobTracker, copyBuffered, task, etlCopyBroken,
-                                        reDeleteOnFallback && !deleteCommitted,
+                                        etlBinaryCopy, reDeleteOnFallback && !deleteCommitted,
                                         rowsRead - pending + 1, writeContext);
                                 if (attempted) {
                                     if (ok) {
                                         etlCopyFailures = 0;
                                     } else if (++etlCopyFailures >= 2) {
                                         etlCopyBroken = true;
+                                        pathSelection.fallback(EtlPathStats.Path.BATCH_INSERT,
+                                                EtlPathStats.Reason.FALLBACK);
                                         log.warn("ETL task {}: PG COPY failed twice; keeping "
                                                 + "the batched insert for the rest of the run",
                                                 task.getId());
@@ -793,6 +856,8 @@ public class EtlRunner {
                                         mssqlBulkFailures = 0;
                                     } else if (++mssqlBulkFailures >= 2) {
                                         mssqlBulkBroken = true;
+                                        pathSelection.fallback(EtlPathStats.Path.BATCH_INSERT,
+                                                EtlPathStats.Reason.FALLBACK);
                                         log.warn("ETL task {}: SQL Server bulk copy failed twice; "
                                                 + "keeping the batched insert for the rest of the "
                                                 + "run", task.getId());
@@ -812,6 +877,10 @@ public class EtlRunner {
                                         mysqlLoadFailures = 0;
                                     } else if (++mysqlLoadFailures >= 2) {
                                         mysqlLoadBroken = true;
+                                        pathSelection.fallback(mysqlUpsertStaging
+                                                        ? EtlPathStats.Path.NATIVE_UPSERT
+                                                        : EtlPathStats.Path.BATCH_INSERT,
+                                                EtlPathStats.Reason.FALLBACK);
                                         log.warn("ETL task {}: MySQL LOAD DATA failed twice; "
                                                 + "using batched INSERT for the rest of the run",
                                                 task.getId());
@@ -865,7 +934,7 @@ public class EtlRunner {
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, targetName, insert,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
-                                    copyBuffered, task, etlCopyBroken,
+                                    copyBuffered, task, etlCopyBroken, etlBinaryCopy,
                                     reDeleteOnFallback && !deleteCommitted,
                                     rowsRead - pending + 1, writeContext);
                         } else if (mssqlBulkEtl) {
@@ -947,17 +1016,21 @@ public class EtlRunner {
                 clearCompletedRangeCheckpoint(task);
             }
 
-            return EtlRunResult.success(rowsRead, rowsWritten, skippedColumns);
+            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                    EtlRunResult.success(rowsRead, rowsWritten, skippedColumns));
         } catch (EtlProgramException e) {
             safeRollback(target);
             if (control != null && control.isCancelled()) {
-                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                        EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
-            return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM, e.getMessage(),
-                    skippedColumns);
+            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                    EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM, e.getMessage(),
+                            skippedColumns));
         } catch (EtlSourceException e) {
             if (control != null && control.isCancelled()) {
-                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                        EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
             String sourceError = e.messageKey() == null || e.messageKey().isBlank()
                     ? String.valueOf(e.getMessage())
@@ -965,11 +1038,13 @@ public class EtlRunner {
                             ? e.messageKey() : e.messageKey() + ":" + e.detail());
             log.warn("ETL task {} failed on the source side: {}", task.getId(), sourceError);
             safeRollback(target);
-            return EtlRunResult.failure(rowsRead, rowsWritten, Side.SOURCE, sourceError,
-                    skippedColumns);
+            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                    EtlRunResult.failure(rowsRead, rowsWritten, Side.SOURCE, sourceError,
+                            skippedColumns));
         } catch (SQLException e) {
             if (control != null && control.isCancelled()) {
-                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                        EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
             log.warn("ETL task {} failed on the {} side: {}", task.getId(), stage, e.getMessage());
             safeRollback(target);
@@ -980,24 +1055,38 @@ public class EtlRunner {
             String message = stage != Side.TARGET || raw == null ? raw
                     : raw + com.qqmu.jync.util.JdbcErrorAdvice.etlHintFor(
                             raw, targetConfig.effectiveType());
-            return EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
-                    skippedColumns);
+            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                    EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
+                            skippedColumns));
         } catch (RuntimeException e) {
             if (control != null && control.isCancelled()) {
-                return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
+                return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                        EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
             String programError = e.getMessage() == null || e.getMessage().isBlank()
                     ? "error.unexpected" : e.getMessage();
             log.warn("ETL task {} failed in the program: {}", task.getId(), programError);
             safeRollback(target);
-            return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
-                    programError, skippedColumns);
+            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
+                    EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
+                            programError, skippedColumns));
         } finally {
             // A driver that fails while closing must not replace the result the caller is
             // about to record; the run already happened.
             closeQuietly(source);
             closeQuietly(target);
         }
+    }
+
+    private static EtlRunResult recordEtlPath(EtlTask task, EtlPathStats.Selection selection,
+                                                long startedNanos, long rowsRead,
+                                                long rowsWritten, EtlRunResult result) {
+        if (task != null && task.getId() != null && selection != null
+                && selection.path() != null) {
+            EtlPathStats.record(task.getId(), selection.path(), selection.reason(), rowsRead,
+                    rowsWritten, System.nanoTime() - startedNanos);
+        }
+        return result;
     }
 
     // --- preparation --------------------------------------------------------------------
@@ -1684,8 +1773,8 @@ public class EtlRunner {
                                         SqlDialect targetDialect, LobBinder.Tracker lobTracker,
                                         List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean copyBroken,
-                                        boolean reDeleteOnFallback, long batchStartRow,
-                                        WriteFailureContext writeContext)
+                                        boolean binaryCopy, boolean reDeleteOnFallback,
+                                        long batchStartRow, WriteFailureContext writeContext)
             throws SQLException {
         // The clears must cover BOTH exits: a successful COPY that kept its segment would
         // make the next flush re-copy the previous segment on top of the new one (duplicate
@@ -1694,9 +1783,36 @@ public class EtlRunner {
         try {
             if (!copyBroken) {
                 try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(target, copySql)) {
-                    for (Object[] row : buffered) {
-                        byte[] line = PgCopyRenderer.renderRow(row, writeTypes);
-                        copy.write(line, 0, line.length);
+                    if (binaryCopy) {
+                        copy.write(PgCopyBinaryRenderer.HEADER, 0,
+                                PgCopyBinaryRenderer.HEADER.length);
+                        for (Object[] row : buffered) {
+                            byte[] line = PgCopyBinaryRenderer.renderRow(row, writeTypes);
+                            copy.write(line, 0, line.length);
+                        }
+                        copy.write(PgCopyBinaryRenderer.TRAILER, 0,
+                                PgCopyBinaryRenderer.TRAILER.length);
+                    } else {
+                        java.io.ByteArrayOutputStream rendered =
+                                new java.io.ByteArrayOutputStream(
+                                        Math.max(4096, buffered.size() * 64));
+                        java.io.OutputStreamWriter writer =
+                                new java.io.OutputStreamWriter(rendered,
+                                        java.nio.charset.StandardCharsets.UTF_8);
+                        StringBuilder line = new StringBuilder(256);
+                        char[] chars = new char[512];
+                        for (Object[] row : buffered) {
+                            PgCopyRenderer.renderRow(row, writeTypes, line);
+                            int length = line.length();
+                            if (chars.length < length) {
+                                chars = new char[Math.max(length, chars.length * 2)];
+                            }
+                            line.getChars(0, length, chars, 0);
+                            writer.write(chars, 0, length);
+                        }
+                        writer.flush();
+                        byte[] segment = rendered.toByteArray();
+                        copy.write(segment, 0, segment.length);
                     }
                     copy.end();
                     return true;

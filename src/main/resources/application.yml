@@ -243,6 +243,9 @@ sync:
     # IoTDB multi-row INSERT). A larger segment cuts commits, COPY calls and progress writes;
     # resumable runs checkpoint after each committed segment. 0 falls back to sync.batch-size.
     bulk-batch-size: 2000
+    # Maximum ETL batch members running concurrently. Default 1 keeps sequential execution;
+    # 2..8 is opt-in and uses dedicated per-run connection pools (clamped at 8).
+    batch-parallelism: 1
   migration:
     history-retention-days: 180
   # JDBC batch size for incremental windows and CDC replay (live traffic; keep it small)
@@ -332,6 +335,9 @@ sync:
   # 大增量窗口并行化（按数值主键范围拆分，仅对标准批量 upsert 路径生效；默认 0 关闭，
   # 需先按目标库/连接池评估）。并行度沿用 full-load-parallelism 与连接池上限。
   incremental-parallel-min-rows: 0
+  # 按目标库覆盖并行增量阈值，例如 POSTGRESQL: 50000；0 表示该目标禁用。
+  # incremental-parallel-min-rows-by-target:
+  #   POSTGRESQL: 50000
   # 按目标类型覆盖增量 staging 阈值（键为 DatabaseType 名）；优先于上面的全局阈值/类型列表，
   # 值为 0 表示该类型关闭。默认留空，使用上面的类型列表 + 全局阈值；可按需配置例如：
   # incremental-bulk-min-rows-by-target:

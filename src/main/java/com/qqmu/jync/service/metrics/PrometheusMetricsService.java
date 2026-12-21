@@ -19,6 +19,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.etl.EtlPathStats;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
 
@@ -68,6 +69,7 @@ public class PrometheusMetricsService {
         appendConnections(out);
         appendFullLoadPaths(out);
         appendIncrementalPaths(out);
+        appendEtlPaths(out);
         return out.toString();
     }
 
@@ -262,6 +264,21 @@ public class PrometheusMetricsService {
                     "jync_incremental_fallback_total", label("reason", reason),
                     number(value)));
         }
+        Map<String, IncrementalPathStats.PhaseTotals> phases =
+                IncrementalPathStats.copyPhaseTotals();
+        if (!phases.isEmpty()) {
+            heading(out, "jync_incremental_copy_phase_runs_total", "counter",
+                    "Parallel COPY executions by phase (setup/copy/merge).");
+            heading(out, "jync_incremental_copy_phase_seconds_total", "counter",
+                    "Time spent in parallel COPY phases (setup/copy/merge).");
+            phases.forEach((phase, value) -> {
+                String labels = label("phase", phase);
+                sample(out, "jync_incremental_copy_phase_runs_total", labels,
+                        number(value.runs()));
+                sample(out, "jync_incremental_copy_phase_seconds_total", labels,
+                        durationSeconds(value.durationNanos()));
+            });
+        }
     }
 
     private static String durationSeconds(long nanos) {
@@ -269,6 +286,53 @@ public class PrometheusMetricsService {
             return "0";
         }
         return BigDecimal.valueOf(nanos, 9).stripTrailingZeros().toPlainString();
+    }
+
+    private void appendEtlPaths(StringBuilder out) {
+        Map<String, Long> paths = EtlPathStats.pathCounts();
+        if (!paths.isEmpty()) {
+            heading(out, "jync_etl_path_tasks", "gauge",
+                    "ETL tasks whose latest run used this write path.");
+            paths.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_etl_path_tasks",
+                            label("path", entry.getKey()), number(entry.getValue())));
+        }
+        Map<String, Long> reasons = EtlPathStats.reasonCounts();
+        if (!reasons.isEmpty()) {
+            heading(out, "jync_etl_fallback_reason_tasks", "gauge",
+                    "ETL tasks whose latest run carries this path selection reason.");
+            reasons.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_etl_fallback_reason_tasks",
+                            label("reason", entry.getKey()), number(entry.getValue())));
+        }
+        Map<String, EtlPathStats.PathTotals> totals = EtlPathStats.pathTotals();
+        if (!totals.isEmpty()) {
+            heading(out, "jync_etl_path_runs_total", "counter",
+                    "ETL runs through this write path.");
+            heading(out, "jync_etl_path_rows_read_total", "counter",
+                    "Rows read by ETL runs through this write path.");
+            heading(out, "jync_etl_path_rows_written_total", "counter",
+                    "Rows written by ETL runs through this write path.");
+            heading(out, "jync_etl_path_duration_seconds_total", "counter",
+                    "Time spent in ETL runs through this write path.");
+            totals.forEach((path, value) -> {
+                String labels = label("path", path);
+                sample(out, "jync_etl_path_runs_total", labels, number(value.runs()));
+                sample(out, "jync_etl_path_rows_read_total", labels,
+                        number(value.rowsRead()));
+                sample(out, "jync_etl_path_rows_written_total", labels,
+                        number(value.rowsWritten()));
+                sample(out, "jync_etl_path_duration_seconds_total", labels,
+                        durationSeconds(value.durationNanos()));
+            });
+        }
+        Map<String, Long> fallbackTotals = EtlPathStats.reasonTotals();
+        if (!fallbackTotals.isEmpty()) {
+            heading(out, "jync_etl_fallback_total", "counter",
+                    "ETL runs that fell back for this reason.");
+            fallbackTotals.forEach((reason, value) -> sample(out,
+                    "jync_etl_fallback_total", label("reason", reason), number(value)));
+        }
     }
 
     private Map<Long, String> projectNames() {

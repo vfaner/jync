@@ -127,6 +127,27 @@ class EtlRunnerTest {
     }
 
     @Test
+    void recordsTheSelectedWritePathAndRunFigures() throws SQLException {
+        EtlPathStats.clear();
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a'), (2, 'b')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.OVERWRITE);
+
+        EtlRunResult result = runner.run(task, source, target, connections);
+
+        assertThat(result.success()).isTrue();
+        EtlPathStats.Decision decision = EtlPathStats.snapshot(task.getId());
+        assertThat(decision).isNotNull();
+        assertThat(decision.path()).isEqualTo(EtlPathStats.Path.BATCH_INSERT);
+        assertThat(decision.reason()).isEqualTo(EtlPathStats.Reason.WRITE_MODE);
+        assertThat(decision.rowsRead()).isEqualTo(2);
+        assertThat(decision.rowsWritten()).isEqualTo(2);
+        assertThat(decision.durationNanos()).isGreaterThanOrEqualTo(0);
+        EtlPathStats.clear();
+    }
+
+    @Test
     void appendKeepsExistingRows() throws SQLException {
         execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
                 "INSERT INTO src VALUES (1, 'a'), (2, 'b')");

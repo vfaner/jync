@@ -78,7 +78,8 @@ class IncrementalSameInstanceDmlIT {
         String ddl = switch (type) {
             case MYSQL -> " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), UPDATED_SEQ BIGINT NOT NULL)";
             case SQLSERVER -> " (ID BIGINT PRIMARY KEY, NAME NVARCHAR(50), UPDATED_SEQ BIGINT NOT NULL)";
-            case POSTGRESQL -> " (ID BIGINT PRIMARY KEY, NAME TEXT, UPDATED_SEQ BIGINT NOT NULL)";
+            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE ->
+                    " (ID BIGINT PRIMARY KEY, NAME TEXT, UPDATED_SEQ BIGINT NOT NULL)";
             default -> " (ID NUMBER(19) PRIMARY KEY, NAME VARCHAR2(50), UPDATED_SEQ NUMBER(19) NOT NULL)";
         };
         try (Connection c = DriverManager.getConnection(url, user, pass);

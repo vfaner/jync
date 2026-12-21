@@ -1051,6 +1051,7 @@ public class ProjectController {
         model.addAttribute("statusFragmentData", false);
         addTableStatuses(project, config, fullLoad, model);
         model.addAttribute("incrementalPaths", IncrementalPathStats.snapshot(id));
+        model.addAttribute("copyPhaseTotals", IncrementalPathStats.copyPhaseTotals());
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {
             if (r.getTable() != null && !r.getTable().isBlank()) {
