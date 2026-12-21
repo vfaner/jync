@@ -323,8 +323,38 @@ public class EtlRunner {
                 }
                 int[] keptIndexes = plan.keptIndexes();
                 List<String> writeColumns = plan.columns();
-                List<Integer> writeTypes = plan.types();
+                List<Integer> writeTypes = new ArrayList<>(plan.types());
                 skippedColumns = plan.skipped();
+                List<EtlSourceColumn> writeSources = keptIndexes == null
+                        ? columns : pick(columns, keptIndexes);
+                List<Integer> convertIndexes = new ArrayList<>();
+                List<EtlColumnTypes.Kind> convertKinds = new ArrayList<>();
+                List<Integer> convertJdbcTypes = new ArrayList<>();
+                List<String> convertTypeNames = new ArrayList<>();
+                for (int i = 0; i < writeColumns.size(); i++) {
+                    EtlTargetColumn info = plan.targetColumns()
+                            .get(writeColumns.get(i).toLowerCase(Locale.ROOT));
+                    if (info == null || !EtlColumnTypes.convertibleTarget(info.jdbcType(),
+                            info.typeName())) {
+                        continue;
+                    }
+                    // The existing target column decides the bind type for these families:
+                    // a converted OffsetDateTime must be bound as TIMESTAMP_WITH_TIMEZONE,
+                    // a 0/1 Boolean as the target BOOLEAN, and a number with the target width.
+                    writeTypes.set(i, VendorTypeMap.bindType(targetConfig.effectiveType(),
+                            info.jdbcType(), info.typeName()));
+                    convertIndexes.add(i);
+                    convertKinds.add(EtlColumnTypes.kind(info.jdbcType(), info.typeName()));
+                    convertJdbcTypes.add(info.jdbcType());
+                    convertTypeNames.add(info.typeName());
+                }
+                int[] convertPositions = convertIndexes.stream().mapToInt(Integer::intValue)
+                        .toArray();
+                EtlColumnTypes.Kind[] convertKindsArray = convertKinds.toArray(
+                        new EtlColumnTypes.Kind[0]);
+                int[] convertJdbcArray = convertJdbcTypes.stream()
+                        .mapToInt(Integer::intValue).toArray();
+                String[] convertNamesArray = convertTypeNames.toArray(new String[0]);
                 deleteForWriteMode(target, task, targetName, checkpoint);
 
                 String insertSql = insertSql(targetName, writeColumns);
@@ -386,10 +416,36 @@ public class EtlRunner {
                                 writeTypes));
                 boolean[] updateBlobFlags = pickFlags(writeBlobFlags, updateIndexes);
                 boolean[] keyBlobFlags = pickFlags(writeBlobFlags, keyIndexes);
+                boolean typeRisk = false;
+                for (int i = 0; i < writeColumns.size(); i++) {
+                    EtlTargetColumn targetInfo = plan.targetColumns()
+                            .get(writeColumns.get(i).toLowerCase(Locale.ROOT));
+                    if (targetInfo == null || i >= writeSources.size()) {
+                        continue;
+                    }
+                    EtlSourceColumn sourceInfo = writeSources.get(i);
+                    if (!EtlColumnTypes.compatible(sourceInfo, targetInfo)) {
+                        typeRisk = true;
+                        break;
+                    }
+                    // Same-family narrowing (e.g. VARCHAR(100) -> VARCHAR(20), BIGINT -> INT)
+                    // is legal to bind but may reject a value; keep row diagnostics available.
+                    if (targetInfo.precision() > 0 && targetInfo.precision() < 1_000_000_000
+                            && sourceInfo.size() != null && sourceInfo.size() > 0
+                            && sourceInfo.size() > targetInfo.precision()) {
+                        typeRisk = true;
+                        break;
+                    }
+                }
+                WriteFailureContext writeContext = new WriteFailureContext(targetName,
+                        writeColumns, writeSources, plan.targetColumns(), typeRisk);
                 // Rows of the transaction being written. Only the emulation needs them: its
                 // UPDATEs are queued, and their counts alone cannot tell a missing key from an
                 // unchanged row, so the values are kept until the batch has been sent.
                 List<Object[]> pendingUpsertRows = new ArrayList<>();
+                // The general PreparedStatement batch path keeps the rows until the batch
+                // executes so a failed batch can be replayed row by row for diagnostics.
+                List<Object[]> batchRows = new ArrayList<>();
 
                 // PG COPY 快路径（ETL 版）：仅 APPEND + 不可续跑 + 非模拟 upsert + 无流式
                 // LOB 列 + 原生 PG 目标。续跑任务保持批量 INSERT——COPY 段提交后无法
@@ -577,6 +633,18 @@ public class EtlRunner {
                             values[i - 1] = cursor.getObject(i);
                         }
                         Object[] row = keptIndexes == null ? values : pick(values, keptIndexes);
+                        for (int c = 0; c < convertPositions.length; c++) {
+                            int index = convertPositions[c];
+                            Object value = row[index];
+                            if (value != null) {
+                                Object converted = EtlColumnTypes.convert(value,
+                                        convertKindsArray[c], convertJdbcArray[c],
+                                        convertNamesArray[c]);
+                                if (converted != value) {
+                                    row[index] = converted;
+                                }
+                            }
+                        }
                         for (int index : keyIndexes) {
                             if (row[index] == null) {
                                 // An upsert matches a row by its key; a NULL key matches
@@ -648,6 +716,8 @@ public class EtlRunner {
                             mysqlBuffered.add(row);
                         } else if (iotdbMultiRow) {
                             iotdbBuffered.add(row);
+                        } else if (typeRisk) {
+                            batchRows.add(row);
                         } else {
                             bindRow(insert, writeTypes, row, targetDialect, lobTracker,
                                     writeBlobFlags);
@@ -662,17 +732,24 @@ public class EtlRunner {
                             if (emulatedUpsert) {
                                 // One round trip for the transaction's UPDATEs, then the
                                 // insert path only for the keys the batch could not update.
-                                flushUpsertRows(target, upsertInsertSavepoint, update, insert,
-                                        probe, writeTypes, keyTypes, keyIndexes, updateTypes,
-                                        updateIndexes, pendingUpsertRows, targetDialect,
-                                        lobTracker, writeBlobFlags, keyBlobFlags,
-                                        updateBlobFlags);
+                                try {
+                                    flushUpsertRows(target, upsertInsertSavepoint, update,
+                                            insert, probe, writeTypes, keyTypes, keyIndexes,
+                                            updateTypes, updateIndexes, pendingUpsertRows,
+                                            targetDialect, lobTracker, writeBlobFlags,
+                                            keyBlobFlags, updateBlobFlags);
+                                } catch (SQLException e) {
+                                    throw describeBufferedFailure(writeContext,
+                                            rowsRead - pending + 1, pending,
+                                            pendingUpsertRows, e);
+                                }
                             } else if (pgCopyEtl) {
                                 boolean attempted = !etlCopyBroken;
                                 boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
                                         insert, writeTypes, writeBlobFlags, targetDialect,
                                         lobTracker, copyBuffered, task, etlCopyBroken,
-                                        reDeleteOnFallback && !deleteCommitted);
+                                        reDeleteOnFallback && !deleteCommitted,
+                                        rowsRead - pending + 1, writeContext);
                                 if (attempted) {
                                     if (ok) {
                                         etlCopyFailures = 0;
@@ -689,7 +766,8 @@ public class EtlRunner {
                                         writeColumns, bulkTypeByColumn, bulkPrecisionScale,
                                         insert, writeTypes, writeBlobFlags, targetDialect,
                                         lobTracker, bulkBuffered, task, mssqlBulkBroken,
-                                        reDeleteOnFallback && !deleteCommitted);
+                                        reDeleteOnFallback && !deleteCommitted,
+                                        rowsRead - pending + 1, writeContext);
                                 if (attempted) {
                                     if (ok) {
                                         mssqlBulkFailures = 0;
@@ -707,7 +785,8 @@ public class EtlRunner {
                                         lobTracker, mysqlBuffered, insert,
                                         mysqlUpsertStaging ? mysqlStagingTable : null,
                                         upsertKeys, mysqlLoadBroken,
-                                        reDeleteOnFallback && !deleteCommitted);
+                                        reDeleteOnFallback && !deleteCommitted,
+                                        rowsRead - pending + 1, writeContext);
                                 if (attempted) {
                                     if (ok) {
                                         mysqlLoadFailures = 0;
@@ -722,12 +801,17 @@ public class EtlRunner {
                                 IotdbTargetAdapter.insertSegment(target, targetName,
                                         writeColumns, writeTypes, writeBlobFlags, targetDialect,
                                         lobTracker, iotdbBuffered, timeout);
+                            } else if (typeRisk) {
+                                executeInsertBatch(target, insert, batchRows,
+                                        rowsRead - pending + 1, writeTypes, targetDialect,
+                                        lobTracker, writeBlobFlags, writeContext);
                             } else {
                                 insert.executeBatch();
                             }
                             target.commit();
                             deleteCommitted = true;
                             lobTracker.releaseAll();
+                            batchRows.clear();
                             rowsWritten += pending;
                             pending = 0;
                             copyBytes = 0L;
@@ -747,38 +831,53 @@ public class EtlRunner {
                     if (pending > 0) {
                         stage = Side.TARGET;
                         if (emulatedUpsert) {
-                            flushUpsertRows(target, upsertInsertSavepoint, update, insert, probe,
-                                    writeTypes, keyTypes, keyIndexes, updateTypes,
-                                    updateIndexes, pendingUpsertRows, targetDialect, lobTracker,
-                                    writeBlobFlags, keyBlobFlags, updateBlobFlags);
+                            try {
+                                flushUpsertRows(target, upsertInsertSavepoint, update, insert,
+                                        probe, writeTypes, keyTypes, keyIndexes, updateTypes,
+                                        updateIndexes, pendingUpsertRows, targetDialect,
+                                        lobTracker, writeBlobFlags, keyBlobFlags,
+                                        updateBlobFlags);
+                            } catch (SQLException e) {
+                                throw describeBufferedFailure(writeContext,
+                                        rowsRead - pending + 1, pending,
+                                        pendingUpsertRows, e);
+                            }
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, targetName, insert,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
                                     copyBuffered, task, etlCopyBroken,
-                                    reDeleteOnFallback && !deleteCommitted);
+                                    reDeleteOnFallback && !deleteCommitted,
+                                    rowsRead - pending + 1, writeContext);
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
                                     bulkTypeByColumn, bulkPrecisionScale, insert, writeTypes,
                                     writeBlobFlags, targetDialect, lobTracker, bulkBuffered,
                                     task, mssqlBulkBroken,
-                                    reDeleteOnFallback && !deleteCommitted);
+                                    reDeleteOnFallback && !deleteCommitted,
+                                    rowsRead - pending + 1, writeContext);
                         } else if (mysqlLoadDirect || mysqlUpsertStaging) {
                             flushEtlMySqlSegment(target, task, targetName, writeColumns,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
                                     mysqlBuffered, insert,
                                     mysqlUpsertStaging ? mysqlStagingTable : null,
                                     upsertKeys, mysqlLoadBroken,
-                                    reDeleteOnFallback && !deleteCommitted);
+                                    reDeleteOnFallback && !deleteCommitted,
+                                    rowsRead - pending + 1, writeContext);
                         } else if (iotdbMultiRow) {
                             IotdbTargetAdapter.insertSegment(target, targetName, writeColumns,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
                                     iotdbBuffered, timeout);
+                        } else if (typeRisk) {
+                            executeInsertBatch(target, insert, batchRows,
+                                    rowsRead - pending + 1, writeTypes, targetDialect,
+                                    lobTracker, writeBlobFlags, writeContext);
                         } else {
                             insert.executeBatch();
                         }
                         target.commit();
                         deleteCommitted = true;
                         lobTracker.releaseAll();
+                        batchRows.clear();
                         rowsWritten += pending;
                         progress.onProgress(rowsRead, rowsWritten);
                         stage = Side.PROGRAM;
@@ -998,18 +1097,23 @@ public class EtlRunner {
      * must still match a lower-case alias.
      */
     private record ColumnPlan(int[] keptIndexes, List<String> columns,
-                              List<Integer> types, List<String> skipped) {
+                              List<Integer> types, List<String> skipped,
+                              Map<String, EtlTargetColumn> targetColumns) {
     }
 
     private ColumnPlan resolveColumnPlan(Connection target, EtlTask task, String targetName,
                                          List<String> columnNames, List<Integer> targetTypes,
                                          boolean targetExists, DatabaseType targetType) {
-        int[] kept = keptColumnIndexes(target, task, targetName, columnNames, targetExists,
-                targetType);
+        TargetColumns inspected = targetExists
+                ? targetColumns(target, targetName, targetType) : null;
+        int[] kept = keptColumnIndexes(task, targetName, columnNames, inspected);
+        Map<String, EtlTargetColumn> targetInfo = inspected == null
+                ? Map.of() : inspected.columns();
         return new ColumnPlan(kept,
                 kept == null ? columnNames : pick(columnNames, kept),
                 kept == null ? targetTypes : pick(targetTypes, kept),
-                kept == null ? List.of() : skipped(columnNames, kept));
+                kept == null ? List.of() : skipped(columnNames, kept),
+                targetInfo);
     }
 
     private void validateColumnPlan(ColumnPlan plan, EtlTask task, String targetName,
@@ -1034,17 +1138,16 @@ public class EtlRunner {
         }
     }
 
-    private int[] keptColumnIndexes(Connection target, EtlTask task, String targetName,
-                                    List<String> columnNames, boolean targetExists,
-                                    DatabaseType targetType) {
-        if (!targetExists) {
-            // The table is built from the full result metadata, so nothing can be missing.
+    private int[] keptColumnIndexes(EtlTask task, String targetName,
+                                    List<String> columnNames, TargetColumns targetColumns) {
+        if (targetColumns == null) {
+            // Missing table, or an INSERT-only account that may not describe the table:
+            // keep the previous write-every-result-column behaviour.
             return null;
         }
-        TargetColumns targetColumns = targetColumns(target, targetName, targetType);
-        if (targetColumns == null) {
-            // An INSERT-only account may not be able to describe the table. Keep the previous
-            // behaviour instead of refusing a run that may work: write every result column.
+        if (targetColumns.names().isEmpty()) {
+            // Metadata could not be read: keep the previous behaviour instead of refusing
+            // a run that may work.
             log.warn("ETL task {}: could not read the columns of target table {}; "
                     + "writing every result column", task.getId(), targetName);
             return null;
@@ -1056,7 +1159,7 @@ public class EtlRunner {
             // An identity/calculated column cannot be inserted explicitly. Omitting it lets
             // the target generate the value; including it made every run against a
             // pre-existing SQL Server IDENTITY / PostgreSQL GENERATED ALWAYS target fail.
-            if (targetColumns.names().contains(folded)
+            if (targetColumns.columns().containsKey(folded)
                     && !targetColumns.generated().contains(folded)) {
                 kept[count++] = i;
             }
@@ -1065,7 +1168,8 @@ public class EtlRunner {
     }
 
     /** The target's writable columns, lower-cased; {@code null} when they cannot be read. */
-    private record TargetColumns(Set<String> names, Set<String> generated) {
+    private record TargetColumns(Map<String, EtlTargetColumn> columns,
+                                 Set<String> names, Set<String> generated) {
     }
 
     private static TargetColumns targetColumns(Connection target, String targetName,
@@ -1077,6 +1181,7 @@ public class EtlRunner {
             if (meta == null) {
                 return null;
             }
+            Map<String, EtlTargetColumn> columns = new java.util.LinkedHashMap<>();
             Set<String> names = new HashSet<>();
             Set<String> generated = new HashSet<>();
             for (int i = 1; i <= meta.getColumnCount(); i++) {
@@ -1086,6 +1191,8 @@ public class EtlRunner {
                 }
                 String folded = label.toLowerCase(Locale.ROOT);
                 names.add(folded);
+                columns.putIfAbsent(folded, new EtlTargetColumn(label, meta.getColumnType(i),
+                        meta.getColumnTypeName(i), meta.getPrecision(i), meta.getScale(i)));
                 // isWritable=false also covers computed/generated columns that some drivers
                 // do not flag as auto-increment.
                 if (IotdbTargetAdapter.trustsColumnWritableFlag(targetType)
@@ -1093,7 +1200,7 @@ public class EtlRunner {
                     generated.add(folded);
                 }
             }
-            return new TargetColumns(names, generated);
+            return new TargetColumns(columns, names, generated);
         } catch (SQLException e) {
             // PostgreSQL-family drivers abort their transaction on any failed statement; the
             // run continues with the old write-everything behaviour, so clear that state.
@@ -1557,7 +1664,8 @@ public class EtlRunner {
                                         SqlDialect targetDialect, LobBinder.Tracker lobTracker,
                                         List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean copyBroken,
-                                        boolean reDeleteOnFallback)
+                                        boolean reDeleteOnFallback, long batchStartRow,
+                                        WriteFailureContext writeContext)
             throws SQLException {
         // The clears must cover BOTH exits: a successful COPY that kept its segment would
         // make the next flush re-copy the previous segment on top of the new one (duplicate
@@ -1588,11 +1696,8 @@ public class EtlRunner {
                     }
                 }
             }
-            for (Object[] row : buffered) {
-                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
-                insert.addBatch();
-            }
-            insert.executeBatch();
+            executeInsertBatch(target, insert, buffered, batchStartRow, writeTypes,
+                    targetDialect, lobTracker, writeBlobFlags, writeContext);
             return false;
         } finally {
             buffered.clear();
@@ -1628,7 +1733,9 @@ public class EtlRunner {
                                         boolean[] writeBlobFlags, SqlDialect targetDialect,
                                         LobBinder.Tracker lobTracker, List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean bulkBroken,
-                                        boolean reDeleteOnFallback) throws SQLException {
+                                        boolean reDeleteOnFallback, long batchStartRow,
+                                        WriteFailureContext writeContext)
+            throws SQLException {
         if (buffered.isEmpty()) {
             return true;
         }
@@ -1657,11 +1764,8 @@ public class EtlRunner {
                     }
                 }
             }
-            for (Object[] row : buffered) {
-                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
-                insert.addBatch();
-            }
-            insert.executeBatch();
+            executeInsertBatch(target, insert, buffered, batchStartRow, writeTypes,
+                    targetDialect, lobTracker, writeBlobFlags, writeContext);
             return false;
         } finally {
             buffered.clear();
@@ -1680,7 +1784,8 @@ public class EtlRunner {
                                          LobBinder.Tracker lobTracker, List<Object[]> buffered,
                                          PreparedStatement insert, String stagingTable,
                                          List<String> upsertKeys, boolean broken,
-                                         boolean reDeleteOnFallback)
+                                         boolean reDeleteOnFallback, long batchStartRow,
+                                         WriteFailureContext writeContext)
             throws SQLException {
         if (buffered.isEmpty()) {
             return true;
@@ -1717,11 +1822,8 @@ public class EtlRunner {
                     }
                 }
             }
-            for (Object[] row : buffered) {
-                bindRow(insert, writeTypes, row, targetDialect, lobTracker, writeBlobFlags);
-                insert.addBatch();
-            }
-            insert.executeBatch();
+            executeInsertBatch(target, insert, buffered, batchStartRow, writeTypes,
+                    targetDialect, lobTracker, writeBlobFlags, writeContext);
             return false;
         } finally {
             buffered.clear();
@@ -1810,6 +1912,255 @@ public class EtlRunner {
         log.warn("ETL task {} range refresh finished but its checkpoint could not be "
                 + "cleared or marked: {}", task.getId(), lastFailure.toString());
         throw new EtlProgramException("error.etl.checkpoint.clear");
+    }
+
+    // --- target write diagnostics -------------------------------------------------------
+
+    /**
+     * Binds and sends one prepared-statement batch. The normal path stays a single
+     * {@code executeBatch}; when it fails and the columns carry a type risk, a savepoint
+     * made before the batch lets the rows be replayed one by one to name the exact row.
+     */
+    private void executeInsertBatch(Connection target, PreparedStatement insert,
+                                    List<Object[]> rows, long startRow,
+                                    List<Integer> writeTypes, SqlDialect dialect,
+                                    LobBinder.Tracker tracker, boolean[] blobFlags,
+                                    WriteFailureContext context) throws SQLException {
+        if (rows.isEmpty()) {
+            return;
+        }
+        Savepoint savepoint = null;
+        if (context.risk()) {
+            try {
+                savepoint = target.setSavepoint();
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not create a diagnostic savepoint for {}: {}",
+                        context.targetName(), e.toString());
+            }
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            Object[] row = rows.get(i);
+            try {
+                bindRow(insert, writeTypes, row, dialect, tracker, blobFlags);
+                insert.addBatch();
+            } catch (SQLException e) {
+                throw describeWriteFailure(context, i, startRow, rows.size(), row, e);
+            }
+        }
+        try {
+            insert.executeBatch();
+        } catch (SQLException e) {
+            throw diagnoseBatchFailure(target, insert, rows, startRow, writeTypes, dialect,
+                    tracker, blobFlags, context, savepoint, e);
+        }
+        releaseSavepointQuietly(target, savepoint);
+    }
+
+    private SQLException diagnoseBatchFailure(Connection target, PreparedStatement insert,
+                                              List<Object[]> rows, long startRow,
+                                              List<Integer> writeTypes, SqlDialect dialect,
+                                              LobBinder.Tracker tracker, boolean[] blobFlags,
+                                              WriteFailureContext context, Savepoint savepoint,
+                                              SQLException original) {
+        SQLException rowError = null;
+        int failedIndex = -1;
+        if (savepoint != null) {
+            boolean rolledBack = false;
+            try {
+                target.rollback(savepoint);
+                rolledBack = true;
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not roll back to the diagnostic savepoint: {}", e.toString());
+            }
+            if (rolledBack) {
+                try {
+                    insert.clearBatch();
+                } catch (SQLException | RuntimeException ignored) {
+                    // Some drivers clear the batch themselves; replay can still proceed.
+                }
+                for (int i = 0; i < rows.size(); i++) {
+                    try {
+                        bindRow(insert, writeTypes, rows.get(i), dialect, tracker, blobFlags);
+                        insert.executeUpdate();
+                    } catch (SQLException e) {
+                        failedIndex = i;
+                        rowError = e;
+                        break;
+                    } catch (RuntimeException e) {
+                        log.debug("Diagnostic row replay stopped: {}", e.toString());
+                        break;
+                    }
+                }
+            }
+        }
+        if (failedIndex < 0) {
+            for (int i = 0; i < rows.size(); i++) {
+                if (!context.columnProblems(rows.get(i)).isEmpty()) {
+                    failedIndex = i;
+                    break;
+                }
+            }
+        }
+        SQLException primary = rowError != null ? rowError : original;
+        if (rowError != null && rowError != original) {
+            rowError.addSuppressed(original);
+        }
+        Object[] row = failedIndex >= 0 && failedIndex < rows.size()
+                ? rows.get(failedIndex) : null;
+        return describeWriteFailure(context, failedIndex, startRow, rows.size(), row,
+                primary);
+    }
+
+    private SQLException describeBufferedFailure(WriteFailureContext context, long startRow,
+                                                 int batchSize, List<Object[]> rows,
+                                                 SQLException error) {
+        int failedIndex = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            if (!context.columnProblems(rows.get(i)).isEmpty()) {
+                failedIndex = i;
+                break;
+            }
+        }
+        if (failedIndex < 0 && rows.size() == 1) {
+            failedIndex = 0;
+        }
+        Object[] row = failedIndex >= 0 && failedIndex < rows.size()
+                ? rows.get(failedIndex) : null;
+        return describeWriteFailure(context, failedIndex, startRow, batchSize, row, error);
+    }
+
+    private SQLException describeWriteFailure(WriteFailureContext context, int failedIndex,
+                                              long startRow, int batchSize, Object[] row,
+                                              SQLException error) {
+        String detail = context.describe(failedIndex, startRow, batchSize, row, error);
+        return new SQLException("error.etl.target.write:" + detail,
+                error.getSQLState(), error.getErrorCode(), error);
+    }
+
+    private static void releaseSavepointQuietly(Connection target, Savepoint savepoint) {
+        if (savepoint == null) {
+            return;
+        }
+        try {
+            target.releaseSavepoint(savepoint);
+        } catch (SQLException | RuntimeException ignored) {
+            // The following commit releases it anyway.
+        }
+    }
+
+    private record WriteFailureContext(String targetName, List<String> columns,
+                                       List<EtlSourceColumn> sources,
+                                       Map<String, EtlTargetColumn> targetColumns,
+                                       boolean risk) {
+
+        EtlTargetColumn target(int index) {
+            if (index < 0 || index >= columns.size()) {
+                return null;
+            }
+            return targetColumns.get(columns.get(index).toLowerCase(Locale.ROOT));
+        }
+
+        List<String> columnProblems(Object[] row) {
+            if (row == null) {
+                return List.of();
+            }
+            List<String> problems = new ArrayList<>();
+            int limit = Math.min(row.length, columns.size());
+            for (int i = 0; i < limit; i++) {
+                Object value = row[i];
+                if (value == null) {
+                    continue;
+                }
+                EtlTargetColumn target = target(i);
+                if (target == null) {
+                    continue;
+                }
+                String reason = EtlColumnTypes.problem(value, target);
+                if (reason == null) {
+                    continue;
+                }
+                EtlSourceColumn source = i < sources.size() ? sources.get(i) : null;
+                String mapping = source == null ? ""
+                        : "（取数 " + EtlColumnTypes.label(source.jdbcType(),
+                                source.typeName()) + " -> 目标 "
+                        + EtlColumnTypes.label(target.jdbcType(), target.typeName()) + "）";
+                problems.add("列 " + columns.get(i) + mapping + "，值 " + preview(value)
+                        + "，" + reason);
+                if (problems.size() >= 4) {
+                    break;
+                }
+            }
+            return problems;
+        }
+
+        String describe(int failedIndex, long startRow, int batchSize, Object[] row,
+                        SQLException error) {
+            StringBuilder detail = new StringBuilder();
+            detail.append("表 ").append(targetName);
+            if (failedIndex >= 0 && row != null) {
+                detail.append("，第 ").append(startRow + failedIndex).append(" 行");
+                if (batchSize > 1) {
+                    detail.append("（本批 ").append(batchSize).append(" 行）");
+                }
+                List<String> problems = columnProblems(row);
+                if (!problems.isEmpty()) {
+                    detail.append("，疑似 ").append(String.join("；", problems));
+                } else {
+                    detail.append("；").append(columnSummary());
+                }
+            } else {
+                if (batchSize > 0) {
+                    detail.append("，本批 ").append(batchSize).append(" 行（第 ")
+                            .append(startRow).append("-")
+                            .append(startRow + batchSize - 1).append(" 行）");
+                }
+                detail.append("；").append(columnSummary());
+            }
+            String raw = error == null ? null : error.getMessage();
+            detail.append("；原始错误：")
+                    .append(raw == null || raw.isBlank() ? "unknown" : raw);
+            return detail.toString();
+        }
+
+        private String columnSummary() {
+            List<String> mismatched = new ArrayList<>();
+            List<String> all = new ArrayList<>();
+            for (int i = 0; i < columns.size(); i++) {
+                EtlTargetColumn target = target(i);
+                EtlSourceColumn source = i < sources.size() ? sources.get(i) : null;
+                String sourceLabel = source == null ? "?"
+                        : EtlColumnTypes.label(source.jdbcType(), source.typeName());
+                String targetLabel = target == null ? "?"
+                        : EtlColumnTypes.label(target.jdbcType(), target.typeName());
+                String item = columns.get(i) + "(" + sourceLabel + " -> " + targetLabel + ")";
+                if (all.size() < 12) {
+                    all.add(item);
+                }
+                if (source != null && target != null
+                        && !EtlColumnTypes.compatible(source, target)) {
+                    mismatched.add(item);
+                }
+            }
+            List<String> shown = mismatched.isEmpty() ? all : mismatched;
+            StringBuilder text = new StringBuilder("列映射：");
+            text.append(shown.isEmpty() ? "无" : String.join(", ", shown));
+            if (mismatched.isEmpty() && columns.size() > all.size()) {
+                text.append(" ...");
+            }
+            return text.toString();
+        }
+
+        private static String preview(Object value) {
+            if (value instanceof byte[] bytes) {
+                return "byte[" + bytes.length + "]";
+            }
+            String text = String.valueOf(value);
+            if (text.length() > 80) {
+                text = text.substring(0, 80) + "...";
+            }
+            return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("\n", "\\n").replace("\r", "\\r") + "\"";
+        }
     }
 
     // --- helpers ------------------------------------------------------------------------

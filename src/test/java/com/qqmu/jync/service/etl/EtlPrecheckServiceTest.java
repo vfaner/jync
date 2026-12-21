@@ -69,8 +69,26 @@ class EtlPrecheckServiceTest {
         assertThat(result.columns()).extracting(EtlPrecheckResult.ColumnInfo::name)
                 .containsExactly("ID", "NAME");
         assertThat(codes(result)).contains("etl.precheck.source.ok", "etl.precheck.target.ok");
+        assertThat(codes(result)).doesNotContain("etl.precheck.target.typeMismatch");
         assertThat(result.checks()).extracting(EtlPrecheckResult.Check::level)
                 .doesNotContain(EtlPrecheckResult.Level.ERROR);
+    }
+
+    @Test
+    void aResultToTargetTypeMismatchIsWarnedWithTheColumnMapping() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, birth VARCHAR(20))");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT, birth DATE)");
+
+        EtlPrecheckResult result = service.check(form("SELECT id, birth FROM src", "dst",
+                EtlWriteMode.APPEND), source, target, connections);
+
+        // The database may still accept matching literal values (or Jync may convert standard
+        // ISO values), so this is a warning rather than a refused precheck.
+        assertThat(result.passed()).isTrue();
+        EtlPrecheckResult.Check warning = check(result, "etl.precheck.target.typeMismatch");
+        assertThat(warning.level()).isEqualTo(EtlPrecheckResult.Level.WARN);
+        assertThat(warning.detail()).containsIgnoringCase("birth").contains("->")
+                .containsIgnoringCase("DATE");
     }
 
     @Test

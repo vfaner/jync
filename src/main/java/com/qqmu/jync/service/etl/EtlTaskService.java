@@ -345,6 +345,9 @@ public class EtlTaskService {
             // ${runIndex} answers "how many runs has this query had", not "how many has this
             // row" — carrying the old query's count into an unrelated one would be a lie.
             entity.setRunIndex(0);
+            // The new extraction has no successful run yet, so ${lastSuccessStart} must not
+            // keep the old query's watermark.
+            entity.setLastSuccessStart(null);
         }
 
         EtlTask saved;
@@ -711,6 +714,10 @@ public class EtlTaskService {
             // Only a successful run consumes a number: the retry of a failed run must read the
             // same value the failed attempt did, or the window it never loaded is skipped.
             task.setRunIndex((task.getRunIndex() == null ? 0 : task.getRunIndex()) + 1);
+            // The watermark is this successful run's START, not its finish: rows changed while
+            // the query was running then fall into the next run's window, and the overlap is
+            // absorbed by idempotent UPSERT/overwrite semantics.
+            task.setLastSuccessStart(startedAt);
         }
         task.setLastRunTime(finishedAt);
         task.setLastRunSuccess(result.success());

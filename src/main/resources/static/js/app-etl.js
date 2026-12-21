@@ -1619,7 +1619,86 @@
     if (sourceId()) { load(sourceId()); }
   }
 
+  /* ─── ETL 任务编辑：预检局部刷新，不整页重载、不改变滚动位置 ─── */
+  function bindEtlPrecheck() {
+    var form = document.getElementById('etl-task-form');
+    var target = document.getElementById('etl-precheck-result');
+    var modalBody = document.getElementById('etl-precheck-modal-body');
+    if (!form || (!target && !modalBody)
+        || form.getAttribute('data-precheck-bound') === '1') { return; }
+    form.setAttribute('data-precheck-bound', '1');
+    // SubmitEvent.submitter is missing in older Chromium/360 shells; remember the click
+    // briefly so those browsers still run precheck instead of falling into the save action.
+    var precheckBtn = document.querySelector('[data-role="etl-precheck"]');
+    if (precheckBtn) {
+      precheckBtn.addEventListener('click', function () {
+        form.setAttribute('data-precheck-click', '1');
+        window.setTimeout(function () { form.removeAttribute('data-precheck-click'); }, 0);
+      });
+    }
+    form.addEventListener('submit', function (e) {
+      var submitter = e.submitter;
+      var isPrecheck = submitter
+          ? submitter.getAttribute('data-role') === 'etl-precheck'
+          : form.getAttribute('data-precheck-click') === '1';
+      form.removeAttribute('data-precheck-click');
+      if (!isPrecheck) { return; }
+      if (e.defaultPrevented) { return; }
+      e.preventDefault();
+      if (form.getAttribute('data-precheck-pending') === '1') { return; }
+      form.setAttribute('data-precheck-pending', '1');
+      var activeBtn = submitter || precheckBtn;
+      var action = (activeBtn && activeBtn.getAttribute('formaction'))
+              || form.getAttribute('action');
+      var body = new FormData(form);
+      var wasDisabled = activeBtn ? activeBtn.disabled : false;
+      if (activeBtn) {
+        activeBtn.disabled = true;
+        activeBtn.setAttribute('aria-busy', 'true');
+      }
+      function restore() {
+        form.removeAttribute('data-precheck-pending');
+        if (activeBtn) {
+          activeBtn.disabled = wasDisabled;
+          activeBtn.removeAttribute('aria-busy');
+        }
+      }
+      fetch(action, {
+        method: 'POST',
+        body: body,
+        credentials: 'same-origin',
+        headers: { 'Accept': 'text/html' }
+      }).then(function (response) {
+        if (!response.ok) { throw new Error('HTTP ' + response.status); }
+        return response.text();
+      }).then(function (html) {
+        var freshDoc = new DOMParser().parseFromString(html, 'text/html');
+        var fresh = freshDoc.getElementById('etl-precheck-result');
+        if (!fresh) {
+          // Session expired / unexpected page: fall back to a normal navigation.
+          window.location.reload();
+          return;
+        }
+        restore();
+        if (modalBody) {
+          modalBody.innerHTML = fresh.innerHTML;
+          setModalOpen('etl-precheck-modal', true);
+        } else if (target) {
+          // No modal (older markup): keep the original inline refresh.
+          target.innerHTML = fresh.innerHTML;
+        }
+        if (window.JyncShowFlashAlerts) { window.JyncShowFlashAlerts(freshDoc); }
+      }).catch(function () {
+        restore();
+        if (JyncDialog && JyncDialog.alert) {
+          JyncDialog.alert(t('precheck.error'), 'danger');
+        }
+      });
+    });
+  }
+
   /* ─── 注册到 window.Jync，供后续拆分文件与 app-init.js 引用 ─── */
+  Jync.bindEtlPrecheck = bindEtlPrecheck;
   Jync.bindRowCount = bindRowCount;
   Jync.bindPrecheck = bindPrecheck;
   Jync.previewState = previewState;

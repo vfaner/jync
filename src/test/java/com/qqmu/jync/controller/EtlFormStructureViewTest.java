@@ -114,20 +114,35 @@ class EtlFormStructureViewTest {
     }
 
     @Test
-    void theScheduleFieldsAndTheSubmitButtonsAreInsideTheSaveForm() throws Exception {
+    void theScheduleFieldsAreInTheSaveFormAndTheStickyActionsReferenceIt() throws Exception {
         String page = newForm();
 
-        int formStart = page.indexOf("<form method=\"post\" action=\"/etl/save\"");
+        int formStart = page.indexOf("<form method=\"post\" id=\"etl-task-form\"");
         assertThat(formStart).as("save form rendered").isPositive();
         int formEnd = page.indexOf("</form>", formStart);
         assertThat(formEnd).isGreaterThan(formStart);
 
         assertThat(page.indexOf("id=\"cronExpression\""))
                 .as("cron field inside the form").isBetween(formStart, formEnd);
-        assertThat(page.indexOf("formaction=\"/etl/save\""))
-                .as("save button inside the form").isBetween(formStart, formEnd);
-        assertThat(page.indexOf("formaction=\"/etl/precheck\""))
-                .as("precheck button inside the form").isBetween(formStart, formEnd);
+        // The action bar is sticky above the form; its buttons associate via form= so they
+        // still submit the same fields (and keep the native validation/CSRF handling).
+        assertThat(page).contains("class=\"etl-form-actions\"");
+        assertThat(page).contains("id=\"etl-precheck-result\"");
+        assertThat(page).contains("id=\"etl-precheck-modal\"")
+                .contains("id=\"etl-precheck-modal-body\"")
+                .contains("data-close-modal=\"etl-precheck-modal\"");
+        for (String action : List.of("/etl/save", "/etl/precheck")) {
+            int at = page.indexOf("formaction=\"" + action + "\"");
+            assertThat(at).as("formaction %s rendered", action).isPositive();
+            int tagStart = page.lastIndexOf("<button", at);
+            assertThat(page.substring(tagStart, at))
+                    .as("action button %s references the form", action)
+                    .contains("form=\"etl-task-form\"");
+        }
+        int precheckAt = page.indexOf("data-role=\"etl-precheck\"");
+        assertThat(precheckAt).isPositive();
+        assertThat(page.substring(page.lastIndexOf("<button", precheckAt), precheckAt))
+                .contains("form=\"etl-task-form\"");
     }
 
     /** Two selects with the same id and name make the first one win (or break binding). */

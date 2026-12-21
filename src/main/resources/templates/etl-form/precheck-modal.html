@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<div class="modal" id="etl-precheck-modal" aria-hidden="true" role="dialog" aria-modal="true"
+     th:fragment="modal" th:attr="aria-label=#{etl.precheck.title}">
+    <div class="modal-mask" data-close-modal="etl-precheck-modal"></div>
+    <div class="modal-dialog preview-dialog etl-precheck-dialog">
+        <button type="button" class="modal-close" data-close-modal="etl-precheck-modal"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{etl.precheck.title}">Precheck</h3>
+            <p class="small muted" th:text="#{etl.precheck.modalHint}">Runs against the current form; the task is not saved.</p>
+        </div>
+        <div id="etl-precheck-modal-body" class="etl-precheck-dialog-body"></div>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost btn-sm"
+                    data-close-modal="etl-precheck-modal"
+                    th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
+</body>
+</html>

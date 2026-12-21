@@ -181,6 +181,30 @@ class InitialLoadInsertFirstProbeTest {
     }
 
     @Test
+    void anInitialReloadReProbesATableCachedAsNonEmptyBeforeItWasDropped() throws SQLException {
+        when(probe.next()).thenReturn(true);
+        com.qqmu.jync.model.Project project = new com.qqmu.jync.model.Project();
+        project.setId(7L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(new SyncConfig())
+                .targetType(DatabaseType.MYSQL)
+                .targetDialect(new MySqlDialect())
+                .targetSchema("APP")
+                .batchSize(50)
+                .build();
+        assertThat(service.useInsertFirst(target, ctx, "T_ORDERS", List.of("ID"))).isFalse();
+        when(probe.next()).thenReturn(false);
+        // Without an explicit reload the cached non-empty verdict skips the probe.
+        assertThat(service.useInsertFirst(target, ctx, "T_ORDERS", List.of("ID"))).isFalse();
+        verify(statement, org.mockito.Mockito.times(1)).executeQuery(anyString());
+
+        service.forgetTargetEmptinessCache(ctx, "T_ORDERS");
+        assertThat(service.useInsertFirst(target, ctx, "T_ORDERS", List.of("ID"))).isTrue();
+        verify(statement, org.mockito.Mockito.times(2)).executeQuery(anyString());
+    }
+
+    @Test
     void aProbeThatFailsFallsBackToTheUpsert() throws SQLException {
         when(statement.executeQuery(anyString())).thenThrow(new SQLException("ORA-00942"));
         assertThat(useFirst(target, DatabaseType.ORACLE, new OracleDialect(),

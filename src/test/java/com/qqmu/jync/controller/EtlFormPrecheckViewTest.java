@@ -99,4 +99,39 @@ class EtlFormPrecheckViewTest {
                 .contains("class=\"badge badge-ok\"")
                 .contains("class=\"badge badge-danger\"");
     }
+
+    @Test
+    void precheckUsesTheStoredRunCountersForAnExistingTask() throws Exception {
+        com.qqmu.jync.model.EtlTask stored = new com.qqmu.jync.model.EtlTask();
+        stored.setId(7L);
+        stored.setRunIndex(4);
+        stored.setLastSuccessStart(java.time.Instant.parse("2026-03-04T10:00:00Z"));
+        when(etlTaskService.findById(7L)).thenReturn(java.util.Optional.of(stored));
+        when(etlTaskService.requireEditable(org.mockito.ArgumentMatchers.eq(7L), any()))
+                .thenReturn(stored);
+        when(precheckService.check(any(), any())).thenAnswer(invocation -> {
+            com.qqmu.jync.model.EtlTask form = invocation.getArgument(0);
+            assertThat(form.getRunIndex()).isEqualTo(4);
+            assertThat(form.getLastSuccessStart())
+                    .isEqualTo(java.time.Instant.parse("2026-03-04T10:00:00Z"));
+            return new EtlPrecheckResult(List.of(), List.of());
+        });
+
+        mvc.perform(post("/etl/precheck").with(asAdmin()).with(csrf())
+                        .param("id", "7"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void precheckKeepsTheCallersReturnPath() throws Exception {
+        when(precheckService.check(any(), any())).thenReturn(new EtlPrecheckResult(
+                List.of(), List.of()));
+
+        String page = mvc.perform(post("/etl/precheck").with(asAdmin()).with(csrf())
+                        .param("returnTo", "/etl/7/edit"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"returnTo\" value=\"/etl/7/edit\"");
+    }
 }

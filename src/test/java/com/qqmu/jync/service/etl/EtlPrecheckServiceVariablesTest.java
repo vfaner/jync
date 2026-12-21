@@ -114,6 +114,45 @@ class EtlPrecheckServiceVariablesTest {
     }
 
     @Test
+    void theProbeSeesLastSuccessStart() {
+        EtlTask task = task("SELECT id FROM src WHERE up_time >= '${lastSuccessStart}'");
+        task.setLastSuccessStart(Instant.parse("2026-03-04T10:00:00Z"));
+
+        service.check(task, h2(1L), h2(2L), connections);
+
+        assertThat(source.seen.getSourceSql())
+                .isEqualTo("SELECT id FROM src WHERE up_time >= '2026-03-04 10:00:00'");
+    }
+
+    @Test
+    void lastSuccessStartWarnsAboutTimezoneAndWriteModeRisk() {
+        EtlTask append = task("SELECT id FROM src WHERE up_time >= '${lastSuccessStart}'");
+        append.setWriteMode(EtlWriteMode.APPEND);
+        EtlPrecheckResult appendResult = service.check(append, h2(1L), h2(2L), connections);
+        assertThat(appendResult.passed()).isTrue();
+        assertThat(appendResult.checks()).extracting(EtlPrecheckResult.Check::code)
+                .contains("etl.precheck.lastSuccessStart.append")
+                .doesNotContain("etl.precheck.lastSuccessStart.overwrite");
+
+        EtlTask overwrite = task("SELECT id FROM src WHERE up_time >= '${lastSuccessStart}'");
+        EtlPrecheckResult overwriteResult = service.check(overwrite, h2(1L), h2(2L), connections);
+        assertThat(overwriteResult.passed()).isTrue();
+        assertThat(overwriteResult.checks()).extracting(EtlPrecheckResult.Check::code)
+                .contains("etl.precheck.lastSuccessStart.overwrite")
+                .doesNotContain("etl.precheck.lastSuccessStart.append");
+
+        EtlTask upsert = task("SELECT id FROM src WHERE up_time >= '${lastSuccessStart}'");
+        upsert.setWriteMode(EtlWriteMode.UPSERT);
+        upsert.setUpsertKeyColumns("id");
+        EtlPrecheckResult upsertResult = service.check(upsert, h2(1L), h2(2L), connections);
+        assertThat(upsertResult.passed()).isTrue();
+        assertThat(upsertResult.checks()).extracting(EtlPrecheckResult.Check::code)
+                .doesNotContain("etl.precheck.lastSuccessStart.append",
+                        "etl.precheck.lastSuccessStart.overwrite",
+                        "etl.precheck.lastSuccessStart.timezone");
+    }
+
+    @Test
     void aMongoSourceSqlIsNotResolved() {
         EtlTask task = task("not sql ${nope}");
         task.setSourceCollection("orders");

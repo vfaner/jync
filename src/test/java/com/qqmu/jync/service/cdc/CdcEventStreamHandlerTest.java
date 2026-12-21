@@ -777,6 +777,24 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void multilineAndCommentedCommitWorkAndRollbackToSavepointStillClassify() {
+        // binlog Query text keeps the client's formatting; a newline or an inline comment
+        // between keywords must not misclassify a rollback or a commit boundary as DDL.
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "kept"));
+        query("SAVEPOINT s");
+        write(11L, row(2L, "rolled-back"));
+        query("ROLLBACK\nTO /* inline */ SAVEPOINT s");
+        write(11L, row(3L, "kept2"));
+        query("COMMIT /* inline */\nWORK");
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts())
+                .extracting(row -> row.get("id"))
+                .containsExactlyInAnyOrder(1L, 3L);
+    }
+
+    @Test
     void rollbackToSavepointDiscardsRowsBufferedAfterIt() {
         tableMap(11L, "app", "orders");
         write(11L, row(1L, "kept"));

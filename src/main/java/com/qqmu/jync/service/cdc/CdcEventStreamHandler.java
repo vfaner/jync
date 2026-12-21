@@ -1219,7 +1219,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // The binlog keeps comments the client sent; a commented SET/SAVEPOINT/XA must not
         // fall through to the DDL path (which would clear the open transaction's buffer and
         // file a false DDL task). Classify the control prefix after stripping leading noise.
-        String control = CdcDdlStatements.stripLeadingNoise(normalized).trim();
+        String control = CdcDdlStatements.collapseWhitespace(
+                CdcDdlStatements.stripLeadingNoise(normalized)).trim();
         if (control.isEmpty()) {
             advancePastAutonomousDdl(header);
             return;

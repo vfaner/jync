@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -17,7 +18,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.config.SyncProperties;
@@ -210,6 +215,66 @@ class CdcConsumerGroupCommitTest {
                 any(), any(), anyBoolean());
         assertThat(position.getValue()).isEqualTo(150L);
         verify(target, times(1)).commit();
+    }
+
+    @Test
+    void groupTimerReleasesTheGroupLockBeforeDisconnectingOnFlushFailure() throws Exception {
+        CdcTargetTransactionFactory factory = mock(CdcTargetTransactionFactory.class);
+        CdcTargetTransaction target = mock(CdcTargetTransaction.class);
+        when(factory.open(any(), any())).thenReturn(target);
+        org.mockito.Mockito.doThrow(new java.sql.SQLException("target down"))
+                .when(target).commit();
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().setMysqlGroupCommit(true);
+        properties.getCdc().setMysqlGroupCommitTransactions(2);
+        properties.getCdc().setMysqlGroupCommitMaxRows(0);
+        properties.getCdc().setMysqlGroupCommitFlushMs(20);
+        Project project = new Project();
+        project.setId(1L);
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(new SyncConfig())
+                .targetDialect(new GenericSqlDialect())
+                .connectionProvider(cfg -> null)
+                .build();
+        CdcConsumer consumer = new CdcConsumer(project, mock(SyncLockService.LockHandle.class),
+                ctx, mock(BinlogClientFactory.class), mock(CdcPositionStore.class),
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), mock(DataSourceManager.class),
+                new CdcRuntimeStats(), properties, factory);
+
+        BinaryLogClient client = mock(BinaryLogClient.class);
+        Field clientField = CdcConsumer.class.getDeclaredField("client");
+        clientField.setAccessible(true);
+        clientField.set(consumer, client);
+        Field lockField = CdcConsumer.class.getDeclaredField("groupLock");
+        lockField.setAccessible(true);
+        Object groupLock = lockField.get(consumer);
+        CountDownLatch disconnected = new CountDownLatch(1);
+        AtomicBoolean heldLockDuringDisconnect = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            heldLockDuringDisconnect.set(Thread.holdsLock(groupLock));
+            disconnected.countDown();
+            return null;
+        }).when(client).disconnect();
+
+        java.lang.reflect.Method start = CdcConsumer.class.getDeclaredMethod("startGroupTimer");
+        start.setAccessible(true);
+        start.invoke(consumer);
+        try {
+            consumer.sinkForTest().apply(List.of(change(1L)),
+                    new CdcPositionMark("mysql-bin.000007", 100L, null));
+
+            assertThat(disconnected.await(5, TimeUnit.SECONDS)).isTrue();
+            // client.disconnect() waits for the reader thread; the reader may be waiting on
+            // groupLock to fold its next transaction, so holding it across disconnect deadlocks.
+            assertThat(heldLockDuringDisconnect).isFalse();
+        } finally {
+            java.lang.reflect.Method stop = CdcConsumer.class.getDeclaredMethod(
+                    "stopGroupTimer");
+            stop.setAccessible(true);
+            stop.invoke(consumer);
+        }
     }
 
     @Test

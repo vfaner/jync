@@ -170,6 +170,13 @@ class EtlListViewTest {
     }
 
     @Test
+    void savingAnEditedTaskWithoutAReturnPathStaysOnItsEditPage() throws Exception {
+        mvc.perform(post("/etl/save").with(asAdmin()).with(csrf())
+                        .param("id", "9"))
+                .andExpect(redirectedUrl("/etl/9/edit"));
+    }
+
+    @Test
     void aNewStandaloneTaskStillLandsOnTheTaskTab() throws Exception {
         mvc.perform(post("/etl/save").with(asAdmin()).with(csrf())
                         .param("name", "nightly")

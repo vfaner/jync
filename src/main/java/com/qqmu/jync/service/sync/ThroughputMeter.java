@@ -62,7 +62,12 @@ final class ThroughputMeter {
      * One row was produced by the source cursor: {@code rs.next()} plus the row mapping.
      */
     void recordRead(long nanos) {
-        rows++;
+        recordRead(nanos, 1);
+    }
+
+    /** Records a batch of rows produced by one streaming chunk read. */
+    void recordRead(long nanos, long rowsRead) {
+        rows += (int) Math.min(Integer.MAX_VALUE - rows, Math.max(0L, rowsRead));
         readNanos += nanos;
     }
 

@@ -220,6 +220,60 @@ final class CdcDdlStatements {
     }
 
     /**
+     * Collapses runs of unquoted whitespace to one space. The binlog Query text keeps the
+     * client's formatting (newlines, tabs, spaces left around stripped inline comments) and
+     * the transaction-control classifier compares keyword sequences such as
+     * {@code COMMIT WORK} / {@code ROLLBACK TO SAVEPOINT}; without this a newline or an
+     * inline comment between the keywords fell through to the DDL branch, where buffered
+     * rows kept the position pinned and a ROLLBACK TO SAVEPOINT never restored the buffer.
+     */
+    static String collapseWhitespace(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return sql == null ? "" : sql;
+        }
+        StringBuilder out = new StringBuilder(sql.length());
+        char quote = 0;
+        boolean pendingSpace = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (quote != 0) {
+                out.append(c);
+                if (c == '\\' && quote != '`' && i + 1 < sql.length()) {
+                    out.append(sql.charAt(++i));
+                    continue;
+                }
+                if (c == quote) {
+                    if (quote != '`' && i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        out.append(sql.charAt(++i));
+                        continue;
+                    }
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                if (pendingSpace && out.length() > 0) {
+                    out.append(' ');
+                }
+                pendingSpace = false;
+                quote = c;
+                out.append(c);
+                continue;
+            }
+            if (Character.isWhitespace(c)) {
+                pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace && out.length() > 0) {
+                out.append(' ');
+            }
+            pendingSpace = false;
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /**
      * Removes SQL comments anywhere in a statement while leaving quoted text untouched.
      * Versioned comments ({@code /*!NNNNN ...}) are unwrapped because the server executed
      * their content. Inline comments before a clause head used to hide ADD/MODIFY/RENAME

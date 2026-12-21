@@ -23,18 +23,6 @@
                 <div class="help" th:text="#{etl.timeout.hint}">Blank or 0 means no limit.</div>
             </div>
         </div>
-
-        <div class="btn-row">
-            <button type="submit" class="btn btn-primary" th:formaction="@{/etl/save}">
-                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
-                <span th:text="#{common.save}">Save</span>
-            </button>
-            <button type="submit" class="btn btn-ghost" th:formaction="@{/etl/precheck}">
-                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
-                <span th:text="#{etl.precheck.run}">Precheck</span>
-            </button>
-            <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
-        </div>
     </div>
 </div>
 </body>

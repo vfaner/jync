@@ -30,6 +30,7 @@
   var bindDonate = Jync.bindDonate;
   var bindDriverDiscovery = Jync.bindDriverDiscovery;
   var bindErrorDetailTips = Jync.bindErrorDetailTips;
+  var bindEtlPrecheck = Jync.bindEtlPrecheck;
   var bindEtlSourceKind = Jync.bindEtlSourceKind;
   var bindEtlWriteMode = Jync.bindEtlWriteMode;
   var bindExternalBaselineReverify = Jync.bindExternalBaselineReverify;
@@ -149,6 +150,7 @@
     callBind(bindUpgrade);
     bindUserMenu();
     callBind(bindSourceSqlFile);
+    callBind(bindEtlPrecheck);
     callBind(bindEtlSourceKind);
     callBind(bindEtlWriteMode);
     callBind(bindBatchWriteMode);

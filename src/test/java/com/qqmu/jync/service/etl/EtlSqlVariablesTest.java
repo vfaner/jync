@@ -100,6 +100,26 @@ class EtlSqlVariablesTest {
     }
 
     @Test
+    void lastSuccessStartIsTheLastSuccessfulRunsStartOrTheInitialSentinel() {
+        EtlTask task = task("SELECT * FROM t WHERE up_time >= '${lastSuccessStart}'");
+
+        assertThat(EtlSqlVariables.values(task, CLOCK, target()))
+                .containsEntry("lastSuccessStart", "1970-01-01 00:00:00");
+
+        // 2026-03-04T15:00Z is 2026-03-04 23:00 in the clock's Asia/Shanghai zone.
+        task.setLastSuccessStart(Instant.parse("2026-03-04T15:00:00Z"));
+        assertThat(EtlSqlVariables.resolve(task, true, CLOCK, target()).getSourceSql())
+                .isEqualTo("SELECT * FROM t WHERE up_time >= '2026-03-04 23:00:00'");
+    }
+
+    @Test
+    void lastSuccessStartCannotBeRedefined() {
+        assertThatThrownBy(() -> EtlSqlVariables.parseDefinitions("lastSuccessStart=now"))
+                .isInstanceOf(EtlVariableException.class)
+                .hasMessage("error.etl.var.reserved:lastSuccessStart");
+    }
+
+    @Test
     void aCustomDefinitionIsInsertedVerbatim() {
         EtlTask task = task("SELECT * FROM t WHERE tenant = ${tenant}");
         task.setVariables("tenant='acme'");

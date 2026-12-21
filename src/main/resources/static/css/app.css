@@ -522,6 +522,23 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .check-inline.is-wrap input { flex: 0 0 auto; margin-top: 2px; }
 .btn-row { display: flex; flex-wrap: wrap; margin-bottom: -9px; }
 .btn-row > * { margin: 0 9px 9px 0; }
+/* ETL 任务编辑页很长（SQL/目标/调度/预检）；主操作跟随窗口吸顶，避免每次
+   保存或预检都滚回页面底部。top 让开全局导航栏，背景不透明以免文字透出。 */
+.etl-form-actions {
+  position: sticky; top: var(--nav-h); z-index: 1020;
+  display: flex; flex-wrap: wrap; align-items: center;
+  padding: 10px 12px;
+  margin: 0 0 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, .07);
+}
+.etl-form-actions > * { margin: 0 9px 0 0; }
+@media (max-width: 640px) {
+  .etl-form-actions { padding: 8px; }
+  .etl-form-actions > * { margin: 3px 7px 3px 0; }
+}
 .pager-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .pager-foot > .small { margin: 4px 12px 4px 0; }
 .pager-btns { display: flex; }
@@ -2005,6 +2022,12 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 /* One row = one line: long addresses/JSON stay in a bounded cell and scroll horizontally
    instead of stretching the row to ten lines. The full value is on the cell's title. */
 .preview-body table.tbl td { white-space: nowrap; }
+/* ETL precheck modal: the result card lives inside the dialog body and scrolls
+   independently; the dialog header stays visible. */
+.etl-precheck-dialog-body { max-height: 60vh; overflow: auto; text-align: left; }
+.etl-precheck-dialog-body > .card { margin-top: 0 !important; border: 0; background: transparent; }
+.etl-precheck-dialog-body > .card > .card-head { display: none; }
+.etl-precheck-dialog-body .card-body { padding: 0; }
 /* Pre-sync check: long details (DDL suggestions, table lists) wrap inside the dialog
    instead of stretching the table past the modal width. */
 #precheck-summary {

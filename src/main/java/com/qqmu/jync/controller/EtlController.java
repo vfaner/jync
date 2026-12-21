@@ -390,9 +390,12 @@ public class EtlController {
             boolean creating = task.getId() == null;
             etlTaskService.save(task, AccessGuard.current());
             flash.addFlashAttribute("message", "msg.etl.saved");
-            // A new standalone task belongs to the task tab; only editing came from a list
-            // state worth restoring.
-            return EtlNavigation.returnTo(creating ? null : returnTo, "/etl?view=TASKS");
+            // A new standalone task belongs to the task tab. Editing an existing task stays
+            // on its edit page by default so Save/Precheck do not throw the operator back to
+            // a list; callers that came from a list/batch state still pass returnTo.
+            String fallback = creating
+                    ? "/etl?view=TASKS" : "/etl/" + task.getId() + "/edit";
+            return EtlNavigation.returnTo(creating ? null : returnTo, fallback);
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
             model.addAttribute("returnTo", returnTo);
@@ -402,11 +405,21 @@ public class EtlController {
     }
 
     @PostMapping("/precheck")
-    public String precheck(@ModelAttribute("task") EtlTask task, Model model) {
+    public String precheck(@ModelAttribute("task") EtlTask task, Model model,
+                           @RequestParam(required = false) String returnTo) {
+        model.addAttribute("returnTo", returnTo);
         try {
             if (task.getId() != null) {
                 // The form names an existing task: rehearsal must be the task owner's too.
-                etlTaskService.requireEditable(task.getId(), AccessGuard.current());
+                EtlTask stored = etlTaskService.requireEditable(task.getId(), AccessGuard.current());
+                // Server-owned counters/watermarks are not form fields; precheck must see the
+                // stored values, i.e. exactly what the next run will resolve.
+                task.setRunIndex(stored.getRunIndex());
+                task.setLastSuccessStart(stored.getLastSuccessStart());
+            } else {
+                // Never trust client-supplied run state on a new-task form.
+                task.setRunIndex(null);
+                task.setLastSuccessStart(null);
             }
             EtlPrecheckResult result = precheckService.check(task, AccessGuard.current());
             model.addAttribute("precheck", result);

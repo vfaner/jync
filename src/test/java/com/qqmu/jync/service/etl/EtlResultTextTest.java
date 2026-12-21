@@ -96,6 +96,14 @@ class EtlResultTextTest {
     }
 
     @Test
+    void aTargetWriteFailureWithColumnContextIsLocalizedAsOneMessage() {
+        String detail = "表 dst，第 2 行（本批 3 行），疑似 列 BIRTH（取数 VARCHAR -> 目标 DATE），"
+                + "值 \"2026/01/03\"，不是标准日期/时间格式；原始错误：Data conversion error";
+        assertThat(text.display("FAILED side=TARGET error=error.etl.target.write:" + detail, ZH))
+                .isEqualTo("失败 · 端：目标端 · 错误：目标端写入失败：" + detail);
+    }
+
+    @Test
     void aKeyShapedTailTheBundleDoesNotDefineIsNotHalfTranslated() {
         String unknown = "FAILED error=error.etl.someFutureKey:margin";
         assertThat(text.display(unknown, ZH)).isEqualTo(unknown);

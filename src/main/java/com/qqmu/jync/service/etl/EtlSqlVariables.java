@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.etl;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -38,7 +39,7 @@ final class EtlSqlVariables {
 
     static final Set<String> BUILT_INS = Set.of(
             "date", "datetime", "yesterday", "month", "year", "taskName", "targetTable",
-            "runIndex");
+            "runIndex", "lastSuccessStart");
 
     static final int MAX_NAME_LENGTH = 128;
     static final int MAX_VALUE_LENGTH = 4000;
@@ -48,6 +49,9 @@ final class EtlSqlVariables {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyy-MM");
     private static final DateTimeFormatter YEAR = DateTimeFormatter.ofPattern("yyyy");
+
+    /** First-run value of {@code ${lastSuccessStart}}: no successful run has happened yet. */
+    static final String INITIAL_LAST_SUCCESS_START = "1970-01-01 00:00:00";
 
     /** Case-folded so {@code DATE=...} is refused with the same message as {@code date=...}. */
     private static final Set<String> BUILT_INS_FOLDED = BUILT_INS.stream()
@@ -138,6 +142,10 @@ final class EtlSqlVariables {
         // Completed successful runs before this one; a null column predates the counter.
         values.put("runIndex",
                 Integer.toString(task.getRunIndex() == null ? 0 : task.getRunIndex()));
+        Instant lastSuccessStart = task.getLastSuccessStart();
+        values.put("lastSuccessStart", lastSuccessStart == null
+                ? INITIAL_LAST_SUCCESS_START
+                : LocalDateTime.ofInstant(lastSuccessStart, clock.getZone()).format(DATETIME));
         values.putAll(parseDefinitions(task.getVariables()));
         return values;
     }
@@ -153,6 +161,25 @@ final class EtlSqlVariables {
             return "";
         }
         return targetConfig == null ? table.trim() : EtlSqlSupport.qualified(targetConfig, table);
+    }
+
+    /** True when one of the task's executable SQL fields references {@code name}. */
+    static boolean references(EtlTask task, boolean sqlSource, String name) {
+        if (task == null || name == null) {
+            return false;
+        }
+        for (String sql : sqlTexts(task, sqlSource)) {
+            if (sql == null) {
+                continue;
+            }
+            Matcher matcher = REFERENCE.matcher(sql);
+            while (matcher.find()) {
+                if (name.equals(matcher.group(1))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

@@ -298,7 +298,8 @@
                                                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                             </button>
                                         </form>
-                                        <a class="btn-icon" th:href="@{/etl/{id}/edit(id=${member.id})}"
+                                        <a class="btn-icon"
+                                           th:href="@{/etl/{id}/edit(id=${member.id}, returnTo=${'/etl/' + member.id + '/edit'})}"
                                            th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
                                         <form method="post" style="display:inline"
                                               th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"

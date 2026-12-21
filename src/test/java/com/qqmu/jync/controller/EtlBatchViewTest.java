@@ -174,6 +174,9 @@ class EtlBatchViewTest {
                 .contains("/etl/batches/5/write-mode")
                 .contains("batch-clone-modal")
                 .contains("orders");
+        // Editing a member and saving stays on the task edit page, not a list page.
+        assertThat(page).contains("/etl/7/edit?returnTo=")
+                .contains("returnTo=/etl/7/edit");
         // 批量设置默认是覆盖：主键列先隐藏，选中主键更新后再由 app.js 显示。
         assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).contains("hidden");
     }

@@ -165,6 +165,12 @@ public final class PgCopyBridge {
         final Method endCopy;
         final Method cancelCopy;
         final Method isActive;
+        /** Optional COPY-out side (same PG/Kingbase driver family); null on a fork without it. */
+        final Method copyOut;
+        final Method readFromCopy;
+        final Method copyOutCancel;
+        final Method copyOutIsActive;
+        final Method copyOutRows;
 
         Handles(String prefix) throws ReflectiveOperationException {
             baseConnection = Class.forName(prefix + ".core.BaseConnection");
@@ -178,7 +184,98 @@ public final class PgCopyBridge {
             endCopy = copyInType.getMethod("endCopy");
             cancelCopy = copyInType.getMethod("cancelCopy");
             isActive = copyInType.getMethod("isActive");
+            Method out = null;
+            Method read = null;
+            Method outCancel = null;
+            Method outActive = null;
+            Method outRows = null;
+            try {
+                out = managerType.getMethod("copyOut", String.class);
+                Class<?> copyOutType = Class.forName(prefix + ".copy.CopyOut");
+                read = copyOutType.getMethod("readFromCopy");
+                outCancel = copyOutType.getMethod("cancelCopy");
+                outActive = copyOutType.getMethod("isActive");
+                outRows = copyOutType.getMethod("getHandledRowCount");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Copy-in is the baseline capability; COPY-out support is probed separately
+                // by availableForCopyOut so a fork with only copyIn keeps its existing path.
+                out = null;
+                read = null;
+                outCancel = null;
+                outActive = null;
+                outRows = null;
+            }
+            copyOut = out;
+            readFromCopy = read;
+            copyOutCancel = outCancel;
+            copyOutIsActive = outActive;
+            copyOutRows = outRows;
         }
+    }
+
+    /**
+     * True when the source connection exposes the PG/Kingbase {@code CopyManager.copyOut}
+     * API and the declared product matches the live driver. Used by the same-family
+     * passthrough that streams source COPY bytes straight into a target COPY.
+     */
+    public static boolean availableForCopyOut(Connection conn, DatabaseType declaredType) {
+        String expected = driverPrefix(declaredType);
+        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+            return false;
+        }
+        Handles handles = handlesFor(expected);
+        return handles != null && handles.copyOut != null && handles.readFromCopy != null;
+    }
+
+    /** An open COPY-out stream from the source; read chunks until {@code read()} returns null. */
+    public static final class CopyOutStream implements AutoCloseable {
+        private final Handles handles;
+        private final Object copyOut;
+        private boolean ended;
+
+        private CopyOutStream(Handles handles, Object copyOut) {
+            this.handles = handles;
+            this.copyOut = copyOut;
+        }
+
+        public byte[] read() throws Exception {
+            byte[] chunk = (byte[]) invoke(handles.readFromCopy, copyOut);
+            if (chunk == null) {
+                ended = true;
+            }
+            return chunk;
+        }
+
+        /** Source-side rows handled by COPY, when the driver reports it. */
+        public long rows() throws Exception {
+            return (Long) invoke(handles.copyOutRows, copyOut);
+        }
+
+        @Override
+        public void close() {
+            if (ended) {
+                return;
+            }
+            try {
+                if (Boolean.TRUE.equals(invoke(handles.copyOutIsActive, copyOut))) {
+                    invoke(handles.copyOutCancel, copyOut);
+                }
+            } catch (Exception ignored) {
+                // The connection is already failed or copying is not active.
+            }
+        }
+    }
+
+    /** Opens {@code COPY (query) TO STDOUT CSV} on a PostgreSQL/Kingbase source. */
+    public static CopyOutStream copyOutCsv(Connection conn, String sql) throws Exception {
+        Handles h = handlesFor(conn);
+        if (h == null || h.copyOut == null) {
+            throw new SQLException("COPY OUT is not supported by this source driver");
+        }
+        Object pgConn = conn.unwrap(h.baseConnection);
+        Object manager = construct(h.newManager, pgConn);
+        Object copyOut = invoke(h.copyOut, manager, sql);
+        return new CopyOutStream(h, copyOut);
     }
 
     /** COPY renders values into CSV text; streamed LOBs cannot be materialised that way. */

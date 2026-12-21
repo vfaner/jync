@@ -164,6 +164,14 @@ public class EtlTask {
     @Column(name = "run_index")
     private Integer runIndex;
 
+    /**
+     * Start instant of the last successful run; {@code ${lastSuccessStart}} reads it as a
+     * wall-clock value in the JVM zone. Advanced only on success and cleared when the
+     * extraction configuration changes. Null means no successful run yet (initial value).
+     */
+    @Column(name = "last_success_start")
+    private Instant lastSuccessStart;
+
     @Column(name = "last_run_time")
     private Instant lastRunTime;
 

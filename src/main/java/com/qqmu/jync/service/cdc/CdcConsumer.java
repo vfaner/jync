@@ -1501,6 +1501,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             return t;
         });
         groupTimer.scheduleWithFixedDelay(() -> {
+            boolean failed = false;
+            BinaryLogClient failedClient = null;
             synchronized (groupLock) {
                 try {
                     flushGroupLocked();
@@ -1509,10 +1511,16 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     // loop sees "stream dropped: no failure recorded", skips targeted repair
                     // and reports a generic strike-out instead of the target error.
                     lastFailure.compareAndSet(null, e);
-                    // The group rolled back; drop the stream so the reconnect replays from
-                    // the last persisted position.
-                    disconnectQuietly(client);
+                    failed = true;
+                    failedClient = client;
                 }
+            }
+            if (failed) {
+                // Disconnect OUTSIDE groupLock: client.disconnect() waits for the binlog
+                // reader thread to release its connection lock, and that thread may be
+                // blocked trying to enter transactionSink() on this same groupLock. Holding
+                // the lock across disconnect therefore deadlocks timer and reader.
+                disconnectQuietly(failedClient);
             }
         }, groupFlushMs, groupFlushMs, TimeUnit.MILLISECONDS);
     }

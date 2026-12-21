@@ -528,6 +528,7 @@ public class EtlBatchService {
                     member.setWriteMode(EtlWriteMode.UPSERT);
                     member.setUpsertKeyColumns(keys);
                     member.setRunIndex(0);
+                    member.setLastSuccessStart(null);
                     taskRepository.save(member);
                     checkpointStore.clear(member.getId());
                     changed++;
@@ -689,6 +690,7 @@ public class EtlBatchService {
                     // Mirrors EtlTaskService.save: a write-mode change is a new extraction
                     // series, so its resume position and run counter start over.
                     member.setRunIndex(0);
+                    member.setLastSuccessStart(null);
                     taskRepository.save(member);
                     checkpointStore.clear(member.getId());
                     changed++;

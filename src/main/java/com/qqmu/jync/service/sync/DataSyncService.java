@@ -972,6 +972,26 @@ public class DataSyncService {
     private final java.util.Set<String> knownNonEmptyTargets =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Tables already logged once as using the same-product COPY OUT -> COPY IN passthrough. */
+    private final java.util.Set<String> pgCopyPassthroughNotices =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Tables already logged once as falling back from the same-product COPY passthrough. */
+    private final java.util.Set<String> pgCopyPassthroughFallbackNotices =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Per-table COPY passthrough plans (column mapping/type validation) cached across chunks. */
+    private final Map<String, CachedSameProductCopyPlan> sameProductCopyPlans =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record SameProductCopyPlan(String projection, List<String> targetNames,
+                                       List<String> pkTargetNames, List<Integer> pkTypes,
+                                       List<String> pkTypeNames) {
+    }
+
+    private record CachedSameProductCopyPlan(SameProductCopyPlan plan, long at) {
+    }
+
     /**
      * Drops everything cached for one project. Called from the engine's
      * evictProjectCaches on reset/delete; without it these maps lived for the whole process
@@ -987,6 +1007,9 @@ public class DataSyncService {
         cursorIndexVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
         nullCursorChecked.removeIf(key -> key.startsWith(prefix));
         knownNonEmptyTargets.removeIf(key -> key.startsWith(prefix));
+        pgCopyPassthroughNotices.removeIf(key -> key.startsWith(prefix));
+        pgCopyPassthroughFallbackNotices.removeIf(key -> key.startsWith(prefix));
+        sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(prefix));
         windowFunctionNotices.remove(projectId);
         String pipePrefix = projectId + "|";
         nullCursorOverCap.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -1342,6 +1365,13 @@ public class DataSyncService {
         // skip a NULL key without reading it, so prove no such row exists before any page runs;
         // the per-row check in RowReadPlan covers incremental windows.
         ctx.getSourceDialect().validateSourceTableData(sourceConn, ctx.getSourceSchema(), table);
+        if (result.initialLoad) {
+            // An initial/reload full load must probe the target's emptiness afresh: the
+            // operator may have dropped or truncated the target since the last load in this
+            // same process. A stale "target has rows" cache entry would keep the load off
+            // the empty-target INSERT / LOAD DATA / COPY / BulkCopy fast paths forever.
+            forgetTargetEmptinessCache(ctx, targetTable);
+        }
         List<DroppedIndex> dropped = List.of();
         Long activityProjectId = ctx.getProject() == null ? null : ctx.getProject().getId();
         FullLoadActivity.begin(activityProjectId, table.getName());
@@ -1701,6 +1731,25 @@ public class DataSyncService {
         }
         return !hasUniqueIndexBeyondPrimaryKey(targetConn, ctx.getTargetSchema(), targetTable,
                 pkColumns);
+    }
+
+    /**
+     * Drops the cached "target already has rows" verdict for one table before an initial or
+     * full-reload pass, so {@link #useInsertFirst} probes the target again. The cache exists
+     * to spare a probe on recurring full-compare cycles; an explicit reload must not inherit
+     * a verdict from before the target table was dropped, recreated empty, or truncated.
+     */
+    void forgetTargetEmptinessCache(SyncContext ctx, String targetTable) {
+        if (ctx == null || ctx.getProject() == null || targetTable == null) {
+            return;
+        }
+        String tableKey = targetTable.toUpperCase(java.util.Locale.ROOT);
+        knownNonEmptyTargets.remove(ctx.projectId() + ":" + tableKey);
+        // Initial/reload also invalidates the COPY-passthrough plan: the target table may
+        // have been dropped/recreated with a different column layout.
+        String prefix = cacheProjectId(ctx) + "|";
+        sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(prefix)
+                && key.contains("|" + tableKey + "|"));
     }
 
     /**
@@ -3846,6 +3895,509 @@ public class DataSyncService {
                 pkTrack, sink, batchSize, fetchSize, insertFirst, guardReplayedRows, false);
     }
 
+    private void restoreTargetAutoCommit(Connection targetConn, boolean originalAutoCommit) {
+        try {
+            targetConn.setAutoCommit(originalAutoCommit);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not restore target autocommit: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Same-product PostgreSQL/Kingbase empty-target full-load fast path: stream source
+     * {@code COPY (SELECT ...) TO STDOUT CSV} bytes directly into target {@code COPY ...
+     * FROM STDIN CSV}. The source server produces the wire text and the target server parses
+     * it, so Java never decodes or re-renders each row (the dominant cost in the JDBC path).
+     *
+     * <p>Eligibility is deliberately strict: exact same effective product (PostgreSQL or
+     * Kingbase), both live drivers expose the COPY API, direct insert-first target, no column
+     * cleansing rules, matching column types/names, and PK types the CSV boundary tracker can
+     * decode for checkpointing. Anything else returns {@code null} with no side effects and
+     * falls back to the normal JDBC/COPY writer.
+     */
+    private WriteStats trySameProductPgCopy(Connection sourceConn, Connection targetConn,
+                                            String selectSql, List<Object> params,
+                                            TableMeta table, String targetTable, SyncContext ctx,
+                                            List<String> pkColumns, boolean insertFirst,
+                                            boolean bulkMergeEligible, PkCursor sink,
+                                            ThroughputMeter throughput) throws SQLException {
+        if (sourceConn == null || targetConn == null || table == null || ctx == null
+                || ctx.getConfig() == null || ctx.getSourceConfig() == null
+                || ctx.getTargetConfig() == null || !properties.isPgCopyBaseline()
+                || !table.hasPrimaryKey() || pkColumns == null || pkColumns.isEmpty()
+                || sink == null || selectSql == null
+                || !selectSql.regionMatches(true, 0, "SELECT *", 0, 8)) {
+            return null;
+        }
+        DatabaseType sourceType = ctx.effectiveSourceType();
+        DatabaseType targetType = ctx.effectiveTargetType();
+        if (sourceType != targetType
+                || (sourceType != DatabaseType.KINGBASE
+                    && sourceType != DatabaseType.POSTGRESQL)) {
+            return null;
+        }
+        if (!PgCopyBridge.availableForCopyOut(sourceConn, sourceType)
+                || !PgCopyBridge.available(targetConn, targetType)) {
+            return null;
+        }
+        if (!ColumnCleanser.forTable(ctx.getConfig(), table.getName()).isNoOp()) {
+            return null;
+        }
+        String planKey = sameProductCopyPlanKey(ctx, table, targetTable, pkColumns,
+                sourceType, targetType);
+        long now = System.currentTimeMillis();
+        CachedSameProductCopyPlan cached = sameProductCopyPlans.get(planKey);
+        SameProductCopyPlan plan;
+        if (cached != null && now - cached.at() < GUARD_VERDICT_TTL_MS) {
+            plan = cached.plan();
+        } else {
+            SameProductCopyPlan built = buildSameProductCopyPlan(targetConn, table, targetTable,
+                    ctx, pkColumns, sourceType, targetType);
+            sameProductCopyPlans.put(planKey, new CachedSameProductCopyPlan(built, now));
+            plan = built;
+        }
+        if (plan == null) {
+            return null;
+        }
+        List<String> targetNames = plan.targetNames();
+        List<String> pkTargetNames = plan.pkTargetNames();
+        List<Integer> pkTypes = plan.pkTypes();
+        List<String> pkTypeNames = plan.pkTypeNames();
+        String projected = "SELECT " + plan.projection() + selectSql.substring(8);
+        String sourceSelect = inlinePgCopyParams(projected, params);
+        if (sourceSelect == null) {
+            return null;
+        }
+        String stagingTable = null;
+        if (!insertFirst) {
+            // Non-empty target: the normal writer stages the chunk in an UNLOGGED clone and
+            // merges it with one ON CONFLICT statement. Stream the source COPY straight into
+            // that same staging table so the Java row mapping/rendering is still skipped;
+            // the set-based merge preserves the upsert semantics exactly.
+            if (!bulkMergeEligible || !bulkMergeEnabled(ctx) || !properties.isPgCopyBaseline()
+                    || (properties.getBulkMergeMinRows() > 0
+                        && table.getApproximateRowCount() != null
+                        && table.getApproximateRowCount() < properties.getBulkMergeMinRows())
+                    || stagingLatch(ctx, targetTable).broken()) {
+                return null;
+            }
+            String stagingKey = stagingReuseKey(ctx, targetTable);
+            Long blockedUntil = stagingUnavailableUntil.get(stagingKey);
+            if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+                return null;
+            }
+            String reusable = reusableStagingTables.get(stagingKey);
+            if (reusable != null && truncateStagingTable(targetConn, ctx, reusable)) {
+                stagingTable = reusable;
+            } else {
+                if (reusable != null) {
+                    reusableStagingTables.remove(stagingKey);
+                    dropStagingTableQuietly(targetConn, ctx, reusable);
+                }
+                stagingTable = createStagingTable(targetConn, ctx, targetTable, targetNames);
+                if (stagingTable == null) {
+                    stagingUnavailableUntil.put(stagingKey,
+                            System.currentTimeMillis() + STAGING_UNAVAILABLE_TTL_MS);
+                    return null;
+                }
+                reusableStagingTables.put(stagingKey, stagingTable);
+                stagingUnavailableUntil.remove(stagingKey);
+            }
+        }
+        String writeTable = stagingTable == null ? targetTable : stagingTable;
+        String targetCopySql = ctx.getTargetDialect().getCopyInSql(ctx.getTargetSchema(),
+                writeTable, targetNames);
+        if (targetCopySql == null) {
+            return null;
+        }
+        String sourceCopySql = "COPY (" + sourceSelect + ") TO STDOUT CSV";
+
+        long queryStart = System.nanoTime();
+        PgCopyBridge.CopyOutStream sourceCopy = null;
+        PgCopyBridge.CopyStream targetCopy = null;
+        boolean commitAttempted = false;
+        try {
+            sourceCopy = PgCopyBridge.copyOutCsv(sourceConn, sourceCopySql);
+            throughput.recordQuery(System.nanoTime() - queryStart);
+            targetCopy = PgCopyBridge.openCsv(targetConn, targetCopySql);
+            PgCopyCsvTracker tracker = new PgCopyCsvTracker(pkTypes, pkTypeNames);
+            byte[] chunk;
+            long writeNanos = 0L;
+            while ((chunk = sourceCopy.read()) != null) {
+                if (chunk.length == 0) {
+                    continue;
+                }
+                long readStart = System.nanoTime();
+                long before = tracker.rows();
+                tracker.feed(chunk, chunk.length);
+                throughput.recordRead(System.nanoTime() - readStart,
+                        tracker.rows() - before);
+                long writeStart = System.nanoTime();
+                targetCopy.write(chunk, 0, chunk.length);
+                writeNanos += System.nanoTime() - writeStart;
+                FullLoadActivity.recordStreamRows(tracker.rows());
+                ctx.requireLease();
+            }
+            long finishStart = System.nanoTime();
+            tracker.finish();
+            long copied = targetCopy.end();
+            if (stagingTable != null) {
+                mergeStagingTable(targetConn, ctx, targetTable, stagingTable, targetNames,
+                        pkTargetNames);
+            }
+            writeNanos += System.nanoTime() - finishStart;
+            throughput.recordWrite(writeNanos);
+            if (tracker.rows() != copied) {
+                throw new SQLException("same-family COPY row-count mismatch: source stream "
+                        + tracker.rows() + " row(s), target accepted " + copied);
+            }
+            // Decode/validate the checkpoint boundary before committing the target: a
+            // failure after the commit could not be retried safely by the normal path.
+            List<Object> lastPk = copied == 0 ? null : tracker.lastPk();
+            if (copied > 0 && lastPk == null) {
+                throw new SQLException("same-family COPY produced rows without a primary-key"
+                        + " boundary");
+            }
+            ctx.requireLease();
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = copied;
+            stats.inserted = copied;
+            throughput.logSummary(stats.changedRows());
+            String noticeKey = projectScope(ctx) + ":" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} streams {} COPY OUT -> COPY IN directly",
+                        table.getName(), sourceType);
+            }
+            return stats;
+        } catch (SQLException | RuntimeException e) {
+            closeQuietly(targetCopy);
+            closeQuietly(sourceCopy);
+            if (!commitAttempted) {
+                // Nothing has been committed: roll the target transaction back and let the
+                // established JDBC/COPY writer handle this page, so an unsupported source
+                // expression or target constraint can never fail a table that would have
+                // loaded through the normal path.
+                rollbackQuietly(targetConn);
+                String fallbackKey = projectScope(ctx) + ":" + table.getName();
+                if (pgCopyPassthroughFallbackNotices.add(fallbackKey)) {
+                    log.warn("Same-family COPY passthrough failed for {} ({}); falling back"
+                            + " to the standard writer", table.getName(), e.toString());
+                }
+                return null;
+            }
+            throw e;
+        } catch (Exception e) {
+            closeQuietly(targetCopy);
+            closeQuietly(sourceCopy);
+            if (!commitAttempted) {
+                rollbackQuietly(targetConn);
+                String fallbackKey = projectScope(ctx) + ":" + table.getName();
+                if (pgCopyPassthroughFallbackNotices.add(fallbackKey)) {
+                    log.warn("Same-family COPY passthrough failed for {} ({}); falling back"
+                            + " to the standard writer", table.getName(), e.toString());
+                }
+                return null;
+            }
+            throw new SQLException("same-family COPY passthrough failed: " + e, e);
+        } finally {
+            closeQuietly(targetCopy);
+            closeQuietly(sourceCopy);
+        }
+    }
+
+    private static void closeQuietly(PgCopyBridge.CopyStream stream) {
+        if (stream != null) {
+            stream.close();
+        }
+    }
+
+    private static void closeQuietly(PgCopyBridge.CopyOutStream stream) {
+        if (stream != null) {
+            stream.close();
+        }
+    }
+
+    private String sameProductCopyPlanKey(SyncContext ctx, TableMeta table,
+                                          String targetTable, List<String> pkColumns,
+                                          DatabaseType sourceType, DatabaseType targetType) {
+        StringBuilder signature = new StringBuilder();
+        if (table.getColumns() != null) {
+            for (ColumnMeta column : table.getColumns()) {
+                if (column == null) {
+                    signature.append("null;");
+                    continue;
+                }
+                signature.append(column.getName()).append(':')
+                        .append(column.getJdbcType()).append(':')
+                        .append(column.getTypeName()).append(':')
+                        .append(column.getSize()).append(';');
+            }
+        }
+        return cacheProjectId(ctx) + "|" + targetDbId(ctx) + "|"
+                + String.valueOf(ctx.getSourceSchema()) + "|"
+                + String.valueOf(table.getName()).toUpperCase(java.util.Locale.ROOT) + "|"
+                + String.valueOf(targetTable).toUpperCase(java.util.Locale.ROOT) + "|"
+                + String.valueOf(ctx.getTargetSchema()) + "|" + sourceType + "|" + targetType
+                + "|" + ctx.targetPreservesIdentifierCase() + "|"
+                + String.join(",", pkColumns) + "|" + signature;
+    }
+
+    private SameProductCopyPlan buildSameProductCopyPlan(Connection targetConn, TableMeta table,
+                                                         String targetTable, SyncContext ctx,
+                                                         List<String> pkColumns,
+                                                         DatabaseType sourceType,
+                                                         DatabaseType targetType) {
+        List<ColumnMeta> sourceColumns = table.getColumns();
+        if (sourceColumns == null || sourceColumns.isEmpty()) {
+            return null;
+        }
+        Map<String, ColumnMeta> sourceByUpper = new HashMap<>();
+        for (ColumnMeta column : sourceColumns) {
+            if (column == null || column.getName() == null
+                    || sourceByUpper.put(column.getName().toUpperCase(java.util.Locale.ROOT),
+                            column) != null) {
+                return null;
+            }
+        }
+        Map<String, TargetTableVerifier.TargetColumnSnapshot> targetColumns;
+        try {
+            targetColumns = TargetTableVerifier.columnsSnapshot(targetConn,
+                    ctx.getTargetSchema(), targetTable, targetType,
+                    ctx.targetPreservesIdentifierCase());
+        } catch (SQLException | RuntimeException e) {
+            return null;
+        }
+        if (targetColumns == null || targetColumns.isEmpty()) {
+            return null;
+        }
+        for (TargetTableVerifier.TargetColumnSnapshot snapshot : targetColumns.values()) {
+            if (snapshot.generated()) {
+                return null;
+            }
+        }
+        List<ColumnMeta> ordered = new ArrayList<>(sourceColumns.size());
+        Set<String> placed = new HashSet<>();
+        List<String> targetNames = new ArrayList<>(sourceColumns.size());
+        Map<String, String> targetNameBySource = new HashMap<>();
+        List<Integer> pkTypes = new ArrayList<>(pkColumns.size());
+        List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            if (pk == null) {
+                return null;
+            }
+            ColumnMeta column = sourceByUpper.get(pk.toUpperCase(java.util.Locale.ROOT));
+            if (column == null || !placed.add(column.getName().toUpperCase(java.util.Locale.ROOT))) {
+                return null;
+            }
+            if (!PgCopyCsvTracker.supportsPkColumn(column.getJdbcType(),
+                    column.getTypeName())) {
+                return null;
+            }
+            ordered.add(column);
+            pkTypes.add(column.getJdbcType());
+            pkTypeNames.add(column.getTypeName());
+        }
+        for (ColumnMeta column : sourceColumns) {
+            if (placed.add(column.getName().toUpperCase(java.util.Locale.ROOT))) {
+                ordered.add(column);
+            }
+        }
+        if (ordered.size() != sourceColumns.size()) {
+            return null;
+        }
+        StringBuilder projection = new StringBuilder();
+        for (ColumnMeta column : ordered) {
+            String targetName = ctx.getConfig().targetColumnName(column.getName());
+            if (targetName == null) {
+                return null;
+            }
+            TargetTableVerifier.TargetColumnSnapshot targetColumn =
+                    targetColumns.get(targetName.toUpperCase(java.util.Locale.ROOT));
+            if (targetColumn == null || targetColumn.generated()
+                    || !copyCompatibleType(column, targetColumn)) {
+                return null;
+            }
+            if (targetNames.size() > 0) {
+                projection.append(", ");
+            }
+            projection.append(ctx.getSourceDialect().quoteIdentifier(column.getName()));
+            String actualTargetName = targetColumn.name() == null
+                    ? targetName : targetColumn.name();
+            targetNames.add(actualTargetName);
+            targetNameBySource.put(column.getName().toUpperCase(java.util.Locale.ROOT),
+                    actualTargetName);
+        }
+        List<String> pkTargetNames = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            String mapped = targetNameBySource.get(pk.toUpperCase(java.util.Locale.ROOT));
+            if (mapped == null) {
+                return null;
+            }
+            pkTargetNames.add(mapped);
+        }
+        return new SameProductCopyPlan(projection.toString(),
+                List.copyOf(targetNames), List.copyOf(pkTargetNames),
+                List.copyOf(pkTypes), List.copyOf(pkTypeNames));
+    }
+
+    private static boolean copyCompatibleType(ColumnMeta source,
+                                               TargetTableVerifier.TargetColumnSnapshot target) {
+        if (source.getJdbcType() != target.jdbcType()) {
+            return false;
+        }
+        String sourceType = canonicalCopyType(source.getTypeName());
+        String targetType = canonicalCopyType(target.typeName());
+        return !sourceType.isEmpty() && sourceType.equals(targetType);
+    }
+
+    private static String canonicalCopyType(String typeName) {
+        if (typeName == null) {
+            return "";
+        }
+        String type = typeName.trim().toLowerCase(java.util.Locale.ROOT);
+        int paren = type.indexOf('(');
+        if (paren >= 0) {
+            type = type.substring(0, paren);
+        }
+        type = type.replaceAll("\\s+", " ").trim();
+        return switch (type) {
+            case "character varying", "varchar" -> "varchar";
+            case "character", "char", "bpchar" -> "char";
+            case "bigint", "int8" -> "bigint";
+            case "integer", "int", "int4", "serial" -> "integer";
+            case "smallint", "int2", "smallserial" -> "smallint";
+            case "double precision", "float8" -> "double precision";
+            case "real", "float4" -> "real";
+            case "numeric", "decimal" -> "numeric";
+            case "boolean", "bool" -> "boolean";
+            case "timestamp without time zone", "timestamp" -> "timestamp";
+            case "timestamp with time zone", "timestamptz" -> "timestamptz";
+            case "time without time zone", "time" -> "time";
+            case "time with time zone", "timetz" -> "timetz";
+            default -> type;
+        };
+    }
+
+    /**
+     * Substitutes generated-page {@code ?} placeholders with safe PostgreSQL/Kingbase
+     * literals so the query can be wrapped in server-side COPY (CopyManager has no bind
+     * parameters). Returns null when a placeholder has an unsupported value type; callers
+     * then fall back to the prepared-statement path.
+     */
+    private static String inlinePgCopyParams(String sql, List<Object> params) {
+        if (sql == null) {
+            return null;
+        }
+        int paramCount = params == null ? 0 : params.size();
+        StringBuilder out = new StringBuilder(sql.length() + 32);
+        int next = 0;
+        char quote = 0;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (quote != 0) {
+                out.append(c);
+                if (c == quote) {
+                    if (i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                        out.append(sql.charAt(++i));
+                    } else {
+                        quote = 0;
+                    }
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+                out.append(c);
+                continue;
+            }
+            if (c == '?') {
+                if (next >= paramCount) {
+                    return null;
+                }
+                String literal = pgCopyLiteral(params.get(next++));
+                if (literal == null) {
+                    return null;
+                }
+                out.append(literal);
+                continue;
+            }
+            out.append(c);
+        }
+        return next == paramCount ? out.toString() : null;
+    }
+
+    private static String pgCopyLiteral(Object value) {
+        if (value == null) {
+            return "NULL";
+        }
+        if (value instanceof Boolean flag) {
+            return flag ? "TRUE" : "FALSE";
+        }
+        if (value instanceof Integer || value instanceof Long || value instanceof Short
+                || value instanceof Byte || value instanceof java.math.BigInteger
+                || value instanceof java.math.BigDecimal) {
+            return value.toString();
+        }
+        if (value instanceof Float || value instanceof Double) {
+            double number = ((Number) value).doubleValue();
+            return Double.isFinite(number) ? value.toString() : null;
+        }
+        if (value instanceof byte[] bytes) {
+            return "decode('" + java.util.HexFormat.of().formatHex(bytes) + "', 'hex')";
+        }
+        if (value instanceof java.sql.Timestamp timestamp) {
+            // Use the same wall-clock text PreparedStatement.setTimestamp carries for the
+            // zone-less timestamp cursor this is generated from.
+            return pgStringLiteral(timestamp.toString());
+        }
+        if (value instanceof java.sql.Date date) {
+            return pgStringLiteral(date.toString());
+        }
+        if (value instanceof java.sql.Time time) {
+            return pgStringLiteral(time.toString());
+        }
+        if (value instanceof java.time.LocalDateTime dateTime) {
+            return pgStringLiteral(dateTime.toString().replace('T', ' '));
+        }
+        if (value instanceof java.time.LocalDate date) {
+            return pgStringLiteral(date.toString());
+        }
+        if (value instanceof java.time.LocalTime time) {
+            return pgStringLiteral(time.toString());
+        }
+        if (value instanceof java.time.Instant instant) {
+            return pgStringLiteral(instant.toString());
+        }
+        if (value instanceof java.time.OffsetDateTime offset) {
+            return pgStringLiteral(offset.toString());
+        }
+        if (value instanceof java.time.ZonedDateTime zoned) {
+            return pgStringLiteral(zoned.toOffsetDateTime().toString());
+        }
+        if (value instanceof CharSequence text) {
+            return pgStringLiteral(text.toString());
+        }
+        return null;
+    }
+
+    private static String pgStringLiteral(String text) {
+        if (text.indexOf('\u0000') >= 0) {
+            return null;
+        }
+        String escaped = text.replace("\\", "\\\\")
+                .replace("'", "''")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t");
+        return "E'" + escaped + "'";
+    }
+
     private WriteStats copyRows(Connection sourceConn, Connection targetConn, String selectSql,
                                 List<Object> params, TableMeta table, String targetTable,
                                 SyncContext ctx, List<String> pkTrack, PkCursor sink,
@@ -3898,6 +4450,24 @@ public class DataSyncService {
         // The meter starts before the page query, so elapsed is the pass's real wall time and
         // rows/s cannot look healthy while most of the time is spent waiting for the cursor.
         ThroughputMeter throughput = new ThroughputMeter(table.getName());
+        // Same-product PostgreSQL/Kingbase full loads can stream the source server's COPY
+        // output straight into the target COPY input, avoiding JDBC row mapping and CSV
+        // rendering entirely. Only an empty-target direct load (plain COPY INSERT) qualifies;
+        // every unsupported shape returns null and continues on the established path.
+        WriteStats direct;
+        try {
+            direct = trySameProductPgCopy(sourceConn, targetConn, selectSql, params,
+                    table, targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
+                    throughput);
+        } catch (SQLException | RuntimeException e) {
+            rollbackQuietly(targetConn);
+            restoreTargetAutoCommit(targetConn, originalAutoCommit);
+            throw e;
+        }
+        if (direct != null) {
+            restoreTargetAutoCommit(targetConn, originalAutoCommit);
+            return direct;
+        }
         long queryStarted = System.nanoTime();
         try (PreparedStatement select = sourceConn.prepareStatement(selectSql)) {
             sourceRead = SourceReadSession.begin(sourceConn, needsSourceTransaction(ctx));

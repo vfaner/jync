@@ -185,12 +185,22 @@ public class EtlPrecheckService {
 
     EtlPrecheckResult check(EtlTask task, DatabaseConfig sourceConfig,
                             DatabaseConfig targetConfig, EtlConnectionProvider connections) {
+        boolean sqlSource = !EtlTaskValidation.isNativeMongo(sourceConfig);
+        boolean usesLastSuccessStart = EtlSqlVariables.references(task, sqlSource,
+                "lastSuccessStart");
         // The probe must execute the SQL the run would execute, with the same clock instant
         // the run would see in its own zone. The caller's form keeps its placeholders.
-        task = EtlSqlVariables.resolve(task,
-                !EtlTaskValidation.isNativeMongo(sourceConfig), clock, targetConfig);
+        task = EtlSqlVariables.resolve(task, sqlSource, clock, targetConfig);
         List<EtlPrecheckResult.Check> checks = new ArrayList<>();
         List<EtlPrecheckResult.ColumnInfo> columns = new ArrayList<>();
+        if (usesLastSuccessStart) {
+            EtlWriteMode mode = task.getWriteModeOrDefault();
+            if (mode == EtlWriteMode.APPEND) {
+                checks.add(warn("etl.precheck.lastSuccessStart.append", null));
+            } else if (mode == EtlWriteMode.OVERWRITE) {
+                checks.add(warn("etl.precheck.lastSuccessStart.overwrite", null));
+            }
+        }
         // The run judges the SQL AFTER variable resolution (a variable can complete a shape
         // the raw form did not show, e.g. "1 LIMIT 10"). Re-run the same validation here so
         // the precheck cannot report green for a task the run will refuse.
@@ -209,6 +219,7 @@ public class EtlPrecheckService {
         int timeout = timeout(task.getTimeoutSeconds());
 
         Map<String, String> resultColumns = null;
+        Map<String, EtlSourceColumn> resultTypes = new LinkedHashMap<>();
         EtlSource source = null;
         boolean opened = false;
         try {
@@ -217,7 +228,9 @@ public class EtlPrecheckService {
             EtlSourceProbe probe = source.probe(task, timeout);
             resultColumns = new LinkedHashMap<>();
             for (EtlSourceColumn column : probe.columns()) {
-                resultColumns.putIfAbsent(column.name().toLowerCase(Locale.ROOT), column.name());
+                String key = column.name().toLowerCase(Locale.ROOT);
+                resultColumns.putIfAbsent(key, column.name());
+                resultTypes.putIfAbsent(key, column);
                 columns.add(new EtlPrecheckResult.ColumnInfo(column.name(),
                         column.typeName() == null ? "" : column.typeName()));
             }
@@ -252,7 +265,8 @@ public class EtlPrecheckService {
         Connection target = null;
         try {
             target = connections.open(targetConfig);
-            probeTarget(target, task, targetConfig, timeout, checks, resultColumns);
+            probeTarget(target, task, targetConfig, timeout, checks, resultColumns,
+                    resultTypes);
         } catch (SQLException e) {
             checks.add(error("etl.precheck.connection.error", message(e)));
         } finally {
@@ -266,7 +280,8 @@ public class EtlPrecheckService {
 
     private void probeTarget(Connection target, EtlTask task, DatabaseConfig targetConfig,
                              int timeout, List<EtlPrecheckResult.Check> checks,
-                             Map<String, String> resultColumns) throws SQLException {
+                             Map<String, String> resultColumns,
+                             Map<String, EtlSourceColumn> resultTypes) throws SQLException {
         String name = EtlSqlSupport.qualified(targetConfig, task.getTargetTable());
         boolean tdengine = targetConfig.effectiveType() == DatabaseType.TDENGINE;
         boolean iotdb = targetConfig.effectiveType() == DatabaseType.IOTDB;
@@ -340,7 +355,7 @@ public class EtlPrecheckService {
         if (targetColumns == null) {
             return;
         }
-        compareColumns(resultColumns, targetColumns, checks);
+        compareColumns(resultColumns, resultTypes, targetColumns, checks);
         checkUpsertKeysAgainstTarget(target, name, targetConfig.effectiveType(), task,
                 targetColumns, checks);
         checkRangeCondition(target, name, task, timeout, checks);
@@ -432,7 +447,9 @@ public class EtlPrecheckService {
                     boolean generated = trustsWritable
                             && (meta.isAutoIncrement(i) || !meta.isWritable(i));
                     columns.put(label.toLowerCase(Locale.ROOT),
-                            new TargetColumn(label,
+                            new TargetColumn(new EtlTargetColumn(label, meta.getColumnType(i),
+                                    meta.getColumnTypeName(i), meta.getPrecision(i),
+                                    meta.getScale(i)),
                                     meta.isNullable(i) != ResultSetMetaData.columnNoNulls,
                                     generated));
                 }
@@ -445,6 +462,7 @@ public class EtlPrecheckService {
     }
 
     private static void compareColumns(Map<String, String> resultColumns,
+                                       Map<String, EtlSourceColumn> resultTypes,
                                        Map<String, TargetColumn> targetColumns,
                                        List<EtlPrecheckResult.Check> checks) {
         List<String> missing = new ArrayList<>();
@@ -474,6 +492,34 @@ public class EtlPrecheckService {
         }
         if (!notNull.isEmpty()) {
             checks.add(warn("etl.precheck.target.notNull", String.join(", ", notNull)));
+        }
+
+        // The runner binds values from the source result metadata; an existing target column
+        // of another family can still reject them with a raw "Data conversion error". Warn
+        // early with the exact column mapping so the operator can CAST in the source SQL.
+        List<String> mismatched = new ArrayList<>();
+        for (Map.Entry<String, String> entry : resultColumns.entrySet()) {
+            TargetColumn targetCol = targetColumns.get(entry.getKey());
+            EtlSourceColumn sourceCol = resultTypes.get(entry.getKey());
+            if (targetCol == null || targetCol.generated() || sourceCol == null) {
+                continue;
+            }
+            EtlTargetColumn targetInfo = targetCol.info();
+            if (EtlColumnTypes.compatible(sourceCol, targetInfo)) {
+                continue;
+            }
+            String sourceLabel = EtlColumnTypes.label(sourceCol.jdbcType(),
+                    sourceCol.typeName());
+            String targetLabel = EtlColumnTypes.label(targetInfo.jdbcType(),
+                    targetInfo.typeName());
+            String targetName = targetCol.label();
+            String name = targetName.equalsIgnoreCase(sourceCol.name())
+                    ? sourceCol.name() : sourceCol.name() + "->" + targetName;
+            mismatched.add(name + " " + sourceLabel + " -> " + targetLabel);
+        }
+        if (!mismatched.isEmpty()) {
+            checks.add(warn("etl.precheck.target.typeMismatch",
+                    String.join(", ", mismatched)));
         }
     }
 
@@ -539,6 +585,10 @@ public class EtlPrecheckService {
         return new EtlPrecheckResult.Check(EtlPrecheckResult.Level.ERROR, code, detail);
     }
 
-    private record TargetColumn(String label, boolean nullable, boolean generated) {
+    private record TargetColumn(EtlTargetColumn info, boolean nullable, boolean generated) {
+
+        String label() {
+            return info.label();
+        }
     }
 }
