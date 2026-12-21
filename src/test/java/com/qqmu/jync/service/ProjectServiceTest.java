@@ -202,6 +202,42 @@ class ProjectServiceTest {
         assertThat(service.findFullLoadProgress(1L)).isEmpty();
     }
 
+    @Test
+    void liveStreamedLoadRowsAppearBeforeAnyCheckpointExists() {
+        Project project = project(1L);
+        project.setOwnerUsername("admin");
+        project.setEnabled(true);
+        SyncConfig cdc = new SyncConfig();
+        cdc.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC);
+        cdc.setTables(new java.util.LinkedHashSet<>(java.util.List.of("ORDERS")));
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(taskStore.find(1L)).thenReturn(Optional.empty());
+        when(progressRepository.findStatusRowsByProjectId(1L,
+                com.qqmu.jync.model.ObjectType.TABLE)).thenReturn(java.util.List.of(
+                new ProgressStatusRow("ORDERS", false, 0L, null, null, null, null, null,
+                        10_000L, null)));
+        stubCheckpoints();
+        com.qqmu.jync.service.sync.FullLoadActivity.enterStream(1L, "ORDERS");
+        try {
+            com.qqmu.jync.service.sync.FullLoadActivity.recordStreamRows(2_500);
+
+            java.util.Map<String, ProjectService.FullLoadProgress> progress =
+                    service.findFullLoadProgress(1L);
+            assertThat(progress).containsOnlyKeys("ORDERS");
+            assertThat(progress.get("ORDERS").getRowsCopied()).isEqualTo(2_500);
+            assertThat(progress.get("ORDERS").getLastUpdatedAt()).isNotNull();
+
+            ProjectService.TableSyncStatus status = service.findTableSyncStatuses(1L, cdc).get(0);
+            assertThat(status.state()).isEqualTo(ProjectService.SyncState.IN_PROGRESS);
+            assertThat(status.rowsSyncedTotal()).isEqualTo(2_500);
+            assertThat(status.lastSyncTime()).isNotNull();
+            assertThat(status.fullLoadPercent()).isEqualTo(25);
+        } finally {
+            com.qqmu.jync.service.sync.FullLoadActivity.end(1L, "ORDERS");
+            com.qqmu.jync.service.sync.FullLoadActivity.removeLive(1L, "ORDERS");
+        }
+    }
+
     // --- cron pre-validation -------------------------------------------------------------
 
     @Test

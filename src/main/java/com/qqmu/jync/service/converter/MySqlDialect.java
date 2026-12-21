@@ -811,6 +811,43 @@ public class MySqlDialect extends AbstractSqlDialect {
      * and length bytes.
      */
     @Override
+    protected long maxPrimaryKeyBytes() {
+        // InnoDB DYNAMIC row format (MySQL 5.7.7+ / 8.0): 3072 bytes per index key. Older
+        // compact-row servers cap at 767; the narrowed declaration is still safe there only
+        // when the source fits, and the target reports its own error otherwise.
+        return 3072L;
+    }
+
+    @Override
+    protected int keyTextBytesPerChar(ColumnMeta col, DatabaseType sourceType,
+                                      String effectiveType) {
+        String charset = col.getCharset();
+        if (charset == null) {
+            return 4;                       // utf8mb4 default worst case
+        }
+        String lower = charset.trim().toLowerCase(Locale.ROOT);
+        if (lower.startsWith("utf8mb4")) {
+            return 4;
+        }
+        if (lower.startsWith("utf8")) {
+            return 3;
+        }
+        if (lower.startsWith("ucs2") || lower.startsWith("utf16")) {
+            return 4;
+        }
+        if (lower.startsWith("gbk") || lower.startsWith("big5")
+                || lower.startsWith("gb2312") || lower.startsWith("sjis")) {
+            return 2;
+        }
+        return 1;                           // latin1 / ascii / binary
+    }
+
+    @Override
+    protected boolean appliesKeyWidthSeparately() {
+        return false;
+    }
+
+    @Override
     protected Map<String, String> createColumnTypeOverrides(TableMeta table,
                                                             DatabaseType sourceType) {
         return narrowedColumns(table, sourceType, true);
@@ -826,18 +863,20 @@ public class MySqlDialect extends AbstractSqlDialect {
         if (table.getColumns() == null || table.getColumns().isEmpty()) {
             return Map.of();
         }
+        Map<String, String> keyOverrides = new LinkedHashMap<>();
+        applyKeyWidthOverrides(table, sourceType, keyOverrides);
         Map<String, String> types = new LinkedHashMap<>();
         Map<String, Long> bytes = new LinkedHashMap<>();
         long total = 0;
         for (ColumnMeta col : table.getColumns()) {
-            String type = mappedType(col, sourceType);
+            String type = keyOverrides.getOrDefault(keyOf(col), mappedType(col, sourceType));
             types.put(keyOf(col), type);
             long size = estimateRowBytes(type);
             bytes.put(keyOf(col), size);
             total += size;
         }
         if (total <= ROW_SIZE_BUDGET) {
-            return Map.of();
+            return keyOverrides;
         }
 
         Set<String> indexed = indexedColumns(table);
@@ -857,7 +896,7 @@ public class MySqlDialect extends AbstractSqlDialect {
                 (ColumnMeta c) -> bytes.get(keyOf(c))).reversed());
 
         long originalTotal = total;
-        Map<String, String> overrides = new LinkedHashMap<>();
+        Map<String, String> overrides = new LinkedHashMap<>(keyOverrides);
         List<String> converted = new ArrayList<>();
         // Data first, indexes last: widening a column costs its index, so columns no index
         // depends on go first, then ordinary indexes, and UNIQUE columns only when the row
@@ -976,6 +1015,14 @@ public class MySqlDialect extends AbstractSqlDialect {
         return type != null && CHAR_TYPE.matcher(type.trim()).matches();
     }
 
+    private static boolean isLobTypeName(String type) {
+        if (type == null) {
+            return false;
+        }
+        String upper = type.trim().toUpperCase(Locale.ROOT);
+        return upper.contains("TEXT") || upper.startsWith("CLOB") || upper.startsWith("BLOB");
+    }
+
     /**
      * Worst-case bytes this mapped type contributes to InnoDB's row size. utf8mb4 charges
      * four bytes per character; VARCHAR and CHAR count in full (the row limit is about the
@@ -1084,7 +1131,9 @@ public class MySqlDialect extends AbstractSqlDialect {
         List<String> columns = new ArrayList<>();
         List<String> prefixed = new ArrayList<>();
         for (String column : index.getColumns()) {
-            if (column != null && narrowed.containsKey(column.toUpperCase(Locale.ROOT))) {
+            String override = column == null ? null
+                    : narrowed.get(column.toUpperCase(Locale.ROOT));
+            if (override != null && isLobTypeName(override)) {
                 columns.add(quoteIdentifier(column) + "(" + INDEX_PREFIX_CHARS + ")");
                 prefixed.add(column);
             } else {

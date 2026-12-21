@@ -1508,6 +1508,7 @@ public class SyncEngine {
                 } catch (StopRequestedException | LockLostException | PoolContentionException e) {
                     // Not a table failure: the whole cycle must stop here (a pool that ran
                     // dry mid-table defers the run, it does not fail the table).
+                    FullLoadActivity.removeLive(ctx.projectId(), table.getName());
                     throw e;
                 } catch (RuntimeException e) {
                     // A mapping or dialect defect on one table must not stop every table after
@@ -1521,6 +1522,7 @@ public class SyncEngine {
                     stateWriter.recordLog(ctx.projectId(), ObjectType.DATA, table.getName(),
                             ChangeType.ERROR, msg, false, 0);
                     forgetVerifiedShape(ctx, table);
+                    FullLoadActivity.removeLive(ctx.projectId(), table.getName());
                 }
             }
         } finally {
@@ -1737,6 +1739,7 @@ public class SyncEngine {
             stateWriter.flushAdvances();
             return new TableOutcome(local, null);
         } catch (StopRequestedException | LockLostException | PoolContentionException e) {
+            FullLoadActivity.removeLive(ctx.projectId(), table.getName());
             return new TableOutcome(local, e);
         } catch (SQLException | RuntimeException e) {
             String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -1746,6 +1749,7 @@ public class SyncEngine {
             stateWriter.recordLog(ctx.projectId(), ObjectType.DATA, table.getName(),
                     ChangeType.ERROR, msg, false, 0);
             forgetVerifiedShape(ctx, table);
+            FullLoadActivity.removeLive(ctx.projectId(), table.getName());
             return new TableOutcome(local, null);
         }
     }
@@ -2075,6 +2079,9 @@ public class SyncEngine {
             // target). Incremental cycles still batch their advances in one commit.
             stateWriter.flushAdvances();
         }
+        // A recurring FULL_COMPARE load is not initialLoad and may queue no advance when
+        // nothing changed; clear its live stream entry here once the load itself is done.
+        FullLoadActivity.removeLive(ctx.projectId(), table.getName());
 
         result.setTablesProcessed(result.getTablesProcessed() + 1);
         long changed = tableResult.getRowsChanged();

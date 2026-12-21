@@ -1056,6 +1056,17 @@ public final class JdbcRowMapper {
     public static void bindParameter(PreparedStatement ps, int idx, Object value,
                                      com.qqmu.jync.service.converter.SqlDialect dialect)
             throws SQLException {
+        if (value instanceof CharSequence text && dialect != null
+                && dialect.family() == com.qqmu.jync.model.DatabaseType.DialectFamily.SQLSERVER
+                && hasNonAscii(text)) {
+            // SQL Server presets set sendStringParametersAsUnicode=false so varchar
+            // predicates stay index-seekable. A non-ASCII string bound through setObject is
+            // encoded in the database code page and characters outside it become '?', which
+            // corrupts a keyset boundary (the next page can repeat or skip rows). ASCII
+            // values keep the varchar path; non-ASCII uses NVARCHAR for this parameter.
+            ps.setNString(idx, text.toString());
+            return;
+        }
         if (value instanceof LocalDateTime wall) {
             if (dialect != null && dialect.bindsWallClockAsTimestampObject()) {
                 // ClickHouse JDBC applies the JVM zone to LocalDateTime; the Timestamp object
@@ -1069,6 +1080,15 @@ public final class JdbcRowMapper {
             }
         }
         ps.setObject(idx, value);
+    }
+
+    private static boolean hasNonAscii(CharSequence value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) > 0x7F) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean usesUtcCalendar(

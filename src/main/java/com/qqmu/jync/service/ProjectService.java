@@ -3249,6 +3249,23 @@ public class ProjectService {
                         agg.maxRange + 1,
                         (int) Math.min(agg.rangesDone, Integer.MAX_VALUE),
                         agg.keyedRows + agg.keylessRows, agg.lastUpdatedAt)));
+        // Single-stream full loads (keyless, small-table fast path, chunk-size 0, or the
+        // low-correlation fallback) write no chunk checkpoints. Their rows are only in the
+        // persisted progress row at the end, so merge the node's live counter here to keep
+        // the 2-second status page moving while data is arriving.
+        java.util.Set<String> known = new java.util.HashSet<>();
+        for (String existing : result.keySet()) {
+            if (existing != null) {
+                known.add(existing.toUpperCase(Locale.ROOT));
+            }
+        }
+        com.qqmu.jync.service.sync.FullLoadActivity.liveStreams(projectId)
+                .forEach((key, live) -> {
+                    if (!known.contains(key)) {
+                        result.put(live.tableName(), new FullLoadProgress(0, 1, 0,
+                                Math.max(0L, live.rowsCopied()), live.updatedAt()));
+                    }
+                });
         return result;
     }
 

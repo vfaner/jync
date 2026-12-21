@@ -123,6 +123,8 @@ class DataSyncServiceParallelLoadTest {
      */
     @Test
     void aLargeTextKeyFallsBackToSequentialScanWhenBoundarySamplingFails() throws SQLException {
+        // A non-MySQL family: MySQL now keeps keyset chunks (clustered PK order) instead.
+        sourceCfg.setType(DatabaseType.ORACLE);
         exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
         exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
         exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
@@ -178,7 +180,63 @@ class DataSyncServiceParallelLoadTest {
     }
 
     @Test
+    void aLargeTextKeyOnMysqlFallsBackToSequentialChunksWhenSamplingFails() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
+                + " ('k04','v4'), ('k05','v5')");
+        sourceCfg.setType(DatabaseType.MYSQL);
+        List<String> sourceSql = new ArrayList<>();
+        Connection sourceProxy = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args != null
+                            && args.length > 0 && args[0] instanceof String sql) {
+                        if (sql.contains("NTILE")) {
+                            throw new SQLException("MySQL rejected window sampling");
+                        }
+                        sourceSql.add(sql);
+                    }
+                    return invoke(source, method, args);
+                });
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext custom = ctx.toBuilder()
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = textItemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(4, 1_000).syncTable(sourceProxy, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), custom);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getResumableLoad()).isTrue();
+        ArgumentCaptor<ChunkCheckpoint> saved =
+                ArgumentCaptor.forClass(ChunkCheckpoint.class);
+        org.mockito.Mockito.verify(checkpoints, atLeastOnce()).save(saved.capture());
+        assertThat(saved.getAllValues()).anyMatch(cp ->
+                ChunkCheckpoint.STATUS_CHUNK.equals(cp.getStatus())
+                        && cp.getRowsCopied() == 5);
+        assertThat(LogCapture.messagesAt(Level.INFO, logs))
+                .anyMatch(message -> message.contains("sequentially in chunks"));
+    }
+
+    @Test
     void aLargeTextKeyWithNonEmptyTargetAlsoUsesOneSequentialScan() throws SQLException {
+        // A non-MySQL family: MySQL now keeps keyset chunks (clustered PK order) instead.
+        sourceCfg.setType(DatabaseType.ORACLE);
         exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
         exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
         exec(source, "INSERT INTO ITEMS VALUES ('k01','v1'), ('k02','v2'), ('k03','v3'),"
@@ -247,7 +305,7 @@ class DataSyncServiceParallelLoadTest {
                 })
                 .build();
         when(checkpoints.findByProjectIdAndTableName(7L, "ITEMS")).thenReturn(List.of(
-                new ChunkCheckpoint(7L, "ITEMS", 0, 0, "PHYSICAL_CTID", 2,
+                new ChunkCheckpoint(7L, "ITEMS", 0, 0, "PHYSICAL_CTID:77", 2,
                         ChunkCheckpoint.STATUS_RANGE_DONE, 0L, 1L)));
         TableMeta table = textItemsMeta();
         table.setApproximateRowCount(2_000_000L);
@@ -269,7 +327,7 @@ class DataSyncServiceParallelLoadTest {
                 .hasSize(1);
         ArgumentCaptor<ChunkCheckpoint> saved = ArgumentCaptor.forClass(ChunkCheckpoint.class);
         verify(checkpoints).save(saved.capture());
-        assertThat(saved.getValue().getLastPkJson()).isEqualTo("PHYSICAL_CTID");
+        assertThat(saved.getValue().getLastPkJson()).isEqualTo("PHYSICAL_CTID:77");
         assertThat(saved.getValue().getRangeLower()).isEqualTo(1L);
         assertThat(saved.getValue().getRangeUpper()).isEqualTo(2L);
         verify(checkpoints).deleteByProjectIdAndTableName(7L, "ITEMS");
@@ -347,6 +405,42 @@ class DataSyncServiceParallelLoadTest {
         assertThat(result.isSuccess()).as(result.getError()).isTrue();
         assertThat(count(target, "ITEMS")).isEqualTo(5);
         assertThat(result.getResumableLoad()).isFalse();
+        assertThat(LogCapture.messagesAt(Level.WARN, logs))
+                .anyMatch(message -> message.contains("one sequential scan"));
+    }
+
+    @Test
+    void lowCorrelationIsCheckedForOtherPostgresFamilyPresetsToo() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES (1,'v1'), (2,'v2'), (3,'v3'),"
+                + " (4,'v4'), (5,'v5')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection wrappedSource = wrapPostgresProbe(source, sourceSql, 0.02d, false);
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext hgCtx = ctx.toBuilder()
+                .sourceType(DatabaseType.HIGHGO)
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = itemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(4, 2).syncTable(wrappedSource, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), hgCtx);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
         assertThat(LogCapture.messagesAt(Level.WARN, logs))
                 .anyMatch(message -> message.contains("one sequential scan"));
     }
@@ -1261,6 +1355,9 @@ class DataSyncServiceParallelLoadTest {
                         if (sql.contains("pg_relation_size")) {
                             return fakePreparedStatement(new Object[][]{{2L}});
                         }
+                        if (sql.contains("pg_relation_filenode")) {
+                            return fakePreparedStatement(new Object[][]{{77L}});
+                        }
                         if (sql.contains("ctid >=")) {
                             sqlLog.add(sql);
                             return invoke(real, method, new Object[]{"SELECT * FROM ITEMS"});
@@ -1272,10 +1369,19 @@ class DataSyncServiceParallelLoadTest {
                         return Proxy.newProxyInstance(Statement.class.getClassLoader(),
                                 new Class<?>[]{Statement.class}, (sp, sm, sa) -> {
                                     if ("executeQuery".equals(sm.getName()) && sa != null
+                                            && sa.length > 0 && sa[0] instanceof String sql) {
+                                        if (sql.contains("EXPLAIN")) {
+                                            return fakeResultSet(new Object[][]{{
+                                                    tidRangeScan ? "Tid Range Scan" : "Seq Scan"}});
+                                        }
+                                        if (sql.contains("pg_export_snapshot")) {
+                                            return fakeResultSet(new Object[][]{{"snap-test-1"}});
+                                        }
+                                    }
+                                    if ("execute".equals(sm.getName()) && sa != null
                                             && sa.length > 0 && sa[0] instanceof String sql
-                                            && sql.contains("EXPLAIN")) {
-                                        return fakeResultSet(new Object[][]{{
-                                                tidRangeScan ? "Tid Range Scan" : "Seq Scan"}});
+                                            && sql.contains("SET TRANSACTION")) {
+                                        return false;
                                     }
                                     return invoke(delegate, sm, sa);
                                 });

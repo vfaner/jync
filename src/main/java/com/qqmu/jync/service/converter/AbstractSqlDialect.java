@@ -2,6 +2,7 @@ package com.qqmu.jync.service.converter;
 
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -693,7 +694,11 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         sb.append("CREATE TABLE ").append(qualify(targetSchema, targetTable)).append(" (\n");
 
         List<String> defs = new ArrayList<>();
-        Map<String, String> typeOverrides = createColumnTypeOverrides(table, sourceType);
+        Map<String, String> typeOverrides = new LinkedHashMap<>(
+                createColumnTypeOverrides(table, sourceType));
+        if (appliesKeyWidthSeparately()) {
+            applyKeyWidthOverrides(table, sourceType, typeOverrides);
+        }
         for (ColumnMeta col : table.getColumns()) {
             defs.add("  " + columnDefinition(col, sourceType, typeOverrides.get(keyOf(col)),
                     true, includeColumnCharset));
@@ -861,6 +866,253 @@ public abstract class AbstractSqlDialect implements SqlDialect {
      * Target column types chosen for the whole table instead of per column, keyed by
      * {@link #keyOf(ColumnMeta)}. Empty when the target has no whole-table constraint.
      */
+    /**
+     * Maximum key length (bytes) for this target's PRIMARY KEY and secondary UNIQUE indexes.
+     * 0 means the product does not advertise a limit here (no key-width narrowing).
+     */
+    protected long maxPrimaryKeyBytes() {
+        return 0L;
+    }
+
+    protected long maxUniqueKeyBytes() {
+        return maxPrimaryKeyBytes();
+    }
+
+    /** Worst-case bytes per character of a text key column in the target declaration. */
+    protected int keyTextBytesPerChar(ColumnMeta col, DatabaseType sourceType,
+                                      String effectiveType) {
+        return 4;
+    }
+
+    /** Target declaration for a text key column narrowed to {@code chars} characters. */
+    protected String narrowedKeyTextType(ColumnMeta col, DatabaseType sourceType,
+                                         String effectiveType, int chars) {
+        return varcharType(Math.max(1, chars));
+    }
+
+    /**
+     * Narrows text columns participating in the primary key or a secondary unique index so
+     * the target can actually create that key. A source VARCHAR(800) utf8mb4 column mapped
+     * verbatim exceeds InnoDB's 3072-byte key; Oracle maps VARCHAR2(1500) to CLOB (which
+     * cannot be a primary key); SQL Server maps NVARCHAR(500) to a 1000-byte key above the
+     * clustered-index limit. We keep the longest prefix the target can index rather than
+     * letting CREATE TABLE fail; values that exceed the narrowed declaration fail at write
+     * time (never silently truncated).
+     */
+    protected boolean appliesKeyWidthSeparately() {
+        return true;
+    }
+
+    protected void applyKeyWidthOverrides(TableMeta table, DatabaseType sourceType,
+                                          Map<String, String> typeOverrides) {
+        long pkBudget = maxPrimaryKeyBytes();
+        long uniqueBudget = maxUniqueKeyBytes();
+        if ((pkBudget <= 0 && uniqueBudget <= 0) || table == null
+                || table.getColumns() == null || table.getColumns().isEmpty()) {
+            return;
+        }
+        Map<String, ColumnMeta> byName = new LinkedHashMap<>();
+        Map<String, String> effective = new LinkedHashMap<>();
+        Map<String, Integer> chars = new LinkedHashMap<>();
+        for (ColumnMeta col : table.getColumns()) {
+            if (col == null || col.getName() == null) {
+                continue;
+            }
+            String key = keyOf(col);
+            byName.put(key, col);
+            String type = typeOverrides.getOrDefault(key, mapType(col, sourceType));
+            effective.put(key, type);
+            int length = textTypeChars(type, col);
+            if (length > 0) {
+                chars.put(key, length);
+            }
+        }
+        if (pkBudget > 0 && table.getPrimaryKeys() != null
+                && !table.getPrimaryKeys().isEmpty()) {
+            fitKeyColumns(table, sourceType, "PRIMARY KEY", table.getPrimaryKeys(),
+                    pkBudget, byName, effective, chars, typeOverrides);
+        }
+        if (uniqueBudget > 0 && table.getIndexes() != null) {
+            for (IndexMeta index : table.getIndexes()) {
+                if (index == null || !index.isUnique() || index.isPrimaryKey()
+                        || index.getColumns() == null || index.getColumns().isEmpty()) {
+                    continue;
+                }
+                fitKeyColumns(table, sourceType,
+                        "UNIQUE index " + (index.getName() == null ? "" : index.getName()),
+                        index.getColumns(), uniqueBudget, byName, effective, chars,
+                        typeOverrides);
+            }
+        }
+    }
+
+    private void fitKeyColumns(TableMeta table, DatabaseType sourceType, String label,
+                               List<String> keyColumns, long budget,
+                               Map<String, ColumnMeta> byName,
+                               Map<String, String> effective,
+                               Map<String, Integer> chars,
+                               Map<String, String> typeOverrides) {
+        List<String> textKeys = new ArrayList<>();
+        List<Integer> byteCosts = new ArrayList<>();
+        long fixed = 0L;
+        for (String column : keyColumns) {
+            if (column == null) {
+                continue;
+            }
+            String key = column.toUpperCase(Locale.ROOT);
+            ColumnMeta col = byName.get(key);
+            if (col == null) {
+                continue;
+            }
+            String type = effective.get(key);
+            if (chars.containsKey(key)) {
+                int bpc = Math.max(1, keyTextBytesPerChar(col, sourceType, type));
+                textKeys.add(key);
+                byteCosts.add(bpc);
+            } else {
+                fixed += keyFixedBytes(col, type);
+            }
+        }
+        if (textKeys.isEmpty()) {
+            if (fixed > budget) {
+                log.warn("Table {} {} needs about {} key byte(s) on {} (limit {}); widen the"
+                        + " target key limit or shorten the source key columns.",
+                        table.getName(), label, fixed, getClass().getSimpleName(), budget);
+            }
+            return;
+        }
+        if (fixed >= budget) {
+            log.warn("Table {} {} has non-text key columns needing about {} byte(s) on {},"
+                    + " already above the {} byte limit; the key cannot be created as declared.",
+                    table.getName(), label, fixed, getClass().getSimpleName(), budget);
+            return;
+        }
+        long available = budget - fixed;
+        long total = 0L;
+        for (int i = 0; i < textKeys.size(); i++) {
+            total += (long) chars.get(textKeys.get(i)) * byteCosts.get(i);
+        }
+        if (total <= available) {
+            return;
+        }
+        int[] limits = new int[textKeys.size()];
+        for (int i = 0; i < textKeys.size(); i++) {
+            long original = chars.get(textKeys.get(i));
+            limits[i] = (int) Math.max(1L, Math.min(original,
+                    original * available / Math.max(1L, total)));
+        }
+        long used = 0L;
+        for (int i = 0; i < limits.length; i++) {
+            used += (long) limits[i] * byteCosts.get(i);
+        }
+        while (used > available) {
+            int largest = -1;
+            long largestBytes = 0L;
+            for (int i = 0; i < limits.length; i++) {
+                if (limits[i] > 1 && (long) limits[i] * byteCosts.get(i) > largestBytes) {
+                    largest = i;
+                    largestBytes = (long) limits[i] * byteCosts.get(i);
+                }
+            }
+            if (largest < 0) {
+                break;
+            }
+            limits[largest]--;
+            used -= byteCosts.get(largest);
+        }
+        if (used > available) {
+            log.warn("Table {} {} cannot fit its text columns into {} target key byte(s);"
+                    + " even one character per column needs about {} byte(s). CREATE TABLE"
+                    + " may still fail on the target key limit.",
+                    table.getName(), label, budget, used);
+            return;
+        }
+        List<String> changes = new ArrayList<>();
+        for (int i = 0; i < textKeys.size(); i++) {
+            String key = textKeys.get(i);
+            int original = chars.get(key);
+            if (limits[i] >= original) {
+                continue;
+            }
+            ColumnMeta col = byName.get(key);
+            String oldType = effective.get(key);
+            String newType = narrowedKeyTextType(col, sourceType, oldType, limits[i]);
+            typeOverrides.put(key, newType);
+            effective.put(key, newType);
+            chars.put(key, limits[i]);
+            changes.add(col.getName() + " " + oldType + " -> " + newType);
+        }
+        if (!changes.isEmpty()) {
+            log.warn("Table {} {} narrowed column(s) {} for the {} byte target key limit;"
+                    + " source values longer than the target declaration will fail at"
+                    + " write time instead of being truncated.",
+                    table.getName(), label, String.join(", ", changes), budget);
+        }
+    }
+
+    private static long keyFixedBytes(ColumnMeta col, String type) {
+        if (type != null) {
+            String upper = type.trim().toUpperCase(Locale.ROOT);
+            if (upper.startsWith("BINARY(") || upper.startsWith("VARBINARY(")
+                    || upper.startsWith("RAW(")) {
+                int open = upper.indexOf('(');
+                int close = upper.indexOf(')', open + 1);
+                if (open > 0 && close > open) {
+                    try {
+                        return Long.parseLong(upper.substring(open + 1, close).trim());
+                    } catch (NumberFormatException ignored) {
+                        // fall through to the JDBC width
+                    }
+                }
+            }
+        }
+        return switch (col.getJdbcType()) {
+            case Types.TINYINT, Types.BOOLEAN, Types.BIT -> 1;
+            case Types.SMALLINT -> 2;
+            case Types.INTEGER, Types.REAL, Types.FLOAT -> 4;
+            case Types.BIGINT, Types.DOUBLE, Types.DATE, Types.TIME -> 8;
+            case Types.TIMESTAMP -> 12;
+            case Types.NUMERIC, Types.DECIMAL -> 16;
+            default -> 16;
+        };
+    }
+
+    /** Declared character width of a mapped text type, or 0 for a non-text type. */
+    private static int textTypeChars(String type, ColumnMeta col) {
+        if (type == null) {
+            return 0;
+        }
+        String upper = type.trim().toUpperCase(Locale.ROOT);
+        if (upper.startsWith("LONGTEXT") || upper.startsWith("MEDIUMTEXT")
+                || upper.startsWith("TEXT") || upper.startsWith("CLOB")
+                || upper.startsWith("NCLOB")) {
+            // A key column mapped to a LOB (Oracle wide VARCHAR2, unknown-width text) must
+            // be narrowed to the target's indexable width, not emitted as an illegal LOB
+            // key; an unknown declared width is treated as unbounded and gets the max.
+            return col.getSize() == null || col.getSize() <= 0
+                    ? Integer.MAX_VALUE : col.getSize();
+        }
+        if (!(upper.startsWith("CHAR") || upper.startsWith("VARCHAR")
+                || upper.startsWith("NCHAR") || upper.startsWith("NVARCHAR")
+                || upper.startsWith("VARCHAR2"))) {
+            return 0;
+        }
+        int open = upper.indexOf('(');
+        if (open < 0) {
+            return col.getSize() == null ? 0 : col.getSize();
+        }
+        int close = upper.indexOf(')', open + 1);
+        if (close <= open) {
+            return 0;
+        }
+        String body = upper.substring(open + 1, close).trim().split("[ ,]")[0];
+        try {
+            return Integer.parseInt(body);
+        } catch (NumberFormatException e) {
+            return col.getSize() == null ? 0 : col.getSize();
+        }
+    }
+
     protected Map<String, String> createColumnTypeOverrides(TableMeta table,
                                                             DatabaseType sourceType) {
         return java.util.Collections.emptyMap();

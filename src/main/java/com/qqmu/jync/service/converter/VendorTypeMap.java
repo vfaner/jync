@@ -91,10 +91,27 @@ public final class VendorTypeMap {
         }
         if (sourceType != null
                 && sourceType.getFamily() == DatabaseType.DialectFamily.MYSQL
-                && jdbcType == Types.BIGINT && typeName != null) {
-            String name = typeName.trim().toUpperCase(Locale.ROOT);
-            if (name.startsWith("BIGINT") && name.contains("UNSIGNED")) {
-                return Types.DECIMAL;
+                && typeName != null) {
+            String name = typeName.trim().toUpperCase(Locale.ROOT)
+                    .replaceAll("\\s+", " ");
+            if (name.contains("UNSIGNED")) {
+                if (jdbcType == Types.BIGINT && name.startsWith("BIGINT")) {
+                    return Types.DECIMAL;
+                }
+                // Mirror the DDL widening in AbstractSqlDialect: the JDBC bind type must
+                // cover the unsigned range too. The SQL Server bulk stream encodes values
+                // according to this type and casts them to the short/int it names, so a
+                // SMALLINT UNSIGNED value like 40000 bound as SMALLINT became -25536.
+                if (jdbcType == Types.TINYINT && name.startsWith("TINYINT")) {
+                    return Types.SMALLINT;
+                }
+                if (jdbcType == Types.SMALLINT && name.startsWith("SMALLINT")) {
+                    return Types.INTEGER;
+                }
+                if (jdbcType == Types.INTEGER
+                        && (name.startsWith("INT") || name.startsWith("MEDIUMINT"))) {
+                    return Types.BIGINT;
+                }
             }
         }
         if (jdbcType == Types.BIT && precision != null && precision > 1) {

@@ -260,17 +260,8 @@ public class EtlBatchService {
                 ? requireDerivedUpsertKeys(form.getSourceDbId(), ordered, sharedKeys)
                 : Map.of();
 
-        EtlBatch batch = new EtlBatch();
-        batch.setName(form.getName().trim());
-        batch.setDescription(trimToNull(form.getDescription()));
-        batch.setCronExpression(trimToNull(form.getCronExpression()));
-        batch.setTimeoutSeconds(form.getTimeoutSeconds());
-        batch.setEnabled(false);
-        batch.setSourceDbId(form.getSourceDbId());
-        batch.setTargetDbId(form.getTargetDbId());
-        batch.setTargetKind(form.getTargetKindOrDefault());
-        batch.setOwnerUsername(actor.username());
-        batch = batchRepository.save(batch);
+        EtlBatch batch = batchRepository.save(
+                newBatch(form, form.getTargetKindOrDefault(), actor));
 
         List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
                 writeMode, sharedKeys, derivedKeys);
@@ -306,6 +297,16 @@ public class EtlBatchService {
         Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
                 form.getSourceDbId(), ordered, sharedKeys);
 
+        EtlBatch batch = batchRepository.save(newBatch(form, EtlTargetKind.KAFKA, actor));
+        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
+                EtlWriteMode.UPSERT, sharedKeys, derivedKeys);
+        taskRepository.saveAll(created);
+        events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
+        return created.size();
+    }
+
+    private static EtlBatch newBatch(EtlBatch form, EtlTargetKind targetKind,
+                                     AccessGuard actor) {
         EtlBatch batch = new EtlBatch();
         batch.setName(form.getName().trim());
         batch.setDescription(trimToNull(form.getDescription()));
@@ -314,14 +315,9 @@ public class EtlBatchService {
         batch.setEnabled(false);
         batch.setSourceDbId(form.getSourceDbId());
         batch.setTargetDbId(form.getTargetDbId());
-        batch.setTargetKind(EtlTargetKind.KAFKA);
+        batch.setTargetKind(targetKind);
         batch.setOwnerUsername(actor.username());
-        batch = batchRepository.save(batch);
-        List<EtlTask> created = buildMembers(batch, ordered, catalog.schema(), source,
-                EtlWriteMode.UPSERT, sharedKeys, derivedKeys);
-        taskRepository.saveAll(created);
-        events.publishEvent(new EtlBatchChangedEvent(batch.getId(), false));
-        return created.size();
+        return batch;
     }
 
     /** Table selection for a target without tables: only the source catalog and duplicates. */

@@ -150,6 +150,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     private volatile String lastFile;
 
     private final AtomicReference<Throwable> lastFailure = new AtomicReference<>();
+    /** True when {@link #lastFailure} came from a communication drop that keep-alive may heal. */
+    private final java.util.concurrent.atomic.AtomicBoolean lastFailureCommunication =
+            new java.util.concurrent.atomic.AtomicBoolean();
     /**
      * Set by {@link #transactionSink()} when the TARGET rejected a transaction. The handler
      * rethrows the same failure, and its own budget (schema-mismatch / apply / connectivity)
@@ -194,10 +197,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
     /** Minimum demonstrated connection lifetime before the backoff resets (ruling R3b). */
     static final long MIN_BACKOFF_RESET_DWELL_MS = 30_000L;
-
-    /** Idle target-table presence probe interval; cheap enough to catch manual drops promptly. */
-    static final long TARGET_TABLE_CHECK_INTERVAL_MS = 30_000L;
-    private volatile long lastTargetTableCheckMs;
 
     public CdcConsumer(Project project, SyncLockService.LockHandle lock, SyncContext ctx,
                        BinlogClientFactory clientFactory, CdcPositionStore positionStore,
@@ -325,6 +324,7 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     }
                 }
                 lastFailure.set(null);
+                lastFailureCommunication.set(false);
                 connectedAtNs.set(0L);                             // R3b:本轮连接的存活计时从零起
                 CdcPosition resume = positionStore.find(projectId).orElse(null);
                 if (resume == null || !Boolean.TRUE.equals(resume.isBaselineDone())) {
@@ -611,12 +611,15 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 Thread.currentThread().interrupt();
                 return;
             }
-            long now = System.currentTimeMillis();
-            if (now - lastTargetTableCheckMs >= TARGET_TABLE_CHECK_INTERVAL_MS) {
-                lastTargetTableCheckMs = now;
-                CdcTargetTableMissingException missing = detectMissingTargetTable();
+            if (targetRepair != null) {
+                CdcTargetTableMissingException missing =
+                        targetRepair.detectMissingTargetIfDue(ctx);
                 if (missing != null) {
-                    lastFailure.compareAndSet(null, missing);
+                    // Replace a stale communication failure a successful keep-alive reconnect
+                    // left behind; otherwise the repair gate would classify the old transient
+                    // error and delay rebuilding the missing table.
+                    lastFailureCommunication.set(false);
+                    lastFailure.set(missing);
                     log.warn("CDC target table {} disappeared while the stream was idle;"
                             + " dropping the stream so targeted repair can rebuild and"
                             + " reload it from the same position",
@@ -628,65 +631,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /**
-     * Periodic safety net for a manually dropped target table while no source events are
-     * arriving: streaming repair normally triggers on an apply failure, but an idle stream
-     * would otherwise never notice the deletion. Returns a sentinel for the first selected
-     * table whose target is absent; null when all exist or the check cannot be performed.
-     */
+    /** Delegates the idle probe to the shared targeted-repair service. */
     CdcTargetTableMissingException detectMissingTargetTable() {
-        if (targetRepair == null || ctx == null || ctx.getConfig() == null
-                || ctx.getProject() == null || ctx.getTargetConfig() == null
-                || ctx.getProject().getTargetKindOrDefault()
-                        != com.qqmu.jync.model.SyncTargetKind.JDBC
-                || !ctx.getConfig().isSyncData()
-                || dataSourceManager == null) {
-            return null;
-        }
-        java.util.Set<String> selected = ctx.getConfig().getTables();
-        if (selected == null || selected.isEmpty()) {
-            return null;
-        }
-        try (Connection target = dataSourceManager.getConnection(ctx.getTargetConfig())) {
-            java.util.Set<String> listed = null;
-            if (ctx.getTargetReader() != null) {
-                try {
-                    listed = new java.util.HashSet<>();
-                    for (String name : ctx.getTargetReader()
-                            .listTableNames(target, ctx.getTargetSchema())) {
-                        if (name != null) {
-                            listed.add(ctx.existingTargetTableKey(name));
-                        }
-                    }
-                } catch (SQLException | RuntimeException listingFailed) {
-                    listed = null;
-                    log.debug("Could not list target tables while idle: {}",
-                            listingFailed.toString());
-                }
-            }
-            for (String sourceTable : selected) {
-                if (sourceTable == null || sourceTable.isBlank()) {
-                    continue;
-                }
-                String targetTable = ctx.getConfig().targetTableName(sourceTable);
-                if (listed != null && !listed.isEmpty()) {
-                    if (listed.contains(ctx.existingTargetTableKey(targetTable))) {
-                        continue;
-                    }
-                } else if (com.qqmu.jync.util.TargetTableVerifier.tableExists(target,
-                        ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
-                        ctx.targetPreservesIdentifierCase())) {
-                    continue;
-                }
-                return new CdcTargetTableMissingException(sourceTable, targetTable,
-                        ctx.getTargetSchema(), new SQLException(
-                                "target table " + targetTable + " is missing"
-                                        + " (detected while the CDC stream was idle)"));
-            }
-        } catch (SQLException | RuntimeException e) {
-            log.debug("Could not check selected target tables while idle: {}", e.toString());
-        }
-        return null;
+        return targetRepair == null ? null : targetRepair.detectMissingTarget(ctx);
     }
 
     /**
@@ -991,6 +938,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         client.registerLifecycleListener(new BinaryLogClient.AbstractLifecycleListener() {
             @Override
             public void onConnect(BinaryLogClient client) {
+                if (lastFailureCommunication.compareAndSet(true, false)) {
+                    // Keep-alive reconnected the same client after a half-open socket; the
+                    // earlier communication failure is history and must not mask a later
+                    // missing-target probe or get reported as this connection's cause.
+                    lastFailure.set(null);
+                }
                 handler.resetForReconnect();                     // keep-alive may reconnect the same client mid-tx
                 clearGroupPoison();                              // a replay starts from the last persisted position
                 stats.setConnected(true);
@@ -1005,12 +958,15 @@ public final class CdcConsumer implements ManagedCdcConsumer {
 
             @Override
             public void onCommunicationFailure(BinaryLogClient client, Exception e) {
+                lastFailureCommunication.set(true);
                 lastFailure.set(e);                              // 本次连接的终止原因
             }
 
             @Override
             public void onEventDeserializationFailure(BinaryLogClient client, Exception e) {
-                lastFailure.compareAndSet(null, e);
+                if (lastFailure.compareAndSet(null, e)) {
+                    lastFailureCommunication.set(false);
+                }
                 int failures = deserializationFailures.incrementAndGet();
                 // The connector swallows a decode failure and continues reading the next
                 // event: the undecoded event would be skipped and the next commit would
@@ -1036,7 +992,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // The keep-alive thread gave up; surface its real cause so the outer
                 // reconnect loop classifies/backoffs instead of treating this as a clean
                 // EOF and losing e.g. an authentication or server-id error.
-                lastFailure.compareAndSet(null, cause);
+                if (lastFailure.compareAndSet(null, cause)) {
+                    lastFailureCommunication.set(true);
+                }
                 stats.setConnected(false);
             }
         });
@@ -1430,6 +1388,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 target.applyTruncate(tc.binding, tc.truncateRestartIdentity());
             }
         }
+        // Upserts across every table before any delete: a transaction may move a child's FK
+        // to a newly inserted parent and delete the old parent; deleting per table as it
+        // appears in the binlog would remove the old parent before the child repoints away
+        // from it (FK violation on targets that enforce constraints).
         for (CdcEventStreamHandler.TableChange tc : changes) {
             List<Map<String, Object>> full = tc.fullUpserts();
             if (!full.isEmpty()) {
@@ -1452,6 +1414,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     target.applyUpserts(tc.binding, full);
                 }
             }
+        }
+        for (CdcEventStreamHandler.TableChange tc : changes) {
             List<Map<String, Object>> partial = tc.partialUpserts();
             if (!partial.isEmpty()) {
                 int missed = target.applyPartialUpdates(tc.binding, partial);
@@ -1459,6 +1423,8 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                     recordMissedPartialUpdates(tc.binding, missed);
                 }
             }
+        }
+        for (CdcEventStreamHandler.TableChange tc : changes) {
             List<Map<String, Object>> deletes = tc.deletes();
             if (!deletes.isEmpty()) {
                 target.applyDeletes(tc.binding, deletes);

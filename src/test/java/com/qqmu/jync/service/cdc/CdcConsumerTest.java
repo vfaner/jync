@@ -168,12 +168,15 @@ class CdcConsumerTest {
         DataSourceManager dsm = mock(DataSourceManager.class);
         when(dsm.getConnection(target))
                 .thenAnswer(inv -> java.sql.DriverManager.getConnection(url, "sa", ""));
+        CdcTargetRepairService repair = new CdcTargetRepairService(dsm,
+                mock(com.qqmu.jync.service.sync.SyncEngine.class),
+                mock(SyncStateWriter.class),
+                mock(CdcDdlTaskReconciler.class), new SyncProperties());
         CdcConsumer consumer = new CdcConsumer(project, mock(SyncLockService.LockHandle.class),
                 ctx, mock(BinlogClientFactory.class), mock(CdcPositionStore.class),
                 mock(CdcBaselineService.class), mock(SyncTaskStore.class),
                 mock(SyncStateWriter.class), dsm, new CdcRuntimeStats(), new SyncProperties(),
-                new CdcTargetTransactionFactory(new CdcRuntimeStats(), 30),
-                mock(CdcTargetRepairService.class));
+                new CdcTargetTransactionFactory(new CdcRuntimeStats(), 30), repair);
 
         CdcTargetTableMissingException missing = consumer.detectMissingTargetTable();
         assertThat((Object) missing).isNotNull();

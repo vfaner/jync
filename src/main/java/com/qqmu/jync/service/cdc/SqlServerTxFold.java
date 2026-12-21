@@ -227,7 +227,9 @@ final class SqlServerTxFold {
      * arbitrary order within one __$seqval) can claim its own before-image first; only the
      * remaining before-images are paired FIFO with these moved-key after-images.
      */
-    private final Map<String, Map<CdcTableBinding, ArrayDeque<Map<String, Object>>>>
+    private record DeferredUpdate(Map<String, Object> row, boolean partial) { }
+
+    private final Map<String, Map<CdcTableBinding, ArrayDeque<DeferredUpdate>>>
             deferredUpdates = new LinkedHashMap<>();
 
     /**
@@ -313,6 +315,15 @@ final class SqlServerTxFold {
      */
     boolean accept(String txLsn, CdcTableBinding binding, int op, Map<String, Object> row,
                    boolean partial) {
+        // A moved-key op=4 waits for the remaining same-seqval rows (an unchanged-key op=4
+        // may still need its exact before-image, and CDC returns op=4 peers in arbitrary
+        // order). Ordering is by (__$start_lsn, __$seqval, __$operation), so the next op=1/2/3
+        // for this binding necessarily belongs to a later sequence value: settle deferred
+        // updates first, or a DELETE/INSERT of the new key that happened afterwards would be
+        // overwritten by the older update at transaction end.
+        if (op != 4) {
+            resolveDeferredFor(txLsn, binding);
+        }
         switch (op) {
             case 3:
                 // Update-before: never applied on its own; the paired op=4 decides whether
@@ -337,22 +348,14 @@ final class SqlServerTxFold {
                     return applyAfterImage(txLsn, binding, row, partial, before, key);
                 }
                 if (befores != null && !befores.isEmpty()) {
-                    if (partial) {
-                        // A partial image cannot be applied update-only under a moved key;
-                        // consume one pending before-image (preserving pair count) and skip.
-                        Map<String, Object> movedBefore = befores.pollFirst();
-                        if (movedBefore != null) {
-                            releaseBeforeCharge(txLsn, movedBefore);
-                            cleanupPending(txLsn, binding, befores);
-                        }
-                        return false;
-                    }
                     // Unresolved moved-key update: defer pairing until all unchanged-key
-                    // op=4 rows of this transaction have matched their exact before-images.
+                    // op=4 rows of this sequence have matched their exact before-images.
+                    // A partial image also defers so it cannot steal a later row's
+                    // before-image FIFO; it is skipped when the deferred queue resolves.
                     deferredUpdates.computeIfAbsent(txLsn, k -> new LinkedHashMap<>())
                             .computeIfAbsent(binding, k -> new ArrayDeque<>())
-                            .addLast(row);
-                    return true;
+                            .addLast(new DeferredUpdate(row, partial));
+                    return !partial;
                 }
                 return applyAfterImage(txLsn, binding, row, partial, null, key);
             }
@@ -424,29 +427,54 @@ final class SqlServerTxFold {
      * exact-key pair was handled as it arrived, so the remaining before-images pair FIFO
      * with the remaining after-images (the order the source logged both sets).
      */
+    private void resolveDeferredFor(String txLsn, CdcTableBinding binding) {
+        Map<CdcTableBinding, ArrayDeque<DeferredUpdate>> txDeferred =
+                deferredUpdates.get(txLsn);
+        if (txDeferred == null) {
+            return;
+        }
+        ArrayDeque<DeferredUpdate> queue = txDeferred.remove(binding);
+        if (queue == null || queue.isEmpty()) {
+            if (txDeferred.isEmpty()) {
+                deferredUpdates.remove(txLsn);
+            }
+            return;
+        }
+        if (txDeferred.isEmpty()) {
+            deferredUpdates.remove(txLsn);
+        }
+        Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
+        PendingBefore befores = txPending == null ? null : txPending.get(binding);
+        for (DeferredUpdate update : queue) {
+            Map<String, Object> before = befores == null ? null : befores.pollFirst();
+            if (before != null) {
+                releaseBeforeCharge(txLsn, before);
+            }
+            if (update.partial()) {
+                continue;   // partial moved-key update stays skipped, as before
+            }
+            applyAfterImage(txLsn, binding, update.row(), false, before,
+                    CdcPrimaryKey.of(update.row(), binding));
+        }
+        cleanupPending(txLsn, binding, befores);
+    }
+
     private void resolveDeferred() {
         if (deferredUpdates.isEmpty()) {
             return;
         }
-        for (Map.Entry<String, Map<CdcTableBinding, ArrayDeque<Map<String, Object>>>> txEntry
-                : deferredUpdates.entrySet()) {
-            String txLsn = txEntry.getKey();
-            for (Map.Entry<CdcTableBinding, ArrayDeque<Map<String, Object>>> entry
-                    : txEntry.getValue().entrySet()) {
-                CdcTableBinding binding = entry.getKey();
-                Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
-                PendingBefore befores = txPending == null ? null : txPending.get(binding);
-                for (Map<String, Object> row : entry.getValue()) {
-                    Map<String, Object> before = befores == null ? null : befores.pollFirst();
-                    if (before != null) {
-                        releaseBeforeCharge(txLsn, before);
-                    }
-                    applyAfterImage(txLsn, binding, row, false, before,
-                            CdcPrimaryKey.of(row, binding));
-                }
-                cleanupPending(txLsn, binding, befores);
+        for (String txLsn : new ArrayList<>(deferredUpdates.keySet())) {
+            Map<CdcTableBinding, ArrayDeque<DeferredUpdate>> byBinding =
+                    deferredUpdates.get(txLsn);
+            if (byBinding == null) {
+                continue;
+            }
+            for (CdcTableBinding binding : new ArrayList<>(byBinding.keySet())) {
+                resolveDeferredFor(txLsn, binding);
             }
         }
+        // Defensive: resolveDeferredFor removes every visited entry; clear anything left
+        // behind by a future branch so ordered() cannot see stale rows.
         deferredUpdates.clear();
     }
 

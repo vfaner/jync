@@ -330,6 +330,60 @@ class DataSyncServiceCursorRecoveryTest {
         assertThat(second.getNewCursorValue()).isNull();
     }
 
+    @Test
+    void compositePrimaryKeyNullCursorRescanIsThrottledBetweenRefreshes() throws SQLException {
+        exec(source, "CREATE TABLE PAIRS (K1 BIGINT, K2 BIGINT, NAME VARCHAR(50),"
+                + " UPDATED TIMESTAMP, PRIMARY KEY (K1, K2))");
+        exec(target, "CREATE TABLE PAIRS (K1 BIGINT, K2 BIGINT, NAME VARCHAR(50),"
+                + " UPDATED TIMESTAMP, PRIMARY KEY (K1, K2))");
+        exec(source, "INSERT INTO PAIRS VALUES"
+                + " (1, 1, 'a', TIMESTAMP '2026-01-01 00:00:01'),"
+                + " (2, 1, 'b', NULL)");
+        TableMeta pairs = new TableMeta();
+        pairs.setName("PAIRS");
+        pairs.getColumns().add(column("K1", Types.BIGINT));
+        pairs.getColumns().add(column("K2", Types.BIGINT));
+        pairs.getColumns().add(column("NAME", Types.VARCHAR));
+        com.qqmu.jync.dto.meta.ColumnMeta updated = column("UPDATED", Types.TIMESTAMP);
+        updated.setNullable(true);
+        pairs.getColumns().add(updated);
+        pairs.setPrimaryKeys(new java.util.ArrayList<>(java.util.List.of("K1", "K2")));
+        CursorStrategy byUpdated = CursorStrategy.timestamp("UPDATED", Types.TIMESTAMP,
+                "nullable updated timestamp");
+
+        SyncProgress progress = new SyncProgress();
+        DataSyncService.TableSyncResult seed =
+                service.syncTable(source, target, pairs, byUpdated, progress, ctx);
+        assertThat(seed.isSuccess()).isTrue();
+        progress.setInitialLoadDone(true);
+        progress.setLastSyncValue(seed.getNewCursorValue());
+
+        // First incremental poll establishes the NULL-scan state.
+        DataSyncService.TableSyncResult first =
+                service.syncTable(source, target, pairs, byUpdated, progress, ctx);
+        assertThat(first.isSuccess()).isTrue();
+        progress.setLastSyncValue(first.getNewCursorValue());
+
+        exec(source, "UPDATE PAIRS SET NAME = 'b2' WHERE K1 = 2");
+        DataSyncService.TableSyncResult throttled =
+                service.syncTable(source, target, pairs, byUpdated, progress, ctx);
+        assertThat(throttled.isSuccess()).isTrue();
+        assertThat(pairName(2)).as("full NULL rescan waits for the refresh interval")
+                .isEqualTo("b");
+
+        properties.setNullCursorRefreshMs(0);
+        progress.setLastSyncValue(throttled.getNewCursorValue());
+        service.syncTable(source, target, pairs, byUpdated, progress, ctx);
+        assertThat(pairName(2)).isEqualTo("b2");
+    }
+
+    private String pairName(long k1) throws SQLException {
+        try (Statement st = target.createStatement();
+             ResultSet rs = st.executeQuery("SELECT NAME FROM PAIRS WHERE K1 = " + k1)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
     private static TableMeta keyedItems() {
         TableMeta meta = new TableMeta();
         meta.setName("ITEMS");

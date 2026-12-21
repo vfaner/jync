@@ -749,6 +749,15 @@ public class CdcPositionStore {
                 }
             }
         }
+        // The same binlog anchor can still carry a newer GTID set (the same-anchor branch
+        // in advance() explicitly buffers it). Copy it here independently of the file/pos
+        // comparison: cmp == 0 previously skipped this assignment, so afterPersist() reseeded
+        // the stale set and a restart resumed from an older GTID set.
+        if (!rewound && pending.gtidSet != null
+                && !pending.gtidSet.equals(position.getGtidSet())) {
+            position.setGtidSet(pending.gtidSet);
+            changed = true;
+        }
         if (pending.scn != null) {
             Long stored = position.getScn();
             if (stored != null && pending.scn <= stored) {

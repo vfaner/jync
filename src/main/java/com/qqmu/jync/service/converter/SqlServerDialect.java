@@ -233,6 +233,41 @@ public class SqlServerDialect extends AbstractSqlDialect {
     }
 
     @Override
+    protected long maxPrimaryKeyBytes() {
+        // A PRIMARY KEY without NONCLUSTERED is clustered by default: 900 bytes per key.
+        return 900L;
+    }
+
+    @Override
+    protected long maxUniqueKeyBytes() {
+        // Nonclustered unique indexes support 1700 bytes on SQL Server 2016+.
+        return 1700L;
+    }
+
+    @Override
+    protected int keyTextBytesPerChar(ColumnMeta col, DatabaseType sourceType,
+                                      String effectiveType) {
+        String upper = effectiveType == null ? ""
+                : effectiveType.trim().toUpperCase(java.util.Locale.ROOT);
+        return upper.startsWith("NVARCHAR") || upper.startsWith("NCHAR") ? 2 : 1;
+    }
+
+    @Override
+    protected String narrowedKeyTextType(ColumnMeta col, DatabaseType sourceType,
+                                         String effectiveType, int chars) {
+        String upper = effectiveType == null ? ""
+                : effectiveType.trim().toUpperCase(java.util.Locale.ROOT);
+        int n = Math.max(1, chars);
+        if (upper.startsWith("VARCHAR")) {
+            return n <= 8000 ? "VARCHAR(" + n + ")" : "VARCHAR(MAX)";
+        }
+        if (upper.startsWith("CHAR")) {
+            return n <= 8000 ? "CHAR(" + n + ")" : "NVARCHAR(MAX)";
+        }
+        return super.narrowedKeyTextType(col, sourceType, effectiveType, chars);
+    }
+
+    @Override
     protected String varcharType(int size) {
         if (size <= 0 || size > 4000) {
             return "NVARCHAR(MAX)";

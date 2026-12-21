@@ -53,4 +53,30 @@ class JdbcRowMapperUnicodeBindTest {
         verify(ps).setObject(1, "abc");
         verify(ps, never()).setNString(anyInt(), org.mockito.ArgumentMatchers.anyString());
     }
+
+    @Test
+    void keysetParameterWithNonAsciiTextUsesNStringOnSqlServer() throws Exception {
+        java.sql.PreparedStatement ps = org.mockito.Mockito.mock(
+                java.sql.PreparedStatement.class);
+        com.qqmu.jync.service.converter.SqlServerDialect dialect =
+                new com.qqmu.jync.service.converter.SqlServerDialect();
+        String boundary = "客户-😀-尾";
+        JdbcRowMapper.bindParameter(ps, 1, boundary, dialect);
+        org.mockito.Mockito.verify(ps).setNString(1, boundary);
+        org.mockito.Mockito.verify(ps, org.mockito.Mockito.never())
+                .setObject(org.mockito.ArgumentMatchers.anyInt(),
+                        org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void asciiKeysetParameterKeepsTheVarcharFastPathOnSqlServer() throws Exception {
+        java.sql.PreparedStatement ps = org.mockito.Mockito.mock(
+                java.sql.PreparedStatement.class);
+        JdbcRowMapper.bindParameter(ps, 1, "order-001",
+                new com.qqmu.jync.service.converter.SqlServerDialect());
+        org.mockito.Mockito.verify(ps).setObject(1, "order-001");
+        org.mockito.Mockito.verify(ps, org.mockito.Mockito.never())
+                .setNString(org.mockito.ArgumentMatchers.anyInt(),
+                        org.mockito.ArgumentMatchers.anyString());
+    }
 }

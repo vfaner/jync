@@ -941,6 +941,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 if (!running) {
                     break;
                 }
+                if (lastFailure.get() == null && targetRepair != null) {
+                    CdcTargetTableMissingException missingTarget =
+                            targetRepair.detectMissingTargetIfDue(ctx);
+                    if (missingTarget != null) {
+                        lastFailure.set(missingTarget);
+                    }
+                }
                 Throwable failure = lastFailure.get();
                 if (failure == null) {
                     // F-10 counts CONSECUTIVE failed cycles. A cycle that completed
@@ -2937,6 +2944,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         rowsSinceFlush = 0;
                         messagesSinceFlush = 0;
                         break;
+                    }
+                    if (targetRepair != null) {
+                        CdcTargetTableMissingException missingTarget =
+                                targetRepair.detectMissingTargetIfDue(ctx);
+                        if (missingTarget != null) {
+                            throw missingTarget;
+                        }
                     }
                     // Streaming uses its own replication connection; do not block the stream
                     // waiting for a seat in a saturated source pool from maintenance probes.

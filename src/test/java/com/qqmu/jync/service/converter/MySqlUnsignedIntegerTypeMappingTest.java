@@ -83,6 +83,22 @@ class MySqlUnsignedIntegerTypeMappingTest {
     }
 
     @Test
+    void unsignedIntegersWidenTheirBindTypeWithTheTargetColumn() {
+        // The DDL widens TINYINT/SMALLINT/INT UNSIGNED one band; binding values with the
+        // narrower signed JDBC type makes SQL Server BulkCopy cast them back down.
+        assertThat(VendorTypeMap.effectiveBindType(DatabaseType.MYSQL, Types.TINYINT,
+                "TINYINT UNSIGNED", 3)).isEqualTo(Types.SMALLINT);
+        assertThat(VendorTypeMap.effectiveBindType(DatabaseType.MYSQL, Types.SMALLINT,
+                "SMALLINT UNSIGNED", 5)).isEqualTo(Types.INTEGER);
+        assertThat(VendorTypeMap.effectiveBindType(DatabaseType.MYSQL, Types.INTEGER,
+                "INT UNSIGNED", 10)).isEqualTo(Types.BIGINT);
+        assertThat(VendorTypeMap.effectiveBindType(DatabaseType.MYSQL, Types.INTEGER,
+                "MEDIUMINT UNSIGNED", 7)).isEqualTo(Types.BIGINT);
+        assertThat(VendorTypeMap.effectiveBindType(DatabaseType.MYSQL, Types.BIGINT,
+                "BIGINT UNSIGNED", 20)).isEqualTo(Types.DECIMAL);
+    }
+
+    @Test
     void signedIntegersAreUnchanged() {
         ColumnMeta tiny = unsigned(Types.TINYINT, "TINYINT", 3);
         tiny.setTypeName("TINYINT");

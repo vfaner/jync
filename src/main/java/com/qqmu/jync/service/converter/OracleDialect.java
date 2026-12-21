@@ -545,6 +545,20 @@ public class OracleDialect extends AbstractSqlDialect {
     }
 
     @Override
+    protected long maxPrimaryKeyBytes() {
+        // Oracle's 8K-block B-tree key ceiling is about 6398 bytes; stay at the inline
+        // VARCHAR2(4000-byte) bound so a key column can also be bound and compared without
+        // the driver switching to a LONG parameter.
+        return 4000L;
+    }
+
+    @Override
+    protected int keyTextBytesPerChar(ColumnMeta col, DatabaseType sourceType,
+                                      String effectiveType) {
+        return 4;
+    }
+
+    @Override
     protected String varcharType(int size) {
         // VARCHAR2 defaults to BYTE semantics: VARCHAR2(100) holds 100 bytes, so a CJK value
         // of 34 characters overflows it. CHAR semantics measure in characters instead, but

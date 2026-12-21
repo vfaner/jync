@@ -97,6 +97,13 @@ public class HanaSqlDialect extends AbstractSqlDialect {
         return "CLOB";
     }
 
+    @Override
+    protected int maxVarcharLength() {
+        // HANA VARCHAR/VARBINARY cap at 5000; wider source columns must go to CLOB/BLOB.
+        return 5000;
+    }
+
+
     /** HANA has LIMIT/OFFSET; it rejects the SQL:2008 OFFSET … FETCH NEXT tail. */
     @Override
     public String getPaginationSql(String baseSql, long offset, int limit) {

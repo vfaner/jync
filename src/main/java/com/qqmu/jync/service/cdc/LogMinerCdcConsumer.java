@@ -438,6 +438,13 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 if (!running) {
                     break;
                 }
+                if (lastFailure.get() == null && targetRepair != null) {
+                    CdcTargetTableMissingException missingTarget =
+                            targetRepair.detectMissingTargetIfDue(ctx);
+                    if (missingTarget != null) {
+                        lastFailure.set(missingTarget);
+                    }
+                }
                 Throwable failure = lastFailure.get();
                 if (failure != null) {
                     // The failed cycle's wait is the reconnect backoff's; the idle ladder

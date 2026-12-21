@@ -395,6 +395,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     flushPosition(projectId);
                 }
                 if (!running) break;
+                if (lastFailure.get() == null && targetRepair != null) {
+                    CdcTargetTableMissingException missingTarget =
+                            targetRepair.detectMissingTargetIfDue(ctx);
+                    if (missingTarget != null) {
+                        lastFailure.set(missingTarget);
+                    }
+                }
                 Throwable failure = lastFailure.get();
                 if (failure == null) {
                     // F-13 counts CONSECUTIVE failed cycles. A cycle that completed

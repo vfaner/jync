@@ -38,6 +38,9 @@ public final class SqlServerBulkCopyBridge {
         final java.lang.reflect.Constructor<?> newOptions;
         final Method setKeepIdentity;
         final Method setTableLock;
+        final Method setKeepNulls;
+        final Method setCheckConstraints;
+        final Method setFireTriggers;
         final Method setBulkCopyTimeout;
         final Method setBulkCopyOptions;
 
@@ -55,6 +58,9 @@ public final class SqlServerBulkCopyBridge {
             newOptions = optionsType.getConstructor();
             setKeepIdentity = optionsType.getMethod("setKeepIdentity", boolean.class);
             setTableLock = optionsType.getMethod("setTableLock", boolean.class);
+            setKeepNulls = optionsType.getMethod("setKeepNulls", boolean.class);
+            setCheckConstraints = optionsType.getMethod("setCheckConstraints", boolean.class);
+            setFireTriggers = optionsType.getMethod("setFireTriggers", boolean.class);
             setBulkCopyTimeout = optionsType.getMethod("setBulkCopyTimeout", int.class);
             setBulkCopyOptions = copyType.getMethod("setBulkCopyOptions", optionsType);
         }
@@ -125,6 +131,14 @@ public final class SqlServerBulkCopyBridge {
         Object options = h.newOptions.newInstance();
         h.setKeepIdentity.invoke(options, keepIdentity);
         h.setTableLock.invoke(options, tableLock);
+        // Match a normal INSERT: NULL is a value (not "use the column DEFAULT"), CHECK
+        // constraints run, and INSERT triggers fire. SqlBulkCopy leaves all three off by
+        // default, which silently rewrote source NULLs to defaults and made a bulk baseline
+        // differ from the batched fallback when a source table had a DEFAULT on a nullable
+        // column. KeepNulls is especially important because structure sync copies defaults.
+        h.setKeepNulls.invoke(options, true);
+        h.setCheckConstraints.invoke(options, true);
+        h.setFireTriggers.invoke(options, true);
         h.setBulkCopyTimeout.invoke(options, Math.max(0, timeoutSeconds));
         h.setBulkCopyOptions.invoke(copy, options);
         h.setDestination.invoke(copy, qualifiedTable);

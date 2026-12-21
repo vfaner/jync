@@ -91,6 +91,10 @@ public class CdcTargetRepairService {
      */
     private final ConcurrentHashMap<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
+    /** Idle target-table probe cadence shared by all CDC engines. */
+    public static final long TARGET_CHECK_INTERVAL_MS = 30_000L;
+    private final ConcurrentHashMap<String, Long> lastTargetCheckAt = new ConcurrentHashMap<>();
+
     /**
      * When each key last ran a repair. A commit only restores the budget once the target has
      * been quiet for this long: with an unconditional reset, a cause that drops the table
@@ -173,6 +177,124 @@ public class CdcTargetRepairService {
                     "no selected source table is missing its target right now");
         }
         return executeRepair(ctx, repairTables);
+    }
+
+    /** Outcome of one idle probe; {@code completed} is false when a dependency was unavailable. */
+    private record TargetProbe(CdcTargetTableMissingException missing, boolean completed) {
+    }
+
+    /**
+     * Probes the selected target tables and names the first absent one. Shared by every
+     * CDC engine's idle loop; returns null when all exist or the check is unavailable.
+     */
+    public CdcTargetTableMissingException detectMissingTarget(SyncContext ctx) {
+        return probeMissingTarget(ctx).missing();
+    }
+
+    private TargetProbe probeMissingTarget(SyncContext ctx) {
+        if (ctx == null || ctx.getConfig() == null || ctx.getProject() == null
+                || ctx.getTargetConfig() == null
+                || ctx.getProject().getTargetKindOrDefault() != SyncTargetKind.JDBC
+                || !ctx.getConfig().isSyncData() || dataSourceManager == null) {
+            return new TargetProbe(null, false);
+        }
+        if (dataSourceManager.isPoolSaturated(ctx.getTargetConfig())) {
+            // Never block the CDC stream waiting for a target-pool seat just to probe.
+            return new TargetProbe(null, false);
+        }
+        Set<String> selected = ctx.getConfig().getTables();
+        if (selected == null || selected.isEmpty()) {
+            if (ctx.getConfig().isObjectSelectionExplicit()) {
+                return new TargetProbe(null, true);     // explicitly no tables selected
+            }
+            // Legacy "all tables" projects store an empty selection; enumerate the source
+            // catalogue so the idle probe covers them too instead of silently doing nothing.
+            if (ctx.getSourceConfig() == null || ctx.getSourceReader() == null
+                    || dataSourceManager.isPoolSaturated(ctx.getSourceConfig())) {
+                return new TargetProbe(null, false);
+            }
+            try (Connection source = dataSourceManager.getConnection(ctx.getSourceConfig())) {
+                selected = new java.util.LinkedHashSet<>();
+                for (String name : ctx.getSourceReader()
+                        .listTableNames(source, ctx.getSourceSchema())) {
+                    if (name != null && ctx.getConfig().includesTable(name)) {
+                        selected.add(name);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not enumerate source tables for idle target check: {}",
+                        e.toString());
+                return new TargetProbe(null, false);
+            }
+            if (selected.isEmpty()) {
+                return new TargetProbe(null, true);
+            }
+        }
+        try (Connection target = dataSourceManager.getConnection(ctx.getTargetConfig())) {
+            Set<String> listed = null;
+            if (ctx.getTargetReader() != null) {
+                try {
+                    listed = new java.util.HashSet<>();
+                    for (String name : ctx.getTargetReader()
+                            .listTableNames(target, ctx.getTargetSchema())) {
+                        if (name != null) {
+                            listed.add(ctx.existingTargetTableKey(name));
+                        }
+                    }
+                } catch (SQLException | RuntimeException listingFailed) {
+                    listed = null;
+                    log.debug("Could not list target tables while idle: {}",
+                            listingFailed.toString());
+                }
+            }
+            for (String sourceTable : selected) {
+                if (sourceTable == null || sourceTable.isBlank()) {
+                    continue;
+                }
+                String targetTable = ctx.getConfig().targetTableName(sourceTable);
+                if (listed != null && !listed.isEmpty()) {
+                    if (listed.contains(ctx.existingTargetTableKey(targetTable))) {
+                        continue;
+                    }
+                } else if (TargetTableVerifier.tableExists(target, ctx.getTargetSchema(),
+                        targetTable, ctx.effectiveTargetType(),
+                        ctx.targetPreservesIdentifierCase())) {
+                    continue;
+                }
+                return new TargetProbe(new CdcTargetTableMissingException(sourceTable,
+                        targetTable, ctx.getTargetSchema(), new SQLException(
+                                "target table " + targetTable + " is missing"
+                                        + " (detected while the CDC stream was idle)")), true);
+            }
+            return new TargetProbe(null, true);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not check selected target tables while idle: {}", e.toString());
+            return new TargetProbe(null, false);
+        }
+    }
+
+    /** Same as {@link #detectMissingTarget(SyncContext)}, throttled per project/target. */
+    public CdcTargetTableMissingException detectMissingTargetIfDue(SyncContext ctx) {
+        if (ctx == null || ctx.getProject() == null) {
+            return null;
+        }
+        if (ctx.getTargetConfig() != null && dataSourceManager != null
+                && dataSourceManager.isPoolSaturated(ctx.getTargetConfig())) {
+            return null;
+        }
+        String key = attemptKey(ctx);
+        long now = System.currentTimeMillis();
+        Long last = lastTargetCheckAt.get(key);
+        if (last != null && now - last < TARGET_CHECK_INTERVAL_MS) {
+            return null;
+        }
+        TargetProbe probe = probeMissingTarget(ctx);
+        // Stamp only after a probe actually completed: a busy/saturated pool or a transient
+        // metadata failure must not suppress the next attempt for a full interval.
+        if (probe.completed()) {
+            lastTargetCheckAt.put(key, now);
+        }
+        return probe.missing();
     }
 
     /** Shared eligibility gates for both fault-driven and baseline-driven repair. */
@@ -294,6 +416,7 @@ public class CdcTargetRepairService {
         String prefix = projectId + ":";
         attempts.keySet().removeIf(key -> key.startsWith(prefix));
         lastRepairAt.keySet().removeIf(key -> key.startsWith(prefix));
+        lastTargetCheckAt.keySet().removeIf(key -> key.startsWith(projectId + ":"));
     }
 
     /** 只重置某一个目标的预算；多目标项目里由该目标自己的成功提交调用。 */

@@ -106,12 +106,10 @@ class MySqlTableDdlTest {
 
         String sql = dialect.getCreateTableSql(table, "db", "WIDE", DatabaseType.ORACLE);
 
-        // 11 x 16002 bytes = 176022. Each conversion saves 15982 bytes (16002 - the 20-byte
-        // off-page pointer), so eight of them (176022 - 8 x 15982 = 48166) bring the row
-        // inside the 60000 budget; seven leave 64148. The primary key must stay indexable,
-        // and it does: all eight are non-key.
-        assertThat(sql).contains("`CODE` VARCHAR(4000)");
-        assertThat(count(sql, "LONGTEXT")).isEqualTo(8);
+        // The PRIMARY KEY is narrowed to utf8mb4's 3072-byte key ceiling (768 chars);
+        // non-key columns then absorb the remaining row-size overflow (7 -> LONGTEXT).
+        assertThat(sql).contains("`CODE` VARCHAR(768)");
+        assertThat(count(sql, "LONGTEXT")).isEqualTo(7);
     }
 
     @Test
@@ -145,15 +143,15 @@ class MySqlTableDdlTest {
 
         String sql = dialect.getCreateTableSql(table, "db", "WIDE_UNIQUE", DatabaseType.ORACLE);
 
-        // Data comes first: 10 x 16002 bytes need seven conversions, and every column is
-        // unique, so the table is narrowed rather than left unable to sync at all.
-        assertThat(count(sql, "LONGTEXT")).isEqualTo(7);
+        // Each unique column is narrowed to the 768-char utf8mb4 key ceiling, which also
+        // keeps the row within the 65535-byte row budget without LONGTEXT conversion.
+        assertThat(count(sql, "LONGTEXT")).isZero();
+        assertThat(count(sql, "VARCHAR(768)")).isEqualTo(10);
 
-        // The index is a different matter: a TEXT column cannot carry a full UNIQUE index,
-        // and a prefix would enforce uniqueness on the first 191 characters only — silently
-        // rejecting rows the source accepts. Null tells the caller to skip it.
+        // The index can now be created on the narrowed VARCHAR column instead of being
+        // skipped; values longer than 768 characters fail loudly on write.
         assertThat(dialect.getCreateIndexSql(indexes.get(0), "db", "WIDE_UNIQUE", table,
-                DatabaseType.ORACLE)).isNull();
+                DatabaseType.ORACLE)).isNotNull();
     }
 
     @Test
@@ -168,10 +166,10 @@ class MySqlTableDdlTest {
 
         String sql = dialect.getCreateTableSql(table, "db", "MIXED", DatabaseType.ORACLE);
 
-        // Nine unindexed columns can absorb the whole overflow, so the unique column keeps
-        // its type and its index can still be created exactly as defined.
-        assertThat(sql).contains("`U1` VARCHAR(4000)");
-        assertThat(count(sql, "LONGTEXT")).isEqualTo(7);
+        // U1 is a unique key, so it is narrowed to the 768-char utf8mb4 key ceiling; the
+        // unindexed columns absorb the remaining row-size overflow.
+        assertThat(sql).contains("`U1` VARCHAR(768)");
+        assertThat(count(sql, "LONGTEXT")).isEqualTo(6);
         assertThat(dialect.getCreateIndexSql(table.getIndexes().get(0), "db", "MIXED", table,
                 DatabaseType.ORACLE)).isNotNull();
     }

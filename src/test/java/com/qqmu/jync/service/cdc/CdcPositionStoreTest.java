@@ -217,6 +217,18 @@ class CdcPositionStoreTest {
         assertThat(position.getGtidSet()).isEqualTo("uuid:1-90");
     }
 
+    @Test
+    void gtidSetUpdatesAtTheSameBinlogAnchor() {
+        position.setBinlogFile("mysql-bin.000007");
+        position.setBinlogPos(4711L);
+        position.setGtidSet("uuid:1-10");
+
+        store.advance(1L, "mysql-bin.000007", 4711L, "uuid:1-11");
+
+        verify(repository).save(position);
+        assertThat(position.getGtidSet()).isEqualTo("uuid:1-11");
+    }
+
     // —— 列布局签名:位点必须带上「本事务按什么列序解码」,重启才能发现 DDL 漂移 ——
 
     private static String signature(char fill) {

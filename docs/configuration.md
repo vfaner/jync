@@ -22,7 +22,7 @@ table=orders thread=full-load-orders rows=10000000 changed=10000000 elapsed=24.0
 | PG 族 URL 默认 `reWriteBatchedInserts=true` | — | 连接 extraParams 可覆盖 | PostgreSQL/openGauss/GaussDB/KingbaseES/RaseSQL/SeaboxSQL/HighGo 预设 URL 带批重写，executeBatch 折成多行 VALUES；MySQL 族同理自带 `rewriteBatchedStatements=true` |
 | `sync.safety-lag-max-rows` | `1000000` | 增量窗口重读行数超过该值时，本轮不回退位点（直接持久化 watermark），避免密集边界秒被无限重读；该窗口内晚提交的行改由行数审计兜底。`0` 关闭上限 |
 | `sync.null-cursor-max-rows` | `0` | 可空光标列的 NULL 行数超过该值（每表探测一次）后，增量窗口不再附带 `OR cursor IS NULL`。**默认 0 = 不设上限（始终重读）**：关闭该分支会让之后写入的 NULL 光标行永不投递，属于静默漏行，因此只在明确接受时开启 |
-| `sync.null-cursor-refresh-ms` | `60000` | NULL 光标行**全量重扫**的最小间隔：两次重扫之间只补投“单列可比较主键大于上次覆盖值”的新 NULL 行，因此永久为 NULL 的表不再每轮全表扫 NULL。已投递 NULL 行的后续更新在每个间隔内被发现；`0` = 每轮全量重扫（旧行为）；重启后首轮必定全扫 |
+| `sync.null-cursor-refresh-ms` | `60000` | NULL 光标行**全量重扫**的最小间隔：两次重扫之间只补投“单列可比较主键大于上次覆盖值”的新 NULL 行；复合主键/不可比较主键退化为每个间隔做一次全量 NULL 扫描、间隔内跳过，首次与到期必扫。每轮先用单行探针缓存是否存在 NULL 行（间隔内复用），没有 NULL 行时不再附带 `OR cursor IS NULL` 分支；新 NULL 行最迟在刷新间隔后的下一轮投递。已投递 NULL 行的后续更新在每个间隔内被发现；`0` = 每轮全量重扫（旧行为）；重启后首轮必定全扫 |
 | `sync.row-count-audit-max-tables-per-cycle` | `20` | 一个轮询周期最多审计多少张表的行数（每表一次源/目标 `COUNT(*)`）；按表清单轮转，后续周期轮到其余表。`0` = 不限额 |
 | `sync.structure-interval-ms` | `60000` | 轮询周期重读完整结构元数据（索引、注释、视图、例程）的间隔；间隔内复用上一份快照（列/主键/行估算仍每轮刷新）。DDL 最迟在下一次结构读取时被发现；`0` 恢复每轮读取 |
 | `sync.chunk-size` | `100000` | 5 万–20 万 | 每块行数上限，也是崩溃后最多重读的行数 |

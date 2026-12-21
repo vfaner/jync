@@ -400,6 +400,30 @@ class SqlServerTxFoldTest {
     }
 
     @Test
+    void aLaterDeleteOrInsertOfAMovedKeyIsNotOverwrittenByTheDeferredUpdate() {
+        SqlServerTxFold fold = new SqlServerTxFold();
+        CdcTableBinding b = ordersBinding();
+        // UPDATE 1 -> 2, then DELETE 2 in the same transaction: final state is empty.
+        fold.accept(TX_A, b, 3, row(1L, "old"));
+        fold.accept(TX_A, b, 4, row(2L, "moved"));
+        fold.accept(TX_A, b, 1, row(2L, "deleted"));
+        SqlServerTxFold.Buffer afterDelete = buffer(fold, TX_A, b);
+        assertThat(ids(afterDelete.upserts())).isEmpty();
+        assertThat(ids(afterDelete.deletes())).containsExactly(1L, 2L);
+
+        // UPDATE 1 -> 2, DELETE 2, INSERT 2: the later insert's row wins.
+        SqlServerTxFold second = new SqlServerTxFold();
+        second.accept(TX_A, b, 3, row(1L, "old"));
+        second.accept(TX_A, b, 4, row(2L, "moved"));
+        second.accept(TX_A, b, 1, row(2L, "deleted"));
+        second.accept(TX_A, b, 2, row(2L, "reinserted"));
+        SqlServerTxFold.Buffer inserted = buffer(second, TX_A, b);
+        assertThat(ids(inserted.upserts())).containsExactly(2L);
+        assertThat(inserted.upserts().get(0)).containsEntry("name", "reinserted");
+        assertThat(ids(inserted.deletes())).containsExactly(1L);
+    }
+
+    @Test
     void aMixedSetBasedUpdateDoesNotMisPairAMovedAfterImageWithAnUnchangedRowsBefore() {
         SqlServerTxFold fold = new SqlServerTxFold();
         CdcTableBinding b = ordersBinding();

@@ -662,6 +662,10 @@ public final class KeysetChunker {
         return type == java.sql.Types.BINARY
                 || type == java.sql.Types.VARBINARY
                 || type == java.sql.Types.LONGVARBINARY
-                || type == java.sql.Types.BLOB;
+                || type == java.sql.Types.BLOB
+                // MySQL BIT(n>1) is read as a big-endian byte[] (JdbcRowMapper.readValue)
+                // and JSON-serialized the same way as a binary key; restore the bytes on
+                // resume. BIT(1) reads as Boolean and never reaches the String branch.
+                || type == java.sql.Types.BIT;
     }
 }

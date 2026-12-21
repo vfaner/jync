@@ -114,6 +114,10 @@ public class SyncStateWriter {
         try {
             progressRepository.saveAll(drained.stream()
                     .map(PendingAdvance::progress).toList());
+            for (PendingAdvance advance : drained) {
+                FullLoadActivity.removeLive(advance.progress().getProjectId(),
+                        advance.progress().getObjectName());
+            }
         } catch (org.springframework.dao.OptimisticLockingFailureException e) {
             log.warn("Batched progress save clashed with a concurrent write ({}); retrying"
                     + " {} row(s) individually", e.getMessage(), drained.size());
@@ -124,6 +128,8 @@ public class SyncStateWriter {
                     if (fresh != null && applyCursor(fresh, advance.result(), advance.strategy())) {
                         progressRepository.save(fresh);
                     }
+                    FullLoadActivity.removeLive(advance.progress().getProjectId(),
+                            advance.progress().getObjectName());
                 } catch (org.springframework.dao.OptimisticLockingFailureException again) {
                     // Second clash on the same row: the next cycle re-reads it and heals.
                     log.warn("Progress row {} still clashing; next cycle will retry",
@@ -277,6 +283,7 @@ public class SyncStateWriter {
     public SyncProgress forceReload(SyncProgress progress) {
         checkpointRepository.deleteByProjectIdAndTableName(
                 progress.getProjectId(), progress.getObjectName());
+        FullLoadActivity.removeLive(progress.getProjectId(), progress.getObjectName());
         progress.setLastSyncValue(null);
         progress.setInitialLoadDone(false);
         progress.setFullLoadWithoutCursor(false);
@@ -640,6 +647,7 @@ public class SyncStateWriter {
         // the "full reload" skip the ranges they already mark as copied — into a target the
         // reset may also have truncated, or a source whose rows have since changed.
         checkpointRepository.deleteByProjectId(projectId);
+        FullLoadActivity.removeProject(projectId);
         snapshotService.deleteAllForProject(projectId);
         log.info("Reset sync state for project {}; the next run performs a full reload", projectId);
     }

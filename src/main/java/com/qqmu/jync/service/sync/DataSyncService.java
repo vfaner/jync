@@ -176,6 +176,13 @@ public class DataSyncService {
     private final Map<String, NullCursorState> nullCursorStates =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Cached "any NULL cursor row?" answer per (project, table, cursor column). */
+    private record NullCursorPresence(boolean hasNull, long checkedAt) {
+    }
+
+    private final Map<String, NullCursorPresence> nullCursorPresence =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private record PendingNullScan(String key, Object nextPk, boolean fullScan) {
     }
 
@@ -1123,6 +1130,18 @@ public class DataSyncService {
         long changedRows() {
             return inserted + updated + unclassified;
         }
+
+        /**
+         * Counts one row read and periodically publishes live progress for a streamed full
+         * load. Updating every 64 rows keeps the status page responsive without a map lookup
+         * per row on multi-million-row tables.
+         */
+        void rowRead() {
+            read++;
+            if ((read & 63L) == 64L - 1L) {
+                com.qqmu.jync.service.sync.FullLoadActivity.recordStreamRows(read);
+            }
+        }
     }
 
     private static void applyStats(TableSyncResult result, WriteStats stats) {
@@ -1331,7 +1350,19 @@ public class DataSyncService {
                     && supportsIndexRebuild(ctx)) {
                 dropped = dropNonUniqueIndexes(targetConn, ctx, targetTable);
             }
-            return doFullLoad(sourceConn, targetConn, table, targetTable, strategy, ctx, result);
+            TableSyncResult loaded = doFullLoad(sourceConn, targetConn, table, targetTable,
+                    strategy, ctx, result);
+            // An initial load keeps its live row count through the post-load steps until
+            // SyncEngine persists the progress row; recurring/replay full loads have no such
+            // step, so clear the hint as soon as the load returns.
+            if (loaded == null || !loaded.isSuccess() || loaded.isSkipped()
+                    || !loaded.isInitialLoad()) {
+                FullLoadActivity.removeLive(activityProjectId, table.getName());
+            }
+            return loaded;
+        } catch (SQLException | RuntimeException | Error e) {
+            FullLoadActivity.removeLive(activityProjectId, table.getName());
+            throw e;
         } finally {
             FullLoadActivity.end(activityProjectId, table.getName());
             // The load (all chunks and worker ranges) is over: drop the staging tables it
@@ -1389,6 +1420,12 @@ public class DataSyncService {
 
         boolean insertFirst = useInsertFirst(targetConn, ctx, targetTable,
                 table.getPrimaryKeys());
+
+        // The classic single-stream path below writes no chunk checkpoints, so publish its
+        // row count in memory for the status page while the table is loading.
+        if (ctx.getProject() != null) {
+            FullLoadActivity.enterStream(ctx.getProject().getId(), table.getName());
+        }
 
         SqlDialect sourceDialect = ctx.getSourceDialect();
         String selectSql = "SELECT * FROM "
@@ -3084,6 +3121,15 @@ public class DataSyncService {
                                         String sql, List<Object> params, TableMeta table,
                                         String targetTable, SyncContext ctx, List<String> pkColumns,
                                         boolean insertFirst) throws SQLException {
+        return copyFullLoadChunk(sourceConn, targetConn, sql, params, table, targetTable, ctx,
+                pkColumns, insertFirst, null);
+    }
+
+    private ChunkCopy copyFullLoadChunk(Connection sourceConn, Connection targetConn,
+                                        String sql, List<Object> params, TableMeta table,
+                                        String targetTable, SyncContext ctx, List<String> pkColumns,
+                                        boolean insertFirst, String sourceSnapshotId)
+            throws SQLException {
         boolean keyless = pkColumns == null || pkColumns.isEmpty();
         // A keyless single-statement load has no checkpoint: one retry is worth a transient
         // source/proxy reset, but three full scans of a huge table are not.
@@ -3119,6 +3165,9 @@ public class DataSyncService {
                     throw new SQLException("Keyless full-load retry refused: target "
                             + targetTable + " already contains rows after a failed attempt;"
                             + " reset the target before retrying", previousFailure);
+                }
+                if (sourceSnapshotId != null) {
+                    importSourceSnapshot(src, sourceSnapshotId);
                 }
                 // Session-scoped FK toggle for a parallel worker's own connection. The
                 // cycle-wide connection is toggled by SyncEngine, but a worker borrows a
@@ -3164,6 +3213,102 @@ public class DataSyncService {
             }
         }
         throw new SQLException("Full-load chunk failed after " + maxAttempts + " attempts");
+    }
+
+    /**
+     * A repeatable-read snapshot exported by the coordinator and imported by every
+     * physical-range worker. One snapshot means an UPDATE that relocates a row from an
+     * unscanned block into a block another worker already passed cannot disappear between
+     * the workers' separate statements: every worker sees the same pre-update version in its
+     * original block (and the final state belongs to the next incremental window / CDC
+     * replay). Closing always ends the coordinator's read transaction.
+     */
+    private record SourceSnapshot(Connection coordinator, boolean opened, String id)
+            implements AutoCloseable {
+        @Override
+        public void close() {
+            try {
+                if (opened) {
+                    coordinator.rollback();
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not roll back the parallel full-load source snapshot: {}",
+                        e.toString());
+            }
+            if (opened) {
+                try {
+                    coordinator.setAutoCommit(true);
+                } catch (SQLException | RuntimeException e) {
+                    log.debug("Could not restore source autocommit after the parallel"
+                            + " snapshot: {}", e.toString());
+                }
+            }
+        }
+    }
+
+    /**
+     * Exports the coordinator's snapshot. Returns null when the connection is already inside
+     * a caller-owned transaction or the server cannot export one; the caller then falls back
+     * to the single sequential scan instead of running unsynchronised physical workers.
+     */
+    private SourceSnapshot beginSourceSnapshot(Connection sourceConn, SyncContext ctx) {
+        if (sourceConn == null || ctx == null || !pgFamilySource(ctx)) {
+            return null;
+        }
+        boolean opened = false;
+        try {
+            if (!sourceConn.getAutoCommit()) {
+                return null;                // caller-owned transaction; do not alter it
+            }
+            sourceConn.setAutoCommit(false);
+            opened = true;
+            String snapshotId = null;
+            try (Statement st = sourceConn.createStatement()) {
+                st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+                try (ResultSet rs = st.executeQuery("SELECT pg_export_snapshot()")) {
+                    if (rs.next()) {
+                        snapshotId = rs.getString(1);
+                    }
+                }
+            }
+            if (snapshotId == null || snapshotId.isBlank()) {
+                rollbackQuietly(sourceConn);
+                try {
+                    sourceConn.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                    // Best effort; the connection will be discarded by the cycle.
+                }
+                return null;
+            }
+            return new SourceSnapshot(sourceConn, true, snapshotId);
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Could not export a repeatable-read source snapshot for parallel physical"
+                    + " load; falling back to one sequential scan: {}", e.toString());
+            if (opened) {
+                rollbackQuietly(sourceConn);
+                try {
+                    sourceConn.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                    // Best effort.
+                }
+            }
+            return null;
+        }
+    }
+
+    private void importSourceSnapshot(Connection sourceConn, String snapshotId)
+            throws SQLException {
+        if (sourceConn.getAutoCommit()) {
+            sourceConn.setAutoCommit(false);
+        }
+        try (Statement st = sourceConn.createStatement()) {
+            st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+            st.execute("SET TRANSACTION SNAPSHOT '"
+                    + snapshotId.replace("'", "''") + "'");
+        } catch (SQLException e) {
+            throw new SQLException("Could not import the parallel full-load source snapshot: "
+                    + e.getMessage(), e);
+        }
     }
 
     /**
@@ -5007,7 +5152,7 @@ public class DataSyncService {
                             oneShotBytes = 0L;
                         }
                     }
-                    stats.read++;
+                    stats.rowRead();
 
                     throughput.recordWrite(System.nanoTime() - read);
                     mark = System.nanoTime();
@@ -5119,7 +5264,7 @@ public class DataSyncService {
                 bufferedBytes += rowBytes(row);
             }
             row = newRow(spare);
-            stats.read++;
+            stats.rowRead();
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && bufferedBytes >= segmentBytes)
                     || heapPressure(buffered.size())) {
@@ -5357,7 +5502,7 @@ public class DataSyncService {
                 bufferedBytes += rowBytes(row);
             }
             row = newRow(spare);
-            stats.read++;
+            stats.rowRead();
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && bufferedBytes >= segmentBytes)
                     || heapPressure(buffered.size())) {
@@ -5734,10 +5879,12 @@ public class DataSyncService {
     /**
      * When sampled boundary splitting fails for a large table whose key is not an integral
      * leading column (for example random UUID varchar keys), indexing each keyset chunk in key
-     * order turns the full scan into random heap reads. For a large load use one sequential
-     * scan instead: PostgreSQL-family sources with TID range scans can split it by heap block
-     * and resume per range; otherwise it loses mid-table resume but lets the database stream
-     * the table in physical order.
+     * order turns the full scan into random heap reads. For a large load on a non-MySQL source
+     * use one sequential scan instead: PostgreSQL-family sources with TID range scans can split
+     * it by heap block and resume per range; otherwise it loses mid-table resume but lets the
+     * database stream the table in physical order. MySQL-family sources are excluded because
+     * InnoDB stores rows clustered by the primary key, so keyset chunks walk the table in heap
+     * order and keep checkpoints, resume, and live progress (see {@code mysqlFamilySource}).
      */
     private static final long SAMPLED_SPLIT_STREAM_FALLBACK_ROWS = 1_000_000L;
 
@@ -6021,7 +6168,7 @@ public class DataSyncService {
             }
             buffered.add(row);
             row = newRow(spare);
-            stats.read++;
+            stats.rowRead();
             if (buffered.size() >= batchSize
                     || (segmentBytes > 0 && renderedBytes + bufferedBytes >= segmentBytes)
                     || heapPressure(buffered.size())) {
@@ -6312,7 +6459,7 @@ public class DataSyncService {
                     lobTracker.releaseAll();
                     releaseRowLobs(row);
                 }
-                stats.read++;
+                stats.rowRead();
                 if (++sinceCommit >= batchSize) {
                     commitAndRecord(targetConn, throughput);
                     throughput.recordBatch();
@@ -6498,35 +6645,38 @@ public class DataSyncService {
         if (lastPk != null) {
             log.info("Resuming chunked full load of {} from chunk {} (keyset boundary kept)",
                     table.getName(), chunkIndex);
-            if (isSinglePrimaryKeyCursor(table, strategy)) {
-                // The checkpoint says "everything at or below this key was copied". If the
-                // source now holds a different number of rows there, it was truncated,
-                // restored or reloaded between attempts and resuming would silently skip
-                // the difference (the cursor advances past it afterwards). Reload from the
-                // start; upserts absorb the overlap.
-                long expected = alreadyCopied;
-                long actual;
-                try {
-                    actual = countSourceAtOrBelowKey(sourceConn, table, strategy,
-                            lastPk.get(0), ctx, properties.getQueryTimeoutSeconds());
-                } catch (SQLException e) {
-                    // The check is protective, not required: a transient count failure must
-                    // not fail a table whose checkpoint is still usable.
-                    log.warn("Could not validate the resume boundary of {} ({}); resuming"
-                            + " from the kept checkpoint", table.getName(), e.getMessage());
-                    actual = expected;
-                }
-                if (actual != expected) {
-                    log.warn("Chunked full load of {} resumes at key {} but the source holds"
-                                    + " {} row(s) at or below it (checkpointed {}); reloading"
-                                    + " the table from the start",
-                            table.getName(), lastPk.get(0), actual, expected);
-                    checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
-                    saved = List.of();
-                    lastPk = null;
-                    chunkIndex = 0;
-                    alreadyCopied = 0;
-                }
+            // The checkpoint says "everything at or below this key boundary was copied" (a
+            // composite/text key uses the same row-comparison OR-chain as the page query).
+            // If the source now holds a different count below that boundary — a truncate,
+            // rebuild or key rewrite between attempts — resuming would silently skip the
+            // changed prefix. Validate every key shape and every cursor strategy, not only
+            // the single-numeric-PK shortcut.
+            long expected = alreadyCopied;
+            long actual;
+            try {
+                // Count keys in the copied prefix without a cursor-time bound: an UPDATE
+                // below the boundary may move its cursor past the first attempt's watermark
+                // (that change belongs to the next incremental window and must not force a
+                // reload), while a truncate/reseed/re-key changes the row count. Comparison
+                // of the boundary key itself catches a re-seeded table with the same count.
+                actual = countSourceKeyRange(sourceConn, table, null, lastPk, null, null, ctx);
+            } catch (SQLException e) {
+                // The check is protective, not required: a transient count failure must
+                // not fail a table whose checkpoint is still usable.
+                log.warn("Could not validate the resume boundary of {} ({}); resuming"
+                        + " from the kept checkpoint", table.getName(), e.getMessage());
+                actual = expected;
+            }
+            if (actual != expected) {
+                log.warn("Chunked full load of {} resumes at key {} but the source holds"
+                                + " {} row(s) at or below it (checkpointed {}); reloading"
+                                + " the table from the start",
+                        table.getName(), lastPk, actual, expected);
+                checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
+                saved = List.of();
+                lastPk = null;
+                chunkIndex = 0;
+                alreadyCopied = 0;
             }
         }
 
@@ -6579,6 +6729,8 @@ public class DataSyncService {
                     (int) Math.min(stats.read, Integer.MAX_VALUE), ChunkCheckpoint.STATUS_CHUNK);
             checkpoint.setWatermark(watermark);
             checkpoints.save(checkpoint);
+            FullLoadActivity.recordRangeRows(ctx.projectId(), table.getName(), 0,
+                    alreadyCopied + totalRead);
             lastPk = copy.sink().values;
             chunkIndex++;
             if (stats.read < pageSize) {
@@ -6617,8 +6769,43 @@ public class DataSyncService {
                                           CursorStrategy strategy, SyncContext ctx,
                                           String cursorCol) {
         long refreshMs = properties.getNullCursorRefreshMs();
+        String key = cacheProjectId(ctx) + "|"
+                + (ctx.getSourceSchema() == null ? "" : ctx.getSourceSchema()) + "|"
+                + table.getName() + "|" + strategy.getColumn();
+        long now = System.currentTimeMillis();
+        // When the table has no NULL-cursor rows at all, every poll used to pay MAX(pk) and
+        // an OR-cursor-IS-NULL predicate (and for composite/binary PKs a full NULL scan).
+        // Probe with a one-row query at most once per refresh interval; a new NULL row is
+        // still discovered within that interval, never silently skipped.
+        if (refreshMs > 0) {
+            NullCursorPresence presence = nullCursorPresence.get(key);
+            if (presence == null || now - presence.checkedAt() >= refreshMs) {
+                Boolean hasNull = probeNullCursorPresence(sourceConn, table, strategy, ctx,
+                        cursorCol);
+                if (hasNull != null) {
+                    presence = new NullCursorPresence(hasNull, now);
+                    nullCursorPresence.put(key, presence);
+                }
+            }
+            if (presence != null && !presence.hasNull()) {
+                return new NullCursorPlan("", java.util.List.of(), null);
+            }
+        }
         String pk = singleComparablePk(table);
-        if (refreshMs <= 0 || pk == null) {
+        if (pk == null) {
+            // Composite / non-comparable PK: a PK-range bound cannot be expressed in the
+            // single predicate, so do one full NULL scan per refresh interval instead of
+            // re-reading every NULL row on every poll. First poll and every expiry scan.
+            NullCursorState state = nullCursorStates.get(key);
+            boolean fullScan = refreshMs <= 0 || state == null || state.fullScanAt == 0
+                    || now - state.fullScanAt >= refreshMs;
+            if (!fullScan) {
+                return new NullCursorPlan("", java.util.List.of(), null);
+            }
+            return new NullCursorPlan(" OR " + cursorCol + " IS NULL", java.util.List.of(),
+                    new PendingNullScan(key, null, true));
+        }
+        if (refreshMs <= 0) {
             return new NullCursorPlan(" OR " + cursorCol + " IS NULL", java.util.List.of(),
                     null);
         }
@@ -6634,11 +6821,7 @@ public class DataSyncService {
         if (maxPk == null) {
             return null;              // empty table: no NULL row can exist
         }
-        String key = cacheProjectId(ctx) + "|"
-                + (ctx.getSourceSchema() == null ? "" : ctx.getSourceSchema()) + "|"
-                + table.getName() + "|" + strategy.getColumn();
         NullCursorState state = nullCursorStates.get(key);
-        long now = System.currentTimeMillis();
         boolean fullScan = state == null || state.pk == null
                 || now - state.fullScanAt >= refreshMs;
         if (fullScan) {
@@ -6657,6 +6840,26 @@ public class DataSyncService {
                 new PendingNullScan(key, maxPk, false));
     }
 
+    /** One-row existence probe for NULL-cursor rows; null when the probe itself fails. */
+    private Boolean probeNullCursorPresence(Connection sourceConn, TableMeta table,
+                                            CursorStrategy strategy, SyncContext ctx,
+                                            String cursorCol) {
+        SqlDialect dialect = ctx.getSourceDialect();
+        String base = "SELECT 1 FROM " + dialect.qualify(ctx.getSourceSchema(), table.getName())
+                + " WHERE " + dialect.quoteIdentifier(strategy.getColumn()) + " IS NULL";
+        String sql = dialect.getPaginationSql(base, 0, 1);
+        try (Statement st = sourceConn.createStatement()) {
+            JdbcUtil.applyQueryTimeout(st, properties.getMetadataQueryTimeoutSeconds());
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next();
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not probe NULL cursor rows of {} ({}); keeping the old window",
+                    table.getName(), e.toString());
+            return null;
+        }
+    }
+
     /** The greatest primary-key value currently in the table, or null when it holds no rows. */
     private Object maxPrimaryKey(Connection sourceConn, TableMeta table, String pk,
                                  SyncContext ctx) throws SQLException {
@@ -6673,12 +6876,14 @@ public class DataSyncService {
 
     /** Records a successful NULL-cursor scan; a failed window leaves the state untouched. */
     private void recordNullScan(PendingNullScan pending) {
-        if (pending == null || pending.nextPk() == null) {
+        if (pending == null || (pending.nextPk() == null && !pending.fullScan())) {
             return;
         }
         NullCursorState state = nullCursorStates.computeIfAbsent(pending.key(),
                 k -> new NullCursorState());
-        state.pk = pending.nextPk();
+        if (pending.nextPk() != null) {
+            state.pk = pending.nextPk();
+        }
         if (pending.fullScan()) {
             state.fullScanAt = System.currentTimeMillis();
         }
@@ -6766,12 +6971,6 @@ public class DataSyncService {
     }
 
     /** Whether the chunk boundary and the incremental cursor are the same single key. */
-    private static boolean isSinglePrimaryKeyCursor(TableMeta table, CursorStrategy strategy) {
-        List<String> pk = table.getPrimaryKeys();
-        return pk.size() == 1 && strategy.getColumn() != null
-                && pk.get(0).equalsIgnoreCase(strategy.getColumn());
-    }
-
     /**
      * Drops the checkpoints of any parallel range whose source rows below its resume boundary
      * no longer match what was copied (a truncate/rebuild between attempts). Only the case
@@ -6787,7 +6986,6 @@ public class DataSyncService {
         if (usable.isEmpty()) {
             return usable;
         }
-        boolean singleKeyCursor = isSinglePrimaryKeyCursor(table, strategy);
         java.util.Map<Integer, List<ChunkCheckpoint>> byRange = new java.util.HashMap<>();
         for (ChunkCheckpoint checkpoint : usable) {
             if (checkpoint.getRangeIndex() != null) {
@@ -6795,72 +6993,74 @@ public class DataSyncService {
                         .add(checkpoint);
             }
         }
-        String pk = table.getPrimaryKeys().get(0);
-        int jdbcType = table.getColumns().stream()
-                .filter(c -> c.getName() != null && c.getName().equalsIgnoreCase(pk))
-                .mapToInt(ColumnMeta::getJdbcType).findFirst().orElse(strategy.getJdbcType());
         java.util.Set<Integer> invalid = new java.util.HashSet<>();
         for (Map.Entry<Integer, List<ChunkCheckpoint>> entry : byRange.entrySet()) {
             int rangeIndex = entry.getKey();
             if (rangeIndex < 0 || rangeIndex >= ranges.size()) {
+                invalid.add(rangeIndex);
                 continue;
             }
+            List<ChunkCheckpoint> rangeCheckpoints = entry.getValue();
             KeyRange range = ranges.get(rangeIndex);
-            boolean numericRange = range.lowerLong() != null && range.upperLong() != null;
             ChunkCheckpoint latest = null;
+            boolean done = false;
             long expected = 0L;
-            for (ChunkCheckpoint checkpoint : entry.getValue()) {
-                if (checkpoint.getChunkIndex() == null || checkpoint.getLastPkJson() == null
+            for (ChunkCheckpoint checkpoint : rangeCheckpoints) {
+                if (ChunkCheckpoint.STATUS_RANGE_DONE.equals(checkpoint.getStatus())) {
+                    done = true;
+                    continue;
+                }
+                if (checkpoint.getChunkIndex() == null
                         || !ChunkCheckpoint.STATUS_CHUNK.equals(checkpoint.getStatus())) {
                     continue;
                 }
+                expected += checkpoint.getRowsCopied() == null ? 0 : checkpoint.getRowsCopied();
                 if (latest == null || checkpoint.getChunkIndex() > latest.getChunkIndex()) {
                     latest = checkpoint;
                 }
             }
-            if (latest == null) {
-                continue;               // range done or no resumable boundary
-            }
-            for (ChunkCheckpoint checkpoint : entry.getValue()) {
-                if (checkpoint.getChunkIndex() != null
-                        && checkpoint.getChunkIndex() <= latest.getChunkIndex()
-                        && ChunkCheckpoint.STATUS_CHUNK.equals(checkpoint.getStatus())) {
-                    expected += checkpoint.getRowsCopied() == null
-                            ? 0 : checkpoint.getRowsCopied();
+            List<Object> lower = range.lower;
+            List<Object> upper;
+            if (done) {
+                if (latest == null) {
+                    // Old/synthetic RANGE_DONE rows carry rowsCopied=0 and no chunk rows;
+                    // there is no recorded row count to compare against the source.
+                    continue;
                 }
-            }
-            List<Object> boundary = KeysetChunker.decodePk(latest.getLastPkJson(),
-                    pkJdbcTypes(table));
-            if (boundary.isEmpty()) {
-                continue;
-            }
-            // The resume boundary row itself must still exist. This covers composite and
-            // sampled keys (no numeric range count possible): a truncated/rebuilt source
-            // table no longer has this key, and resuming from it would silently skip the
-            // changed prefix.
-            if (!boundaryStillExists(sourceConn, table, boundary, ctx)) {
-                invalid.add(rangeIndex);
-                log.warn("Parallel full load of {} resumes range {} at a key the source no"
-                                + " longer has; reloading the range from its start",
-                        table.getName(), rangeIndex);
-                continue;
-            }
-            if (!singleKeyCursor || !numericRange) {
-                continue;               // composite/sampled ranges: existence check above
+                upper = range.upper;
+            } else {
+                if (latest == null || latest.getLastPkJson() == null) {
+                    continue;
+                }
+                upper = KeysetChunker.decodePk(latest.getLastPkJson(), pkJdbcTypes(table));
+                if (upper == null || upper.isEmpty()) {
+                    invalid.add(rangeIndex);
+                    log.warn("Parallel full load of {} range {} has an unreadable resume"
+                            + " boundary; reloading the range", table.getName(), rangeIndex);
+                    continue;
+                }
+                // A surviving boundary is cheap, but the range count below is the real
+                // check; keep this probe only for the diagnostic when the count query fails.
+                if (!boundaryStillExists(sourceConn, table, upper, ctx)) {
+                    invalid.add(rangeIndex);
+                    log.warn("Parallel full load of {} resumes range {} at a key the source no"
+                                    + " longer has; reloading the range from its start",
+                            table.getName(), rangeIndex);
+                    continue;
+                }
             }
             try {
-                long actual = countSourceRange(sourceConn, table, pk, jdbcType,
-                        range.lowerLong(), boundary.get(0), ctx);
+                long actual = countSourceKeyRange(sourceConn, table, lower, upper, null, null,
+                        ctx);
                 if (actual != expected) {
                     invalid.add(rangeIndex);
-                    log.warn("Parallel full load of {} resumes range {} at key {} but the"
-                                    + " source holds {} row(s) in that range (checkpointed {});"
-                                    + " reloading the range from its start",
-                            table.getName(), rangeIndex, boundary.get(0), actual, expected);
+                    log.warn("Parallel full load of {} range {} range count changed"
+                                    + " (source {} vs checkpointed {}); reloading the range",
+                            table.getName(), rangeIndex, actual, expected);
                 }
             } catch (SQLException e) {
-                log.warn("Could not validate the resume boundary of range {} for {} ({});"
-                        + " keeping the checkpoint", rangeIndex, table.getName(), e.getMessage());
+                log.warn("Could not validate the resume range {} of {} ({}); keeping the"
+                        + " checkpoint", rangeIndex, table.getName(), e.getMessage());
             }
         }
         if (invalid.isEmpty()) {
@@ -6877,7 +7077,7 @@ public class DataSyncService {
             } catch (RuntimeException e) {
                 deleted = false;
                 log.warn("Could not drop the stale checkpoints of range {} for {} ({});"
-                        + " restarting the whole table load instead", rangeIndex,
+                                + " restarting the whole table load instead", rangeIndex,
                         table.getName(), e.getMessage());
                 break;
             }
@@ -6891,6 +7091,33 @@ public class DataSyncService {
         return usable.stream()
                 .filter(c -> c.getRangeIndex() == null || !invalid.contains(c.getRangeIndex()))
                 .toList();
+    }
+
+    /**
+     * Counts rows in one primary-key range on the source for resume validation. Both edges
+     * are full key tuples or leading-column prefixes (null means unbounded); the same
+     * OR-chain predicate the pager uses handles composite/text keys and the saved attempt's
+     * cursor watermark so rows outside that attempt's window do not create false mismatches.
+     */
+    private long countSourceKeyRange(Connection sourceConn, TableMeta table,
+                                     List<Object> lowerExclusive, List<Object> upperInclusive,
+                                     CursorStrategy strategy, Object upperBound,
+                                     SyncContext ctx) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        String sql = KeysetChunker.rangeCountSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
+                table.getName(), table.getPrimaryKeys(), lowerExclusive, upperInclusive,
+                strategy, upperBound, params);
+        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+            SqlDialect dialect = ctx.getSourceDialect();
+            for (int i = 0; i < params.size(); i++) {
+                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     /**
@@ -6926,56 +7153,6 @@ public class DataSyncService {
             log.warn("Could not check the resume boundary of {} ({}); keeping the checkpoint",
                     table.getName(), e.getMessage());
             return true;
-        }
-    }
-
-    /** Counts one numeric primary-key range, exclusive lower and inclusive upper. */
-    private long countSourceRange(Connection sourceConn, TableMeta table, String pk,
-                                  int jdbcType, long lower, Object upper, SyncContext ctx)
-            throws SQLException {
-        SqlDialect dialect = ctx.getSourceDialect();
-        String column = dialect.quoteIdentifier(pk);
-        String sql = "SELECT COUNT(*) FROM "
-                + dialect.qualify(ctx.getSourceSchema(), table.getName())
-                + " WHERE " + column + " > " + dialect.comparisonPlaceholder(jdbcType, lower)
-                + " AND " + column + " <= " + dialect.comparisonPlaceholder(jdbcType, upper);
-        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
-            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
-            JdbcRowMapper.bindParameter(ps, 1, lower, dialect);
-            JdbcRowMapper.bindParameter(ps, 2, upper, dialect);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
-            }
-        }
-    }
-
-    /**
-     * One index-range count used to validate a resume boundary. Only called for a table
-     * whose cursor is its single primary key, so the boundary and the watermark agree and
-     * the count is a plain key range (no cursor-column predicate).
-     */
-    private static long countSourceAtOrBelowKey(Connection sourceConn, TableMeta table,
-                                                CursorStrategy strategy, Object key,
-                                                SyncContext ctx, int timeoutSeconds)
-            throws SQLException {
-        SqlDialect dialect = ctx.getSourceDialect();
-        String pk = table.getPrimaryKeys().get(0);
-        int type = table.getColumns().stream()
-                .filter(c -> c.getName() != null && c.getName().equalsIgnoreCase(pk))
-                .mapToInt(ColumnMeta::getJdbcType)
-                .findFirst().orElse(strategy.getJdbcType());
-        String sql = "SELECT COUNT(*) FROM "
-                + dialect.qualify(ctx.getSourceSchema(), table.getName())
-                + " WHERE " + dialect.quoteIdentifier(pk) + " <= "
-                + dialect.comparisonPlaceholder(type, key);
-        try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
-            JdbcUtil.applyQueryTimeout(ps, timeoutSeconds);
-            JdbcRowMapper.bindParameter(ps, 1, key, dialect);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
-            }
         }
     }
 
@@ -7217,7 +7394,8 @@ public class DataSyncService {
                     List<List<Object>> boundaries = sampled.boundaries();
                     if (boundaries == null) {
                         if (sampled.failed()
-                                && shouldStreamInsteadOfKeysetFallback(table)) {
+                                && shouldStreamInsteadOfKeysetFallback(table)
+                                && !mysqlFamilySource(ctx)) {
                             return streamFullScanFallback(sourceConn, table, ctx,
                                     "sampled key boundary query failed");
                         }
@@ -7469,6 +7647,8 @@ public class DataSyncService {
                     range.lowerKeyJson(), range.upperKeyJson());
             checkpoint.setWatermark(watermark);
             checkpoints.save(checkpoint);
+            FullLoadActivity.recordRangeRows(ctx.projectId(), table.getName(), rangeIndex,
+                    totals.read);
             lastPk = copy.sink().values;
             if (stats.read < pageSize) {
                 break;
@@ -7579,7 +7759,22 @@ public class DataSyncService {
             return false;
         }
         DatabaseType type = ctx.effectiveSourceType();
-        return type == DatabaseType.POSTGRESQL || type == DatabaseType.KINGBASE;
+        // Every PostgreSQL-family preset shares the heap + separate primary-key index layout
+        // where a random/heap-uncorrelated key turns keyset pages into random heap reads.
+        // pg_stats is a standard PostgreSQL catalog: a fork that does not expose correlation
+        // makes readPgCorrelation return null (best-effort), leaving its routing unchanged.
+        return type != null && type.getFamily() == DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    /**
+     * MySQL-family sources store rows clustered by the primary key (InnoDB), so keyset pages
+     * with ORDER BY pk walk the table in physical order. Falling back to one unbounded stream
+     * when boundary sampling fails therefore buys no IO locality while losing chunk
+     * checkpoints, resume, and live progress; sequential chunking is strictly better there.
+     */
+    private static boolean mysqlFamilySource(SyncContext ctx) {
+        return ctx != null
+                && ctx.resolveSourceFamily() == DatabaseType.DialectFamily.MYSQL;
     }
 
     /**
@@ -7594,13 +7789,16 @@ public class DataSyncService {
         String schema = ctx.getSourceSchema();
         String pk = table.getPrimaryKeys().get(0);
         StringBuilder where = new StringBuilder(
-                "SELECT correlation FROM pg_stats WHERE tablename = ? AND attname = ?"
-                        + " AND NOT inherited");
+                "SELECT correlation FROM pg_stats WHERE tablename = ? AND attname = ?");
         if (schema != null && !schema.isBlank()) {
             where.append(" AND schemaname = ?");
         } else {
             where.append(" AND schemaname = current_schema()");
         }
+        // Prefer the table's own stats row (inherited=false); a partitioned parent may only
+        // carry the inherited aggregate row, which previously made this probe return null
+        // and silently skipped the low-correlation sequential fallback for partitioned tables.
+        where.append(" ORDER BY inherited ASC, correlation DESC LIMIT 1");
         try (PreparedStatement ps = sourceConn.prepareStatement(where.toString())) {
             JdbcUtil.applyQueryTimeout(ps, sampledSplitTimeoutSeconds());
             bindPgStatsParams(ps, table, pk, schema);
@@ -7804,11 +8002,68 @@ public class DataSyncService {
         }
     }
 
+    /**
+     * Relation generation token for physical checkpoints. The relfilenode changes on every
+     * table rewrite (TRUNCATE, VACUUM FULL, CLUSTER, pg_repack, ALTER ... SET TABLESPACE), so a
+     * resume cannot mistake a different heap with the same block count for the one whose block
+     * ranges were already copied. Best-effort: a product without the function keeps the old
+     * marker and simply validates block bounds as before.
+     */
+    private long physicalFilenode(Connection sourceConn, TableMeta table, SyncContext ctx) {
+        String qualified = ctx.getSourceDialect().qualify(ctx.getSourceSchema(),
+                table.getName());
+        try (PreparedStatement ps = sourceConn.prepareStatement(
+                "SELECT pg_relation_filenode(to_regclass(?))::bigint")) {
+            JdbcUtil.applyQueryTimeout(ps, METADATA_PROBE_TIMEOUT_SECONDS);
+            ps.setString(1, qualified);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long value = rs.getLong(1);
+                    return rs.wasNull() ? 0L : value;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read the relation filenode of {}: {}",
+                    table.getName(), e.toString());
+        }
+        return 0L;
+    }
+
+    /**
+     * Physical range predicates target the parent relation's OWN heap blocks. A classic
+     * inheritance parent with children also exposes child rows through {@code SELECT * FROM
+     * parent}, whose ctid values live in the child relations and fall outside those blocks;
+     * fall back to the single stream rather than silently dropping them. Declarative
+     * partitioned parents report zero own blocks and already take that fallback.
+     */
+    private boolean physicalHasInheritanceChildren(Connection sourceConn, TableMeta table,
+                                                   SyncContext ctx) {
+        String qualified = ctx.getSourceDialect().qualify(ctx.getSourceSchema(),
+                table.getName());
+        try (PreparedStatement ps = sourceConn.prepareStatement(
+                "SELECT EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = to_regclass(?))")) {
+            JdbcUtil.applyQueryTimeout(ps, METADATA_PROBE_TIMEOUT_SECONDS);
+            ps.setString(1, qualified);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not probe inheritance children of {}: {}",
+                    table.getName(), e.toString());
+            return false;
+        }
+    }
+
+    private static String physicalCheckpointMarker(long filenode) {
+        return PHYSICAL_CHECKPOINT_MARKER + ":" + (filenode > 0 ? filenode : "unknown");
+    }
+
     /** Whether a checkpoint is a completed physical-range marker rather than a key range. */
     static boolean isPhysicalCheckpoint(ChunkCheckpoint checkpoint) {
         return checkpoint != null
                 && ChunkCheckpoint.STATUS_RANGE_DONE.equals(checkpoint.getStatus())
-                && PHYSICAL_CHECKPOINT_MARKER.equals(checkpoint.getLastPkJson());
+                && checkpoint.getLastPkJson() != null
+                && checkpoint.getLastPkJson().startsWith(PHYSICAL_CHECKPOINT_MARKER);
     }
 
     private void discardPhysicalCheckpoints(SyncContext ctx, TableMeta table,
@@ -7863,6 +8118,9 @@ public class DataSyncService {
      * idempotent upserts, so resume never loses or duplicates rows. A changed heap layout
      * invalidates the recorded block bounds and reloads the table from scratch.
      */
+    private record PhysicalWork(int index, long start, long end) {
+    }
+
     private boolean parallelPhysicalLoad(Connection sourceConn, Connection targetConn,
                                          TableMeta table, String targetTable,
                                          CursorStrategy strategy, String watermark,
@@ -7877,49 +8135,117 @@ public class DataSyncService {
             return streamFullScanFallback(sourceConn, table, ctx,
                     "relation reports no physical heap blocks to split");
         }
-        List<long[]> ranges = physicalBlockRanges(blocks, parallelism);
-        if (ranges.isEmpty()) {
+        if (physicalBlockRanges(blocks, parallelism).isEmpty()) {
             return streamFullScanFallback(sourceConn, table, ctx,
                     "relation has no physical blocks to split");
         }
+        if (physicalHasInheritanceChildren(sourceConn, table, ctx)) {
+            return streamFullScanFallback(sourceConn, table, ctx,
+                    "the relation has inheritance children whose heap blocks are not part of"
+                            + " the parent's block range");
+        }
+        final long filenode = physicalFilenode(sourceConn, table, ctx);
+        final String marker = physicalCheckpointMarker(filenode);
+
+        // Completed checkpoints are immutable absolute intervals, not indexes into a freshly
+        // recomputed equal split. A table that keeps receiving rows grows between attempts;
+        // recomputing [0, blocks) into parallelism equal ranges moved every boundary after a
+        // single appended block and invalidated all completed work. Keep the recorded
+        // intervals, append the newly grown tail (and any gap), and only reject a rewritten
+        // relation or an overlapping/out-of-bounds interval.
         Map<Integer, ChunkCheckpoint> done = new java.util.LinkedHashMap<>();
+        List<long[]> completed = new ArrayList<>();
         if (saved != null && !saved.isEmpty()) {
             boolean validLayout = true;
+            java.util.Set<Integer> seenIndexes = new java.util.HashSet<>();
             for (ChunkCheckpoint checkpoint : saved) {
                 Integer index = checkpoint.getRangeIndex();
-                if (index == null || index < 0 || index >= ranges.size()
+                if (index == null || index < 0 || !seenIndexes.add(index)
+                        || !marker.equals(checkpoint.getLastPkJson())
                         || checkpoint.getRangeLower() == null
                         || checkpoint.getRangeUpper() == null
-                        || ranges.get(index)[0] != checkpoint.getRangeLower()
-                        || ranges.get(index)[1] != checkpoint.getRangeUpper()) {
+                        || checkpoint.getRangeLower() < 0
+                        || checkpoint.getRangeUpper() <= checkpoint.getRangeLower()
+                        || checkpoint.getRangeLower() >= blocks) {
                     validLayout = false;
                     break;
                 }
-                done.put(index, checkpoint);
+                long upper = Math.min(checkpoint.getRangeUpper(), blocks);
+                if (upper <= checkpoint.getRangeLower()) {
+                    validLayout = false;
+                    break;
+                }
+                completed.add(new long[]{checkpoint.getRangeLower(), upper});
+            }
+            if (validLayout) {
+                completed.sort(java.util.Comparator.comparingLong(range -> range[0]));
+                long previousEnd = 0L;
+                for (long[] range : completed) {
+                    if (range[0] < previousEnd) {
+                        validLayout = false;
+                        break;
+                    }
+                    previousEnd = range[1];
+                }
             }
             if (!validLayout) {
-                log.info("Discarding physical-range checkpoints for {}: the heap block"
-                        + " layout changed; reloading from the start", table.getName());
+                log.info("Discarding physical-range checkpoints for {}: the heap layout or"
+                        + " relation generation changed; reloading from the start",
+                        table.getName());
                 discardPhysicalCheckpoints(ctx, table, saved);
-                done.clear();
+                completed.clear();
+            } else {
+                for (ChunkCheckpoint checkpoint : saved) {
+                    done.put(checkpoint.getRangeIndex(), checkpoint);
+                }
             }
         }
+
         long alreadyCopied = 0;
-        List<Integer> pending = new ArrayList<>();
-        for (int i = 0; i < ranges.size(); i++) {
-            ChunkCheckpoint checkpoint = done.get(i);
-            if (checkpoint != null) {
-                alreadyCopied += checkpoint.getRowsCopied() == null
-                        ? 0L : checkpoint.getRowsCopied();
-            } else {
-                pending.add(i);
+        for (ChunkCheckpoint checkpoint : done.values()) {
+            alreadyCopied += checkpoint.getRowsCopied() == null
+                    ? 0L : checkpoint.getRowsCopied();
+        }
+        List<long[]> gaps = new ArrayList<>();
+        long cursor = 0L;
+        long coveredBlocks = 0L;
+        for (long[] range : completed) {
+            coveredBlocks += range[1] - range[0];
+            if (range[0] > cursor) {
+                gaps.add(new long[]{cursor, range[0]});
+            }
+            cursor = Math.max(cursor, range[1]);
+        }
+        if (cursor < blocks) {
+            gaps.add(new long[]{cursor, blocks});
+        }
+        long pendingBlocks = Math.max(0L, blocks - coveredBlocks);
+        List<PhysicalWork> pending = new ArrayList<>();
+        if (pendingBlocks > 0) {
+            int workers = (int) Math.max(1L, Math.min(
+                    Math.min(parallelism, 8), Math.min(pendingBlocks, Integer.MAX_VALUE)));
+            long per = (pendingBlocks + workers - 1) / workers;
+            int nextIndex = done.keySet().stream()
+                    .mapToInt(Integer::intValue).max().orElse(-1) + 1;
+            for (long[] gap : gaps) {
+                for (long start = gap[0]; start < gap[1]; start += per) {
+                    long end = Math.min(gap[1], start + per);
+                    pending.add(new PhysicalWork(nextIndex++, start, end));
+                }
             }
         }
         log.info("Parallel physical full load of {}: {} heap block(s) split into {} ranges"
                         + " ({} pending, {} resumed)",
-                table.getName(), blocks, ranges.size(), pending.size(), done.size());
+                table.getName(), blocks, done.size() + pending.size(),
+                pending.size(), done.size());
         WriteStats total = new WriteStats();
         if (!pending.isEmpty()) {
+            SourceSnapshot snapshot = beginSourceSnapshot(sourceConn, ctx);
+            if (snapshot == null) {
+                return streamFullScanFallback(sourceConn, table, ctx,
+                        "could not establish a repeatable-read source snapshot for physical"
+                                + " range workers");
+            }
             ExecutorService pool = Executors.newFixedThreadPool(pending.size(), r -> {
                 Thread t = new Thread(r, "full-load-" + table.getName());
                 t.setDaemon(true);
@@ -7927,29 +8253,31 @@ public class DataSyncService {
             });
             try {
                 List<Future<WriteStats>> futures = new ArrayList<>(pending.size());
-                for (int rangeIndex : pending) {
-                    final long[] range = ranges.get(rangeIndex);
-                    final int index = rangeIndex;
+                for (PhysicalWork work : pending) {
                     futures.add(pool.submit(() -> {
                         Thread.currentThread().setName(
-                                "full-load-" + table.getName() + "-" + (index + 1));
+                                "full-load-" + table.getName() + "-" + (work.index() + 1));
                         List<Object> params = new ArrayList<>();
-                        String sql = physicalRangeSql(ctx, table, range[0], range[1], strategy,
-                                upperBound, params);
+                        String sql = physicalRangeSql(ctx, table, work.start(), work.end(),
+                                strategy, upperBound, params);
                         WriteStats stats = copyFullLoadChunk(null, null, sql, params, table,
-                                targetTable, ctx, table.getPrimaryKeys(), insertFirst).stats();
+                                targetTable, ctx, table.getPrimaryKeys(), insertFirst,
+                                snapshot.id()).stats();
                         ChunkCheckpoint checkpoint = new ChunkCheckpoint(ctx.projectId(),
-                                table.getName(), index, 0, PHYSICAL_CHECKPOINT_MARKER,
+                                table.getName(), work.index(), 0, marker,
                                 (int) Math.min(stats.read, Integer.MAX_VALUE),
-                                ChunkCheckpoint.STATUS_RANGE_DONE, range[0], range[1]);
+                                ChunkCheckpoint.STATUS_RANGE_DONE, work.start(), work.end());
                         checkpoint.setWatermark(watermark);
                         checkpoints.save(checkpoint);
+                        FullLoadActivity.recordRangeRows(ctx.projectId(), table.getName(),
+                                work.index(), stats.read);
                         return stats;
                     }));
                 }
                 total = awaitWorkerStats(futures, pool);
             } finally {
                 pool.shutdown();
+                snapshot.close();
             }
         }
         checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());

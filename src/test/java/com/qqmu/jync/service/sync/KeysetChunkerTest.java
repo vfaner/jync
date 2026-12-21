@@ -242,6 +242,16 @@ class KeysetChunkerTest {
     }
 
     @Test
+    void bitBoundariesComeBackAsBytesOnResume() {
+        // MySQL BIT(n>1) is read as a byte[] and stored as Base64 JSON text; without the
+        // BIT type in the restore set the resumed page compares a String with the BIT key.
+        byte[] bits = new byte[] {0x12, 0x34};
+        List<Object> back = KeysetChunker.decodePk(
+                KeysetChunker.encodePk(List.of(bits)), List.of(Types.BIT));
+        assertThat(back.get(0)).isEqualTo(bits);
+    }
+
+    @Test
     void keylessTablesAreRejectedInsteadOfPagingUnbounded() {
         assertThatThrownBy(() -> KeysetChunker.pageSql(new MySqlDialect(), null, "LOGS",
                 List.of(), null, null, IDENTITY, null, 50, new ArrayList<>()))

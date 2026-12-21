@@ -1243,21 +1243,47 @@ public class CdcBaselineService {
                         projectId, loads.size());
                 return;
             }
-            SyncResult result = engine.runCycle(ctx.toBuilder().cdcBaselineRun(true).build());
-            if (result != null && !result.isSuccess() && !result.isDeferred()
-                    && targetRepair != null && lockRenewer.getAsBoolean()) {
+            SyncResult result = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                BaselineTargetWatch watch = BaselineTargetWatch.start(targetRepair, ctx, projectId);
+                try {
+                    SyncContext runCtx = watch == null ? ctx.toBuilder().cdcBaselineRun(true).build()
+                            : ctx.toBuilder().cdcBaselineRun(true)
+                                    .stopRequested(() -> watch.missing() != null
+                                            || ctx.isStopRequested())
+                                    .build();
+                    result = engine.runCycle(runCtx);
+                } finally {
+                    if (watch != null) {
+                        watch.close();
+                    }
+                }
+                boolean targetDropped = watch != null && watch.missing() != null;
+                boolean failed = result != null && !result.isSuccess() && !result.isDeferred();
+                boolean canRepair = attempt == 0 && targetRepair != null
+                        && lockRenewer.getAsBoolean() && !Thread.currentThread().isInterrupted()
+                        && !ctx.isStopRequested() && (targetDropped || failed);
+                if (!canRepair) {
+                    break;
+                }
+                if (targetDropped) {
+                    log.warn("CDC baseline for project {}: target table {} disappeared during"
+                            + " the full load; aborting and recreating it from the source",
+                            projectId, watch.missing().targetTable());
+                }
                 CdcTargetRepairService.Outcome repair = targetRepair.repairMissingTargets(ctx);
                 if (repair != null && repair.repaired()) {
                     log.warn("CDC baseline for project {} failed because target table(s) were"
                             + " missing; rebuilt {} and retrying the baseline once",
                             projectId, repair.repairedTables());
-                    result = engine.runCycle(ctx.toBuilder().cdcBaselineRun(true).build());
-                } else if (repair != null && (repair.status()
-                        == CdcTargetRepairService.Status.FAILED
+                    continue;
+                }
+                if (repair != null && (repair.status() == CdcTargetRepairService.Status.FAILED
                         || repair.status() == CdcTargetRepairService.Status.CAP_REACHED)) {
                     log.warn("CDC baseline for project {} could not repair missing target"
                             + " table(s): {}", projectId, repair.detail());
                 }
+                break;
             }
             // runCycle 把 SQLException/LockLost/RuntimeException 折进 result 而不外抛:
             // 失败的全量必须在这里转成异常,否则残缺快照会被标成 baseline_done,流从
@@ -1357,6 +1383,81 @@ public class CdcBaselineService {
                 taskStore.recordCdcFailure(projectId, detail);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Watches selected target tables while one CDC baseline full load is running. A table
+     * dropped mid-load is otherwise noticed only after a (possibly 30-minute) statement
+     * timeout or not at all while the scan is still reading the source. Detection flips the
+     * run context's stopRequested flag so the data loop aborts at the next committed batch
+     * boundary, after which the baseline path runs targeted repair and retries once.
+     */
+    private static final class BaselineTargetWatch implements AutoCloseable {
+        private static final long INTERVAL_MS = 5_000L;
+        private final CdcTargetRepairService repair;
+        private final SyncContext ctx;
+        private final Long projectId;
+        private final java.util.concurrent.atomic.AtomicReference<CdcTargetTableMissingException>
+                missing = new java.util.concurrent.atomic.AtomicReference<>();
+        private volatile boolean closed;
+        private final Thread thread;
+
+        private BaselineTargetWatch(CdcTargetRepairService repair, SyncContext ctx,
+                                    Long projectId) {
+            this.repair = repair;
+            this.ctx = ctx;
+            this.projectId = projectId;
+            this.thread = new Thread(this::run, "jync-cdc-baseline-watch-" + projectId);
+            this.thread.setDaemon(true);
+        }
+
+        static BaselineTargetWatch start(CdcTargetRepairService repair, SyncContext ctx,
+                                         Long projectId) {
+            if (repair == null) {
+                return null;
+            }
+            // Only watch a baseline whose target tables existed at start: a fresh project's
+            // table is legitimately created moments later by ensureTargetTableExists.
+            if (repair.detectMissingTarget(ctx) != null) {
+                return null;
+            }
+            BaselineTargetWatch watch = new BaselineTargetWatch(repair, ctx, projectId);
+            watch.thread.start();
+            return watch;
+        }
+
+        CdcTargetTableMissingException missing() {
+            return missing.get();
+        }
+
+        private void run() {
+            while (!closed && !Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (closed) {
+                    return;
+                }
+                try {
+                    CdcTargetTableMissingException found = repair.detectMissingTarget(ctx);
+                    if (found != null) {
+                        missing.compareAndSet(null, found);
+                        return;
+                    }
+                } catch (RuntimeException e) {
+                    log.debug("CDC baseline target watch for project {} failed: {}",
+                            projectId, e.toString());
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            thread.interrupt();
         }
     }
 

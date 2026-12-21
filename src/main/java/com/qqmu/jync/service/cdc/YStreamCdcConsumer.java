@@ -348,6 +348,13 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 if (!running) {
                     break;
                 }
+                if (lastFailure.get() == null && targetRepair != null) {
+                    CdcTargetTableMissingException missingTarget =
+                            targetRepair.detectMissingTargetIfDue(ctx);
+                    if (missingTarget != null) {
+                        lastFailure.set(missingTarget);
+                    }
+                }
                 Throwable failure = lastFailure.get();
                 if (failure == null) {
                     // A cycle that reached its end without an exception proves the
@@ -667,6 +674,13 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 // internally). It used to run before next(), i.e. once per row, which cost
                 // a string build and map/system-property lookups on the hot path.
                 reconcileAutoSync(ctx.projectId(), activeServiceName);
+                if (targetRepair != null) {
+                    CdcTargetTableMissingException missingTarget =
+                            targetRepair.detectMissingTargetIfDue(ctx);
+                    if (missingTarget != null) {
+                        throw missingTarget;
+                    }
+                }
                 // Also the only pulse that can flush a partial group while the source is
                 // quiet (the stream stays open for hours).
                 flushGroupIfDue();
