@@ -186,6 +186,16 @@ final class CdcTransactionBudget {
         bytes = Math.max(0L, bytes - Math.max(0L, rolledBackBytes));
     }
 
+    /**
+     * Restores the counters to the state captured at a savepoint. A rollback makes every
+     * row, before-image and snapshot charge added after that point disappear together; a
+     * per-object delta estimate cannot tell a merged partial row from a brand-new one.
+     */
+    void restore(long rows, long bytes) {
+        this.rows = Math.max(0L, rows);
+        this.bytes = Math.max(0L, bytes);
+    }
+
     /** Current monotonic row charge; used to release a discarded transaction's delta. */
     long usedRows() {
         return rows;

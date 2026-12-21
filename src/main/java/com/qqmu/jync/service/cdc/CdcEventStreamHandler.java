@@ -491,7 +491,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
     private final Deque<BinlogSavepoint> savepoints = new ArrayDeque<>();
 
     private record BinlogSavepoint(String name, Map<String, TableChange> snapshot,
-                                   int heldRows) {
+                                   int heldRows, long budgetRows, long budgetBytes) {
     }
 
     private String currentFile;
@@ -1315,9 +1315,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                 || Character.isWhitespace(control.charAt(3)) || control.charAt(3) == '@')) {
             return; // session variable change: no DDL, no buffer impact
         }
-        if (startsWithIgnoreCase(control, "CREATE TEMPORARY TABLE")
-                || startsWithIgnoreCase(control, "CREATE/*TEMP*/TABLE")
-                || startsWithIgnoreCase(control, "DROP TEMPORARY TABLE")) {
+        if (CdcDdlStatements.isTemporaryTableDdl(control)) {
             return; // TEMPORARY tables are not tracked by CDC
         }
         if (!CdcDdlStatements.changesTableStructure(normalized)) {
@@ -2036,61 +2034,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         return copy;
     }
 
-    /**
-     * Replaces the buffer with a savepoint snapshot and returns the rolled-back rows' count
-     * and estimated bytes so their budget charge can be released.
-     */
-    private long[] restoreBuffer(Map<String, TableChange> snapshot) {
-        java.util.IdentityHashMap<Map<String, Object>, Boolean> kept =
-                new java.util.IdentityHashMap<>();
-        java.util.IdentityHashMap<Map<String, Object>, Boolean> keptBefore =
-                new java.util.IdentityHashMap<>();
-        java.util.IdentityHashMap<Map<String, Object>, Boolean> currentBefore =
-                new java.util.IdentityHashMap<>();
-        for (TableChange change : buffered.values()) {
-            for (Map<String, Object> before : change.beforeImageValues()) {
-                currentBefore.put(before, Boolean.TRUE);
-            }
-        }
-        for (TableChange change : snapshot.values()) {
-            for (Map<String, Object> row : change.upserts.values()) {
-                kept.put(row, Boolean.TRUE);
-            }
-            for (Map<String, Object> row : change.deletes.values()) {
-                kept.put(row, Boolean.TRUE);
-            }
-            for (Map<String, Object> before : change.beforeImageValues()) {
-                keptBefore.put(before, Boolean.TRUE);
-                if (!currentBefore.containsKey(before)) {
-                    // A delete inside the savepoint released this image; restoring it must
-                    // re-charge its bytes so repeated rollbacks stay bounded.
-                    budget.addAuxiliaryBytes(before);
-                }
-            }
-        }
-        long removedRows = 0;
-        long removedBytes = 0;
-        for (TableChange change : buffered.values()) {
-            for (Map<String, Object> row : change.upserts.values()) {
-                if (!kept.containsKey(row)) {
-                    removedRows++;
-                    removedBytes += CdcTransactionBudget.estimateBytes(row);
-                }
-            }
-            for (Map<String, Object> row : change.deletes.values()) {
-                if (!kept.containsKey(row)) {
-                    removedRows++;
-                    removedBytes += CdcTransactionBudget.estimateBytes(row);
-                }
-            }
-        }
-        for (TableChange change : buffered.values()) {
-            for (Map<String, Object> before : change.beforeImageValues()) {
-                if (!keptBefore.containsKey(before)) {
-                    removedBytes += CdcTransactionBudget.estimateBytes(before);
-                }
-            }
-        }
+    /** Replaces the buffer with a savepoint snapshot; the budget is restored separately. */
+    private void restoreBuffer(Map<String, TableChange> snapshot) {
         buffered.clear();
         for (Map.Entry<String, TableChange> entry : snapshot.entrySet()) {
             TableChange source = entry.getValue();
@@ -2101,7 +2046,6 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             restored.copyBeforeFrom(source);
             buffered.put(entry.getKey(), restored);
         }
-        return new long[]{removedRows, removedBytes};
     }
 
     private void saveSqlSavepoint(String name) {
@@ -2126,7 +2070,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             budget.releaseSavepointSnapshot(old.heldRows());
         }
         budget.addSavepointSnapshot(heldRows);
-        savepoints.push(new BinlogSavepoint(name, snapshot, heldRows));
+        savepoints.push(new BinlogSavepoint(name, snapshot, heldRows,
+                budget.usedRows(), budget.usedBytes()));
     }
 
     private void releaseSqlSavepoint(String name) {
@@ -2157,9 +2102,11 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     + " been rolled back on the source");
         }
         // SQL semantics keep the savepoint itself usable for another rollback; restoring
-        // copies keeps the stored snapshot intact.
-        long[] released = restoreBuffer(target.snapshot());
-        budget.releaseRolledBackRows(released[0], released[1]);
+        // copies keeps the stored snapshot intact. Restoring the saved counters (including
+        // this savepoint's own snapshot charge) drops every row/before-image/merge charge
+        // added after the savepoint without guessing sizes from merged row objects.
+        restoreBuffer(target.snapshot());
+        budget.restore(target.budgetRows(), target.budgetBytes());
     }
 
     /**

@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 
@@ -864,6 +865,48 @@ class CdcEventStreamHandlerTest {
         xid(505L);
 
         assertThat(sink.changes).hasSize(1);
+    }
+
+    @Test
+    void temporaryTableDdlSpelledAcrossWhitespaceDoesNotClearTheTrackedBuffer() {
+        config.getTables().add("tmp_t");
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "kept"));
+        query("CREATE TEMPORARY\n  TABLE tmp_t (id INT)");
+        query("DROP TEMPORARY\tTABLE tmp_t");
+        xid(508L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(0L);
+    }
+
+    @Test
+    void partialMergeRollbackKeepsTheRetainedRowBudgetCharge() {
+        handler = new CdcEventStreamHandler(config, "app", supplier, new CdcRowMapper(), stats,
+                () -> "uuid:1-7", sink, null, 0L, new CdcTransactionBudget(0L, 900L));
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a".repeat(200)));
+        query("SAVEPOINT s");
+        // MINIMAL-image partial UPDATE: before has PK only, after has name only.
+        UpdateRowsEventData partial = new UpdateRowsEventData();
+        partial.setTableId(11L);
+        BitSet before = new BitSet();
+        before.set(0);
+        BitSet after = new BitSet();
+        after.set(1);
+        partial.setIncludedColumnsBeforeUpdate(before);
+        partial.setIncludedColumns(after);
+        partial.setRows(List.of(new AbstractMap.SimpleEntry<>(
+                new Serializable[] {1L}, new Serializable[] {"b".getBytes(StandardCharsets.UTF_8)})));
+        handler.onEvent(event(EventType.EXT_UPDATE_ROWS, partial, 250L));
+        query("ROLLBACK TO SAVEPOINT s");
+
+        // The merged partial row was charged as a new row; rolling back must not release
+        // the original retained row's bytes too, or this oversized row would slip past.
+        assertThatThrownBy(() -> write(11L, row(2L, "c".repeat(300))))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class)
+                .hasMessageContaining(CdcTransactionBudget.TOO_LARGE_MARKER);
     }
 
     @Test

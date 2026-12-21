@@ -511,7 +511,25 @@ public class CdcPositionStore {
                             + " authoritative", projectId, file, pos, pending.file, pending.pos);
                 }
                 if (cmp == 0) {
-                    return; // same file, same pos — already there, nothing to record
+                    // Same anchor, but the call may still carry a changed GTID set or a
+                    // layout reset from a DDL that landed at this exact position (for
+                    // example after a replay of a failed flush). Dropping those here left
+                    // stale schema signatures persisted until a later advance.
+                    boolean changed = false;
+                    if (gtidSet != null && !gtidSet.equals(pending.gtidSet)) {
+                        pending.gtidSet = gtidSet;
+                        changed = true;
+                    }
+                    if (replaceLayouts || (layoutSignatures != null
+                            && !layoutSignatures.isEmpty())) {
+                        pending.recordLayouts(layoutSignatures, replaceLayouts);
+                        changed = true;
+                    }
+                    if (changed) {
+                        pending.dirty = true;
+                        maybePersist(projectId, pending);
+                    }
+                    return;
                 }
             }
             pending.file = file;

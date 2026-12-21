@@ -289,6 +289,21 @@ class CdcPositionStoreTest {
     }
 
     @Test
+    void aLayoutResetAtTheSameAnchorIsStillRecorded() {
+        position.setBinlogFile("mysql-bin.000007");
+        position.setBinlogPos(200L);
+        position.setSchemaSignatures(CdcPositionStore.encodeLayoutSignatures(
+                Map.of("app.orders", signature('a'))));
+
+        store.advance(1L, "mysql-bin.000007", 200L, null,
+                Map.of("app.items", signature('b')), true);
+
+        assertThat(CdcPositionStore.decodeLayoutSignatures(position.getSchemaSignatures()))
+                .containsOnlyKeys("app.items");
+        verify(repository).save(position);
+    }
+
+    @Test
     void aRejectedRewindDoesNotRecordLayouts() {
         position.setBinlogFile("mysql-bin.000007");
         position.setBinlogPos(500L);

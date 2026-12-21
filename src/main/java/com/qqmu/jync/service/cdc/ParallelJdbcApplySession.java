@@ -602,6 +602,15 @@ final class ParallelJdbcApplySession implements AutoCloseable {
                 singleConnectionMode = true;
                 return;
             }
+            // TRUNCATE is implicit-commit DDL on MySQL (and some other targets): dispatching
+            // it beside other workers would commit it before the parallel commit barrier and
+            // leave a failure unable to roll it back. Keep it on one connection in order.
+            for (Op op : pending) {
+                if (op.kind() == Kind.TRUNCATE) {
+                    singleConnectionMode = true;
+                    return;
+                }
+            }
             // Probe metadata once on the first worker connection before opening the rest:
             // tables linked by a foreign key run sequentially so worker transactions never
             // wait on each other's row locks across the commit barrier.

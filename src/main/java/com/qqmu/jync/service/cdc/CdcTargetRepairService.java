@@ -124,6 +124,59 @@ public class CdcTargetRepairService {
             return Outcome.of(Status.NOT_APPLICABLE, List.of(),
                     "not a missing-target-table fault");
         }
+        Outcome refused = validateRepairable(ctx);
+        if (refused != null) {
+            return refused;
+        }
+
+        List<String> repairTables;
+        try {
+            repairTables = collectMissingTables(ctx, missing);
+        } catch (SQLException e) {
+            String detail = "could not enumerate the target tables: " + e.getMessage();
+            log.error("Project {}: {}", ctx.projectId(), detail);
+            return Outcome.of(Status.FAILED, List.of(), detail);
+        }
+        if (repairTables.isEmpty()) {
+            // The classifier said "target table missing", but no exception named a table and
+            // no selected table's target is missing right now. Only the first case can mean
+            // the source dropped the table; claiming that for the second was misleading.
+            return Outcome.of(Status.NOT_APPLICABLE, List.of(), missing == null
+                    ? "no selected source table is missing its target right now"
+                    : "the source no longer has the table named by the fault");
+        }
+        return executeRepair(ctx, repairTables);
+    }
+
+    /**
+     * Rebuilds selected target tables that are currently absent, without requiring a
+     * streaming apply failure to name them. Used during CDC baseline recovery: a target
+     * table dropped while the long full load ran surfaces as a generic load failure, not as
+     * the row-apply sentinel, so the baseline path asks this service to scan and repair the
+     * missing tables before retrying.
+     */
+    public Outcome repairMissingTargets(SyncContext ctx) {
+        Outcome refused = validateRepairable(ctx);
+        if (refused != null) {
+            return refused;
+        }
+        List<String> repairTables;
+        try {
+            repairTables = collectMissingTables(ctx, null);
+        } catch (SQLException e) {
+            String detail = "could not enumerate the target tables: " + e.getMessage();
+            log.error("Project {}: {}", ctx.projectId(), detail);
+            return Outcome.of(Status.FAILED, List.of(), detail);
+        }
+        if (repairTables.isEmpty()) {
+            return Outcome.of(Status.NOT_APPLICABLE, List.of(),
+                    "no selected source table is missing its target right now");
+        }
+        return executeRepair(ctx, repairTables);
+    }
+
+    /** Shared eligibility gates for both fault-driven and baseline-driven repair. */
+    private Outcome validateRepairable(SyncContext ctx) {
         if (ctx == null || ctx.getProject() == null || ctx.getConfig() == null) {
             return Outcome.of(Status.NOT_APPLICABLE, List.of(), "no project context");
         }
@@ -139,7 +192,11 @@ public class CdcTargetRepairService {
             return Outcome.of(Status.DISABLED, List.of(),
                     "targeted repair is disabled (sync.cdc.target-table-repair-enabled=false)");
         }
+        return null;
+    }
 
+    /** Runs the restricted reload cycle for already-collected missing tables. */
+    private Outcome executeRepair(SyncContext ctx, List<String> repairTables) {
         int maxAttempts = Math.max(1, properties.getCdc().getTargetTableRepairMaxAttempts());
         long projectId = ctx.projectId();
         String attemptKey = attemptKey(ctx);
@@ -149,23 +206,6 @@ public class CdcTargetRepairService {
                     "the target table was missing in " + used.get() + " consecutive repair"
                             + " cycles (limit " + maxAttempts + "), so the cause is still"
                             + " present; fix it, then restart the project or re-baseline");
-        }
-
-        List<String> repairTables;
-        try {
-            repairTables = collectMissingTables(ctx, missing);
-        } catch (SQLException e) {
-            String detail = "could not enumerate the target tables: " + e.getMessage();
-            log.error("Project {}: {}", projectId, detail);
-            return Outcome.of(Status.FAILED, List.of(), detail);
-        }
-        if (repairTables.isEmpty()) {
-            // The classifier said "target table missing", but no exception named a table and
-            // no selected table's target is missing right now. Only the first case can mean
-            // the source dropped the table; claiming that for the second was misleading.
-            return Outcome.of(Status.NOT_APPLICABLE, List.of(), missing == null
-                    ? "no selected source table is missing its target right now"
-                    : "the source no longer has the table named by the fault");
         }
 
         used.incrementAndGet();

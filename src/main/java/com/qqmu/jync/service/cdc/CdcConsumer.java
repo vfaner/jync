@@ -195,6 +195,10 @@ public final class CdcConsumer implements ManagedCdcConsumer {
     /** Minimum demonstrated connection lifetime before the backoff resets (ruling R3b). */
     static final long MIN_BACKOFF_RESET_DWELL_MS = 30_000L;
 
+    /** Idle target-table presence probe interval; cheap enough to catch manual drops promptly. */
+    static final long TARGET_TABLE_CHECK_INTERVAL_MS = 30_000L;
+    private volatile long lastTargetTableCheckMs;
+
     public CdcConsumer(Project project, SyncLockService.LockHandle lock, SyncContext ctx,
                        BinlogClientFactory clientFactory, CdcPositionStore positionStore,
                        CdcBaselineService baselineService, SyncTaskStore taskStore,
@@ -607,7 +611,82 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 Thread.currentThread().interrupt();
                 return;
             }
+            long now = System.currentTimeMillis();
+            if (now - lastTargetTableCheckMs >= TARGET_TABLE_CHECK_INTERVAL_MS) {
+                lastTargetTableCheckMs = now;
+                CdcTargetTableMissingException missing = detectMissingTargetTable();
+                if (missing != null) {
+                    lastFailure.compareAndSet(null, missing);
+                    log.warn("CDC target table {} disappeared while the stream was idle;"
+                            + " dropping the stream so targeted repair can rebuild and"
+                            + " reload it from the same position",
+                            missing.targetTable());
+                    disconnectQuietly(client);
+                    return;
+                }
+            }
         }
+    }
+
+    /**
+     * Periodic safety net for a manually dropped target table while no source events are
+     * arriving: streaming repair normally triggers on an apply failure, but an idle stream
+     * would otherwise never notice the deletion. Returns a sentinel for the first selected
+     * table whose target is absent; null when all exist or the check cannot be performed.
+     */
+    CdcTargetTableMissingException detectMissingTargetTable() {
+        if (targetRepair == null || ctx == null || ctx.getConfig() == null
+                || ctx.getProject() == null || ctx.getTargetConfig() == null
+                || ctx.getProject().getTargetKindOrDefault()
+                        != com.qqmu.jync.model.SyncTargetKind.JDBC
+                || !ctx.getConfig().isSyncData()
+                || dataSourceManager == null) {
+            return null;
+        }
+        java.util.Set<String> selected = ctx.getConfig().getTables();
+        if (selected == null || selected.isEmpty()) {
+            return null;
+        }
+        try (Connection target = dataSourceManager.getConnection(ctx.getTargetConfig())) {
+            java.util.Set<String> listed = null;
+            if (ctx.getTargetReader() != null) {
+                try {
+                    listed = new java.util.HashSet<>();
+                    for (String name : ctx.getTargetReader()
+                            .listTableNames(target, ctx.getTargetSchema())) {
+                        if (name != null) {
+                            listed.add(ctx.existingTargetTableKey(name));
+                        }
+                    }
+                } catch (SQLException | RuntimeException listingFailed) {
+                    listed = null;
+                    log.debug("Could not list target tables while idle: {}",
+                            listingFailed.toString());
+                }
+            }
+            for (String sourceTable : selected) {
+                if (sourceTable == null || sourceTable.isBlank()) {
+                    continue;
+                }
+                String targetTable = ctx.getConfig().targetTableName(sourceTable);
+                if (listed != null && !listed.isEmpty()) {
+                    if (listed.contains(ctx.existingTargetTableKey(targetTable))) {
+                        continue;
+                    }
+                } else if (com.qqmu.jync.util.TargetTableVerifier.tableExists(target,
+                        ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
+                        ctx.targetPreservesIdentifierCase())) {
+                    continue;
+                }
+                return new CdcTargetTableMissingException(sourceTable, targetTable,
+                        ctx.getTargetSchema(), new SQLException(
+                                "target table " + targetTable + " is missing"
+                                        + " (detected while the CDC stream was idle)"));
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not check selected target tables while idle: {}", e.toString());
+        }
+        return null;
     }
 
     /**

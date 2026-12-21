@@ -333,6 +333,28 @@ class CdcBaselineServiceTest {
                 org.mockito.ArgumentMatchers.contains("ORA-01031"));
     }
 
+    @Test
+    void aBaselineFailureWithADroppedTargetTableRepairsAndRetriesToCompletion()
+            throws SQLException {
+        Connection sourceConn = stubSource("mysql-bin.000003", 154L, "OFF", null);
+        when(dataSourceManager.getConnection(any())).thenReturn(sourceConn);
+        SyncResult failed = new SyncResult();
+        failed.addError("yaudit_impdata_hall: Table 'tgt.yaudit_impdata_hall' doesn't exist");
+        SyncResult ok = new SyncResult();
+        when(engine.runCycle(any(SyncContext.class))).thenReturn(failed, ok);
+        CdcTargetRepairService repair = mock(CdcTargetRepairService.class);
+        when(repair.repairMissingTargets(any())).thenReturn(new CdcTargetRepairService.Outcome(
+                CdcTargetRepairService.Status.REPAIRED, java.util.List.of("yaudit_impdata_hall"),
+                "recreated and reloaded [yaudit_impdata_hall]"));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "targetRepair", repair);
+
+        service.runBaseline(ctx(7L), () -> true);
+
+        verify(engine, org.mockito.Mockito.times(2)).runCycle(any(SyncContext.class));
+        verify(positionStore).markBaselineDone(7L);
+        verify(taskStore, never()).recordCdcFailure(anyLong(), any());
+    }
+
     /**
      * 退让轮不是失败,却也没有读过一行:被占满的连接让本轮什么都没做。若按 isSuccess
      * 处理,残缺快照会被标成 baseline_done,流从记下的位点回放,漏掉的行永久丢失 ——

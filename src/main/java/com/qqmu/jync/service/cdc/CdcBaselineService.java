@@ -82,6 +82,14 @@ public class CdcBaselineService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.fanout.FanoutRuntimeRegistry fanoutRuntimes;
 
+    /**
+     * Optional circular-safe field injection: when a baseline full load fails because a
+     * selected target table was dropped mid-run, the same targeted repair used by streaming
+     * recreates and reloads only the missing table(s), then the baseline is retried once.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CdcTargetRepairService targetRepair;
+
     @org.springframework.beans.factory.annotation.Autowired
     public CdcBaselineService(CdcPositionStore positionStore, BinlogClientFactory clientFactory,
                               SyncTaskStore taskStore,
@@ -1236,6 +1244,21 @@ public class CdcBaselineService {
                 return;
             }
             SyncResult result = engine.runCycle(ctx.toBuilder().cdcBaselineRun(true).build());
+            if (result != null && !result.isSuccess() && !result.isDeferred()
+                    && targetRepair != null && lockRenewer.getAsBoolean()) {
+                CdcTargetRepairService.Outcome repair = targetRepair.repairMissingTargets(ctx);
+                if (repair != null && repair.repaired()) {
+                    log.warn("CDC baseline for project {} failed because target table(s) were"
+                            + " missing; rebuilt {} and retrying the baseline once",
+                            projectId, repair.repairedTables());
+                    result = engine.runCycle(ctx.toBuilder().cdcBaselineRun(true).build());
+                } else if (repair != null && (repair.status()
+                        == CdcTargetRepairService.Status.FAILED
+                        || repair.status() == CdcTargetRepairService.Status.CAP_REACHED)) {
+                    log.warn("CDC baseline for project {} could not repair missing target"
+                            + " table(s): {}", projectId, repair.detail());
+                }
+            }
             // runCycle 把 SQLException/LockLost/RuntimeException 折进 result 而不外抛:
             // 失败的全量必须在这里转成异常,否则残缺快照会被标成 baseline_done,流从
             // 记下的位点回放,漏掉的行永久丢失(任务书 B4:全量失败整体重来)。

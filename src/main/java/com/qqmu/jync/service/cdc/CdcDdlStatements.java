@@ -86,6 +86,22 @@ final class CdcDdlStatements {
                 && CREATE_TABLE.matcher(statement).find();
     }
 
+    /** {@code CREATE TEMPORARY TABLE} / {@code DROP TEMPORARY TABLE}, any whitespace. */
+    private static final java.util.regex.Pattern TEMPORARY_TABLE =
+            java.util.regex.Pattern.compile(
+                    "(?is)^(?:CREATE|DROP)\\s+TEMPORARY\\s+TABLE\\b");
+
+    /**
+     * Whether this is a TEMPORARY table statement. The binlog query text keeps arbitrary
+     * whitespace/newlines and comments between tokens; the previous literal
+     * {@code "CREATE TEMPORARY TABLE"} check missed those variants and let a session-local
+     * temporary table enter the structural-DDL path, clearing tracked buffers.
+     */
+    static boolean isTemporaryTableDdl(String sql) {
+        String statement = stripLeadingNoise(sql).trim();
+        return TEMPORARY_TABLE.matcher(statement).find();
+    }
+
     /** One identifier, quoted or plain, as the parser of a statement head needs it. */
     private static final String IDENT =
             "(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z0-9_$]+)";

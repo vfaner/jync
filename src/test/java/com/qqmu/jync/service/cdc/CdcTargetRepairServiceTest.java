@@ -343,6 +343,33 @@ class CdcTargetRepairServiceTest {
     }
 
     @Test
+    void repairMissingTargetsRebuildsAnAbsentTargetWithoutAStreamFault() throws Exception {
+        createTable(targetConn, "CUSTOMERS"); // ORDERS is absent
+        when(engine.runCycle(any())).thenAnswer(inv -> {
+            createTable(targetConn, "ORDERS");
+            SyncResult repaired = new SyncResult();
+            repaired.setRowsInserted(7);
+            return repaired;
+        });
+
+        CdcTargetRepairService.Outcome outcome = service.repairMissingTargets(ctx());
+
+        assertThat(outcome.status()).isEqualTo(CdcTargetRepairService.Status.REPAIRED);
+        assertThat(outcome.repairedTables()).containsExactly("ORDERS");
+        verify(engine).runCycle(any());
+    }
+
+    @Test
+    void repairMissingTargetsSkipsWhenEverySelectedTargetExists() throws Exception {
+        createTable(targetConn, "ORDERS");
+        createTable(targetConn, "CUSTOMERS");
+
+        assertThat(service.repairMissingTargets(ctx()).status())
+                .isEqualTo(CdcTargetRepairService.Status.NOT_APPLICABLE);
+        verify(engine, never()).runCycle(any());
+    }
+
+    @Test
     void aFailureThatNamesNoTableIsNotApplicable() {
         CdcTargetRepairService.Outcome outcome = service.repair(ctx(),
                 new SQLException("some other failure"));

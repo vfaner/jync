@@ -3192,10 +3192,27 @@ public class DataSyncService {
     /** Best-effort restore before the worker connection returns to the pool. */
     private void restoreWorkerConstraints(Connection target, SyncContext ctx,
                                           String targetTable) {
+        try {
+            if (target.isClosed()) {
+                // The pool already evicted this handle during the failure; it cannot be
+                // recycled with FOREIGN_KEY_CHECKS=0, and logging an abort here only buries
+                // the real connection-loss error above.
+                log.debug("Worker connection for {} is already closed; constraints need no"
+                        + " restore", targetTable);
+                return;
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // Fall through to the restore attempt and its error handling.
+        }
         try (java.sql.Statement st = target.createStatement()) {
             st.execute(ctx.getTargetDialect().getEnableConstraintsSql(
                     ctx.getTargetSchema(), List.of(targetTable)));
         } catch (SQLException | RuntimeException e) {
+            if (isConnectionLoss(e)) {
+                log.debug("Could not restore target constraints on the closed worker"
+                        + " connection for {}: {}", targetTable, e.getMessage());
+                return;
+            }
             // Returning this connection to the pool with FOREIGN_KEY_CHECKS=0 would disable
             // checks for an unrelated later borrower. Abort the physical connection so the
             // pool discards it instead.
@@ -3365,6 +3382,34 @@ public class DataSyncService {
                         || lower.contains("can not read response from server")
                         || lower.contains("before connection was unexpectedly lost")
                         || lower.contains("error retrieving record")
+                        || lower.contains("getcanceltimer")
+                        || lower.contains("this.session\" is null")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /** Transport/closed-handle failure (as opposed to a deterministic SQL refusal). */
+    private static boolean isConnectionLoss(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null && state.startsWith("08")) {
+                    return true;
+                }
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                if (com.qqmu.jync.util.DatabaseConnectionErrors.matches(message)
+                        || lower.contains("connection is broken")
+                        || lower.contains("connection has been closed")
+                        || lower.contains("can not read response from server")
+                        || lower.contains("before connection was unexpectedly lost")
                         || lower.contains("getcanceltimer")
                         || lower.contains("this.session\" is null")) {
                     return true;
@@ -4182,7 +4227,11 @@ public class DataSyncService {
                                         typeByColumn, blobColumns, rs, readPlan, ctx, cleanser,
                                         pkTrack, sink, throughput, batchSize, spillSession,
                                         commitEachBatch);
-                } catch (SQLException e) {
+                } catch (SQLException | RuntimeException e) {
+                    if (e instanceof StopRequestedException || e instanceof LockLostException
+                            || e instanceof PoolContentionException) {
+                        throw e;
+                    }
                     if (stagingTable != null) {
                         // Any failure while writing the staging table means the chunk retry
                         // must not pick staging again. The protocol latch is broken too, so
@@ -4197,7 +4246,10 @@ public class DataSyncService {
                                     "staging load failed: " + e.getMessage(), e);
                         }
                     }
-                    throw e;
+                    if (e instanceof SQLException sql) {
+                        throw sql;
+                    }
+                    throw (RuntimeException) e;
                 }
                     // The writer's own notice (COPY/bulk failed or was disabled at runtime)
                     // wins; otherwise explain why the fast path never engaged.
@@ -4211,11 +4263,22 @@ public class DataSyncService {
                         try {
                             mergeStagingTable(targetConn, ctx, targetTable, stagingTable,
                                     sqlColumns, sqlPkColumns);
-                        } catch (SQLException e) {
+                        } catch (SQLException | RuntimeException e) {
+                            // A stop/lease loss after the merge must propagate as control flow,
+                            // not be mistaken for a staging failure and replayed.
+                            if (e instanceof StopRequestedException
+                                    || e instanceof LockLostException
+                                    || e instanceof PoolContentionException) {
+                                throw e;
+                            }
                             // A merge the target refuses (an Oracle-mode Kingbase rejecting
                             // ON CONFLICT, a data/unique conflict) must not trap the chunk
                             // in a staging retry loop: break the latch so the retry uses
                             // the established batched path and reports its own error.
+                            // Connector/J closes the connection and then throws an unchecked
+                            // NativeSession.getCancelTimer NPE on a lost target connection;
+                            // catching only SQLException bypassed this fallback and replayed
+                            // the same failing merge until the whole baseline failed.
                             stagingLatch(ctx, targetTable).breakCopy(
                                     "staging merge failed: " + e.getMessage());
                             copyLatch(ctx, targetTable).breakCopy(
@@ -5367,6 +5430,16 @@ public class DataSyncService {
                 }
                 loaded = true;
             } catch (SQLException | RuntimeException | java.io.IOException e) {
+                if (!(e instanceof java.io.IOException) && isConnectionLoss(e)) {
+                    // The LOAD DATA failure was the connection itself (idle timeout, proxy
+                    // reset, server kill). The pooled handle is already evicted/closed, so a
+                    // batched fallback on it can only fail with a secondary "Connection is
+                    // closed" error; propagate so the chunk retry borrows fresh connections.
+                    if (e instanceof SQLException sql) {
+                        throw sql;
+                    }
+                    throw (RuntimeException) e;
+                }
                 if (!targetConn.getAutoCommit()) {
                     try {
                         targetConn.rollback();

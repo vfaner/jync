@@ -134,6 +134,58 @@ class CdcConsumerTest {
     }
 
     @Test
+    void idleTargetCheckDetectsADroppedSelectedTableAndSkipsHealthyOnes() throws Exception {
+        String url = "jdbc:h2:mem:cdc_idle_missing_" + System.nanoTime()
+                + ";DB_CLOSE_DELAY=-1;CASE_INSENSITIVE_IDENTIFIERS=TRUE";
+        com.qqmu.jync.model.DatabaseConfig target = new com.qqmu.jync.model.DatabaseConfig();
+        target.setId(2L);
+        target.setType(com.qqmu.jync.model.DatabaseType.H2);
+        com.qqmu.jync.dto.SyncConfig config = new com.qqmu.jync.dto.SyncConfig();
+        config.setObjectSelectionExplicit(true);
+        config.getTables().add("ORDERS");
+        Project project = project(19L);
+        MetadataReader targetReader = mock(MetadataReader.class);
+        when(targetReader.listTableNames(any(), any()))
+                .thenAnswer(inv -> {
+                    java.util.List<String> names = new java.util.ArrayList<>();
+                    try (Connection c = (Connection) inv.getArgument(0);
+                         java.sql.ResultSet rs = c.getMetaData().getTables(
+                                 null, null, "%", new String[] {"TABLE"})) {
+                        while (rs.next()) {
+                            names.add(rs.getString("TABLE_NAME"));
+                        }
+                    }
+                    return names;
+                });
+        SyncContext ctx = SyncContext.builder()
+                .project(project)
+                .config(config)
+                .targetConfig(target)
+                .targetReader(targetReader)
+                .targetDialect(new GenericSqlDialect())
+                .targetType(com.qqmu.jync.model.DatabaseType.H2)
+                .build();
+        DataSourceManager dsm = mock(DataSourceManager.class);
+        when(dsm.getConnection(target))
+                .thenAnswer(inv -> java.sql.DriverManager.getConnection(url, "sa", ""));
+        CdcConsumer consumer = new CdcConsumer(project, mock(SyncLockService.LockHandle.class),
+                ctx, mock(BinlogClientFactory.class), mock(CdcPositionStore.class),
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), dsm, new CdcRuntimeStats(), new SyncProperties(),
+                new CdcTargetTransactionFactory(new CdcRuntimeStats(), 30),
+                mock(CdcTargetRepairService.class));
+
+        CdcTargetTableMissingException missing = consumer.detectMissingTargetTable();
+        assertThat((Object) missing).isNotNull();
+        assertThat(missing.targetTable()).isEqualTo("ORDERS");
+        try (Connection c = java.sql.DriverManager.getConnection(url, "sa", "");
+             java.sql.Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE ORDERS (id BIGINT PRIMARY KEY)");
+        }
+        assertThat((Object) consumer.detectMissingTargetTable()).isNull();
+    }
+
+    @Test
     void baselineLeaseLossExitsQuietlyWithoutError() throws Exception {
         // 基线期间租约被接管:runBaseline 抛 LockLostException。R1 要求安静退出 ——
         // 旧代码的 catch-all 会 recordCdcFailure + ERROR 行,把接管节点刚标好的 RUNNING

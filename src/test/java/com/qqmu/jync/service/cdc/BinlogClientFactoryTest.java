@@ -48,6 +48,9 @@ class BinlogClientFactoryTest {
         // the consumer thread parks on a dead read and never releases the lease.
         // Reconnect policy still lives in CdcConsumer's backoff loop.
         assertThat(client.isKeepAlive()).isTrue();
+        // One library-owned attempt; a failed reconnect must surface through
+        // onReconnectAbandoned so the consumer's own backoff/classification owns the retry.
+        assertThat(client.getKeepAliveMaxReconnectAttempts()).isEqualTo(1);
     }
 
     @Test

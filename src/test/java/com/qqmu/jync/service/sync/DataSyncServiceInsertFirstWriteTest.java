@@ -51,6 +51,8 @@ class DataSyncServiceInsertFirstWriteTest {
     private final List<String> prepared = new CopyOnWriteArrayList<>();
     private final List<String> executed = new CopyOnWriteArrayList<>();
     private final List<String> probed = new CopyOnWriteArrayList<>();
+    private boolean failStagingMergeOnce;
+    private boolean stagingMergeFailed;
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -103,6 +105,25 @@ class DataSyncServiceInsertFirstWriteTest {
                 .count())
                 .as("every chunk keeps the set-based staging merge after LOAD DATA fails")
                 .isGreaterThanOrEqualTo(2);
+    }
+
+    @Test
+    void anUncheckedStagingMergeFailureFallsBackToBatchedUpsert() throws SQLException {
+        target = DriverManager.getConnection(
+                "jdbc:h2:mem:ins_tgt_my_merge_npe;MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        exec(target, "CREATE TABLE ORDERS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "INSERT INTO ORDERS VALUES (99,'existing')");
+        failStagingMergeOnce = true;
+
+        DataSyncService.TableSyncResult result = load(new MySqlDialect(), DatabaseType.MYSQL, 0);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(stagingMergeFailed).isTrue();
+        assertThat(countOrders()).isEqualTo(4);
+        // The unchecked Connector/J failure must break the staging latch and replay through
+        // the established batched upsert instead of retrying the same failing merge.
+        assertThat(prepared).anyMatch(sql -> sql.startsWith("INSERT INTO `ORDERS` (")
+                && sql.contains("ON DUPLICATE KEY UPDATE"));
     }
 
     @Test
@@ -180,8 +201,14 @@ class DataSyncServiceInsertFirstWriteTest {
 
     private DataSyncService.TableSyncResult load(SqlDialect targetDialect,
                                                  DatabaseType targetType) throws SQLException {
+        return load(targetDialect, targetType, 2);
+    }
+
+    private DataSyncService.TableSyncResult load(SqlDialect targetDialect,
+                                                 DatabaseType targetType,
+                                                 int chunkSize) throws SQLException {
         SyncProperties properties = new SyncProperties();
-        properties.setChunkSize(2);
+        properties.setChunkSize(chunkSize);
         properties.setFullLoadParallelism(1);
         DataSyncService service =
                 new DataSyncService(properties, mock(ChunkCheckpointRepository.class));
@@ -243,8 +270,16 @@ class DataSyncServiceInsertFirstWriteTest {
                         probed.add((String) args[0]);
                     }
                     if ("executeUpdate".equals(method.getName()) && args != null
-                            && args.length > 0 && args[0] instanceof String) {
-                        executed.add((String) args[0]);
+                            && args.length > 0 && args[0] instanceof String sql) {
+                        executed.add(sql);
+                        if (failStagingMergeOnce && !stagingMergeFailed
+                                && sql.contains("jy_stg_")
+                                && sql.contains("ON DUPLICATE KEY UPDATE")) {
+                            stagingMergeFailed = true;
+                            throw new NullPointerException("Cannot invoke \"com.mysql.cj."
+                                    + "NativeSession.getCancelTimer()\" because"
+                                    + " \"this.session\" is null");
+                        }
                     }
                     return invoke(real, method, args);
                 });

@@ -82,6 +82,16 @@ public class BinlogClientFactory {
             log.warn("setHeartbeatInterval unavailable ({}); falling back to keepAlive"
                     + " only — half-open sockets may linger longer", e.toString());
         }
+        try {
+            // One keepalive-owned reconnect attempt is enough to distinguish a transient
+            // half-open socket from a dead server. Unlimited internal retries (the library
+            // default 0) never notify the consumer, bypassing its backoff/classification;
+            // after one failure onReconnectAbandoned hands the cause back to CdcConsumer.
+            client.setKeepAliveMaxReconnectAttempts(1);
+        } catch (java.lang.NoSuchMethodError | RuntimeException e) {
+            log.warn("setKeepAliveMaxReconnectAttempts unavailable ({}); keeping the"
+                    + " library default keepalive behavior", e.toString());
+        }
         if (resumeFrom != null) {
             if (resumeFrom.getGtidSet() != null && !resumeFrom.getGtidSet().trim().isEmpty()) {
                 client.setGtidSet(resumeFrom.getGtidSet().trim());
