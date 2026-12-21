@@ -38,6 +38,10 @@ public final class ErrorAdviceSuffixes {
                     + " WHERE predicates — and look for duplicate rows with different primary"
                     + " keys or source primary-key changes; align the indexes or clean the"
                     + " conflicting rows, then retry or rebuild the baseline)";
+    public static final String ETL_UNIQUE_CONFLICT_SUFFIX =
+            " (ETL upsert key conflict: check that the configured upsert key columns match the"
+                    + " target primary key/unique constraint named above; also check duplicate"
+                    + " source keys or another writer on the target table, then retry)";
     public static final String DM_TRUNCATION_SUFFIX =
             " (Dameng CHAR/NCHAR and bare VARCHAR(n) count bytes, not characters: the source"
                     + " value fits the same character length but exceeds the target's byte"
@@ -51,7 +55,8 @@ public final class ErrorAdviceSuffixes {
 
     private static final String[] ENGLISH_SUFFIXES = {
             TIMEOUT_SUFFIX, CONNECTION_RETIRED_SUFFIX, GAUSS_CONDITIONAL_SUFFIX,
-            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, UNIQUE_CONFLICT_SUFFIX, DM_TRUNCATION_SUFFIX,
+            GAUSS_ACTUAL_SUFFIX, SPACE_SUFFIX, UNIQUE_CONFLICT_SUFFIX,
+            ETL_UNIQUE_CONFLICT_SUFFIX, DM_TRUNCATION_SUFFIX,
             DM_TRUNCATION_CONDITIONAL_SUFFIX
     };
     private static final String[] MESSAGE_KEYS = {
@@ -61,6 +66,7 @@ public final class ErrorAdviceSuffixes {
             "log.detail.advice.gaussActual",
             "log.detail.advice.space",
             "log.detail.advice.uniqueConflict",
+            "log.detail.advice.etlUniqueConflict",
             "log.detail.advice.dmTruncation",
             "log.detail.advice.dmTruncationConditional"
     };

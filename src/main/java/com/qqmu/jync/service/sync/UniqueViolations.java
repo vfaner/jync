@@ -27,6 +27,7 @@ public final class UniqueViolations {
         String message = e.getMessage();
         return message != null
                 && (message.toLowerCase(Locale.ROOT).contains("duplicate")
-                        || message.toLowerCase(Locale.ROOT).contains("unique constraint"));
+                        || message.toLowerCase(Locale.ROOT).contains("unique constraint")
+                        || message.contains("违反唯一约束"));
     }
 }

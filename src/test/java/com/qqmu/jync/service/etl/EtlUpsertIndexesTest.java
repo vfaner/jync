@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -215,6 +216,92 @@ class EtlUpsertIndexesTest {
 
         assertThat(EtlUpsertIndexes.coversKeys(target, "OTHER.dst", List.of("id"),
                 com.qqmu.jync.model.DatabaseType.MYSQL)).isFalse();
+    }
+
+    @Test
+    void aPartialUniqueIndexDoesNotCoverTheKeys() throws SQLException {
+        Connection target = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        when(target.getMetaData()).thenReturn(metadata);
+        when(target.getCatalog()).thenReturn("APP");
+        ResultSet rs = mock(ResultSet.class);
+        ResultSetMetaData shape = mock(ResultSetMetaData.class);
+        String[] columns = {"TYPE", "INDEX_NAME", "TABLE_NAME", "NON_UNIQUE",
+                "COLUMN_NAME", "FILTER_CONDITION"};
+        when(rs.getMetaData()).thenReturn(shape);
+        when(shape.getColumnCount()).thenReturn(columns.length);
+        when(shape.getColumnLabel(anyInt()))
+                .thenAnswer(inv -> columns[inv.<Integer>getArgument(0) - 1]);
+        when(shape.getColumnName(anyInt()))
+                .thenAnswer(inv -> columns[inv.<Integer>getArgument(0) - 1]);
+        when(metadata.getIndexInfo(any(), any(), anyString(), eq(true), eq(true)))
+                .thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getShort("TYPE")).thenReturn(DatabaseMetaData.tableIndexOther);
+        when(rs.getString("INDEX_NAME")).thenReturn("uq_partial");
+        when(rs.getString("TABLE_NAME")).thenReturn("dst");
+        when(rs.getString("COLUMN_NAME")).thenReturn("id");
+        when(rs.getString("FILTER_CONDITION")).thenReturn("active");
+        when(rs.getBoolean("NON_UNIQUE")).thenReturn(false);
+
+        assertThat(EtlUpsertIndexes.coversKeys(target, "dst", List.of("id"))).isFalse();
+    }
+
+    @Test
+    void aQualifiedSchemaNamedLikeTheDatabaseStillScopesTheIndexLookup() throws SQLException {
+        Connection target = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        when(target.getMetaData()).thenReturn(metadata);
+        when(target.getCatalog()).thenReturn("app");
+        when(target.getSchema()).thenReturn("public");
+        ResultSet otherSchema = indexRows(new IndexRow("UK_PUBLIC", "ID", "dst", true));
+        ResultSet ownSchema = indexRows();
+        when(metadata.getIndexInfo(eq("app"), isNull(), eq("dst"), eq(true), eq(true)))
+                .thenReturn(otherSchema);
+        when(metadata.getIndexInfo(eq("app"), eq("app"), eq("dst"), eq(true), eq(true)))
+                .thenReturn(ownSchema);
+
+        assertThat(EtlUpsertIndexes.coversKeys(target, "app.dst", List.of("id"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isFalse();
+    }
+
+    @Test
+    void aPostgresDeferrableUniqueIndexDoesNotCoverTheKey() throws SQLException {
+        Connection target = postgresTargetWithIndex(false);
+
+        assertThat(EtlUpsertIndexes.coverage(target, "dst", List.of("id"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL))
+                .isEqualTo(EtlUpsertIndexes.KeyCoverage.DEFERRABLE);
+        assertThat(EtlUpsertIndexes.coversKeys(target, "dst", List.of("id"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isFalse();
+    }
+
+    @Test
+    void anImmediatePostgresUniqueIndexStillCoversTheKey() throws SQLException {
+        Connection target = postgresTargetWithIndex(true);
+
+        assertThat(EtlUpsertIndexes.coverage(target, "dst", List.of("id"),
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL))
+                .isEqualTo(EtlUpsertIndexes.KeyCoverage.COVERED);
+    }
+
+    private static Connection postgresTargetWithIndex(boolean immediate) throws SQLException {
+        Connection target = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        when(target.getMetaData()).thenReturn(metadata);
+        when(target.getCatalog()).thenReturn("app");
+        when(target.getSchema()).thenReturn("public");
+        ResultSet indexRows = indexRows(new IndexRow("uk_id", "id", "dst", true));
+        when(metadata.getIndexInfo(eq("app"), eq("public"), eq("dst"), eq(true), eq(true)))
+                .thenReturn(indexRows);
+        PreparedStatement catalog = mock(PreparedStatement.class);
+        when(target.prepareStatement(anyString())).thenReturn(catalog);
+        ResultSet rows = mock(ResultSet.class);
+        when(catalog.executeQuery()).thenReturn(rows);
+        when(rows.next()).thenReturn(true, false);
+        when(rows.getString(1)).thenReturn("uk_id");
+        when(rows.getBoolean(2)).thenReturn(immediate);
+        return target;
     }
 
     // --- harness ------------------------------------------------------------------------

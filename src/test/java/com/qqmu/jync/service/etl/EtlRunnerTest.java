@@ -16,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
@@ -315,6 +316,37 @@ class EtlRunnerTest {
         assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
                 .containsExactly("1|a", "2|b", "99|keep");
         assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    @Test
+    void aPreviousFailedCheckpointClearStillStartsTheNextRangeFresh()
+            throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a'), (2, 'b')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO dst VALUES (1, 'old'), (99, 'keep')");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.RANGE_OVERWRITE);
+        task.setResumeKeyColumn("id");
+        task.setRangeCondition("id < 3");
+        checkpoints.failOnClear = true;
+        checkpoints.failOnMarker = true;
+
+        EtlRunResult first = runner.run(task, source, target, connections);
+
+        assertThat(first.success()).isFalse();
+        assertThat(first.errorMessage()).isEqualTo("error.etl.checkpoint.clear");
+        // Simulate the task history the service records for that failed run.
+        task.setLastRunResult("FAILED side=PROGRAM error=error.etl.checkpoint.clear");
+        checkpoints.failOnClear = false;
+        checkpoints.failOnMarker = false;
+        execute(SOURCE_URL, "UPDATE src SET name = 'fresh' WHERE id = 1");
+
+        EtlRunResult second = runner.run(task, source, target, connections);
+
+        assertThat(second.success()).as("run failed: %s", second.errorMessage()).isTrue();
+        assertThat(second.rowsRead()).isEqualTo(2);
+        assertThat(rows("SELECT id, name FROM dst ORDER BY id"))
+                .containsExactly("1|fresh", "2|b", "99|keep");
     }
 
     @Test
@@ -1408,6 +1440,91 @@ class EtlRunnerTest {
         verify(targetConn, never()).prepareStatement(anyString());
     }
 
+    @Test
+    void aPostgresEmulatedUpsertConflictRollsBackToSavepointBeforeRetrying() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'ours')");
+        execute(TARGET_URL, "CREATE TABLE \"dst\" (id INT, name VARCHAR(20))");
+        DatabaseConfig pgTarget = new DatabaseConfig();
+        pgTarget.setId(2L);
+        pgTarget.setType(DatabaseType.POSTGRESQL);
+
+        AtomicInteger savepoints = new AtomicInteger();
+        AtomicInteger savepointRollbacks = new AtomicInteger();
+        AtomicInteger conflicts = new AtomicInteger();
+        EtlConnectionProvider provider = config -> {
+            Connection real = DriverManager.getConnection(urlOf(config), "sa", "");
+            if (config.getId() != null && config.getId() == 1L) {
+                return real;
+            }
+            return (Connection) Proxy.newProxyInstance(
+                    EtlRunnerTest.class.getClassLoader(),
+                    new Class<?>[]{Connection.class},
+                    (proxy, method, args) -> {
+                        if ("setSavepoint".equals(method.getName())
+                                && (args == null || args.length == 0)) {
+                            savepoints.incrementAndGet();
+                            return BatchCounter.invoke(method, real, args);
+                        }
+                        if ("rollback".equals(method.getName()) && args != null
+                                && args.length == 1 && args[0] instanceof Savepoint) {
+                            savepointRollbacks.incrementAndGet();
+                            return BatchCounter.invoke(method, real, args);
+                        }
+                        if ("prepareStatement".equals(method.getName()) && args != null
+                                && args.length > 0 && args[0] instanceof String sql) {
+                            String flat = sql.stripLeading().toUpperCase(Locale.ROOT);
+                            if (flat.startsWith("UPDATE")) {
+                                PreparedStatement update =
+                                        (PreparedStatement) BatchCounter.invoke(method, real, args);
+                                return Proxy.newProxyInstance(
+                                        EtlRunnerTest.class.getClassLoader(),
+                                        new Class<?>[]{PreparedStatement.class},
+                                        (p, m, a) -> "executeBatch".equals(m.getName())
+                                                ? new int[]{0}
+                                                : BatchCounter.invoke(m, update, a));
+                            }
+                            if (flat.startsWith("INSERT INTO")) {
+                                PreparedStatement insert =
+                                        (PreparedStatement) BatchCounter.invoke(method, real, args);
+                                return Proxy.newProxyInstance(
+                                        EtlRunnerTest.class.getClassLoader(),
+                                        new Class<?>[]{PreparedStatement.class},
+                                        (p, m, a) -> {
+                                            if ("executeUpdate".equals(m.getName())) {
+                                                conflicts.incrementAndGet();
+                                                try (Connection winner =
+                                                             DriverManager.getConnection(
+                                                                     TARGET_URL, "sa", "");
+                                                     Statement statement =
+                                                             winner.createStatement()) {
+                                                    statement.executeUpdate("INSERT INTO "
+                                                            + "\"dst\" (id, name) VALUES "
+                                                            + "(1, 'winner')");
+                                                }
+                                                throw new SQLException("duplicate key value "
+                                                        + "violates unique constraint", "23505",
+                                                        0);
+                                            }
+                                            return BatchCounter.invoke(m, insert, a);
+                                        });
+                            }
+                        }
+                        return BatchCounter.invoke(method, real, args);
+                    });
+        };
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.UPSERT);
+        task.setUpsertKeyColumns("id");
+
+        EtlRunResult result = runner.run(task, source, pgTarget, provider);
+
+        assertThat(result.success()).as("run failed: %s", result.errorMessage()).isTrue();
+        assertThat(savepoints.get()).isEqualTo(1);
+        assertThat(savepointRollbacks.get()).isEqualTo(1);
+        assertThat(conflicts.get()).isEqualTo(1);
+        assertThat(rows("SELECT id, name FROM \"dst\"")).containsExactly("1|ours");
+    }
+
     // --- helpers ------------------------------------------------------------------------
 
     private static EtlTask task(String sql, String table, EtlWriteMode mode) {
@@ -1529,6 +1646,7 @@ class EtlRunnerTest {
         private final Map<Long, EtlCheckpointValue> values = new HashMap<>();
         private boolean failOnSave;
         private boolean failOnClear;
+        private boolean failOnMarker;
 
         @Override
         public EtlCheckpointValue load(Long taskId) {
@@ -1537,7 +1655,7 @@ class EtlRunnerTest {
 
         @Override
         public void save(Long taskId, int jdbcType, String value) {
-            if (failOnSave) {
+            if (failOnSave || (failOnMarker && jdbcType == EtlCheckpointValue.COMPLETED)) {
                 throw new IllegalStateException("checkpoint store unavailable");
             }
             values.put(taskId, new EtlCheckpointValue(jdbcType, value));

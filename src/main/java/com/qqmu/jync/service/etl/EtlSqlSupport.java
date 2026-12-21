@@ -25,7 +25,7 @@ public final class EtlSqlSupport {
      * Public because the MongoDB source applies the same rule to document field names.
      */
     public static final Pattern PLAIN_IDENTIFIER =
-            Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_$#]*");
+            Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_$]*");
 
     static final Pattern RESUME_KEY =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");

@@ -73,6 +73,22 @@ class EtlTableReferencesTest {
     }
 
     @Test
+    void literalAndIdentifierFormsCannotHideTheTargetTable() {
+        assertThat(EtlTableReferences.reads(
+                "SELECT $$'$$ AS x FROM new_orders", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES)).isTrue();
+        assertThat(EtlTableReferences.reads(
+                "SELECT q'[a' --]' AS x FROM new_orders", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.ORACLE)).isTrue();
+        assertThat(EtlTableReferences.reads(
+                "SELECT [a--b] AS x FROM new_orders", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.SQLSERVER)).isTrue();
+        assertThat(EtlTableReferences.reads(
+                "SELECT 1--1 FROM new_orders", "new_orders",
+                com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL)).isTrue();
+    }
+
+    @Test
     void missingInputNeverClaimsAnOverlap() {
         assertThat(EtlTableReferences.reads(null, "t")).isFalse();
         assertThat(EtlTableReferences.reads("SELECT 1", null)).isFalse();

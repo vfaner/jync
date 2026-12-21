@@ -389,11 +389,15 @@ public class EtlScheduler {
                 return;
             }
             if (workflow.getQueuedAt() == null) {
-                workflow.setQueuedAt(java.time.Instant.now());
-                workflow.setQueuedTrigger(triggerType);
-                workflowRepository.save(workflow);
-                log.info("ETL workflow {} schedule fired while running; queued one pending run ({})",
-                        workflow.getId(), triggerType);
+                int updated = workflowRepository.queueIfIdle(workflow.getId(),
+                        java.time.Instant.now(), triggerType);
+                if (updated > 0) {
+                    log.info("ETL workflow {} schedule fired while running; queued one pending"
+                            + " run ({})", workflow.getId(), triggerType);
+                } else {
+                    log.info("ETL workflow {} schedule fired while running but is no longer"
+                            + " idle/enabled; not queueing", workflow.getId());
+                }
             } else {
                 log.info("ETL workflow {} schedule fired while running and a queued run is "
                         + "already pending; skipping", workflow.getId());

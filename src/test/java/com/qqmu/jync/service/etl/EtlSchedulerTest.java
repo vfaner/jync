@@ -319,10 +319,13 @@ class EtlSchedulerTest {
                 com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(Optional.of(active));
 
+        when(workflowRepository.queueIfIdle(eq(3L), any(Instant.class), eq("SCHEDULE")))
+                .thenReturn(1);
+
         scheduler.triggerWorkflow(3L);
 
-        org.assertj.core.api.Assertions.assertThat(workflow.getQueuedAt()).isNotNull();
-        verify(workflowRepository).save(workflow);
+        verify(workflowRepository).queueIfIdle(eq(3L), any(Instant.class), eq("SCHEDULE"));
+        verify(workflowRepository, never()).save(any());
     }
 
     @Test
@@ -373,8 +376,11 @@ class EtlSchedulerTest {
                 com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
                 .thenReturn(Optional.of(active));
 
+        when(workflowRepository.queueIfIdle(eq(3L), any(Instant.class), eq("SCHEDULE")))
+                .thenReturn(1);
+
         scheduler.triggerWorkflow(3L);
 
-        org.assertj.core.api.Assertions.assertThat(workflow.getQueuedAt()).isNotNull();
+        verify(workflowRepository).queueIfIdle(eq(3L), any(Instant.class), eq("SCHEDULE"));
     }
 }

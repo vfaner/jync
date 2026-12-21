@@ -155,9 +155,9 @@ public class EtlExecutionGuard {
     }
 
     public void release(String key) {
-        running.remove(key);
-        lostLeases.remove(key);
         if (leaseStore == null) {
+            lostLeases.remove(key);
+            running.remove(key);
             return;
         }
         try {
@@ -165,6 +165,12 @@ public class EtlExecutionGuard {
         } catch (RuntimeException e) {
             // The lease expires by itself; a failed release must not mask the run's outcome.
             log.warn("Could not release the ETL lease for {}: {}", key, e.getMessage());
+        } finally {
+            // Keep the local slot until the database row is gone: removing it first let a
+            // same-owner re-acquire claim the still-present row (claim matches ownerId) and
+            // then have this release delete the NEW run's lease.
+            lostLeases.remove(key);
+            running.remove(key);
         }
     }
 
@@ -246,15 +252,18 @@ public class EtlExecutionGuard {
     }
 
     public void discard(String key) {
-        running.remove(key);
-        lostLeases.remove(key);
         if (leaseStore == null) {
+            lostLeases.remove(key);
+            running.remove(key);
             return;
         }
         try {
             leaseStore.discard(key);
         } catch (RuntimeException e) {
             log.warn("Could not discard the ETL lease for {}: {}", key, e.getMessage());
+        } finally {
+            lostLeases.remove(key);
+            running.remove(key);
         }
     }
 

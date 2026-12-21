@@ -4,9 +4,11 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -97,7 +99,17 @@ public class EtlRunControl {
         if (progressRepository == null || handles.isEmpty()) {
             return;
         }
-        List<String> keys = new ArrayList<>(handles.keySet());
+        Set<String> keySet = new LinkedHashSet<>();
+        for (Handle handle : handles.values()) {
+            keySet.add(handle.key());
+            // A batch member also has to observe cancel requests written on the batch row:
+            // the request may have arrived after the member row was written, or before the
+            // member row existed at all (only the batch row was there to carry the flag).
+            if (handle.key().startsWith("task:") && handle.batchId() != null) {
+                keySet.add("batch:" + handle.batchId());
+            }
+        }
+        List<String> keys = new ArrayList<>(keySet);
         if (keys.isEmpty()) {
             return;
         }
@@ -118,6 +130,15 @@ public class EtlRunControl {
             if (progress != null && progress.getCancelRequestedAt() != null
                     && Objects.equals(progress.getRunToken(), handle.runToken())) {
                 handle.cancel(progress.getCancelReason());
+                continue;
+            }
+            if (handle.key().startsWith("task:") && handle.batchId() != null) {
+                EtlProgress batch = rows.get("batch:" + handle.batchId());
+                if (batch != null && batch.getCancelRequestedAt() != null
+                        && progress != null && progress.getBatchRunId() != null
+                        && Objects.equals(progress.getBatchRunId(), batch.getBatchRunId())) {
+                    handle.cancel(batch.getCancelReason());
+                }
             }
         }
     }

@@ -64,19 +64,38 @@ final class EtlTableReferences {
                                                     com.qqmu.jync.model.DatabaseType.DialectFamily family) {
         boolean mysql = family == null
                 || family == com.qqmu.jync.model.DatabaseType.DialectFamily.MYSQL;
+        boolean postgres = family == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES;
+        boolean oracle = family == com.qqmu.jync.model.DatabaseType.DialectFamily.ORACLE;
+        boolean sqlServer = family == com.qqmu.jync.model.DatabaseType.DialectFamily.SQLSERVER;
         StringBuilder out = new StringBuilder(sql.length());
         int i = 0;
         int n = sql.length();
         while (i < n) {
             char c = sql.charAt(i);
-            if (c == '\'') {
-                // '...': '' is the SQL escape everywhere; \' is a MySQL default-mode escape.
-                // Applying the MySQL rule to every family let a PostgreSQL literal ending in
-                // a backslash swallow the rest of the query (including the target table).
+            char next = i + 1 < n ? sql.charAt(i + 1) : '\0';
+            if ((c == 'q' || c == 'Q') && next == '\'' && oracle
+                    && (i == 0 || !Character.isLetterOrDigit(sql.charAt(i - 1))
+                        && sql.charAt(i - 1) != '_')) {
+                // Oracle alternative quote: q'[text]' / q'!text!' etc. The delimiter pair
+                // keeps embedded apostrophes/comments from swallowing the rest of the query.
+                i = skipOracleQuote(sql, i);
+                out.append(' ');
+            } else if (c == '$' && postgres && startsDollarQuote(sql, i)) {
+                // PostgreSQL dollar-quoted string: $$...$$ or $tag$...$tag$.
+                i = skipDollarQuote(sql, i);
+                out.append(' ');
+            } else if (c == '\'') {
+                // '...': '' is the SQL escape everywhere; \' is a MySQL default-mode escape
+                // and a PostgreSQL E'...' escape. Applying the MySQL rule to every family let
+                // a PostgreSQL literal ending in a backslash swallow the rest of the query.
+                boolean escapes = mysql
+                        || (postgres && i > 0 && (sql.charAt(i - 1) == 'E' || sql.charAt(i - 1) == 'e')
+                            && (i == 1 || !Character.isLetterOrDigit(sql.charAt(i - 2))
+                                && sql.charAt(i - 2) != '_'));
                 i++;
                 while (i < n) {
                     char d = sql.charAt(i);
-                    if (mysql && d == '\\' && i + 1 < n) {
+                    if (escapes && d == '\\' && i + 1 < n) {
                         i += 2;
                         continue;
                     }
@@ -117,7 +136,28 @@ final class EtlTableReferences {
                     }
                 }
                 out.append(' ');
-            } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+            } else if (c == '[' && (sqlServer || family == null)) {
+                // SQL Server delimited identifier: [name]]with]]brackets]. Copy it verbatim so
+                // a table name inside still matches and `--` inside is not a comment.
+                out.append(c);
+                i++;
+                while (i < n) {
+                    char d = sql.charAt(i);
+                    out.append(d);
+                    i++;
+                    if (d == ']') {
+                        if (i < n && sql.charAt(i) == ']') {
+                            out.append(']');
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                out.append(' ');
+            } else if (c == '-' && next == '-' && (!mysql || i + 2 >= n
+                    || Character.isWhitespace(sql.charAt(i + 2))
+                    || Character.isISOControl(sql.charAt(i + 2)))) {
                 while (i < n && sql.charAt(i) != '\n') {
                     i++;
                 }
@@ -127,7 +167,7 @@ final class EtlTableReferences {
                     i++;
                 }
                 out.append(' ');
-            } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+            } else if (c == '/' && next == '*') {
                 i += 2;
                 while (i + 1 < n && !(sql.charAt(i) == '*' && sql.charAt(i + 1) == '/')) {
                     i++;
@@ -140,5 +180,43 @@ final class EtlTableReferences {
             }
         }
         return out.toString();
+    }
+
+    private static int skipOracleQuote(String sql, int start) {
+        int n = sql.length();
+        int delimiterAt = start + 2;
+        if (delimiterAt >= n) {
+            return n;
+        }
+        char open = sql.charAt(delimiterAt);
+        char close = switch (open) {
+            case '[' -> ']';
+            case '{' -> '}';
+            case '(' -> ')';
+            case '<' -> '>';
+            default -> open;
+        };
+        int end = sql.indexOf(close + "'", delimiterAt + 1);
+        return end < 0 ? n : end + 2;
+    }
+
+    private static boolean startsDollarQuote(String sql, int index) {
+        if (index > 0 && (Character.isLetterOrDigit(sql.charAt(index - 1))
+                || sql.charAt(index - 1) == '_')) {
+            return false;
+        }
+        int tagEnd = sql.indexOf('$', index + 1);
+        if (tagEnd < 0) {
+            return false;
+        }
+        String tag = sql.substring(index + 1, tagEnd);
+        return tag.isEmpty() || tag.matches("[A-Za-z_][A-Za-z0-9_]*");
+    }
+
+    private static int skipDollarQuote(String sql, int start) {
+        int tagEnd = sql.indexOf('$', start + 1);
+        String delimiter = sql.substring(start, tagEnd + 1);
+        int close = sql.indexOf(delimiter, tagEnd + 1);
+        return close < 0 ? sql.length() : close + delimiter.length();
     }
 }

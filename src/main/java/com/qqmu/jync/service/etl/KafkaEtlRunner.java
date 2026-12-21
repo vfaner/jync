@@ -115,7 +115,12 @@ public class KafkaEtlRunner {
                 }
                 List<EtlSourceColumn> columns = cursor.columns();
                 List<String> names = columns.stream().map(EtlSourceColumn::name).toList();
-                List<String> resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                List<String> resolvedKeys;
+                try {
+                    resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                } catch (IllegalArgumentException e) {
+                    throw new EtlProgramException(e.getMessage());
+                }
                 if (resolvedKeys.isEmpty()) {
                     throw new EtlProgramException("error.etl.upsertKey.required");
                 }
@@ -133,9 +138,13 @@ public class KafkaEtlRunner {
                 AtomicReference<Exception> failure = new AtomicReference<>();
                 boolean canceledRun = false;
                 String cancelReason = null;
-                stage = EtlRunResult.Side.TARGET;
                 try {
-                while (cursor.next()) {
+                while (true) {
+                    stage = EtlRunResult.Side.SOURCE;
+                    if (!cursor.next()) {
+                        break;
+                    }
+                    stage = EtlRunResult.Side.TARGET;
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
                         throw new EtlProgramException(
                                 "ETL lease lost; another node took this task over");
@@ -208,6 +217,9 @@ public class KafkaEtlRunner {
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
                     rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
                     e.getMessage());
+        } catch (EtlSourceException e) {
+            return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
+                    EtlRunResult.Side.SOURCE, sourceError(e));
         } catch (SQLException e) {
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures), stage,
                     e.getMessage() == null ? e.toString() : e.getMessage());
@@ -215,6 +227,15 @@ public class KafkaEtlRunner {
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures), stage,
                     e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    private static String sourceError(EtlSourceException e) {
+        String key = e.messageKey();
+        if (key == null || key.isBlank()) {
+            return String.valueOf(e.getMessage());
+        }
+        String detail = e.detail();
+        return detail == null || detail.isBlank() ? key : key + ":" + detail;
     }
 
     /** Rows the broker accepted: rows whose async send callback failed never landed. */
@@ -263,7 +284,12 @@ public class KafkaEtlRunner {
                 }
                 List<EtlSourceColumn> columns = cursor.columns();
                 List<String> names = columns.stream().map(EtlSourceColumn::name).toList();
-                List<String> resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                List<String> resolvedKeys;
+                try {
+                    resolvedKeys = EtlUpsertSql.resolve(names, keys);
+                } catch (IllegalArgumentException e) {
+                    throw new EtlProgramException(e.getMessage());
+                }
                 if (resolvedKeys.isEmpty()) {
                     throw new EtlProgramException("error.etl.upsertKey.required");
                 }
@@ -273,8 +299,12 @@ public class KafkaEtlRunner {
                 String tableProperty = nullSafe(resolved.getTargetTable());
                 String schemaProperty = nullSafe(sourceConfig.getSchemaName());
                 String taskProperty = String.valueOf(taskId(resolved));
-                stage = EtlRunResult.Side.TARGET;
-                while (cursor.next()) {
+                while (true) {
+                    stage = EtlRunResult.Side.SOURCE;
+                    if (!cursor.next()) {
+                        break;
+                    }
+                    stage = EtlRunResult.Side.TARGET;
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
                         barrierDone = true;
                         awaitInFlight(inFlight);
@@ -359,6 +389,12 @@ public class KafkaEtlRunner {
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
                     rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
                     e.getMessage());
+        } catch (EtlSourceException e) {
+            if (!barrierDone) {
+                waitForInFlight(inFlight);
+            }
+            return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
+                    EtlRunResult.Side.SOURCE, sourceError(e));
         } catch (Exception e) {
             if (!barrierDone) {
                 waitForInFlight(inFlight);

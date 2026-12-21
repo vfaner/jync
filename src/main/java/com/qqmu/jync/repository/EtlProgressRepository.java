@@ -26,6 +26,29 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
     int requestCancelForBatch(@Param("batchId") Long batchId, @Param("at") Instant at,
                               @Param("reason") String reason);
 
+    /** Token-scoped batch cancellation: a late request must not hit a newer batch run. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.cancelRequestedAt = :at, p.cancelReason = :reason "
+            + "where p.progressKey = :key and p.runToken = :token "
+            + "and p.cancelRequestedAt is null")
+    int requestCancelBatchForToken(@Param("key") String key, @Param("token") String token,
+                                   @Param("at") Instant at, @Param("reason") String reason);
+
+    /**
+     * Flags the members of one batch execution. The batch run id is unique per execution,
+     * so a delayed cancel of an old run cannot stop a member started by the next run.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.cancelRequestedAt = :at, p.cancelReason = :reason "
+            + "where p.batchId = :batchId and p.batchRunId = :batchRunId "
+            + "and p.cancelRequestedAt is null")
+    int requestCancelMembersForBatchRun(@Param("batchId") Long batchId,
+                                        @Param("batchRunId") String batchRunId,
+                                        @Param("at") Instant at,
+                                        @Param("reason") String reason);
+
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update EtlProgress p set p.rowsRead = :rowsRead, p.rowsWritten = :rowsWritten, "
@@ -61,6 +84,15 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
             + "where p.progressKey = :key and p.cancelRequestedAt is null")
     int requestCancelTask(@Param("key") String key, @Param("at") Instant at,
                           @Param("reason") String reason);
+
+    /** Token-scoped task cancellation: a late request must not hit a newer task run. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.cancelRequestedAt = :at, p.cancelReason = :reason "
+            + "where p.progressKey = :key and p.runToken = :token "
+            + "and p.cancelRequestedAt is null")
+    int requestCancelTaskForToken(@Param("key") String key, @Param("token") String token,
+                                  @Param("at") Instant at, @Param("reason") String reason);
 
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)

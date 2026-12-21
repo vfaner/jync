@@ -950,7 +950,7 @@ class EtlWorkflowRunnerTest {
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         assertThat(workflow.getQueuedAt()).isNull();
         assertThat(workflow.getQueuedTrigger()).isNull();
-        verify(workflows, org.mockito.Mockito.atLeastOnce()).save(workflow);
+        verify(workflows).clearQueued(1L);
     }
 
     @Test

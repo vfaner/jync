@@ -57,6 +57,18 @@ class EtlTaskValidationTest {
     }
 
     @Test
+    void aCustomUrlOnOneSideStillMatchesTheSameFieldsEndpointOnTheOther() {
+        DatabaseConfig source = config("db.local");
+        source.setCustomUrl("jdbc:mysql://db.local:3306/shop?useSSL=false");
+        DatabaseConfig target = config("db.local");
+        EtlTask task = task("SELECT * FROM orders", "orders");
+
+        assertThatThrownBy(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.same.table");
+    }
+
+    @Test
     void batchesKeepTheStrictEndpointGuardBecauseTheyCopyTableToTable() {
         DatabaseConfig source = config("localhost");
         DatabaseConfig target = config("127.0.0.1");

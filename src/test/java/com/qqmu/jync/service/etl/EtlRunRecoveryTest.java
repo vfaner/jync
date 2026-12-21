@@ -31,12 +31,13 @@ class EtlRunRecoveryTest {
         EtlProgress progress = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
                 Instant.now().minus(Duration.ofMinutes(10)));
         when(repository.findAll()).thenReturn(List.of(progress));
+        when(repository.deleteByKeyAndToken("task:1", "token-1")).thenReturn(1);
 
         recovery.recover();
 
         verify(tasks).recordFailure(eq(1L), contains("restart"), eq(EtlRunTrigger.SCHEDULE),
                 isNull());
-        verify(repository).deleteById("task:1");
+        verify(repository).deleteByKeyAndToken("task:1", "token-1");
     }
 
     @Test
@@ -44,12 +45,13 @@ class EtlRunRecoveryTest {
         EtlProgress progress = progress("batch:9", null, 9L, EtlRunTrigger.MANUAL,
                 Instant.now().minus(Duration.ofMinutes(5)));
         when(repository.findAll()).thenReturn(List.of(progress));
+        when(repository.deleteByKeyAndToken("batch:9", "token-1")).thenReturn(1);
 
         recovery.recover();
 
         verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
                 isNull());
-        verify(repository).deleteById("batch:9");
+        verify(repository).deleteByKeyAndToken("batch:9", "token-1");
     }
 
     /**
@@ -65,6 +67,7 @@ class EtlRunRecoveryTest {
                 Instant.now().minus(Duration.ofMinutes(5)));
         member.setBatchRunId("run-9");
         when(repository.findAll()).thenReturn(List.of(aggregate, member));
+        when(repository.deleteByKeyAndToken(any(), any())).thenReturn(1);
 
         recovery.recover();
 
@@ -80,6 +83,7 @@ class EtlRunRecoveryTest {
                 Instant.now().minus(Duration.ofMinutes(5)));
         progress.setBatchRunId("run-9");
         when(repository.findAll()).thenReturn(List.of(progress));
+        when(repository.deleteByKeyAndToken("task:2", "token-1")).thenReturn(1);
 
         recovery.recover();
 
@@ -103,6 +107,7 @@ class EtlRunRecoveryTest {
                 Instant.now());
         freshMember.setBatchRunId("run-new");
         when(repository.findAll()).thenReturn(List.of(aggregate, staleMember, freshMember));
+        when(repository.deleteByKeyAndToken(any(), any())).thenReturn(1);
 
         recovery.recover();
 
@@ -123,6 +128,20 @@ class EtlRunRecoveryTest {
 
         verify(tasks, never()).recordFailure(any(), any(), any(), any());
         verify(repository, never()).deleteById(any());
+        verify(repository, never()).deleteByKeyAndToken(any(), any());
+    }
+
+    @Test
+    void aRowReplacedByANewRunIsNotRecoveredOrDeleted() {
+        EtlProgress stale = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
+                Instant.now().minus(Duration.ofMinutes(10)));
+        when(repository.findAll()).thenReturn(List.of(stale));
+        when(repository.deleteByKeyAndToken("task:1", "token-1")).thenReturn(0);
+
+        recovery.recover();
+
+        verify(tasks, never()).recordFailure(any(), any(), any(), any());
+        verify(repository, never()).deleteById(any());
     }
 
     private static EtlProgress progress(String key, Long taskId, Long batchId,
@@ -133,6 +152,7 @@ class EtlRunRecoveryTest {
         progress.setBatchId(batchId);
         progress.setTriggerType(trigger.name());
         progress.setHeartbeatAt(heartbeat);
+        progress.setRunToken("token-1");
         return progress;
     }
 }

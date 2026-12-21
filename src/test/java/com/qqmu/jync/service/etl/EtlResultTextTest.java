@@ -82,6 +82,20 @@ class EtlResultTextTest {
     }
 
     @Test
+    void anEtlUniqueConflictRemedyIsShownInChineseAfterTheDriverMessage() {
+        String raw = "FAILED side=TARGET error=Violate unique constraint on"
+                + " [HR_ANNUAL_EXAM] [D_PK_HR_ANNUAL_EXAM]"
+                + com.qqmu.jync.util.ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX;
+        String shown = text.display(raw, ZH);
+        assertThat(shown)
+                .startsWith("失败 · 端：目标端 · 错误：Violate unique constraint on"
+                        + " [HR_ANNUAL_EXAM] [D_PK_HR_ANNUAL_EXAM]")
+                .contains("ETL「主键更新」键冲突")
+                .contains("任务配置的主键列")
+                .doesNotContain("ETL upsert key conflict");
+    }
+
+    @Test
     void aKeyShapedTailTheBundleDoesNotDefineIsNotHalfTranslated() {
         String unknown = "FAILED error=error.etl.someFutureKey:margin";
         assertThat(text.display(unknown, ZH)).isEqualTo(unknown);

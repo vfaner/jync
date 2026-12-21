@@ -29,6 +29,24 @@ public interface EtlWorkflowRepository extends JpaRepository<EtlWorkflow, Long> 
             + " where w.ownerUsername = :oldName")
     int renameOwner(@Param("oldName") String oldName, @Param("newName") String newName);
 
+    /**
+     * Sets the queued firing marker without writing back the caller's stale snapshot of the
+     * workflow (name/cron/enabled edits made meanwhile must survive the scheduling race).
+     */
+    @Transactional
+    @Modifying
+    @Query("update EtlWorkflow w set w.queuedAt = :queuedAt, w.queuedTrigger = :trigger"
+            + " where w.id = :id and w.enabled = true and w.queuedAt is null")
+    int queueIfIdle(@Param("id") Long id, @Param("queuedAt") java.time.Instant queuedAt,
+                    @Param("trigger") String trigger);
+
+    /** Clears only the queued marker columns, never the rest of a concurrent edit. */
+    @Transactional
+    @Modifying
+    @Query("update EtlWorkflow w set w.queuedAt = null, w.queuedTrigger = null"
+            + " where w.id = :id")
+    int clearQueued(@Param("id") Long id);
+
     long countByOwnerUsername(String ownerUsername);
 
     /** ownerUsername -> count, one grouped query for the user list. */

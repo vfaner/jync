@@ -214,6 +214,39 @@ class EtlPrecheckServiceTest {
         assertThat(check(result, "etl.precheck.upsert.ok").detail()).isEqualTo("id");
     }
 
+    @Test
+    void anUpsertKeyCoveredByTheTargetPrimaryKeyIsReportedAsOk() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, name VARCHAR(20))");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+        EtlTask form = form("SELECT id, name FROM src", "dst", EtlWriteMode.UPSERT);
+        form.setUpsertKeyColumns("id");
+
+        EtlPrecheckResult result = service.check(form, source, target, connections);
+
+        assertThat(result.passed()).isTrue();
+        assertThat(check(result, "etl.precheck.upsert.unique.ok").detail()).isEqualTo("id");
+        assertThat(codes(result)).doesNotContain("etl.precheck.upsert.unique.missing");
+    }
+
+    @Test
+    void anUpsertKeyNotCoveredByTheTargetPrimaryKeyWarnsAndNamesBothSides() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)");
+        execute(TARGET_URL,
+                "CREATE TABLE dst (id INT, tenant INT, PRIMARY KEY (id, tenant))");
+        EtlTask form = form("SELECT id FROM src", "dst", EtlWriteMode.UPSERT);
+        form.setUpsertKeyColumns("id");
+
+        EtlPrecheckResult result = service.check(form, source, target, connections);
+
+        assertThat(result.passed()).isTrue();
+        EtlPrecheckResult.Check warning = check(result, "etl.precheck.upsert.unique.missing");
+        assertThat(warning.level()).isEqualTo(EtlPrecheckResult.Level.WARN);
+        assertThat(warning.detail()).isEqualTo("id");
+        EtlPrecheckResult.Check primaryKey = check(result, "etl.precheck.upsert.unique.pk");
+        assertThat(primaryKey.level()).isEqualTo(EtlPrecheckResult.Level.WARN);
+        assertThat(primaryKey.detail()).contains("ID").contains("TENANT");
+    }
+
     /**
      * The upsert key must exist in the target too: the runner prunes result columns the
      * target lacks, and pruning a key would make every run insert another copy.
@@ -229,6 +262,21 @@ class EtlPrecheckServiceTest {
 
         assertThat(result.passed()).isFalse();
         assertThat(check(result, "etl.precheck.upsert.target.missing").detail()).isEqualTo("id");
+    }
+
+    @Test
+    void aGeneratedUpsertKeyIsRejectedLikeTheRunnerDoes() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT, name VARCHAR(20))");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+                + " name VARCHAR(20))");
+        EtlTask form = form("SELECT id, name FROM src", "dst", EtlWriteMode.UPSERT);
+        form.setUpsertKeyColumns("id");
+
+        EtlPrecheckResult result = service.check(form, source, target, connections);
+
+        assertThat(result.passed()).isFalse();
+        assertThat(check(result, "etl.precheck.upsert.target.generated").detail())
+                .isEqualToIgnoringCase("id");
     }
 
     @Test

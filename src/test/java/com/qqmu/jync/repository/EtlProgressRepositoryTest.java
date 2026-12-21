@@ -71,4 +71,62 @@ class EtlProgressRepositoryTest {
         assertThat(repository.deleteByKeyAndToken("task:7", "new-owner")).isEqualTo(1);
         assertThat(repository.existsById("task:7")).isFalse();
     }
+
+    @Test
+    void tokenScopedCancellationQueriesOnlyTouchTheMatchingRun() {
+        Instant now = Instant.now();
+        EtlProgress task = new EtlProgress();
+        task.setProgressKey("task:7");
+        task.setTaskId(7L);
+        task.setRunToken("token-a");
+        task.setStartedAt(now);
+        task.setHeartbeatAt(now);
+        task.setRowsRead(0L);
+        task.setRowsWritten(0L);
+        repository.save(task);
+
+        EtlProgress batch = new EtlProgress();
+        batch.setProgressKey("batch:5");
+        batch.setBatchId(5L);
+        batch.setRunToken("batch-token");
+        batch.setBatchRunId("run-1");
+        batch.setStartedAt(now);
+        batch.setHeartbeatAt(now);
+        batch.setRowsRead(0L);
+        batch.setRowsWritten(0L);
+        repository.save(batch);
+
+        EtlProgress member = new EtlProgress();
+        member.setProgressKey("task:8");
+        member.setTaskId(8L);
+        member.setBatchId(5L);
+        member.setBatchRunId("run-1");
+        member.setRunToken("member-token");
+        member.setStartedAt(now);
+        member.setHeartbeatAt(now);
+        member.setRowsRead(0L);
+        member.setRowsWritten(0L);
+        repository.save(member);
+        repository.flush();
+
+        assertThat(repository.requestCancelTaskForToken("task:7", "other-token", now,
+                "error.etl.cancelled")).isZero();
+        assertThat(repository.requestCancelTaskForToken("task:7", "token-a", now,
+                "error.etl.cancelled")).isEqualTo(1);
+        assertThat(repository.requestCancelBatchForToken("batch:5", "other-token", now,
+                "error.etl.cancelled")).isZero();
+        assertThat(repository.requestCancelBatchForToken("batch:5", "batch-token", now,
+                "error.etl.cancelled")).isEqualTo(1);
+        assertThat(repository.requestCancelMembersForBatchRun(5L, "run-1", now,
+                "error.etl.cancelled")).isEqualTo(1);
+        assertThat(repository.requestCancelMembersForBatchRun(5L, "run-2", now,
+                "error.etl.cancelled")).isZero();
+
+        assertThat(repository.findById("task:7").orElseThrow().getCancelRequestedAt())
+                .isNotNull();
+        assertThat(repository.findById("batch:5").orElseThrow().getCancelRequestedAt())
+                .isNotNull();
+        assertThat(repository.findById("task:8").orElseThrow().getCancelRequestedAt())
+                .isNotNull();
+    }
 }

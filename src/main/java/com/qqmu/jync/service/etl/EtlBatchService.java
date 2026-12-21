@@ -981,7 +981,11 @@ public class EtlBatchService {
             throw new IllegalArgumentException("error.etl.batch.not.found");
         }
         if (!guard.tryAcquire(batchKey(batchId))) {
-            recordSkipped(batchId, trigger, "already running");
+            // Do not create a bogus SKIPPED batch history row on every other cluster node
+            // when this node's cron firing loses the race to the lease winner.
+            if (trigger == EtlRunTrigger.MANUAL || guard.isRunning(batchKey(batchId))) {
+                recordSkipped(batchId, trigger, "already running");
+            }
             return false;
         }
         EtlRunControl.Handle control = null;
@@ -1099,7 +1103,7 @@ public class EtlBatchService {
             // Canceled while queued: do not open the pools just to break out of the loop.
             if (!control.isCancelled()) {
                 progressStore.startBatch(batchId, trigger, members.size(), startedAt,
-                        control.runToken());
+                        control.runToken(), batchRunId);
                 try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
                     for (EtlTask member : members) {
                         if (guard.isLeaseLost(batchKey(batchId))) {
@@ -1107,7 +1111,8 @@ public class EtlBatchService {
                             leaseLost = true;
                             break;
                         }
-                        if (control.isCancelled()) {
+                        if (control.isCancelled()
+                                || progressStore.isBatchCancelRequested(batchId, batchRunId)) {
                             break;
                         }
                         Long memberId = member.getId();
@@ -1126,11 +1131,17 @@ public class EtlBatchService {
                                         memberId, batchId);
                                 continue;
                             }
+                            if (control.isCancelled()
+                                    || progressStore.isBatchCancelRequested(batchId, batchRunId)) {
+                                break;
+                            }
                             EtlRunResult result = taskService.executeWithin(
                                     memberId, connections, trigger, batchRunId);
                             rowsRead += result.rowsRead();
                             rowsWritten += result.rowsWritten();
-                            if (result.success()) {
+                            if (result.canceled()) {
+                                break;
+                            } else if (result.success()) {
                                 ok++;
                             } else {
                                 failed++;
@@ -1151,9 +1162,11 @@ public class EtlBatchService {
             if (leaseLost) {
                 failed = Math.max(failed, members.size() - ok - skipped);
             }
-            boolean canceled = control.isCancelled();
+            boolean canceled = control.isCancelled()
+                    || progressStore.isBatchCancelRequested(batchId, batchRunId);
             recordRun(batch, batchRunId, startedAt, trigger, canceled,
-                    canceled ? control.cancelReason() : null, members.size(), ok, failed,
+                    canceled ? (control.isCancelled() ? control.cancelReason()
+                            : "error.etl.cancelled") : null, members.size(), ok, failed,
                     skipped, rowsRead, rowsWritten,
                     leaseLost ? "ETL lease lost; another node took this batch over" : null);
         } finally {

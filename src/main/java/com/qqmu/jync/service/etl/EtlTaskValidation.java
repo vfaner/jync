@@ -107,26 +107,139 @@ final class EtlTaskValidation {
         String sourceUrl = normalized(source.getCustomUrl());
         String targetUrl = normalized(target.getCustomUrl());
         if (!sourceUrl.isEmpty() || !targetUrl.isEmpty()) {
-            return sourceUrl.equals(targetUrl);
-        }
-        // Hand-built/legacy configs without endpoint details cannot prove identity; only the
-        // id check applies there.
-        if (normalized(source.getHost()).isEmpty()
-                && normalized(source.getDatabaseName()).isEmpty()
-                && normalized(target.getHost()).isEmpty()) {
-            return false;
-        }
-        if (!sameHost(source.getHost(), target.getHost())
-                || !Objects.equals(source.getPort(), target.getPort())
-                || !normalized(source.getDatabaseName()).equals(
-                        normalized(target.getDatabaseName()))) {
-            return false;
+            if (sourceUrl.equals(targetUrl)) {
+                return true;
+            }
+            // One side may use a custom URL while the other uses host/port/database fields
+            // for the same server. Resolve both to an endpoint instead of treating "one URL
+            // empty" as "different databases", which bypassed the self-read guard.
+            Endpoint sourceEndpoint = endpoint(source);
+            Endpoint targetEndpoint = endpoint(target);
+            if (sourceEndpoint == null || targetEndpoint == null) {
+                return false;
+            }
+            if (!sameHost(sourceEndpoint.host(), targetEndpoint.host())
+                    || sourceEndpoint.port() != targetEndpoint.port()
+                    || !sourceEndpoint.database().equals(targetEndpoint.database())) {
+                return false;
+            }
+        } else {
+            // Hand-built/legacy configs without endpoint details cannot prove identity; only
+            // the id check applies there.
+            if (normalized(source.getHost()).isEmpty()
+                    && normalized(source.getDatabaseName()).isEmpty()
+                    && normalized(target.getHost()).isEmpty()) {
+                return false;
+            }
+            if (!sameHost(source.getHost(), target.getHost())
+                    || !Objects.equals(source.getPort(), target.getPort())
+                    || !normalized(source.getDatabaseName()).equals(
+                            normalized(target.getDatabaseName()))) {
+                return false;
+            }
         }
         // 同一库里的两个 schema 是合法方向：源 SQL 读 A.orders、写到 B.orders 不会自我覆盖，
         // 所以 schema 是身份的一部分。Oracle / DB2 / HANA 未显式填 schema 时，当前 schema
         // 就是登录用户；两边都为空时必须用用户名区分，否则不同用户下的同名表会被误判成
         // 自我读取。其他家族（PG 的 public、SQL Server 的 dbo、MySQL 的库）保持原判定。
         return schemaIdentity(source).equals(schemaIdentity(target));
+    }
+
+    private record Endpoint(String host, int port, String database) {
+    }
+
+    /**
+     * Effective server/database identity for a connection: custom URL first, else the form
+     * fields (with the product's default port). Returns null when the URL cannot be parsed
+     * and no host field is present.
+     */
+    private static Endpoint endpoint(DatabaseConfig config) {
+        if (config == null) {
+            return null;
+        }
+        String custom = config.getCustomUrl() == null ? "" : config.getCustomUrl().trim();
+        if (!custom.isEmpty()) {
+            String scheme = custom.toLowerCase(java.util.Locale.ROOT);
+            int afterScheme = scheme.indexOf("://");
+            if (afterScheme < 0) {
+                int oracle = scheme.indexOf("@//");
+                if (oracle >= 0) {
+                    afterScheme = oracle;          // substring(scheme + 3) skips "@//"
+                }
+            }
+            if (afterScheme >= 0) {
+                String rest = custom.substring(afterScheme + 3);
+                int end = rest.length();
+                for (char delimiter : new char[]{'/', '?', ';'}) {
+                    int at = rest.indexOf(delimiter);
+                    if (at >= 0 && at < end) {
+                        end = at;
+                    }
+                }
+                String authority = rest.substring(0, end);
+                int at = authority.lastIndexOf('@');
+                if (at >= 0) {
+                    authority = authority.substring(at + 1);
+                }
+                String host = "";
+                int port = config.getType() == null || config.getType().getDefaultPort() <= 0
+                        ? 0 : config.getType().getDefaultPort();
+                if (authority.startsWith("[")) {
+                    int close = authority.indexOf(']');
+                    if (close > 1) {
+                        host = authority.substring(1, close);
+                        if (close + 1 < authority.length()
+                                && authority.charAt(close + 1) == ':') {
+                            try {
+                                port = Integer.parseInt(
+                                        authority.substring(close + 2).trim());
+                            } catch (NumberFormatException ignored) {
+                                // use the product default
+                            }
+                        }
+                    }
+                } else {
+                    int colon = authority.lastIndexOf(':');
+                    if (colon >= 0) {
+                        host = authority.substring(0, colon);
+                        try {
+                            port = Integer.parseInt(authority.substring(colon + 1).trim());
+                        } catch (NumberFormatException ignored) {
+                            // use the product default
+                        }
+                    } else {
+                        host = authority;
+                    }
+                }
+                String database = "";
+                int slash = rest.indexOf('/');
+                if (slash >= 0 && slash < rest.length()) {
+                    database = rest.substring(slash + 1);
+                    int q = database.indexOf('?');
+                    if (q >= 0) {
+                        database = database.substring(0, q);
+                    }
+                    int semi = database.indexOf(';');
+                    if (semi >= 0) {
+                        database = database.substring(0, semi);
+                    }
+                }
+                if (database.isBlank()) {
+                    database = config.getDatabaseName() == null
+                            ? "" : config.getDatabaseName();
+                }
+                if (!host.isBlank()) {
+                    return new Endpoint(host, port, normalized(database));
+                }
+            }
+        }
+        String host = normalized(config.getHost());
+        if (host.isEmpty()) {
+            return null;
+        }
+        int port = config.getPort() != null ? config.getPort()
+                : (config.getType() == null ? 0 : config.getType().getDefaultPort());
+        return new Endpoint(host, port, normalized(config.getDatabaseName()));
     }
 
     /**

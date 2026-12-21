@@ -148,9 +148,22 @@ final class EtlSqlScript {
                     && (isWord(next, "UPDATE") || isWord(next, "XML") || isWord(next, "JSON"))) {
                 return true;
             }
-            if (isWord(word, "LIMIT")
-                    && (next == null || isAllDigits(next)
-                        || isWord(next, "ALL") || isWord(next, "ROWS"))) {
+            if (isWord(word, "LIMIT")) {
+                // MySQL/PostgreSQL accept LIMIT <expr>, LIMIT ?, LIMIT @var, LIMIT 10, 20
+                // and LIMIT ... OFFSET ...; only a literal with ALL/ROWS was covered by the
+                // old test, which let variable/parameter limits slip through the wrapper.
+                // An unquoted alias (`AS limit`) or a column named limit before FROM is not
+                // a LIMIT clause.
+                String previous = i > 0 ? tokens.get(i - 1).word() : null;
+                if (isWord(previous, "AS")) {
+                    continue;
+                }
+                if (next != null && (isWord(next, "FROM") || isWord(next, "WHERE")
+                        || isWord(next, "GROUP") || isWord(next, "HAVING")
+                        || isWord(next, "ORDER") || isWord(next, "UNION")
+                        || isWord(next, "FOR"))) {
+                    continue;
+                }
                 return true;
             }
             // SQL Server / DB2 pagination is OFFSET <count> ROWS: the count is one token
@@ -163,18 +176,6 @@ final class EtlSqlScript {
             }
         }
         return false;
-    }
-
-    private static boolean isAllDigits(String word) {
-        if (word == null || word.isEmpty()) {
-            return false;
-        }
-        for (int i = 0; i < word.length(); i++) {
-            if (!Character.isDigit(word.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** Whether {@code from} is followed (after whitespace) by a row-count expression. */
@@ -221,10 +222,11 @@ final class EtlSqlScript {
                     && (i == 0 || !isNameChar(sql.charAt(i - 1)))) {
                 i = appendAlternativeQuoted(sql, i, clear(sink));
             } else if (c == '\'' || c == '"' || c == '`') {
-                i = appendQuoted(sql, i, c, clear(sink), backslashEscapes(family));
+                i = appendQuoted(sql, i, c, clear(sink),
+                        backslashEscapes(sql, i, c, family));
             } else if (c == '[') {
                 i = appendBracketed(sql, i, clear(sink));
-            } else if (c == '-' && next == '-') {
+            } else if (c == '-' && next == '-' && lineCommentStarts(sql, i, family)) {
                 i = appendLineComment(sql, i, clear(sink));
             } else if (c == '#' && hashComments(family)) {
                 i = appendLineComment(sql, i, clear(sink));
@@ -285,11 +287,12 @@ final class EtlSqlScript {
                 i = appendAlternativeQuoted(sql, i, current);
             } else if (c == '\'' || c == '"' || c == '`') {
                 content = true;
-                i = appendQuoted(sql, i, c, current, backslashEscapes(family));
+                i = appendQuoted(sql, i, c, current,
+                        backslashEscapes(sql, i, c, family));
             } else if (c == '[') {
                 content = true;
                 i = appendBracketed(sql, i, current);
-            } else if (c == '-' && next == '-') {
+            } else if (c == '-' && next == '-' && lineCommentStarts(sql, i, family)) {
                 i = appendLineComment(sql, i, current);
             } else if (c == '#' && hashComments(family)) {
                 i = appendLineComment(sql, i, current);
@@ -474,7 +477,8 @@ final class EtlSqlScript {
             char c = statement.charAt(i);
             if (Character.isWhitespace(c) || c == '(') {
                 i++;
-            } else if (c == '-' && i + 1 < length && statement.charAt(i + 1) == '-') {
+            } else if (c == '-' && i + 1 < length && statement.charAt(i + 1) == '-'
+                    && lineCommentStarts(statement, i, family)) {
                 while (i < length && statement.charAt(i) != '\n') {
                     i++;
                 }
@@ -500,6 +504,34 @@ final class EtlSqlScript {
     /** MySQL lets a backslash escape the closing quote; standard SQL does not. */
     private static boolean backslashEscapes(DialectFamily family) {
         return family == DialectFamily.MYSQL;
+    }
+
+    /**
+     * Backslash escapes in a quoted token: MySQL escapes all quotes; PostgreSQL also escapes
+     * inside {@code E'...'} string constants even with standard_conforming_strings=on.
+     */
+    private static boolean backslashEscapes(String sql, int quoteIndex, char quote,
+                                            DialectFamily family) {
+        if (backslashEscapes(family)) {
+            return true;
+        }
+        return family == DialectFamily.POSTGRES && quote == '\''
+                && quoteIndex > 0
+                && (sql.charAt(quoteIndex - 1) == 'E' || sql.charAt(quoteIndex - 1) == 'e')
+                && (quoteIndex == 1 || !isNameChar(sql.charAt(quoteIndex - 2)));
+    }
+
+    /**
+     * MySQL treats {@code --} as a comment only when followed by whitespace/control (or end
+     * of input); {@code 1--1} is arithmetic and must not hide the rest of the statement.
+     */
+    private static boolean lineCommentStarts(String sql, int index, DialectFamily family) {
+        if (family != DialectFamily.MYSQL) {
+            return true;
+        }
+        int after = index + 2;
+        return after >= sql.length() || Character.isWhitespace(sql.charAt(after))
+                || Character.isISOControl(sql.charAt(after));
     }
 
     /** MySQL uses {@code #} for a line comment; SQL Server uses it in local temp names. */

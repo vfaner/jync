@@ -193,6 +193,19 @@ class EtlExecutionGuardTest {
     }
 
     @Test
+    void aReleaseKeepsTheLocalSlotUntilTheSharedRowIsGone() {
+        assertThat(nodeA.tryAcquire(1L)).isTrue();
+        store.releaseObserver = key -> assertThat(nodeA.tryAcquire(1L))
+                .as("same-owner re-acquire during release must not claim the old row")
+                .isFalse();
+
+        nodeA.release(1L);
+
+        assertThat(nodeA.isRunning(1L)).isFalse();
+        assertThat(nodeA.tryAcquire(1L)).isTrue();
+    }
+
+    @Test
     void aDeletedTaskLeavesNoLeaseBehind() {
         nodeA.tryAcquire(1L);
 
@@ -209,6 +222,7 @@ class EtlExecutionGuardTest {
         private final java.util.Set<String> expired = new java.util.HashSet<>();
         boolean failEverything;
         int renewCalls;
+        java.util.function.Consumer<String> releaseObserver;
 
         @Override
         public boolean exists(String key) {
@@ -268,6 +282,9 @@ class EtlExecutionGuardTest {
         @Override
         public void release(String key, String owner) {
             failIfAsked();
+            if (releaseObserver != null) {
+                releaseObserver.accept(key);
+            }
             owners.remove(key, owner);
         }
 

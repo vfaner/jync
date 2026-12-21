@@ -773,6 +773,11 @@ public class EtlWorkflowNodeActions {
             if (normalized.startsWith("--")) {
                 int nl = normalized.indexOf('\n');
                 normalized = nl < 0 ? "" : normalized.substring(nl + 1).trim();
+            } else if (normalized.startsWith("/*!") || normalized.regionMatches(
+                    true, 0, "/*M!", 0, 4)) {
+                // MySQL/MariaDB executable comments run their body as SQL; do not discard
+                // them as ordinary comments before the read-only shape check.
+                break;
             } else {
                 int end = normalized.indexOf("*/");
                 normalized = end < 0 ? "" : normalized.substring(end + 2).trim();
@@ -796,6 +801,11 @@ public class EtlWorkflowNodeActions {
         if (!select && !with) {
             return false;
         }
+        if (containsExecutableComment(body)) {
+            // MySQL/MariaDB run /*!...*/ and /*M!...*/ contents as SQL; a "read-only" node
+            // must not smuggle INTO OUTFILE, a second statement or a write through them.
+            return false;
+        }
         // SELECT ... INTO creates a table or writes a file on several databases; WITH can
         // wrap INSERT / UPDATE / DELETE / MERGE on PostgreSQL, SQL Server and MySQL. The
         // connection read-only hint is not enforced by every driver, so shape-check these
@@ -812,12 +822,8 @@ public class EtlWorkflowNodeActions {
     private static final Set<String> CTE_WRITE_KEYWORDS =
             Set.of("INSERT", "UPDATE", "DELETE", "MERGE");
 
-    /**
-     * Whether one of {@code keywords} appears as a whole SQL word outside string/identifier
-     * quotes and comments. Used only to reject write-shaped read-only queries, so keywords
-     * inside literals, quoted identifiers and comments do not false-positive.
-     */
-    static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords) {
+    /** Lexes quotes/comments and reports a MySQL/MariaDB executable comment outside literals. */
+    static boolean containsExecutableComment(String sql) {
         int n = sql.length();
         for (int i = 0; i < n; ) {
             char c = sql.charAt(i);
@@ -829,11 +835,79 @@ public class EtlWorkflowNodeActions {
                 continue;
             }
             if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                if (i + 2 < n && sql.charAt(i + 2) == '!'
+                        || i + 4 <= n && sql.regionMatches(true, i + 2, "M!", 0, 2)) {
+                    return true;
+                }
+                int end = sql.indexOf("*/", i + 2);
+                i = end < 0 ? n : end + 2;
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                char quote = c;
+                i++;
+                while (i < n) {
+                    if (sql.charAt(i) == quote) {
+                        if (i + 1 < n && sql.charAt(i + 1) == quote) {
+                            i += 2;
+                        } else {
+                            i++;
+                            break;
+                        }
+                    } else if (sql.charAt(i) == '\\' && quote != '`' && i + 1 < n) {
+                        i += 2;
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            i++;
+        }
+        return false;
+    }
+
+    /**
+     * Whether one of {@code keywords} appears as a whole SQL word outside string/identifier
+     * quotes and comments. Used only to reject write-shaped read-only queries, so keywords
+     * inside literals, quoted identifiers and comments do not false-positive.
+     */
+    static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords) {
+        return containsKeywordOutsideLiterals(sql, keywords, 0);
+    }
+
+    private static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords,
+                                                          int depth) {
+        int n = sql.length();
+        for (int i = 0; i < n; ) {
+            char c = sql.charAt(i);
+            if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
                 i += 2;
-                while (i + 1 < n && !(sql.charAt(i) == '*' && sql.charAt(i + 1) == '/')) {
+                while (i < n && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
                     i++;
                 }
-                i = Math.min(n, i + 2);
+                continue;
+            }
+            if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                int bodyStart = i + 2;
+                boolean executable = bodyStart < n && sql.charAt(bodyStart) == '!'
+                        || (bodyStart + 1 < n && sql.regionMatches(true, bodyStart, "M!", 0, 2));
+                int end = sql.indexOf("*/", bodyStart);
+                if (end < 0) {
+                    i = n;
+                    continue;
+                }
+                if (executable) {
+                    if (depth >= 16) {
+                        return true;
+                    }
+                    // MySQL/MariaDB executable comments run their content as SQL.
+                    if (containsKeywordOutsideLiterals(sql.substring(bodyStart, end), keywords,
+                            depth + 1)) {
+                        return true;
+                    }
+                }
+                i = end + 2;
                 continue;
             }
             if (c == '\'' || c == '"' || c == '`') {

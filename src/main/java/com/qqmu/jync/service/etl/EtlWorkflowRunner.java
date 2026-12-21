@@ -1352,6 +1352,13 @@ public class EtlWorkflowRunner {
             }
             try {
                 try {
+                    if (leased && cancelled(nodeRun)) {
+                        // A cancel that landed between the pre-lease check and lease
+                        // acquisition: do not start the task (the shared cancel marker stays
+                        // set until the run finishes, so this cannot be missed).
+                        skip(nodeRun, CANCEL_REASON);
+                        return;
+                    }
                     if (kind == EtlWorkflowNodeKind.TASK) {
                         if (!leased) {
                             // The task's own lease is the cross-node guard: another run (a
@@ -2078,13 +2085,15 @@ public class EtlWorkflowRunner {
      * survived a restart). Without this, finish() would launch an extra stale run later.
      */
     private void clearQueuedMarker(EtlWorkflow workflow) {
-        if (workflow == null) {
+        if (workflow == null || workflow.getId() == null) {
             return;
         }
         if (workflow.getQueuedAt() != null || workflow.getQueuedTrigger() != null) {
+            // A targeted UPDATE avoids writing this caller's possibly-stale workflow snapshot
+            // over a concurrent edit/disable.
+            workflows.clearQueued(workflow.getId());
             workflow.setQueuedAt(null);
             workflow.setQueuedTrigger(null);
-            workflows.save(workflow);
         }
     }
 

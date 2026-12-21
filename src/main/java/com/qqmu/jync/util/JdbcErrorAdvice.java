@@ -33,6 +33,20 @@ public final class JdbcErrorAdvice {
      *     know it, in which case the hint names the product conditionally
      */
     public static String hintFor(String message, DatabaseType targetType) {
+        return hintFor(message, targetType, false);
+    }
+
+    /**
+     * ETL variant: its upsert key is configured per task (or derived from the source primary
+     * key), so the remedy names the configured key / target constraint comparison instead of
+     * the sync/CDC primary-key wording. Same detection and non-repetition rules as
+     * {@link #hintFor(String, DatabaseType)}.
+     */
+    public static String etlHintFor(String message, DatabaseType targetType) {
+        return hintFor(message, targetType, true);
+    }
+
+    private static String hintFor(String message, DatabaseType targetType, boolean etl) {
         if (message == null) {
             return "";
         }
@@ -51,6 +65,11 @@ public final class JdbcErrorAdvice {
             return "";
         }
         if (mentionsUniqueViolation(lower)) {
+            if (etl) {
+                return lower.contains("etl upsert key conflict")
+                        || message.contains("ETL「主键更新」键冲突")
+                        ? "" : ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX;
+            }
             return lower.contains("目标唯一约束冲突")
                     || lower.contains("unique-constraint conflict")
                     ? "" : ErrorAdviceSuffixes.UNIQUE_CONFLICT_SUFFIX;
@@ -82,6 +101,9 @@ public final class JdbcErrorAdvice {
                 || lower.contains("violation of unique key constraint")
                 || (lower.contains("duplicate entry") && lower.contains("for key"))
                 || lower.contains("unique constraint failed")
+                || lower.contains("violate unique constraint")
+                || lower.contains("unique constraint violated")
+                || lower.contains("违反唯一约束")
                 || lower.contains("ora-00001");
     }
 }

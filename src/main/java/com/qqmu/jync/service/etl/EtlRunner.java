@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Clock;
@@ -153,6 +154,7 @@ public class EtlRunner {
             if (task == null) {
                 throw new EtlProgramException("task is missing");
             }
+            String previousRunResult = task.getLastRunResult();
             // One resolution for the whole run: pre-sql, the extraction, the range condition
             // and post-sql cannot straddle midnight, and an unknown name fails as this task's
             // defect before any connection is opened. Resolution comes before validation so
@@ -171,9 +173,13 @@ public class EtlRunner {
                     && notBlank(task.getResumeKeyColumn());
             EtlCheckpointValue checkpoint = resumable
                     ? checkpointStore.load(task.getId()) : null;
-            if (checkpoint != null && checkpoint.isCompleted()) {
+            if (checkpoint != null && (checkpoint.isCompleted()
+                    || previousRunFailedCheckpointClear(previousRunResult))) {
                 // The previous range refresh finished; clearing its checkpoint failed then,
-                // so the marker stood in for the deletion. Start a fresh generation now.
+                // so the marker stood in for the deletion (or the previous run ended with
+                // error.etl.checkpoint.clear because both clear and marker-save failed while
+                // the store was down). Start a fresh generation now instead of resuming past
+                // the old high-water mark and silently skipping range updates/deletes.
                 checkpoint = null;
                 try {
                     checkpointStore.clear(task.getId());
@@ -306,10 +312,11 @@ public class EtlRunner {
                                 "error.etl.iotdb.targetTableMissing:" + targetName);
                     }
                 }
-                if (!targetCreated && preSqlExecuted) {
+                if (preSqlExecuted) {
                     // The pre-SQL may have created the missing IoTDB/TDengine table or
-                    // changed an existing target's columns; re-read its layout now so extra
-                    // extraction columns are pruned instead of failing the first INSERT.
+                    // changed the target's columns (including one Jync created this run);
+                    // re-read its layout now so extra extraction columns are pruned instead
+                    // of failing the first INSERT.
                     plan = resolveColumnPlan(target, task, targetName, columnNames,
                             targetTypes, true, targetConfig.effectiveType());
                     validateColumnPlan(plan, task, targetName, columnNames, upsertKeys);
@@ -325,18 +332,27 @@ public class EtlRunner {
                         ? EtlUpsertSql.nativeUpsert(targetConfig.effectiveType(), targetName,
                                 writeColumns, upsertKeys)
                         : null;
-                if (nativeUpsertSql != null && !targetCreated
+                boolean keyGuaranteed = targetCreated && !preSqlExecuted;
+                if (nativeUpsertSql != null && !keyGuaranteed
                         && !EtlUpsertIndexes.coversKeys(target, targetName, upsertKeys,
                                 targetConfig.effectiveType())) {
-                    // A pre-existing target without a unique index on exactly the keys cannot
-                    // make a repeated key collide: ON DUPLICATE KEY UPDATE would insert a
-                    // second copy instead of updating the first.
+                    // A target without a unique index on exactly the keys cannot make a
+                    // repeated key collide: ON DUPLICATE KEY UPDATE would insert a second copy
+                    // instead of updating the first. A pre-SQL that recreated the table can
+                    // also drop the primary key Jync just created, so re-check after it ran.
                     log.info("ETL target {} has no unique index on {}, using the emulated upsert",
                             targetName, upsertKeys);
                     nativeUpsertSql = null;
                 }
                 boolean emulatedUpsert = task.getWriteMode() == EtlWriteMode.UPSERT
                         && nativeUpsertSql == null;
+                // PostgreSQL-family drivers abort the whole transaction on a failed statement.
+                // An INSERT that loses a race with a concurrent writer must therefore be
+                // rolled back to a savepoint before its probe/UPDATE can run on the same
+                // connection; other families keep the statement-level-error behavior.
+                boolean upsertInsertSavepoint = emulatedUpsert
+                        && targetConfig.resolvedFamily()
+                                == DatabaseType.DialectFamily.POSTGRES;
                 String writeSql = nativeUpsertSql != null ? nativeUpsertSql : insertSql;
                 // Oracle 直接路径（与同步基线同口径）：仅原生 Oracle 预置的 APPEND 插入
                 // 捷径加 APPEND_VALUES 提示；提示是建议性的，不适用的形状自动回落；
@@ -539,10 +555,12 @@ public class EtlRunner {
 
                     while (true) {
                         if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                            safeRollback(target);
                             return EtlRunResult.failure(rowsRead, rowsWritten, Side.PROGRAM,
                                     "ETL lease lost; another node took this task over");
                         }
                         if (control != null && control.isCancelled()) {
+                            safeRollback(target);
                             return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
                         }
                         // Set before the fetch: the loop leaves the stage at TARGET after each
@@ -644,9 +662,11 @@ public class EtlRunner {
                             if (emulatedUpsert) {
                                 // One round trip for the transaction's UPDATEs, then the
                                 // insert path only for the keys the batch could not update.
-                                flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
-                                        keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
-                                        writeBlobFlags, keyBlobFlags);
+                                flushUpsertRows(target, upsertInsertSavepoint, update, insert,
+                                        probe, writeTypes, keyTypes, keyIndexes, updateTypes,
+                                        updateIndexes, pendingUpsertRows, targetDialect,
+                                        lobTracker, writeBlobFlags, keyBlobFlags,
+                                        updateBlobFlags);
                             } else if (pgCopyEtl) {
                                 boolean attempted = !etlCopyBroken;
                                 boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
@@ -727,9 +747,10 @@ public class EtlRunner {
                     if (pending > 0) {
                         stage = Side.TARGET;
                         if (emulatedUpsert) {
-                            flushUpsertRows(update, insert, probe, writeTypes, keyTypes,
-                                    keyIndexes, pendingUpsertRows, targetDialect, lobTracker,
-                                    writeBlobFlags, keyBlobFlags);
+                            flushUpsertRows(target, upsertInsertSavepoint, update, insert, probe,
+                                    writeTypes, keyTypes, keyIndexes, updateTypes,
+                                    updateIndexes, pendingUpsertRows, targetDialect, lobTracker,
+                                    writeBlobFlags, keyBlobFlags, updateBlobFlags);
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, targetName, insert,
                                     writeTypes, writeBlobFlags, targetDialect, lobTracker,
@@ -809,6 +830,7 @@ public class EtlRunner {
 
             return EtlRunResult.success(rowsRead, rowsWritten, skippedColumns);
         } catch (EtlProgramException e) {
+            safeRollback(target);
             if (control != null && control.isCancelled()) {
                 return EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason());
             }
@@ -837,7 +859,7 @@ public class EtlRunner {
             // change, and the raw driver message does not imply it.
             String raw = e.getMessage();
             String message = stage != Side.TARGET || raw == null ? raw
-                    : raw + com.qqmu.jync.util.JdbcErrorAdvice.hintFor(
+                    : raw + com.qqmu.jync.util.JdbcErrorAdvice.etlHintFor(
                             raw, targetConfig.effectiveType());
             return EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
                     skippedColumns);
@@ -1296,12 +1318,15 @@ public class EtlRunner {
      * without comparing keys in memory — Java's equality need not agree with the target's
      * (case-insensitive collations, padded CHARs, DECIMAL scales).
      */
-    private static void flushUpsertRows(PreparedStatement update, PreparedStatement insert,
+    private static void flushUpsertRows(Connection connection, boolean savepointOnInsert,
+                                        PreparedStatement update, PreparedStatement insert,
                                         PreparedStatement probe, List<Integer> insertTypes,
                                         List<Integer> keyTypes, List<Integer> keyIndexes,
+                                        List<Integer> updateTypes, List<Integer> updateIndexes,
                                         List<Object[]> rows, SqlDialect dialect,
                                         LobBinder.Tracker tracker, boolean[] insertBlobFlags,
-                                        boolean[] keyBlobFlags) throws SQLException {
+                                        boolean[] keyBlobFlags, boolean[] updateBlobFlags)
+            throws SQLException {
         int[] counts = null;
         if (update != null && !rows.isEmpty()) {
             counts = update.executeBatch();
@@ -1321,10 +1346,44 @@ public class EtlRunner {
             if (exists(probe, keyTypes, values, keyIndexes, dialect, tracker, keyBlobFlags)) {
                 continue;
             }
-            bindRow(insert, insertTypes, values, dialect, tracker, insertBlobFlags);
+            Savepoint insertSavepoint = null;
+            SQLException insertFailure = null;
             try {
+                if (savepointOnInsert) {
+                    insertSavepoint = connection.setSavepoint();
+                }
+                bindRow(insert, insertTypes, values, dialect, tracker, insertBlobFlags);
                 insert.executeUpdate();
+                if (insertSavepoint != null) {
+                    try {
+                        connection.releaseSavepoint(insertSavepoint);
+                    } catch (SQLException releaseError) {
+                        log.debug("Could not release the upsert INSERT savepoint: {}",
+                                releaseError.getMessage());
+                    }
+                    insertSavepoint = null;
+                }
             } catch (SQLException e) {
+                insertFailure = e;
+            }
+            if (insertFailure != null) {
+                SQLException e = insertFailure;
+                if (insertSavepoint != null) {
+                    // PostgreSQL has aborted the transaction at this point; restore it
+                    // before the probe/UPDATE below can read the winning row.
+                    try {
+                        connection.rollback(insertSavepoint);
+                    } catch (SQLException rollbackError) {
+                        rollbackError.addSuppressed(e);
+                        throw rollbackError;
+                    }
+                    try {
+                        connection.releaseSavepoint(insertSavepoint);
+                    } catch (SQLException releaseError) {
+                        log.debug("Could not release the upsert INSERT savepoint: {}",
+                                releaseError.getMessage());
+                    }
+                }
                 // A concurrent writer may have inserted this key between our probe and
                 // the INSERT. Only a collision on a key the target now holds is absorbed;
                 // any other integrity violation must surface instead of dropping the row.
@@ -1332,6 +1391,22 @@ public class EtlRunner {
                         || !exists(probe, keyTypes, values, keyIndexes, dialect, tracker,
                                 keyBlobFlags)) {
                     throw e;
+                }
+                if (update != null) {
+                    // Our earlier batched UPDATE saw no row (the winner had not inserted yet).
+                    // Re-apply this row's values now that the row exists, otherwise the run
+                    // would report success with the winner's stale values.
+                    Object[] updateValues = new Object[updateIndexes.size()];
+                    for (int j = 0; j < updateValues.length; j++) {
+                        updateValues[j] = values[updateIndexes.get(j)];
+                    }
+                    bindRow(update, updateTypes, updateValues, dialect, tracker,
+                            updateBlobFlags);
+                    int retried = update.executeUpdate();
+                    if (retried == 0 && !exists(probe, keyTypes, values, keyIndexes, dialect,
+                            tracker, keyBlobFlags)) {
+                        throw e;
+                    }
                 }
             }
         }
@@ -1661,6 +1736,11 @@ public class EtlRunner {
     }
 
     // --- checkpoint ---------------------------------------------------------------------
+
+    /** Whether the previous run ended because its range checkpoint could not be cleared. */
+    private static boolean previousRunFailedCheckpointClear(String lastRunResult) {
+        return lastRunResult != null && lastRunResult.contains("error.etl.checkpoint.clear");
+    }
 
     /** Rows per flush on the APPEND fast paths; the historical 500 when unset. */
     private int bulkBatchLimit() {

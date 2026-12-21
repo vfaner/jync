@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import com.qqmu.jync.repository.EtlProgressRepository;
 import com.qqmu.jync.model.EtlProgress;
 import java.time.Instant;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
 
@@ -66,5 +67,54 @@ class EtlRunControlTest {
         assertThat(batch.isCancelled()).isTrue();
         assertThat(member.isCancelled()).isTrue();
         assertThat(standalone.isCancelled()).isFalse();
+    }
+
+    @Test
+    void aSharedBatchCancelStopsAMemberWhoseOwnRowWasWrittenAfterTheRequest() {
+        EtlProgressRepository repository = mock(EtlProgressRepository.class);
+        EtlRunControl control = new EtlRunControl(repository, 0);
+        EtlRunControl.Handle member = control.registerTask(7L, 5L);
+
+        EtlProgress taskRow = new EtlProgress();
+        taskRow.setProgressKey("task:7");
+        taskRow.setBatchId(5L);
+        taskRow.setBatchRunId("run-1");
+        taskRow.setRunToken(member.runToken());
+        EtlProgress batchRow = new EtlProgress();
+        batchRow.setProgressKey("batch:5");
+        batchRow.setBatchId(5L);
+        batchRow.setBatchRunId("run-1");
+        batchRow.setRunToken("batch-token");
+        batchRow.setCancelRequestedAt(Instant.now());
+        batchRow.setCancelReason("error.etl.cancelled");
+        when(repository.findAllById(any())).thenReturn(java.util.List.of(taskRow, batchRow));
+
+        control.observeSharedCancellations();
+
+        assertThat(member.isCancelled()).isTrue();
+    }
+
+    @Test
+    void aSharedBatchCancelForAnotherRunDoesNotStopTheOldMember() {
+        EtlProgressRepository repository = mock(EtlProgressRepository.class);
+        EtlRunControl control = new EtlRunControl(repository, 0);
+        EtlRunControl.Handle member = control.registerTask(7L, 5L);
+
+        EtlProgress taskRow = new EtlProgress();
+        taskRow.setProgressKey("task:7");
+        taskRow.setBatchId(5L);
+        taskRow.setBatchRunId("run-1");
+        taskRow.setRunToken(member.runToken());
+        EtlProgress batchRow = new EtlProgress();
+        batchRow.setProgressKey("batch:5");
+        batchRow.setBatchId(5L);
+        batchRow.setBatchRunId("run-2");
+        batchRow.setRunToken("new-batch-token");
+        batchRow.setCancelRequestedAt(Instant.now());
+        when(repository.findAllById(any())).thenReturn(java.util.List.of(taskRow, batchRow));
+
+        control.observeSharedCancellations();
+
+        assertThat(member.isCancelled()).isFalse();
     }
 }

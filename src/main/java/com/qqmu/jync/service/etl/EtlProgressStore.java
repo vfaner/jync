@@ -113,17 +113,32 @@ public class EtlProgressStore {
         }
     }
 
-    /** Writes a shared cancellation request; the owning node observes it on its next poll. */
+    /**
+     * Writes a shared cancellation request; the owning node observes it on its next poll.
+     * The update is scoped to the token read here, so a delayed click for a run that has
+     * already finished cannot cancel the same task's next run.
+     */
     public boolean requestCancelTask(Long taskId, String reason) {
         String key = "task:" + taskId;
+        String reasonText = reason == null || reason.isBlank()
+                ? "error.etl.cancelled" : reason;
         try {
-            if (repository.requestCancelTask(key, Instant.now(),
-                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0) {
+            EtlProgress current = repository.findById(key).orElse(null);
+            if (current == null) {
+                return false;
+            }
+            String token = current.getRunToken();
+            Instant now = Instant.now();
+            int updated = token == null || token.isBlank()
+                    ? repository.requestCancelTask(key, now, reasonText)
+                    : repository.requestCancelTaskForToken(key, token, now, reasonText);
+            if (updated > 0) {
                 return true;
             }
-            // A second click after the first request already set the flag is still a live
-            // cancellation, not "not running".
-            return repository.existsById(key);
+            EtlProgress after = repository.findById(key).orElse(null);
+            return after != null && Objects.equals(after.getRunToken(), token)
+                    && (token == null || token.isBlank()
+                            || after.getCancelRequestedAt() != null);
         } catch (RuntimeException e) {
             warn("request cancel task " + taskId, e);
             return false;
@@ -131,14 +146,74 @@ public class EtlProgressStore {
     }
 
     public boolean requestCancelBatch(Long batchId, String reason) {
+        String key = "batch:" + batchId;
+        String reasonText = reason == null || reason.isBlank()
+                ? "error.etl.cancelled" : reason;
         try {
-            if (repository.requestCancelForBatch(batchId, Instant.now(),
-                    reason == null || reason.isBlank() ? "error.etl.cancelled" : reason) > 0) {
-                return true;
+            EtlProgress current = repository.findById(key).orElse(null);
+            if (current == null) {
+                if (repository.requestCancelForBatch(batchId, Instant.now(), reasonText) > 0) {
+                    return true;
+                }
+                return repository.existsByBatchId(batchId);
             }
-            return repository.existsByBatchId(batchId);
+            String token = current.getRunToken();
+            Instant now = Instant.now();
+            if (token == null || token.isBlank()) {
+                if (repository.requestCancelForBatch(batchId, now, reasonText) > 0) {
+                    return true;
+                }
+                return repository.existsByBatchId(batchId);
+            }
+            int updated = repository.requestCancelBatchForToken(key, token, now, reasonText);
+            if (updated == 0) {
+                EtlProgress after = repository.findById(key).orElse(null);
+                return after != null && Objects.equals(after.getRunToken(), token)
+                        && after.getCancelRequestedAt() != null;
+            }
+            String batchRunId = current.getBatchRunId();
+            if (batchRunId != null && !batchRunId.isBlank()) {
+                repository.requestCancelMembersForBatchRun(batchId, batchRunId, now,
+                        reasonText);
+            }
+            return true;
         } catch (RuntimeException e) {
             warn("request cancel batch " + batchId, e);
+            return false;
+        }
+    }
+
+    /**
+     * Whether another node has requested cancellation of this task execution. Checked right
+     * before a queued run starts so a cancel written while it waited is not missed by the
+     * periodic poll.
+     */
+    public boolean isTaskCancelRequested(Long taskId, String runToken) {
+        try {
+            EtlProgress task = repository.findById("task:" + taskId).orElse(null);
+            return task != null && task.getCancelRequestedAt() != null
+                    && Objects.equals(task.getRunToken(), runToken);
+        } catch (RuntimeException e) {
+            warn("read task cancel " + taskId, e);
+            return false;
+        }
+    }
+
+    /**
+     * Whether another node has requested cancellation of this batch execution. Used by the
+     * member loop and each member start so a cancel written before a new member row appeared
+     * is still observed instead of being lost in the gap.
+     */
+    public boolean isBatchCancelRequested(Long batchId, String batchRunId) {
+        try {
+            EtlProgress batch = repository.findById("batch:" + batchId).orElse(null);
+            if (batch == null || batch.getCancelRequestedAt() == null) {
+                return false;
+            }
+            return batchRunId == null || batchRunId.isBlank()
+                    || Objects.equals(batchRunId, batch.getBatchRunId());
+        } catch (RuntimeException e) {
+            warn("read batch cancel " + batchId, e);
             return false;
         }
     }
@@ -169,34 +244,40 @@ public class EtlProgressStore {
 
     public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
                            String runToken) {
+        startBatch(batchId, trigger, members, startedAt, runToken, null);
+    }
+
+    public void startBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
+                           String runToken, String batchRunId) {
         String key = "batch:" + batchId;
         try {
             EtlProgress existing = repository.findById(key).orElse(null);
             if (existing != null && Objects.equals(existing.getRunToken(), runToken)) {
-                repository.markStarted(key, "RUNNING", startedAt, null);
+                repository.markStarted(key, "RUNNING", startedAt, batchRunId);
                 return;
             }
         } catch (RuntimeException e) {
             warn("start batch " + batchId, e);
             return;
         }
-        saveBatch(batchId, trigger, members, startedAt, runToken, "RUNNING");
+        saveBatch(batchId, trigger, members, startedAt, runToken, "RUNNING", batchRunId);
     }
 
     /** Submit-time row for a queued batch, so another node can see and cancel it. */
     public void queueBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
                            String runToken) {
-        saveBatch(batchId, trigger, members, startedAt, runToken, "QUEUED");
+        saveBatch(batchId, trigger, members, startedAt, runToken, "QUEUED", null);
     }
 
     private void saveBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
-                           String runToken, String phase) {
+                           String runToken, String phase, String batchRunId) {
         cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
             progress.setProgressKey("batch:" + batchId);
             progress.setBatchId(batchId);
             progress.setRunToken(runToken);
+            progress.setBatchRunId(batchRunId);
             progress.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             progress.setStartedAt(startedAt);
             progress.setHeartbeatAt(startedAt);

@@ -28,10 +28,6 @@ import com.qqmu.jync.service.sync.JdbcRowMapper;
  */
 final class JdbcEtlSource implements EtlSource {
 
-    /** The one TIME rendering {@link #parsesBack} treats as faithful. */
-    private static final java.time.format.DateTimeFormatter TIME_TEXT =
-            java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss");
-
     private static final int FETCH_SIZE = 1000;
 
     private final Connection connection;
@@ -524,10 +520,10 @@ final class JdbcEtlSource implements EtlSource {
                     return true;
                 case Types.TIME:
                     // Time.valueOf wraps rather than rejects out-of-domain hours
-                    // ("838:59:59" -> "22:59:59"), which would move the resume boundary
-                    // silently. Only a faithful round trip counts as readable.
-                    Time time = Time.valueOf(text);
-                    return TIME_TEXT.format(time.toLocalTime()).equals(text);
+                    // ("838:59:59" -> "22:59:59") and drops fractional seconds, which would
+                    // move the resume boundary silently. Accept only a faithful wall clock,
+                    // including TIME(n)'s fractional digits.
+                    return parseTimeText(text) != null;
                 case Types.TIMESTAMP:
                     return wallClock(text) != null;
                 case Types.BINARY:
@@ -562,10 +558,10 @@ final class JdbcEtlSource implements EtlSource {
                 return null;
             case Types.TIME:
                 if (value instanceof java.time.LocalTime time) {
-                    return Time.valueOf(time).toString();
+                    return formatTimeText(time);
                 }
                 if (value instanceof Time time) {
-                    return time.toString();
+                    return formatTimeText(time.toLocalTime());
                 }
                 return null;
             case Types.TIMESTAMP:
@@ -579,6 +575,33 @@ final class JdbcEtlSource implements EtlSource {
             default:
                 return null;
         }
+    }
+
+    private static java.time.LocalTime parseTimeText(String text) {
+        if (text == null) {
+            return null;
+        }
+        String trimmed = text.trim();
+        if (!trimmed.matches("\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?")) {
+            return null;
+        }
+        try {
+            return java.time.LocalTime.parse(trimmed);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static String formatTimeText(java.time.LocalTime time) {
+        StringBuilder sb = new StringBuilder(18);
+        sb.append(String.format("%02d:%02d:%02d", time.getHour(), time.getMinute(),
+                time.getSecond()));
+        int nanos = time.getNano();
+        if (nanos > 0) {
+            String fraction = String.format("%09d", nanos).replaceAll("0+$", "");
+            sb.append('.').append(fraction);
+        }
+        return sb.toString();
     }
 
     static void bindResumeKey(PreparedStatement statement, EtlCheckpointValue checkpoint,
@@ -605,7 +628,12 @@ final class JdbcEtlSource implements EtlSource {
                     statement.setDate(1, Date.valueOf(value));
                     break;
                 case Types.TIME:
-                    statement.setTime(1, Time.valueOf(value));
+                    java.time.LocalTime time = parseTimeText(value);
+                    if (time != null && value.indexOf('.') >= 0) {
+                        statement.setObject(1, time);
+                    } else {
+                        statement.setTime(1, Time.valueOf(value));
+                    }
                     break;
                 case Types.TIMESTAMP:
                     java.time.LocalDateTime wall = wallClock(value);

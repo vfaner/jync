@@ -445,7 +445,12 @@ public class EtlTaskService {
     /** Queues one run and records who asked for it (manual button or cron firing). */
     public boolean submit(Long id, EtlRunTrigger trigger) {
         if (!guard.tryAcquire(id)) {
-            recordSkipped(id, trigger, "already running");
+            // A scheduled firing races on every cluster node: the losing nodes only see a
+            // live lease elsewhere and must not add a bogus SKIPPED history row. A local
+            // already-running task (or a manual click) keeps its visible skip record.
+            if (trigger == EtlRunTrigger.MANUAL || guard.isRunning(id)) {
+                recordSkipped(id, trigger, "already running");
+            }
             return false;
         }
         EtlRunControl.Handle control = null;
@@ -503,6 +508,11 @@ public class EtlTaskService {
     /** The batch a queued member belongs to, or null for a standalone task. */
     private Long batchIdOf(Long taskId) {
         return taskRepository.findById(taskId).map(EtlTask::getBatchId).orElse(null);
+    }
+
+    private boolean batchCanceled(EtlTask task, String batchRunId) {
+        return task.getBatchId() != null && batchRunId != null
+                && progressStore.isBatchCancelRequested(task.getBatchId(), batchRunId);
     }
 
     /** A trigger that could not start is still visible in history, without replacing lastRun. */
@@ -609,10 +619,14 @@ public class EtlTaskService {
                 // Another node owns this task now; running would write the same target twice.
                 result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
                         "ETL lease lost; another node took this task over");
-            } else if (control.isCancelled()) {
+            } else if (control.isCancelled()
+                    || progressStore.isTaskCancelRequested(id, control.runToken())
+                    || batchCanceled(task, batchRunId)) {
                 // Canceled while queued: opening the pools and running pre-SQL would only do
-                // work the operator already stopped.
-                result = EtlRunResult.canceled(0, 0, control.cancelReason());
+                // work the operator already stopped. The shared checks cover a cancel written
+                // on another node after this run was picked but before its user poll ran.
+                result = EtlRunResult.canceled(0, 0,
+                        control.isCancelled() ? control.cancelReason() : "error.etl.cancelled");
             } else {
                 progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt,
                         control.runToken());

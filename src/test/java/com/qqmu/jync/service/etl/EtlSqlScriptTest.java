@@ -181,6 +181,25 @@ class EtlSqlScriptTest {
     }
 
     @Test
+    void variableAndParameterLimitsAreLimitingClauses() {
+        assertThat(EtlSqlScript.hasTopLevelLimitingClause(
+                "SELECT id FROM src LIMIT @n", DialectFamily.MYSQL)).isTrue();
+        assertThat(EtlSqlScript.hasTopLevelLimitingClause(
+                "SELECT id FROM src LIMIT ? OFFSET ?", DialectFamily.MYSQL)).isTrue();
+        assertThat(EtlSqlScript.hasTopLevelLimitingClause(
+                "SELECT id FROM src WHERE a = 1--1 LIMIT 10", DialectFamily.MYSQL)).isTrue();
+    }
+
+    @Test
+    void postgresEscapeStringsKeepTheirSemicolons() {
+        List<String> statements = EtlSqlScript.split(
+                "SELECT E'it\\'s; SELECT 2' AS x FROM t; SELECT 3", DialectFamily.POSTGRES);
+        assertThat(statements).hasSize(2);
+        assertThat(statements.get(0)).contains("SELECT 2' AS x FROM t");
+        assertThat(statements.get(1)).isEqualTo("SELECT 3");
+    }
+
+    @Test
     void aTopAliasDoesNotCountAsALimitingClause() {
         // `top` is not reserved in T-SQL/DB2: an alias must not keep the ORDER BY, because
         // the derived-table wrapper would then be rejected on every run.

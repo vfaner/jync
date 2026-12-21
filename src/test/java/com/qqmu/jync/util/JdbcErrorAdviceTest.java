@@ -61,4 +61,21 @@ class JdbcErrorAdviceTest {
 
         assertThat(JdbcErrorAdvice.hintFor(advised, DatabaseType.GAUSSDB)).isEmpty();
     }
+
+    @Test
+    void damengUniqueViolationGetsAnEtlSpecificHint() {
+        String dm = "Violate unique constraint on [HR_ANNUAL_EXAM]"
+                + " [D_PK_HR_ANNUAL_EXAM]";
+        String etl = JdbcErrorAdvice.etlHintFor(dm, DatabaseType.DM);
+        assertThat(etl)
+                .contains("ETL upsert key conflict")
+                .contains("upsert key columns")
+                .contains("primary key/unique constraint");
+        assertThat(JdbcErrorAdvice.hintFor(dm, DatabaseType.DM))
+                .contains("unique-constraint conflict");
+        String advised = dm + etl;
+        assertThat(JdbcErrorAdvice.etlHintFor(advised, DatabaseType.DM)).isEmpty();
+        assertThat(JdbcErrorAdvice.etlHintFor("违反唯一约束 [T] [PK_T]", DatabaseType.DM))
+                .contains("ETL upsert key conflict");
+    }
 }

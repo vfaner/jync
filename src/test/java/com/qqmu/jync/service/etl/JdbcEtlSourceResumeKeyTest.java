@@ -169,6 +169,19 @@ class JdbcEtlSourceResumeKeyTest {
     }
 
     @Test
+    void aFractionalTimeResumeKeyKeepsAndBindsItsFraction() throws Exception {
+        String driverText = "10:00:00.123456";
+        assertThat(JdbcEtlSource.resumeKeyText(Types.TIME,
+                java.time.LocalTime.of(10, 0, 0, 123_456_000), driverText))
+                .isEqualTo(driverText);
+        assertThat(JdbcEtlSource.parsesBack(Types.TIME, driverText)).isTrue();
+        PreparedStatement ps = mock(PreparedStatement.class);
+        JdbcEtlSource.bindResumeKey(ps, new EtlCheckpointValue(Types.TIME, driverText),
+                DatabaseType.MYSQL);
+        verify(ps).setObject(1, java.time.LocalTime.of(10, 0, 0, 123_456_000));
+    }
+
+    @Test
     void aNonTemporalResumeKeyIsUnaffected() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
 

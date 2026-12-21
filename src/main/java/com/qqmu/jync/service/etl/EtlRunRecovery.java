@@ -68,6 +68,22 @@ public class EtlRunRecovery {
     private void recoverOne(EtlProgress progress, List<EtlProgress> rows, Instant cutoff) {
         EtlRunTrigger trigger = parseTrigger(progress.getTriggerType());
         String key = progress.getProgressKey() == null ? "" : progress.getProgressKey();
+        if (key.isBlank()) {
+            return;
+        }
+        // Claim the stale row before recording anything: another node may have started a new
+        // run of the same task/batch since our scan, replacing the row with a fresh token.
+        // The token-scoped delete loses that race and returns 0, so a live run's progress row
+        // (its only cross-node cancel channel) and its history are never clobbered, and two
+        // nodes starting together cannot both record the same crash.
+        String runToken = progress.getRunToken();
+        if (runToken != null && !runToken.isBlank()) {
+            if (progressRepository.deleteByKeyAndToken(key, runToken) == 0) {
+                return;
+            }
+        } else {
+            progressRepository.deleteById(key);
+        }
         boolean batchAggregate = key.startsWith("batch:") && progress.getBatchId() != null;
         if (batchAggregate) {
             // The killed process assigned a run id to its member progress rows but never
@@ -80,10 +96,9 @@ public class EtlRunRecovery {
             taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
                     progress.getBatchRunId());
         }
-        progressRepository.deleteById(progress.getProgressKey());
         log.warn("Recovered interrupted ETL {} ({}) as FAILED",
                 batchAggregate ? "batch " + progress.getBatchId() : "task " + progress.getTaskId(),
-                progress.getProgressKey());
+                key);
     }
 
     /**

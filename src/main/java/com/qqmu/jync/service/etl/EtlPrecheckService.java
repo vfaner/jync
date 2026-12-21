@@ -335,12 +335,14 @@ public class EtlPrecheckService {
         if (resultColumns == null) {
             return;
         }
-        Map<String, TargetColumn> targetColumns = targetColumns(target, name, timeout, checks);
+        Map<String, TargetColumn> targetColumns = targetColumns(target, name, timeout, checks,
+                targetConfig.effectiveType());
         if (targetColumns == null) {
             return;
         }
         compareColumns(resultColumns, targetColumns, checks);
-        checkUpsertKeysAgainstTarget(task, targetColumns, checks);
+        checkUpsertKeysAgainstTarget(target, name, targetConfig.effectiveType(), task,
+                targetColumns, checks);
         checkRangeCondition(target, name, task, timeout, checks);
     }
 
@@ -348,36 +350,91 @@ public class EtlPrecheckService {
      * The runner writes the intersection of the result and the target, so an upsert key the
      * target lacks is pruned, and a pruned key makes every run insert another copy. That is a
      * failure, not a warning.
+     *
+     * <p>An existing target also has to have a primary key/unique index covering exactly the
+     * configured upsert keys: without one the runner falls back to UPDATE + probe + INSERT but
+     * can still hit another unique/PK constraint (for example a pre-existing Dameng primary key
+     * on different columns). Report that mismatch before a scheduled run reaches it.
      */
-    private static void checkUpsertKeysAgainstTarget(EtlTask task,
+    private static void checkUpsertKeysAgainstTarget(Connection target, String targetName,
+                                                     DatabaseType targetType, EtlTask task,
                                                      Map<String, TargetColumn> targetColumns,
                                                      List<EtlPrecheckResult.Check> checks) {
         if (task.getWriteMode() != EtlWriteMode.UPSERT) {
             return;
         }
+        List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());
         List<String> missing = new ArrayList<>();
-        for (String key : EtlUpsertSql.parse(task.getUpsertKeyColumns())) {
-            if (!targetColumns.containsKey(key.toLowerCase(Locale.ROOT))) {
+        List<String> generated = new ArrayList<>();
+        for (String key : keys) {
+            TargetColumn column = targetColumns.get(key.toLowerCase(Locale.ROOT));
+            if (column == null) {
                 missing.add(key);
+            } else if (column.generated()) {
+                generated.add(key);
             }
         }
         if (!missing.isEmpty()) {
             checks.add(error("etl.precheck.upsert.target.missing", String.join(", ", missing)));
+            return;
+        }
+        if (!generated.isEmpty()) {
+            checks.add(error("etl.precheck.upsert.target.generated",
+                    String.join(", ", generated)));
+            return;
+        }
+        if (keys.isEmpty()) {
+            return;
+        }
+        EtlUpsertIndexes.KeyCoverage coverage = EtlUpsertIndexes.coverage(target, targetName,
+                keys, targetType);
+        if (coverage == EtlUpsertIndexes.KeyCoverage.COVERED) {
+            checks.add(ok("etl.precheck.upsert.unique.ok", String.join(", ", keys)));
+            return;
+        }
+        checks.add(warn(coverage == EtlUpsertIndexes.KeyCoverage.DEFERRABLE
+                ? "etl.precheck.upsert.unique.deferrable"
+                : "etl.precheck.upsert.unique.missing", String.join(", ", keys)));
+        List<String> targetPk = EtlUpsertIndexes.primaryKeyColumns(target, targetName, targetType);
+        if (!targetPk.isEmpty() && !sameColumns(targetPk, keys)) {
+            checks.add(warn("etl.precheck.upsert.unique.pk", String.join(", ", targetPk)));
         }
     }
 
+    private static boolean sameColumns(List<String> left, List<String> right) {
+        if (left.size() != right.size()) {
+            return false;
+        }
+        java.util.Set<String> normalized = new java.util.HashSet<>();
+        for (String column : left) {
+            normalized.add(column.toUpperCase(Locale.ROOT));
+        }
+        for (String column : right) {
+            if (!normalized.contains(column.toUpperCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private Map<String, TargetColumn> targetColumns(Connection target, String name, int timeout,
-                                                    List<EtlPrecheckResult.Check> checks) {
+                                                    List<EtlPrecheckResult.Check> checks,
+                                                    DatabaseType targetType) {
         try (Statement statement = target.createStatement()) {
             statement.setQueryTimeout(timeout);
             try (ResultSet rs = statement.executeQuery(
                     "SELECT * FROM " + name + " WHERE 1 = 0")) {
                 ResultSetMetaData meta = rs.getMetaData();
                 Map<String, TargetColumn> columns = new LinkedHashMap<>();
+                boolean trustsWritable = IotdbTargetAdapter.trustsColumnWritableFlag(targetType);
                 for (int i = 1; i <= meta.getColumnCount(); i++) {
                     String label = meta.getColumnLabel(i);
+                    boolean generated = trustsWritable
+                            && (meta.isAutoIncrement(i) || !meta.isWritable(i));
                     columns.put(label.toLowerCase(Locale.ROOT),
-                            new TargetColumn(label, meta.isNullable(i) != ResultSetMetaData.columnNoNulls));
+                            new TargetColumn(label,
+                                    meta.isNullable(i) != ResultSetMetaData.columnNoNulls,
+                                    generated));
                 }
                 return columns;
             }
@@ -482,6 +539,6 @@ public class EtlPrecheckService {
         return new EtlPrecheckResult.Check(EtlPrecheckResult.Level.ERROR, code, detail);
     }
 
-    private record TargetColumn(String label, boolean nullable) {
+    private record TargetColumn(String label, boolean nullable, boolean generated) {
     }
 }
