@@ -39,7 +39,7 @@ public final class LobReadPolicy {
     public enum Mode { INLINE, ONE_SHOT, SPILL }
 
     private static final LobReadPolicy DISABLED = new LobReadPolicy(
-            "", Mode.INLINE, 0L, 0L, Set.of(), Set.of(), false, Map.of());
+            "", Mode.INLINE, 0L, 0L, Set.of(), Set.of(), Set.of(), false, Map.of());
 
     private final String table;
     private final Mode largeMode;
@@ -53,19 +53,22 @@ public final class LobReadPolicy {
      * how large the document is.
      */
     private final Set<String> jsonColumns;
+    /** Columns whose driver already materializes the value before handing out a reader. */
+    private final Set<String> inlineColumns;
     private final boolean enabled;
     private final Map<String, Long> declaredSizes;
 
     private LobReadPolicy(String table, Mode largeMode, long inlineMaxBytes,
                           long forceInlineMaxBytes, Set<String> forceInlineColumns,
-                          Set<String> jsonColumns, boolean enabled,
-                          Map<String, Long> declaredSizes) {
+                          Set<String> jsonColumns, Set<String> inlineColumns,
+                          boolean enabled, Map<String, Long> declaredSizes) {
         this.table = table;
         this.largeMode = largeMode;
         this.inlineMaxBytes = inlineMaxBytes;
         this.forceInlineMaxBytes = forceInlineMaxBytes;
         this.forceInlineColumns = forceInlineColumns;
         this.jsonColumns = jsonColumns;
+        this.inlineColumns = inlineColumns;
         this.enabled = enabled;
         this.declaredSizes = declaredSizes;
     }
@@ -94,7 +97,7 @@ public final class LobReadPolicy {
         }
         return new LobReadPolicy(table == null ? "" : table, largeMode,
                 Math.max(0L, inlineMaxBytes), Math.max(0L, forceInlineMaxBytes),
-                Set.copyOf(names), Set.of(), true, Map.of());
+                Set.copyOf(names), Set.of(), Set.of(), true, Map.of());
     }
 
     /**
@@ -113,7 +116,24 @@ public final class LobReadPolicy {
             }
         }
         return new LobReadPolicy(table, largeMode, inlineMaxBytes, forceInlineMaxBytes,
-                forceInlineColumns, Set.copyOf(normalized), enabled, declaredSizes);
+                forceInlineColumns, Set.copyOf(normalized), inlineColumns, enabled,
+                declaredSizes);
+    }
+
+    /** Marks columns the source driver materializes anyway; read them inline, not as LOBs. */
+    public LobReadPolicy withInlineColumns(Collection<String> names) {
+        if (names == null || names.isEmpty()) {
+            return this;
+        }
+        Set<String> normalized = new HashSet<>();
+        for (String name : names) {
+            if (name != null) {
+                normalized.add(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        return new LobReadPolicy(table, largeMode, inlineMaxBytes, forceInlineMaxBytes,
+                forceInlineColumns, jsonColumns, Set.copyOf(normalized), enabled,
+                declaredSizes);
     }
 
     /** Adds the result-set metadata sizes the driver reported, keyed case-insensitively. */
@@ -128,7 +148,8 @@ public final class LobReadPolicy {
             }
         }
         return new LobReadPolicy(table, largeMode, inlineMaxBytes, forceInlineMaxBytes,
-                forceInlineColumns, jsonColumns, enabled, Map.copyOf(normalized));
+                forceInlineColumns, jsonColumns, inlineColumns, enabled,
+                Map.copyOf(normalized));
     }
 
     public long declaredSize(String column) {
@@ -181,6 +202,9 @@ public final class LobReadPolicy {
                         + "; primary-key, cursor and cleansed columns must be read whole."
                         + " Raise that setting or exclude the column from the sync.");
             }
+            return Mode.INLINE;
+        }
+        if (column != null && inlineColumns.contains(column.toLowerCase(Locale.ROOT))) {
             return Mode.INLINE;
         }
         if (isLargeJdbcType(jdbcType) || declaredSize > inlineMaxBytes) {

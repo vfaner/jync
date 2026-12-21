@@ -315,6 +315,43 @@ class DataSyncServiceParallelLoadTest {
     }
 
     @Test
+    void aLargeRandomBigintKeyFallsBackToSequentialScanOnKingbase() throws SQLException {
+        exec(source, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
+        exec(target, "CREATE TABLE ITEMS (ID BIGINT PRIMARY KEY, NAME VARCHAR(50))");
+        exec(source, "INSERT INTO ITEMS VALUES (1,'v1'), (2,'v2'), (3,'v3'),"
+                + " (4,'v4'), (5,'v5')");
+        List<String> sourceSql = new ArrayList<>();
+        Connection wrappedSource = wrapPostgresProbe(source, sourceSql, 0.02d, false);
+        GenericSqlDialect insertFirstDialect = new GenericSqlDialect() {
+            @Override
+            public boolean supportsInsertFirstInitialLoad() {
+                return true;
+            }
+        };
+        SyncContext kbCtx = ctx.toBuilder()
+                .sourceType(DatabaseType.KINGBASE)
+                .sourceDialect(insertFirstDialect)
+                .targetDialect(insertFirstDialect)
+                .build();
+        TableMeta table = itemsMeta();
+        table.setApproximateRowCount(2_000_000L);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        DataSyncService.TableSyncResult result;
+        try {
+            result = service(2, 2).syncTable(wrappedSource, target, table,
+                    CursorStrategy.none("full load only"), new SyncProgress(), kbCtx);
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+        }
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(count(target, "ITEMS")).isEqualTo(5);
+        assertThat(result.getResumableLoad()).isFalse();
+        assertThat(LogCapture.messagesAt(Level.WARN, logs))
+                .anyMatch(message -> message.contains("one sequential scan"));
+    }
+
+    @Test
     void pgStatsHistogramBoundsSplitATextKeyWithoutNtileSampling() throws SQLException {
         exec(source, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
         exec(target, "CREATE TABLE ITEMS (ID VARCHAR(20) PRIMARY KEY, NAME VARCHAR(50))");
@@ -1199,12 +1236,21 @@ class DataSyncServiceParallelLoadTest {
      */
     private static Connection wrapPostgresProbe(Connection real, List<String> sqlLog,
                                                 double correlation) {
+        return wrapPostgresProbe(real, sqlLog, correlation, true);
+    }
+
+    private static Connection wrapPostgresProbe(Connection real, List<String> sqlLog,
+                                                double correlation, boolean tidRangeScan) {
         return (Connection) Proxy.newProxyInstance(
                 Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
                 (proxy, method, args) -> {
                     if ("prepareStatement".equals(method.getName()) && args != null
                             && args.length > 0 && args[0] instanceof String sql) {
                         if (sql.contains("FROM pg_stats")) {
+                            if (sql.trim().toUpperCase(java.util.Locale.ROOT)
+                                    .startsWith("SELECT CORRELATION")) {
+                                return fakePreparedStatement(new Object[][]{{correlation}});
+                            }
                             Object[][] rows = new Object[5][2];
                             for (int i = 0; i < 5; i++) {
                                 rows[i][0] = String.format("k%02d", i + 1);
@@ -1228,7 +1274,8 @@ class DataSyncServiceParallelLoadTest {
                                     if ("executeQuery".equals(sm.getName()) && sa != null
                                             && sa.length > 0 && sa[0] instanceof String sql
                                             && sql.contains("EXPLAIN")) {
-                                        return fakeResultSet(new Object[][]{{"Tid Range Scan"}});
+                                        return fakeResultSet(new Object[][]{{
+                                                tidRangeScan ? "Tid Range Scan" : "Seq Scan"}});
                                     }
                                     return invoke(delegate, sm, sa);
                                 });

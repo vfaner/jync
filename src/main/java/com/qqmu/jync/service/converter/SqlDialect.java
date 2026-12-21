@@ -83,6 +83,16 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether {@code ResultSet.getCharacterStream()} materializes the whole string before
+     * returning a reader (pgjdbc and its Kingbase/HighGo forks do: getString +
+     * toCharArray). For such drivers treating a large TEXT/VARCHAR as a streamed LOB only
+     * adds copies and per-char bookkeeping; read it inline instead.
+     */
+    default boolean materializesTextStreams() {
+        return false;
+    }
+
+    /**
      * Whether the source driver's streaming LOB getters
      * ({@code getCharacterStream} / {@code getBinaryStream}) are unsupported.
      *

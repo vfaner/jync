@@ -192,14 +192,6 @@ public final class PgReplicationBridge {
         }
 
         /**
-         * Non-blocking variant used by the consumer's stop/lease checks: null when no
-         * message is immediately available.
-         */
-        public byte[] readPending() throws SQLException {
-            return copy(readPendingBuffer());
-        }
-
-        /**
          * Zero-copy pending read for the parser: pgjdbc returns a fresh message view whose
          * backing array is valid until the next read, and parsing consumes it immediately.
          */

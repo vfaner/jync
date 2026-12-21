@@ -8,6 +8,9 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.service.converter.GenericSqlDialect;
+import com.qqmu.jync.service.converter.PostgresDialect;
+
 /**
  * Decides, per column, whether a value is read inline, streamed once, or spilled.
  *
@@ -115,6 +118,20 @@ class LobReadPolicyTest {
                 .isEqualTo(LobReadPolicy.Mode.INLINE);
         assertThat(policy.modeFor("body", Types.LONGVARCHAR, 0))
                 .isEqualTo(LobReadPolicy.Mode.ONE_SHOT);
+    }
+
+    @Test
+    void materializedTextColumnsStayInlineEvenWithHugeDeclaredWidths() {
+        LobReadPolicy policy = LobReadPolicy.forTable("t_doc", LobReadPolicy.Mode.ONE_SHOT,
+                1024, 1 << 20, List.of())
+                .withDeclaredSizes(java.util.Map.of("body", (long) Integer.MAX_VALUE, "other", 2048L))
+                .withInlineColumns(List.of("BODY"));
+
+        assertThat(policy.modeFor("body", Types.VARCHAR)).isEqualTo(LobReadPolicy.Mode.INLINE);
+        assertThat(policy.modeFor("BODY", Types.CLOB)).isEqualTo(LobReadPolicy.Mode.INLINE);
+        assertThat(policy.modeFor("other", Types.VARCHAR)).isEqualTo(LobReadPolicy.Mode.ONE_SHOT);
+        assertThat(new PostgresDialect().materializesTextStreams()).isTrue();
+        assertThat(new GenericSqlDialect().materializesTextStreams()).isFalse();
     }
 
     @Test

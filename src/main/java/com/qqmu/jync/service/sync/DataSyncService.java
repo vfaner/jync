@@ -4728,10 +4728,20 @@ public class DataSyncService {
 
         Map<String, Long> declaredSizes = new HashMap<>();
         List<String> jsonColumns = new ArrayList<>();
+        List<String> inlineTextColumns = new ArrayList<>();
+        boolean materializedText = sourceDialect != null
+                && sourceDialect.materializesTextStreams();
         for (int i = 0; i < columns.size(); i++) {
             long precision = md.getPrecision(i + 1);
             if (precision > 0) {
                 declaredSizes.put(columns.get(i), precision);
+            }
+            int jdbcType = md.getColumnType(i + 1);
+            if (materializedText && isTextBindType(jdbcType)) {
+                // pgjdbc / Kingbase getCharacterStream() already calls getString() and copies
+                // to a char[]; streaming a text column adds two more copies plus per-char
+                // byte bookkeeping. Read it inline as a plain String instead.
+                inlineTextColumns.add(columns.get(i));
             }
             if (mysqlTarget && VendorTypeMap.isJsonTypeName(md.getColumnTypeName(i + 1))) {
                 // MySQL's driver rejects a streamed JSON parameter ("binary" charset), so the
@@ -4744,6 +4754,7 @@ public class DataSyncService {
                                 : LobReadPolicy.Mode.ONE_SHOT,
                         config.getInlineMaxBytes(), config.getForceInlineMaxBytes(), forceInline)
                 .withJsonColumns(jsonColumns)
+                .withInlineColumns(inlineTextColumns)
                 .withDeclaredSizes(declaredSizes);
     }
 
@@ -6326,12 +6337,12 @@ public class DataSyncService {
             return false;
         }
         int parallelism = resolveParallelism(route, table, ctx);
-        if (parallelism <= 1 && saved.isEmpty() && shouldStreamInsteadOfKeysetFallback(table)) {
-            PgKeyStats pgStats = pgTextSingleKey(table, ctx)
-                    ? readPgKeyStats(sourceConn, table, ctx) : null;
-            if (isLowHeapCorrelation(pgStats)) {
+        if (parallelism <= 1 && saved.isEmpty() && shouldStreamInsteadOfKeysetFallback(table)
+                && pgFamilySource(ctx)) {
+            Double correlation = readPgCorrelation(sourceConn, table, ctx);
+            if (isLowCorrelation(correlation)) {
                 return streamFullScanFallback(sourceConn, table, ctx,
-                        "pg_stats correlation " + pgStats.correlation()
+                        "pg_stats correlation " + correlation
                                 + " is low (index order does not match heap order)");
             }
         }
@@ -7015,6 +7026,24 @@ public class DataSyncService {
             }
             saved = keySaved;
         }
+        // pg_stats correlation is read for every PostgreSQL/Kingbase primary-key shape, not
+        // only text keys: a random bigint / composite leading key has the same random-heap
+        // read problem when paged by keyset, and a big JSON row makes each random read worse.
+        // Existing checkpoints are preserved; only a fresh large load takes this shortcut.
+        if (saved.isEmpty() && shouldStreamInsteadOfKeysetFallback(table)
+                && pgFamilySource(ctx)) {
+            Double correlation = readPgCorrelation(sourceConn, table, ctx);
+            if (isLowCorrelation(correlation)) {
+                if (tidRangeScanSupported(sourceConn, table, ctx)) {
+                    return parallelPhysicalLoad(sourceConn, targetConn, table, targetTable,
+                            strategy, watermark, upperBound, ctx, result, parallelism,
+                            insertFirst, physicalSaved);
+                }
+                return streamFullScanFallback(sourceConn, table, ctx,
+                        "pg_stats correlation " + correlation
+                                + " is low (index order does not match heap order)");
+            }
+        }
         List<KeyRange> ranges = null;
         String split = null;
         List<ChunkCheckpoint> usable = null;
@@ -7444,20 +7473,20 @@ public class DataSyncService {
     }
 
     /**
-     * A large load whose non-integral key could not be boundary-sampled should stream the
-     * table once instead of walking it in key order page by page. A random UUID or text
-     * primary key makes every keyset page a set of random heap reads. An empty target keeps
-     * the COPY fast path; a non-empty target uses idempotent upserts, which still avoids the
-     * random reads and safely absorbs a retried or resumed attempt. Mid-table resume is lost
-     * for the non-PG stream fallback.
+     * A large table whose key order does not match heap order (random text/UUID/bigint or a
+     * composite key with a random leading column) should stream once instead of walking the
+     * key page by page. Every keyset page then becomes a set of random heap reads; a big
+     * JSON/LOB row amplifies that cost. An empty target keeps the COPY fast path; a non-empty
+     * target uses idempotent upserts, which still avoids the random reads and safely absorbs
+     * a retried or resumed attempt. Mid-table resume is lost for the non-PG stream fallback.
      */
     private boolean shouldStreamInsteadOfKeysetFallback(TableMeta table) {
-        if (table == null || !table.hasPrimaryKey() || hasIntegralLeadingKey(table)) {
+        if (table == null || !table.hasPrimaryKey()) {
             return false;
         }
         Long estimated = table.getApproximateRowCount();
         // Unknown estimates take the same fallback: the table already passed the small-table
-        // fast-path gate, and a random text/UUID key cannot be paged cheaply without a split.
+        // fast-path gate, and a random key cannot be paged cheaply without a split.
         return estimated == null || estimated >= SAMPLED_SPLIT_STREAM_FALLBACK_ROWS;
     }
 
@@ -7465,8 +7494,56 @@ public class DataSyncService {
     }
 
     private static boolean isLowHeapCorrelation(PgKeyStats pgStats) {
-        return pgStats != null && pgStats.correlation() != null
-                && Math.abs(pgStats.correlation()) < PG_LOW_HEAP_CORRELATION;
+        return pgStats != null && isLowCorrelation(pgStats.correlation());
+    }
+
+    private static boolean isLowCorrelation(Double correlation) {
+        return correlation != null && Math.abs(correlation) < PG_LOW_HEAP_CORRELATION;
+    }
+
+    private static boolean pgFamilySource(SyncContext ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        DatabaseType type = ctx.effectiveSourceType();
+        return type == DatabaseType.POSTGRESQL || type == DatabaseType.KINGBASE;
+    }
+
+    /**
+     * Reads only pg_stats.correlation for the leading primary-key column. Works for any key
+     * type (bigint, text, composite leading column) and costs one tiny catalog read; returns
+     * null when statistics are unavailable.
+     */
+    private Double readPgCorrelation(Connection sourceConn, TableMeta table, SyncContext ctx) {
+        if (sourceConn == null || table == null || !table.hasPrimaryKey() || ctx == null) {
+            return null;
+        }
+        String schema = ctx.getSourceSchema();
+        String pk = table.getPrimaryKeys().get(0);
+        StringBuilder where = new StringBuilder(
+                "SELECT correlation FROM pg_stats WHERE tablename = ? AND attname = ?"
+                        + " AND NOT inherited");
+        if (schema != null && !schema.isBlank()) {
+            where.append(" AND schemaname = ?");
+        } else {
+            where.append(" AND schemaname = current_schema()");
+        }
+        try (PreparedStatement ps = sourceConn.prepareStatement(where.toString())) {
+            JdbcUtil.applyQueryTimeout(ps, sampledSplitTimeoutSeconds());
+            bindPgStatsParams(ps, table, pk, schema);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    double value = rs.getDouble(1);
+                    if (!rs.wasNull()) {
+                        return value;
+                    }
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read pg_stats correlation for {}.{}: {}",
+                    table.getName(), pk, e.toString());
+        }
+        return null;
     }
 
     /** Whether a PostgreSQL/Kingbase primary key is a single text/varchar column. */

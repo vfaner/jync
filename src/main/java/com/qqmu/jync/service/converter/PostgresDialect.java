@@ -39,6 +39,11 @@ public class PostgresDialect extends AbstractSqlDialect {
         return true;
     }
 
+    @Override
+    public boolean materializesTextStreams() {
+        return true;
+    }
+
     /**
      * Whether this product keeps the PG-only types (interval, network types, xml and the
      * built-in array types) as native columns. Only products whose connection URL is
