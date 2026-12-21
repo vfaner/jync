@@ -13,6 +13,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +30,8 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.cdc.LogCapture;
+import com.qqmu.jync.service.sync.DataSyncService;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.SyncEngine;
 import com.qqmu.jync.service.task.SyncContextFactory;
@@ -80,6 +85,131 @@ class SameInstanceFamilyCopyIT {
         runBasic("dm", DatabaseType.DM, url, url, schema, schema, user, pass, user, pass,
                 "JYNC_FAM_SRC", "JYNC_FAM_DST",
                 " (ID NUMBER(10) PRIMARY KEY, NAME VARCHAR2(50), CREATED_AT TIMESTAMP)");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_DM_IT_URL", matches = ".+")
+    void dmEmptyTargetUsesReturningDirect() throws Exception {
+        String url = System.getenv("JYNC_DM_IT_URL");
+        String user = env("JYNC_DM_IT_USER", "SYSDBA");
+        String pass = env("JYNC_DM_IT_PASSWORD", "");
+        assumeTrue(pass != null && !pass.isBlank(), "JYNC_DM_IT_PASSWORD is required");
+        String schema = env("JYNC_DM_IT_SCHEMA", user);
+        String src = "JYNC_DM_EMPTY_SRC", dst = "JYNC_DM_EMPTY_DST";
+        try (Connection c = DriverManager.getConnection(url, user, pass);
+             Statement st = c.createStatement()) {
+            dropQuietly(st, DatabaseType.DM, schema, src);
+            dropQuietly(st, DatabaseType.DM, schema, dst);
+            String ddl = " (ID NUMBER(10) PRIMARY KEY, NAME VARCHAR2(50), CREATED_AT TIMESTAMP)";
+            st.execute("CREATE TABLE " + q(DatabaseType.DM, schema, src) + ddl);
+            st.execute("CREATE TABLE " + q(DatabaseType.DM, schema, dst) + ddl);
+            insertRows(c, DatabaseType.DM, schema, src, "dm-empty");
+        }
+        Project p = savedProject("dm-empty", DatabaseType.DM, url, url, schema, schema,
+                user, pass, user, pass, src, dst);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        try {
+            SyncResult r = engine.runCycle(factory.build(p, "it-lock", null));
+            assertThat(r.isSuccess()).as("errors: %s", r.getErrors()).isTrue();
+            assertThat(scalar(url, user, pass, "SELECT COUNT(*) FROM "
+                    + q(DatabaseType.DM, schema, dst))).isEqualTo("5");
+            assertThat(scalar(url, user, pass, "SELECT NAME FROM "
+                    + q(DatabaseType.DM, schema, dst) + " WHERE ID = 3")).isEqualTo("dm-empty-3");
+            assertThat(LogCapture.messagesAt(Level.INFO, logs))
+                    .anyMatch(m -> m.contains("uses same-instance server-side INSERT ... SELECT ... RETURNING directly"));
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+            try (Connection c = DriverManager.getConnection(url, user, pass);
+                 Statement st = c.createStatement()) {
+                dropQuietly(st, DatabaseType.DM, schema, src);
+                dropQuietly(st, DatabaseType.DM, schema, dst);
+            }
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_ORACLE_IT_URL", matches = ".+")
+    void oracleEmptyTargetUsesDirectInsert() throws Exception {
+        String url = System.getenv("JYNC_ORACLE_IT_URL");
+        String user = env("JYNC_ORACLE_IT_USER", "SYSTEM");
+        String pass = env("JYNC_ORACLE_IT_PASSWORD", "");
+        String schema = env("JYNC_ORACLE_IT_SCHEMA", user.toUpperCase());
+        runEmptyDirect("oracle-empty", DatabaseType.ORACLE, url, url, schema, schema,
+                user, pass, user, pass, "JYNC_OE_SRC", "JYNC_OE_DST",
+                " (ID NUMBER(10) PRIMARY KEY, NAME VARCHAR2(50), CREATED_AT TIMESTAMP)");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_MYSQL8_IT_URL", matches = ".+")
+    void mysqlEmptyTargetUsesDirectInsert() throws Exception {
+        String url = System.getenv("JYNC_MYSQL8_IT_URL");
+        String user = env("JYNC_MYSQL_IT_USER", "root");
+        String pass = env("JYNC_MYSQL_IT_PASSWORD", "");
+        String schema = env("JYNC_MYSQL_IT_SCHEMA", "test");
+        runEmptyDirect("mysql-empty", DatabaseType.MYSQL, url, url, schema, schema,
+                user, pass, user, pass, "jync_oe_src", "jync_oe_dst",
+                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_YASHAN_IT_URL", matches = ".+")
+    void yashanEmptyTargetUsesDirectInsert() throws Exception {
+        String url = System.getenv("JYNC_YASHAN_IT_URL");
+        String user = System.getenv("JYNC_YASHAN_IT_USER");
+        String pass = System.getenv("JYNC_YASHAN_IT_PASSWORD");
+        String schema = System.getenv("JYNC_YASHAN_IT_SCHEMA");
+        String targetSchema = System.getenv("JYNC_YASHAN_IT_TARGET_SCHEMA");
+        assumeTrue(user != null && pass != null && schema != null
+                && targetSchema != null && !targetSchema.isBlank(),
+                "Yashan credentials and both schemas are required");
+        String targetUrl = env("JYNC_YASHAN_IT_TARGET_URL", url);
+        String targetUser = env("JYNC_YASHAN_IT_TARGET_USER", user);
+        String targetPass = env("JYNC_YASHAN_IT_TARGET_PASSWORD", pass);
+        runEmptyDirect("yashan-empty", DatabaseType.YASHANDB, url, targetUrl, schema,
+                targetSchema, user, pass, targetUser, targetPass, "JYNC_OE_SRC", "JYNC_OE_DST",
+                " (ID NUMBER(10) PRIMARY KEY, NAME VARCHAR2(50), CREATED_AT TIMESTAMP)");
+    }
+
+    private void runEmptyDirect(String tag, DatabaseType type, String srcUrl, String dstUrl,
+                                String srcSchema, String dstSchema, String srcUser,
+                                String srcPass, String dstUser, String dstPass, String srcTable,
+                                String dstTable, String ddl) throws Exception {
+        assumeTrue(srcUser != null && srcPass != null && dstUser != null && dstPass != null,
+                "source/target credentials are required");
+        try (Connection sc = DriverManager.getConnection(srcUrl, srcUser, srcPass);
+             Connection tc = DriverManager.getConnection(dstUrl, dstUser, dstPass);
+             Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
+            dropQuietly(sst, type, srcSchema, srcTable);
+            dropQuietly(tst, type, dstSchema, dstTable);
+            sst.execute("CREATE TABLE " + q(type, srcSchema, srcTable) + ddl);
+            tst.execute("CREATE TABLE " + q(type, dstSchema, dstTable) + ddl);
+            insertRows(sc, type, srcSchema, srcTable, tag);
+        }
+        Project p = savedProject(tag, type, srcUrl, dstUrl, srcSchema, dstSchema,
+                srcUser, srcPass, dstUser, dstPass, srcTable, dstTable);
+        ListAppender<ILoggingEvent> logs = LogCapture.attach(DataSyncService.class);
+        try {
+            SyncResult r = engine.runCycle(factory.build(p, "it-lock", null));
+            assertThat(r.isSuccess()).as("errors: %s", r.getErrors()).isTrue();
+            FullLoadPathStats.Decision decision = FullLoadPathStats
+                    .snapshot(p.getId()).get(srcTable.toUpperCase());
+            assertThat(decision).as("path decision for %s", tag).isNotNull();
+            assertThat(decision.path()).isEqualTo(FullLoadPathStats.Path.SAME_INSTANCE_SERVER);
+            assertThat(scalar(dstUrl, dstUser, dstPass, "SELECT COUNT(*) FROM "
+                    + q(type, dstSchema, dstTable))).isEqualTo("5");
+            assertThat(scalar(dstUrl, dstUser, dstPass, "SELECT NAME FROM "
+                    + q(type, dstSchema, dstTable) + " WHERE ID = 3")).isEqualTo(tag + "-3");
+            assertThat(LogCapture.messagesAt(Level.INFO, logs))
+                    .anyMatch(m -> m.contains("empty-target direct INSERT"));
+        } finally {
+            LogCapture.detach(DataSyncService.class, logs);
+            try (Connection sc = DriverManager.getConnection(srcUrl, srcUser, srcPass);
+                 Connection tc = DriverManager.getConnection(dstUrl, dstUser, dstPass);
+                 Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
+                dropQuietly(sst, type, srcSchema, srcTable);
+                dropQuietly(tst, type, dstSchema, dstTable);
+            }
+        }
     }
 
     @Test

@@ -59,6 +59,17 @@
           th:attr="title=#{'tablesync.inc.' + ${s.incremental.name()} + '.help'},
                    data-inc-state=${s.incremental.name()}"
           th:text="#{'tablesync.inc.' + ${s.incremental.name()}}">state</span>
+    <th:block th:with="incPath=${incrementalPaths != null and s.name != null
+                                   ? incrementalPaths.get(s.name.toUpperCase()) : null}">
+        <div class="small muted" th:if="${incPath != null}" style="margin-top:2px"
+             th:attr="data-inc-path=${incPath.path().code()}">
+            <span th:text="#{'incremental.path.' + ${incPath.path().name()}}">path</span>
+            <span th:if="${incPath.rowsRead() > 0}"
+                  th:text="|· ${incPath.rowsRead()}|"></span>
+            <span th:if="${incPath.reason() != null}"
+                  th:text="#{'incremental.path.reason.' + ${incPath.reason().name()}}"></span>
+        </div>
+    </th:block>
 </td>
 
 <td th:fragment="lastSync(s)" class="small muted" data-status-cell="lastSync">

@@ -56,6 +56,7 @@ import com.qqmu.jync.service.CaptureStrategyParser;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.ProjectService;
 import com.qqmu.jync.service.sync.ColumnCleanser;
+import com.qqmu.jync.service.sync.IncrementalPathStats;
 import com.qqmu.jync.service.cdc.CdcBudgetEscalation;
 import com.qqmu.jync.service.cdc.CdcConsumerManager;
 import com.qqmu.jync.service.cdc.CdcOperationsService;
@@ -1049,6 +1050,7 @@ public class ProjectController {
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("statusFragmentData", false);
         addTableStatuses(project, config, fullLoad, model);
+        model.addAttribute("incrementalPaths", IncrementalPathStats.snapshot(id));
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {
             if (r.getTable() != null && !r.getTable().isBlank()) {
@@ -1462,6 +1464,7 @@ public class ProjectController {
         model.addAttribute("project", project);
         model.addAttribute("statusFragmentData", true);
         addTableStatuses(project, config, fullLoad, model);
+        model.addAttribute("incrementalPaths", IncrementalPathStats.snapshot(id));
         addFullLoadProgress(fullLoad, model);
         return "project-detail/full-load-progress :: data";
     }

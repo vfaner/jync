@@ -23,11 +23,13 @@ import com.qqmu.jync.model.DatabaseType;
  * verified against a live V9R1C1B25 instance (NULL vs empty string, quotes, embedded newline,
  * decimal).
  *
- * <p>HighGo, Vastbase and openGauss ship the same API surface but are deliberately NOT
- * enabled: openGauss 5.0 was probed on a live instance and loses the NULL-vs-empty-string
- * distinction in CSV (a quoted empty string lands as NULL), which would silently corrupt
- * data. A product joins this list only after the same probe proves it parses the renderer's
- * CSV exactly like PostgreSQL; until then it keeps the batch path.
+ * <p>HighGo 6.0.1 passed the same round-trip probe and is bridged. openGauss 5.0 was
+ * probed in both compatibility modes: its PG-compatibility database passes CSV, but its
+ * default A-compatibility database turns empty strings into NULL on COPY input even though
+ * the JDBC layer can store real empty strings (both CSV and text formats were probed), and
+ * the non-empty staging merge emits ON CONFLICT syntax openGauss rejects. It therefore stays
+ * off until a dedicated merge dialect is implemented. Vastbase, RaseSQL and SeaboxSQL expose
+ * the same API surface but have not yet passed the probe, so they remain off too.
  *
  * <p>Everything here is discovery, not proof for a future fork: the writer keeps its
  * per-segment fallback, and after two consecutive COPY failures disables COPY for the rest
@@ -68,7 +70,7 @@ public final class PgCopyBridge {
             return false;
         }
         return switch (type) {
-            case POSTGRESQL, KINGBASE -> true;
+            case POSTGRESQL, KINGBASE, HIGHGO -> true;
             default -> false;
         };
     }
@@ -106,6 +108,7 @@ public final class PgCopyBridge {
         return switch (type) {
             case POSTGRESQL -> "org.postgresql";
             case KINGBASE -> "com.kingbase8";
+            case HIGHGO -> "com.highgo.jdbc";
             default -> null;
         };
     }

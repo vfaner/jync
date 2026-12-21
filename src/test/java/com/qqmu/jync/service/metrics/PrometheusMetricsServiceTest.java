@@ -22,6 +22,7 @@ import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
+import com.qqmu.jync.service.sync.IncrementalPathStats;
 
 /**
  * The Prometheus scrape body: latest stored samples, one series per project/connection, and
@@ -98,6 +99,36 @@ class PrometheusMetricsServiceTest {
                             + "{reason=\"NO_PRIMARY_KEY\"} 1");
         } finally {
             FullLoadPathStats.clear();
+        }
+    }
+
+    @Test
+    void incrementalPathDecisionsAndFallbackReasonsAreExposed() {
+        IncrementalPathStats.clear();
+        try {
+            IncrementalPathStats.record(1L, "orders",
+                    IncrementalPathStats.Path.SAME_INSTANCE_SERVER, null);
+            IncrementalPathStats.record(2L, "docs", IncrementalPathStats.Path.DIRECT_BATCH,
+                    IncrementalPathStats.Reason.TARGET_NOT_ENABLED, 25L, 10L, 1_500_000_000L);
+
+            String body = service.scrape();
+
+            assertThat(body)
+                    .contains("jync_incremental_path_tables"
+                            + "{path=\"same-instance-server\"} 1")
+                    .contains("jync_incremental_path_tables{path=\"direct-batch\"} 1")
+                    .contains("jync_incremental_fallback_reason_tables"
+                            + "{reason=\"TARGET_NOT_ENABLED\"} 1")
+                    .contains("jync_incremental_path_batches_total{path=\"direct-batch\"} 1")
+                    .contains("jync_incremental_path_rows_read_total{path=\"direct-batch\"} 25")
+                    .contains("jync_incremental_path_rows_changed_total"
+                            + "{path=\"direct-batch\"} 10")
+                    .contains("jync_incremental_path_duration_seconds_total"
+                            + "{path=\"direct-batch\"} 1.5")
+                    .contains("jync_incremental_fallback_total"
+                            + "{reason=\"TARGET_NOT_ENABLED\"} 1");
+        } finally {
+            IncrementalPathStats.clear();
         }
     }
 

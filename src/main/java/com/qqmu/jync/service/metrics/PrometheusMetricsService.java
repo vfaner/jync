@@ -20,6 +20,7 @@ import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
+import com.qqmu.jync.service.sync.IncrementalPathStats;
 
 /**
  * Renders the latest stored samples as a Prometheus text exposition.
@@ -66,6 +67,7 @@ public class PrometheusMetricsService {
         appendTasks(out);
         appendConnections(out);
         appendFullLoadPaths(out);
+        appendIncrementalPaths(out);
         return out.toString();
     }
 
@@ -210,6 +212,63 @@ public class PrometheusMetricsService {
                     .forEach(entry -> sample(out, "jync_full_load_fallback_reason_tables",
                             label("reason", entry.getKey()), number(entry.getValue())));
         }
+    }
+
+    private void appendIncrementalPaths(StringBuilder out) {
+        Map<String, Long> paths = IncrementalPathStats.pathCounts();
+        if (!paths.isEmpty()) {
+            heading(out, "jync_incremental_path_tables", "gauge",
+                    "Tables whose latest incremental polling path is this path.");
+            paths.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_incremental_path_tables",
+                            label("path", entry.getKey()), number(entry.getValue())));
+        }
+        Map<String, Long> reasons = IncrementalPathStats.reasonCounts();
+        if (!reasons.isEmpty()) {
+            heading(out, "jync_incremental_fallback_reason_tables", "gauge",
+                    "Tables whose latest incremental decision carries this fallback reason.");
+            reasons.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> sample(out, "jync_incremental_fallback_reason_tables",
+                            label("reason", entry.getKey()), number(entry.getValue())));
+        }
+        Map<String, IncrementalPathStats.PathTotals> totals =
+                IncrementalPathStats.pathTotals();
+        if (!totals.isEmpty()) {
+            heading(out, "jync_incremental_path_batches_total", "counter",
+                    "Incremental windows written through this path.");
+            heading(out, "jync_incremental_path_rows_read_total", "counter",
+                    "Rows read by incremental windows through this path.");
+            heading(out, "jync_incremental_path_rows_changed_total", "counter",
+                    "Rows inserted or updated by incremental windows through this path.");
+            heading(out, "jync_incremental_path_duration_seconds_total", "counter",
+                    "Time spent in incremental windows through this path.");
+            totals.forEach((path, value) -> {
+                String labels = label("path", path);
+                sample(out, "jync_incremental_path_batches_total", labels,
+                        number(value.batches()));
+                sample(out, "jync_incremental_path_rows_read_total", labels,
+                        number(value.rowsRead()));
+                sample(out, "jync_incremental_path_rows_changed_total", labels,
+                        number(value.rowsChanged()));
+                sample(out, "jync_incremental_path_duration_seconds_total", labels,
+                        durationSeconds(value.durationNanos()));
+            });
+        }
+        Map<String, Long> fallbackTotals = IncrementalPathStats.reasonTotals();
+        if (!fallbackTotals.isEmpty()) {
+            heading(out, "jync_incremental_fallback_total", "counter",
+                    "Incremental windows that fell back for this reason.");
+            fallbackTotals.forEach((reason, value) -> sample(out,
+                    "jync_incremental_fallback_total", label("reason", reason),
+                    number(value)));
+        }
+    }
+
+    private static String durationSeconds(long nanos) {
+        if (nanos <= 0L) {
+            return "0";
+        }
+        return BigDecimal.valueOf(nanos, 9).stripTrailingZeros().toPlainString();
     }
 
     private Map<Long, String> projectNames() {

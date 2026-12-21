@@ -1,7 +1,11 @@
 package com.qqmu.jync.config;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.service.metadata.MetadataTimeouts;
 
 import lombok.Getter;
@@ -34,6 +38,18 @@ public class SyncProperties {
         metadataSharedInstanceParallelismCap = clamp(
                 metadataSharedInstanceParallelismCap, 1, 8);
         smallTableFastPathMaxBytes = Math.max(0L, smallTableFastPathMaxBytes);
+        incrementalBulkMinRows = Math.max(0, incrementalBulkMinRows);
+        incrementalPgCopyMinRows = Math.max(0, incrementalPgCopyMinRows);
+        incrementalParallelMinRows = Math.max(0, incrementalParallelMinRows);
+        if (incrementalBulkTargetTypes == null) {
+            incrementalBulkTargetTypes = new java.util.LinkedHashSet<>(
+                    java.util.Set.of(DatabaseType.DM));
+        }
+        if (incrementalBulkMinRowsByTarget == null) {
+            incrementalBulkMinRowsByTarget = new LinkedHashMap<>();
+        }
+        incrementalBulkMinRowsByTarget.replaceAll((key, value) ->
+                value == null ? 0 : Math.max(0, value));
         misfireCatchupHours = Math.max(0, Math.min(168, misfireCatchupHours));
         etlPoolSize = clamp(etlPoolSize, 1, 32);
         workflowCoordinators = clamp(workflowCoordinators, 1, 16);
@@ -644,6 +660,67 @@ public class SyncProperties {
 
     /** 表估算行数低于该值时仍走批量 upsert，不为小表建暂存表；0 = 不做行数门槛。 */
     private long bulkMergeMinRows = 1_000L;
+
+    /**
+     * Minimum row count in an incremental polling window before the window is loaded
+     * through a private staging table and merged set-wise. Small polling windows keep the
+     * ordinary batched upsert. 0 disables incremental bundling.
+     *
+     * <p>Local throughput benchmarks showed staging is consistently faster on DM (2-7x at
+     * 1k-20k rows) but slower on most other targets for insert-heavy windows (staging adds a
+     * second write plus merge); therefore only DM is enabled by default and other targets
+     * opt in through {@link #incrementalBulkTargetTypes} after their own measurements.
+     */
+    private volatile int incrementalBulkMinRows = 1_000;
+
+    /**
+     * Target database types allowed to use incremental staging bulk. Defaults to DM only;
+     * other presets (POSTGRESQL, KINGBASE, MYSQL, SQLSERVER, ORACLE, YASHANDB, ...) can be
+     * added explicitly when their workload benefits.
+     */
+    private java.util.Set<DatabaseType> incrementalBulkTargetTypes =
+            new java.util.LinkedHashSet<>(java.util.Set.of(DatabaseType.DM));
+
+    /**
+     * Per-target threshold overrides for incremental staging bulk, keyed by
+     * {@link DatabaseType} name. A value overrides both the global threshold and the
+     * target-types list; 0 disables that target.
+     */
+    private Map<String, Integer> incrementalBulkMinRowsByTarget = new LinkedHashMap<>();
+
+    /**
+     * Minimum row count in an incremental polling window before PostgreSQL/Kingbase targets
+     * use source COPY OUT -> target COPY IN into a private staging table + guarded merge
+     * (cross-server same-family fast path). 0 disables this path.
+     */
+    private volatile int incrementalPgCopyMinRows = 1_000;
+
+    /**
+     * Opt-in minimum incremental window row count before a numeric-leading-PK table splits
+     * the window into PK ranges and copies them with parallel workers. 0 disables parallel
+     * incremental windows; the connected pool and full-load parallelism bound the workers.
+     */
+    private volatile int incrementalParallelMinRows = 0;
+
+    /** Effective incremental staging-bulk row threshold for one target type; 0 disables it. */
+    public int incrementalBulkMinRowsFor(DatabaseType type) {
+        if (type == null) {
+            return 0;
+        }
+        if (incrementalBulkMinRowsByTarget != null) {
+            Integer per = incrementalBulkMinRowsByTarget.get(type.name());
+            if (per == null) {
+                per = incrementalBulkMinRowsByTarget.get(type.name().toLowerCase(java.util.Locale.ROOT));
+            }
+            if (per != null) {
+                return Math.max(0, per);
+            }
+        }
+        if (incrementalBulkTargetTypes != null && incrementalBulkTargetTypes.contains(type)) {
+            return Math.max(0, incrementalBulkMinRows);
+        }
+        return 0;
+    }
     /**
      * Oracle 基线的首趟 INSERT 捷径附加 /*+ APPEND_VALUES *&#47; 直接路径提示（仅原生
      * Oracle 预置、有主键）：绕过缓冲区缓存直写高水位线之上，大表基线可快数倍。提示是

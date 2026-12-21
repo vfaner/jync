@@ -122,7 +122,20 @@ public final class SqlServerBulkCopyBridge {
                              boolean keepIdentity, boolean tableLock)
             throws Exception {
         Handles h = handles();
-        Object copy = h.newCopy.newInstance(conn);
+        // The connection handed in by the pool is usually a Hikari proxy; SQLServerBulkCopy
+        // requires the underlying driver connection, so unwrap the wrapper when present.
+        Connection driverConnection = conn;
+        try {
+            if (conn != null && conn.isWrapperFor(h.connectionClass)) {
+                @SuppressWarnings("unchecked")
+                Class<? extends Connection> driverType =
+                        (Class<? extends Connection>) h.connectionClass;
+                driverConnection = conn.unwrap(driverType);
+            }
+        } catch (java.sql.SQLException | RuntimeException ignored) {
+            driverConnection = conn;
+        }
+        Object copy = h.newCopy.newInstance(driverConnection);
         // The caller decides the identity/lock semantics: the sync baseline needs
         // KeepIdentity (else identity-column mappings are dropped even under
         // SET IDENTITY_INSERT ON) and owns an empty/staging table, while an ETL APPEND to a

@@ -320,6 +320,23 @@ sync:
   # schemas); capped by the connection pool and by each table's full-load worker count;
   # foreign-key waves always finish parents before children.
   max-concurrent-tables: 2
+  # 增量轮询窗口达到行数门槛时，经 staging + 集合合并写出。实测达梦稳定收益 2-7 倍，
+  # 其他目标在插入型窗口常因二次写入变慢，因此默认仅对 DM 启用；需要时可将目标类型加入
+  # incremental-bulk-target-types（POSTGRESQL/KINGBASE/MYSQL/SQLSERVER/ORACLE/YASHANDB 等）。
+  # 0 = 关闭增量批量 staging。
+  incremental-bulk-min-rows: 1000
+  incremental-bulk-target-types: DM
+  # PG/金仓跨服务器同族增量窗口：源 COPY OUT 直通目标 COPY IN 到 staging，再做带 guard 的
+  # ON CONFLICT 合并；达到该行数才启用。0 = 关闭。
+  incremental-pg-copy-min-rows: 1000
+  # 大增量窗口并行化（按数值主键范围拆分，仅对标准批量 upsert 路径生效；默认 0 关闭，
+  # 需先按目标库/连接池评估）。并行度沿用 full-load-parallelism 与连接池上限。
+  incremental-parallel-min-rows: 0
+  # 按目标类型覆盖增量 staging 阈值（键为 DatabaseType 名）；优先于上面的全局阈值/类型列表，
+  # 值为 0 表示该类型关闭。默认留空，使用上面的类型列表 + 全局阈值；可按需配置例如：
+  # incremental-bulk-min-rows-by-target:
+  #   ORACLE: 10000
+  #   SQLSERVER: 20000
   # Tables at or below this approximate row count skip keyset chunking and load as one
   # streamed read (sampling + per-chunk checkpoints cost more than they save). 0 disables.
   small-table-fast-path-rows: 50000

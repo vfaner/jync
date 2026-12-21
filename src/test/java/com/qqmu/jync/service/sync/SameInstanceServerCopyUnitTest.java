@@ -7,6 +7,9 @@ import java.sql.Types;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.converter.OracleDialect;
+import com.qqmu.jync.service.converter.PostgresDialect;
+import com.qqmu.jync.service.converter.SqlServerDialect;
 
 class SameInstanceServerCopyUnitTest {
 
@@ -36,5 +39,34 @@ class SameInstanceServerCopyUnitTest {
                 Types.OTHER, "jsonb", DatabaseType.POSTGRESQL)).isFalse();
         assertThat(DataSyncService.supportsServerCopyPkColumn(
                 Types.BINARY, "bytea", DatabaseType.POSTGRESQL)).isFalse();
+    }
+
+    @Test
+    void guardedOracleAndSqlServerStagingMergeUseDialectGuardPlacement() {
+        String oracle = DataSyncService.stagingMergeSql(new OracleDialect(), "HR", "T", "S",
+                java.util.List.of("ID", "NAME"), java.util.List.of("ID"), true);
+        assertThat(oracle)
+                .contains("MERGE INTO \"HR\".\"T\" t USING")
+                .contains("WHEN MATCHED THEN UPDATE SET")
+                .contains("WHERE (t.\"NAME\" <> s.\"NAME\"");
+        String sqlServer = DataSyncService.stagingMergeSql(new SqlServerDialect(), "dbo", "T",
+                "S", java.util.List.of("ID", "NAME"), java.util.List.of("ID"), true);
+        assertThat(sqlServer)
+                .contains("MERGE INTO [dbo].[T] AS t USING")
+                .contains("WHEN MATCHED AND (t.[NAME] <> s.[NAME]");
+    }
+
+    @Test
+    void guardedPostgresStagingMergeSkipsUnchangedRows() {
+        String guarded = DataSyncService.stagingMergeSql(new PostgresDialect(), "public",
+                "target", "stage", java.util.List.of("id", "name"), java.util.List.of("id"),
+                true);
+        assertThat(guarded)
+                .contains("INSERT INTO \"public\".\"target\" AS jync_t")
+                .contains("ON CONFLICT (\"id\") DO UPDATE SET")
+                .contains("WHERE (jync_t.\"name\" IS DISTINCT FROM EXCLUDED.\"name\")");
+        String unguarded = DataSyncService.stagingMergeSql(new PostgresDialect(), "public",
+                "target", "stage", java.util.List.of("id", "name"), java.util.List.of("id"));
+        assertThat(unguarded).doesNotContain("WHERE (jync_t.").doesNotContain(" AS jync_t ");
     }
 }

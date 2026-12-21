@@ -406,4 +406,20 @@ class KeysetChunkerTest {
                 + " AND (`UPDATED` <= ? OR `UPDATED` IS NULL)");
         assertThat(params).containsExactly("acme", 1L, "globex", 2L, new Timestamp(5L));
     }
+
+    @Test
+    void sampledBoundarySqlWrapsAnIncrementalWindowAndRangePredicateHandlesCompositeKeys() {
+        String sql = KeysetChunker.sampledBoundarySqlForQuery(new PostgresDialect(),
+                List.of("A", "B"), "SELECT * FROM t WHERE updated_at > ?", 4);
+        assertThat(sql).contains("NTILE(4) OVER (ORDER BY \"A\", \"B\")")
+                .contains("FROM (SELECT * FROM t WHERE updated_at > ?) jync_inc_window")
+                .contains("PARTITION BY jync_bucket ORDER BY \"A\", \"B\"");
+
+        List<Object> params = new java.util.ArrayList<>();
+        String predicate = KeysetChunker.rangePredicate(new PostgresDialect(),
+                List.of("A", "B"), List.of(1, "x"), List.of(2, "y"), params, null);
+        assertThat(predicate).contains("\"A\" > ?").contains("\"A\" = ? AND \"B\" > ?")
+                .contains("\"A\" = ? AND \"B\" <= ?");
+        assertThat(params).containsExactly(1, 1, "x", 2, 2, "y");
+    }
 }

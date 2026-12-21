@@ -21,15 +21,14 @@ class PgCopyBridgeFamilyTest {
 
     @Test
     void onlyTheValidatedPostgresFamilyPresetsMayUseCopy() {
-        assertThat(List.of(DatabaseType.POSTGRESQL, DatabaseType.KINGBASE))
+        assertThat(List.of(DatabaseType.POSTGRESQL, DatabaseType.KINGBASE, DatabaseType.HIGHGO))
                 .allMatch(PgCopyBridge::familySupported);
-        // HighGo/Vastbase/openGauss expose the same CopyManager API but were not proven to
-        // parse the renderer's CSV faithfully (openGauss loses NULL vs empty string), so they
-        // must stay off until a live probe validates them.
-        assertThat(List.of(DatabaseType.HIGHGO, DatabaseType.VASTBASE, DatabaseType.OPENGAUSS,
-                        DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.ORACLE,
-                        DatabaseType.SQLSERVER, DatabaseType.DB2, DatabaseType.DM,
-                        DatabaseType.OCEANBASE, DatabaseType.MONGODB_NATIVE))
+        // openGauss A-compat corrupts empty strings on COPY input and its staged merge needs
+        // a different upsert dialect; Vastbase/RaseSQL/SeaboxSQL are not validated yet.
+        assertThat(List.of(DatabaseType.OPENGAUSS, DatabaseType.VASTBASE, DatabaseType.RASESQL,
+                        DatabaseType.SEABOXSQL, DatabaseType.MYSQL, DatabaseType.MARIADB,
+                        DatabaseType.ORACLE, DatabaseType.SQLSERVER, DatabaseType.DB2,
+                        DatabaseType.DM, DatabaseType.OCEANBASE, DatabaseType.MONGODB_NATIVE))
                 .noneMatch(PgCopyBridge::familySupported);
         assertThat(PgCopyBridge.familySupported(null)).isFalse();
     }
@@ -52,10 +51,9 @@ class PgCopyBridgeFamilyTest {
     }
 
     /**
-     * A PostgreSQL/Kingbase preset may carry a "vendor driver" override that opens a
-     * different fork. Only the driver named by the preset was verified to parse the CSV
-     * faithfully (openGauss loses NULL vs empty string), so the declared type and the live
-     * driver must agree.
+     * A preset may carry a "vendor driver" override that opens a different fork. Only the
+     * driver named by the preset was verified to parse the CSV faithfully, so the declared
+     * type and the live driver must agree.
      */
     @Test
     void theDeclaredFamilyAndTheLiveDriverMustAgree() throws Exception {
@@ -67,6 +65,7 @@ class PgCopyBridgeFamilyTest {
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.POSTGRESQL)).isFalse();
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.KINGBASE)).isFalse();
         assertThat(PgCopyBridge.available(openGauss, DatabaseType.OPENGAUSS)).isFalse();
+        assertThat(PgCopyBridge.available(openGauss, DatabaseType.HIGHGO)).isFalse();
 
         Connection pg = mock(Connection.class);
         when(pg.isWrapperFor(any())).thenAnswer(inv -> ((Class<?>) inv.getArgument(0))

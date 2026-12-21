@@ -513,6 +513,87 @@ public final class KeysetChunker {
     }
 
     /**
+     * Boundary sampling over an already-filtered source query (for example an incremental
+     * window's {@code SELECT * ... WHERE ...}). The caller supplies the query and binds its
+     * parameters; the returned statement wraps it in the same two-level NTILE /
+     * ROW_NUMBER sampling as {@link #sampledBoundarySql}, so text, UUID and composite
+     * primary keys can be split without touching the query's predicates.
+     */
+    public static String sampledBoundarySqlForQuery(SqlDialect dialect,
+                                                    List<String> pkColumns,
+                                                    String sourceQuery,
+                                                    int buckets) {
+        if (pkColumns == null || pkColumns.isEmpty()) {
+            throw new IllegalArgumentException("Boundary sampling requires a primary key");
+        }
+        if (sourceQuery == null || sourceQuery.isBlank()) {
+            throw new IllegalArgumentException("Boundary sampling requires a source query");
+        }
+        if (buckets < 2) {
+            throw new IllegalArgumentException("Boundary sampling needs at least 2 buckets");
+        }
+        StringBuilder columns = new StringBuilder();
+        for (int i = 0; i < pkColumns.size(); i++) {
+            if (i > 0) {
+                columns.append(", ");
+            }
+            columns.append(dialect.quoteIdentifier(pkColumns.get(i)));
+        }
+        String order = columns.toString();
+        return "SELECT " + columns
+                + " FROM (SELECT " + columns + ", jync_bucket,"
+                + " ROW_NUMBER() OVER (PARTITION BY jync_bucket ORDER BY " + order
+                + ") AS jync_rn FROM (SELECT " + columns + ", NTILE(" + buckets
+                + ") OVER (ORDER BY " + order + ") AS jync_bucket FROM ("
+                + sourceQuery + ") jync_inc_window) jync_buckets) jync_first_rows"
+                + " WHERE jync_rn = 1 ORDER BY " + order;
+    }
+
+    /**
+     * Key-range predicate for a sampled parallel worker: the lower edge is exclusive
+     * ({@code >}) and the upper edge is inclusive ({@code <=}); either may be null. The
+     * bounds are full key tuples or a leading-column prefix, using the same OR-chain form
+     * as keyset paging (SQL Server does not accept tuple comparison syntax). Parameters are
+     * appended to {@code paramsOut} in textual order.
+     */
+    public static String rangePredicate(SqlDialect dialect, List<String> pkColumns,
+                                        List<Object> lowerExclusive,
+                                        List<Object> upperInclusive,
+                                        List<Object> paramsOut,
+                                        List<String> pkTypeNames) {
+        if (pkColumns == null || pkColumns.isEmpty()) {
+            throw new IllegalArgumentException("Key-range predicates require a primary key");
+        }
+        StringBuilder where = new StringBuilder();
+        if (lowerExclusive != null) {
+            if (lowerExclusive.isEmpty() || lowerExclusive.size() > pkColumns.size()) {
+                throw new IllegalArgumentException("Key-range lower edge has "
+                        + lowerExclusive.size() + " values but the key has "
+                        + pkColumns.size() + " columns");
+            }
+            where.append('(')
+                    .append(keysetWhere(dialect, pkColumns, lowerExclusive, paramsOut,
+                            pkTypeNames))
+                    .append(')');
+        }
+        if (upperInclusive != null) {
+            if (upperInclusive.isEmpty() || upperInclusive.size() > pkColumns.size()) {
+                throw new IllegalArgumentException("Key-range upper edge has "
+                        + upperInclusive.size() + " values but the key has "
+                        + pkColumns.size() + " columns");
+            }
+            if (where.length() > 0) {
+                where.append(" AND ");
+            }
+            where.append('(')
+                    .append(upperWhere(dialect, pkColumns, upperInclusive, paramsOut,
+                            pkTypeNames))
+                    .append(')');
+        }
+        return where.toString();
+    }
+
+    /**
      * SQL reference to a strategy's cursor: the quoted identifier for a real column, the
      * bare name for a pseudo-column like {@code ORA_ROWSCN} (quoting a pseudo-column is a
      * syntax error on Oracle).
