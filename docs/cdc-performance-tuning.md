@@ -145,7 +145,7 @@ Jync 默认**每个 CDC 项目单消费者线程**，但已内置多种跨事务
 把这个任务的轮询批量调到 2000，观察下一轮耗时
 ```
 
-助手会调用 `update_system_params` 生成确认卡（仅限 15 项热调系统性能参数，包括 `sync.batch-size`、`sync.full-load-batch-size`、`sync.fetch-size`、`sync.full-load-fetch-size`、`sync.chunk-size`、`sync.chunk-target-bytes`、`sync.adaptive-chunk-size`、`sync.min-adaptive-chunk-size`、`sync.max-retries`、`sync.full-load-parallelism`、`sync.max-concurrent-tables`、`sync.max-pool-size`、`sync.fanout.max-targets`、`sync.cdc.jdbc-parallel-apply`、`sync.cdc.jdbc-parallel-apply-workers`）。确认后：
+助手会调用 `update_system_params` 生成确认卡（仅限 19 项热调系统性能参数，包括 `sync.batch-size`、`sync.full-load-batch-size`、`sync.fetch-size`、`sync.full-load-fetch-size`、`sync.chunk-size`、`sync.chunk-target-bytes`、`sync.adaptive-chunk-size`、`sync.min-adaptive-chunk-size`、`sync.max-retries`、`sync.full-load-parallelism`、`sync.max-concurrent-tables`、`sync.max-pool-size`、`sync.fanout.max-targets`、`sync.cdc.jdbc-parallel-apply`、`sync.cdc.jdbc-parallel-apply-workers`、`sync.incremental-parallel-min-rows`、`sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、`sync.etl.batch-parallelism`）。确认后：
 
 - 本节点保存后，轮询/全量相关参数在下一轮/后续同步轮次生效；
 - 其他节点约 30 秒收敛；

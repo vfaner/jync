@@ -68,6 +68,16 @@ def parse_log(path):
                     ms = as_int(tokens.get(field))
                     if ms is not None:
                         metrics[f"etl-retry.{field}.ms"] = {"ms": ms, "rows": rows}
+            elif section == "product":
+                product = tokens.get("type", "?")
+                scenario = tokens.get("scenario", "?")
+                ms = as_int(tokens.get("ms"))
+                if ms is None:
+                    continue
+                entry = {"ms": ms, "rows": as_int(tokens.get("rows"))}
+                if tokens.get("path"):
+                    entry["path"] = tokens["path"]
+                metrics[f"product.{product}.{scenario}.ms"] = entry
             elif section == "binary-copy":
                 src = tokens.get("src", "?")
                 dst = tokens.get("dst", "?")
@@ -124,13 +134,14 @@ def cmd_compare(args):
             print(f"SKIP  {key}: baseline/current ms unavailable")
             continue
         percent = (cur_ms - base_ms) * 100.0 / base_ms
+        metric_threshold = float(expected.get("maxRegressionPercent", threshold))
         arrow = "+" if percent >= 0 else ""
-        if percent > threshold:
+        if percent > metric_threshold:
             line = (f"REGRESS {key}: {cur_ms}ms vs baseline {base_ms}ms "
-                    f"({arrow}{percent:.1f}% > +{threshold:g}%)")
+                    f"({arrow}{percent:.1f}% > +{metric_threshold:g}%)")
             failures.append(line)
             print(f"FAIL  {key}: {cur_ms}ms vs baseline {base_ms}ms "
-                  f"({arrow}{percent:.1f}% > +{threshold:g}%)")
+                  f"({arrow}{percent:.1f}% > +{metric_threshold:g}%)")
         else:
             print(f"OK    {key}: {cur_ms}ms vs baseline {base_ms}ms "
                   f"({arrow}{percent:.1f}%)")

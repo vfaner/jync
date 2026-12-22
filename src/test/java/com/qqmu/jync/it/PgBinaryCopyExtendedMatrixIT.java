@@ -324,7 +324,8 @@ class PgBinaryCopyExtendedMatrixIT {
         String src = "jync_bin_edge_src";
         String dst = "jync_bin_edge_dst";
         String ddl = " (id INT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ, d DATE,"
-                + " n NUMERIC, ta TEXT[], updated_seq BIGINT NOT NULL)";
+                + " n NUMERIC, na NUMERIC[], ja JSON[], jba JSONB[], ta TEXT[],"
+                + " updated_seq BIGINT NOT NULL)";
         dropPair(env, src, dst);
         try {
             try (Connection sc = dataSourceManager.getConnection(env.source);
@@ -334,17 +335,24 @@ class PgBinaryCopyExtendedMatrixIT {
                 sst.execute("CREATE TABLE " + q(env.srcSchema, src) + ddl);
                 tst.execute("CREATE TABLE " + q(schema, dst) + ddl);
                 sst.execute("INSERT INTO " + q(env.srcSchema, src)
-                        + " (id, ts, tstz, d, n, ta, updated_seq) VALUES"
+                        + " (id, ts, tstz, d, n, na, ja, jba, ta, updated_seq) VALUES"
                         + " (1, 'infinity', '-infinity', 'infinity', 'NaN',"
+                        + " ARRAY['NaN'::numeric, 'Infinity'::numeric],"
+                        + " ARRAY['{\"a\":1}'::json, NULL],"
+                        + " ARRAY['{\"b\":[1,2]}'::jsonb, NULL],"
                         + " ARRAY['', NULL, 'NULL', '中文', 'a,b', 'q\"uote', E'line\\nbreak'], 1)");
                 sst.execute("INSERT INTO " + q(env.srcSchema, src)
-                        + " (id, ts, tstz, d, n, ta, updated_seq) VALUES"
+                        + " (id, ts, tstz, d, n, na, ja, jba, ta, updated_seq) VALUES"
                         + " (2, '-infinity', 'infinity', '-infinity', 'Infinity',"
+                        + " ARRAY['-Infinity'::numeric],"
+                        + " ARRAY['{\"x\":true}'::json],"
+                        + " ARRAY['{\"y\":[3]}'::jsonb],"
                         + " ARRAY['', 'x'], 2)");
                 sst.execute("INSERT INTO " + q(env.srcSchema, src)
-                        + " (id, ts, tstz, d, n, ta, updated_seq) VALUES"
+                        + " (id, ts, tstz, d, n, na, ja, jba, ta, updated_seq) VALUES"
                         + " (3, '2026-01-02 03:04:05', '2026-01-02 03:04:05+00',"
-                        + " '2026-01-02', '-Infinity', ARRAY['tail'], 3)");
+                        + " '2026-01-02', '-Infinity', ARRAY[]::numeric[],"
+                        + " ARRAY[]::json[], ARRAY[]::jsonb[], ARRAY['tail'], 3)");
             }
             SyncConfig config = new SyncConfig();
             config.setTables(Set.of(src));
@@ -369,6 +377,12 @@ class PgBinaryCopyExtendedMatrixIT {
                         "tstz = '-infinity'::timestamptz",
                         "d = 'infinity'::date",
                         "n = 'NaN'::numeric",
+                        "na[1] = 'NaN'::numeric",
+                        "na[2] = 'Infinity'::numeric",
+                        "ja[1]::text = '{\"a\":1}'::json::text",
+                        "ja[2] IS NULL",
+                        "jba[1] = '{\"b\":[1,2]}'::jsonb",
+                        "jba[2] IS NULL",
                         "ta[1] = ''", "ta[2] IS NULL", "ta[3] = 'NULL'",
                         "ta[4] = '中文'", "ta[5] = 'a,b'", "ta[6] = 'q\"uote'",
                         "ta[7] = E'line\\nbreak'");
@@ -377,9 +391,15 @@ class PgBinaryCopyExtendedMatrixIT {
                         "tstz = 'infinity'::timestamptz",
                         "d = '-infinity'::date",
                         "n = 'Infinity'::numeric",
+                        "na = ARRAY['-Infinity'::numeric]",
+                        "ja[1]::text = '{\"x\":true}'::json::text",
+                        "jba[1] = '{\"y\":[3]}'::jsonb",
                         "ta = ARRAY['','x']");
                 assertChecks(tst, q(schema, dst), 3, "special row 3",
                         "n = '-Infinity'::numeric",
+                        "na = ARRAY[]::numeric[]",
+                        "ja::text = '{}'",
+                        "jba = ARRAY[]::jsonb[]",
                         "ta = ARRAY['tail']");
             }
         } finally {

@@ -469,6 +469,8 @@ public final class PgCopyBinaryRenderer {
             case "char", "character", "bpchar", "nchar" ->
                     new ArrayElement(1042, "text");
             case "uuid" -> new ArrayElement(2950, "uuid");
+            case "json" -> new ArrayElement(114, "json");
+            case "jsonb" -> new ArrayElement(3802, "jsonb");
             case "date" -> new ArrayElement(1082, "date");
             case "time" -> new ArrayElement(1083, "time");
             case "timestamp" -> new ArrayElement(1114, "timestamp");
@@ -609,6 +611,15 @@ public final class PgCopyBinaryRenderer {
             }
             case "uuid" -> {
                 byte[] bytes = uuidBytes(value);
+                out.write(bytes, 0, bytes.length);
+            }
+            case "json" -> {
+                byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
+                out.write(bytes, 0, bytes.length);
+            }
+            case "jsonb" -> {
+                byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
+                out.write(1);
                 out.write(bytes, 0, bytes.length);
             }
             case "date" -> {

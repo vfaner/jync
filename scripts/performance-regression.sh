@@ -56,6 +56,16 @@ if [[ -n "${JYNC_PGBIN_IT_SRC_URL:-}" && -n "${JYNC_PGBIN_IT_DST_URL:-}" ]]; the
 else
     echo "SKIP PgBinaryCopyExtendedBenchmarkIT — set JYNC_PGBIN_IT_SRC_URL and JYNC_PGBIN_IT_DST_URL" | tee "$OUT"
 fi
+PRODUCT_ENV_FOUND=0
+for var in JYNC_MYSQL8_IT_URL JYNC_MYSQL57_IT_URL JYNC_MARIADB_IT_URL \
+        JYNC_ORACLE_IT_URL JYNC_DM_IT_URL JYNC_YASHAN_IT_URL JYNC_SQLSERVER_IT_URL; do
+    if [[ -n "${!var:-}" ]]; then
+        PRODUCT_ENV_FOUND=1
+    fi
+done
+if [[ "${PRODUCT_ENV_FOUND}" == "1" ]]; then
+    TESTS="${TESTS},SameInstanceProductBenchmarkIT"
+fi
 
 echo "Performance regression benchmark" | tee -a "$OUT"
 echo "  database: ${JYNC_BENCH_PG_URL} schema=${JYNC_BENCH_PG_SCHEMA} user=${JYNC_BENCH_PG_USER}" | tee -a "$OUT"

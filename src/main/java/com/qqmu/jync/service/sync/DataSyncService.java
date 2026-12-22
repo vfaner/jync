@@ -215,6 +215,13 @@ public class DataSyncService {
     private final Map<String, CachedGuardVerdict> guardVerdicts =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final long GUARD_VERDICT_TTL_MS = 60_000L;
+    /**
+     * Below this many rows per configured worker, extra workers spend more time on range
+     * queries, connection borrowing and thread setup than they save. Cap the useful worker
+     * count (never below 2 when parallel is enabled so small opt-in windows still exercise
+     * the parallel path).
+     */
+    private static final long MIN_PARALLEL_INCREMENTAL_ROWS_PER_WORKER = 5_000L;
 
     private record CachedGuardVerdict(boolean guardable, long at) {
     }
@@ -2262,7 +2269,12 @@ public class DataSyncService {
         }
         Long windowRows = incrementalWindowCount(sourceConn, table, strategy, ctx, windowSql,
                 params, windowCount);
-        return windowRows != null && windowRows >= threshold ? workers : 0;
+        if (windowRows == null || windowRows < threshold) {
+            return 0;
+        }
+        long useful = (windowRows + MIN_PARALLEL_INCREMENTAL_ROWS_PER_WORKER - 1)
+                / MIN_PARALLEL_INCREMENTAL_ROWS_PER_WORKER;
+        return Math.min(workers, (int) Math.max(2L, useful));
     }
 
     private record IncrementalRangeSql(String sql, List<Object> params) {

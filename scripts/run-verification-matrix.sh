@@ -121,6 +121,7 @@ if require_env "Parallel/ETL fault injection suite" JYNC_PG_INC_SRC_URL JYNC_PG_
     run_test IncrementalParallelDirectBatchFaultIT
     run_test EtlBatchParallelRealFaultIT
     run_test EtlBatchParallelFaultMatrixIT
+    run_test ConcurrencySoakIT
 fi
 
 if require_env PgSameInstanceDirectFallbackIT JYNC_PG_FALLBACK_IT_URL JYNC_PG_FALLBACK_IT_PASSWORD; then

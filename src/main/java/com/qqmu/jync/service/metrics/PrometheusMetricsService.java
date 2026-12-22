@@ -465,9 +465,9 @@ public class PrometheusMetricsService {
         if (!workers.isEmpty()) {
             heading(out, "jync_etl_batch_parallelism_runs_total", "counter",
                     "ETL batch parallel runs by configured member worker count.");
-            workers.forEach((count, runs) -> sample(out,
+            workers.forEach((workerCount, runs) -> sample(out,
                     "jync_etl_batch_parallelism_runs_total",
-                    label("workers", count), number(runs)));
+                    label("workers", workerCount), number(runs)));
         }
         if (etlBatchRepository != null) {
             List<com.qqmu.jync.repository.EtlBatchRepository.ParallelismCount> overrides;

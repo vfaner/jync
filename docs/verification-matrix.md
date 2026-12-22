@@ -32,7 +32,7 @@
 | ClickHouse | 仅源 | `clickhouse/clickhouse-server:24.8` | `com.clickhouse:clickhouse-jdbc:0.11.0`（**仅测试**，应用不内置） | 元数据读取、无主键 OFFSET 分块全量（2500 行 / 块大小 1000）、空转、目标建表类型兼容 | 自动化容器 | **2026-11-03（v1.12.0）** | `ClickHouseSourceIT`；目标为 PostgreSQL 16；驱动未随包分发 |
 | Doris | 仅源 | 由使用者提供（无自动镜像） | MySQL Connector/J | 无主键 duplicate-key 表全量、目标建表、值到达 | 环境门控 | 本次未运行 | `DorisSourceIT`；需要 `JYNC_DORIS_IT_URL/USER/PASSWORD` |
 | KingbaseES | 源 + 目标 | V9R1C1B25（本机手工容器） | `cn.com.kingbase:kingbase8:9.0.1.jre7`（内置） | 轮询建表与行送达、空转不重复；专属迁移建表/upsert；**基线 COPY 快路径**（NULL/空串、引号、内嵌换行、DECIMAL 逐值核对通过） | 环境门控 + 手工探针 | **2026-12-12**（COPY CSV 探针）；轮询 IT 历史真库 | `KingbasePollingIT` + `KingbaseLiveIT`；V8R3 与内置 9.x 驱动不兼容；openGauss 同类探针失败（空串被写成 NULL），故 COPY 不覆盖 openGauss/HighGo/Vastbase |
-| HighGo | 源 + 目标 | HighGo Database 6.0.1（`jefferlau/highgo:6.0.1`，amd64 模拟，initdb 需显式 md5 认证） | `com.highgo:highgo-jdbc`（内置） | 扩展标量/数组 BINARY COPY（全量、增量、ETL 首次建表、UUID/JSON 文本桥接）、H2 `INTEGER ARRAY`/多维数组回退；基础 COPY CSV 历史探针 | 环境门控 + 真库矩阵 | **2026-12-22** | `PgBinaryCopyExtendedMatrixIT`（PG ↔ HighGo，全部 5 个真库方法；Infinity 边界仅 PostgreSQL 16 执行）；容器 pg_hba 需使用 md5（HighGo 拒绝 trust） |
+| HighGo | 源 + 目标 | HighGo Database 6.0.1（`jefferlau/highgo:6.0.1`，amd64 模拟，initdb 需显式 md5 认证） | `com.highgo:highgo-jdbc`（内置） | 扩展标量/数组 BINARY COPY（全量、增量、ETL 首次建表、UUID/JSON 文本桥接）、H2 `INTEGER ARRAY`/多维数组回退；基础 COPY CSV 历史探针 | 环境门控 + 真库矩阵 | **2026-12-22** | `PgBinaryCopyExtendedMatrixIT`（PG ↔ HighGo，6 个真库方法中 Infinity 边界仅 PostgreSQL 16 执行）；容器 pg_hba 需使用 md5（HighGo 拒绝 trust） |
 | YashanDB | 源 + 目标 | 由使用者提供（无公开镜像） | `com.yashandb:yashandb-jdbc:1.9.27`（内置） | 轮询建表与行送达；YStream CDC 需单独探测 | 环境门控 | 本次未运行 | `YashanDbPollingIT`；本测试**不宣称** YStream CDC 已验证 |
 | Elasticsearch SQL | 仅源 | 由使用者提供（集群 + X-Pack SQL JDBC jar） | 用户自备 `customJarPath`（如 `org.elasticsearch.xpack.sql.jdbc.EsDriver`） | 简单索引全量到 JDBC 目标 | 手工 / 环境门控 | 本次未运行 | `ElasticsearchSqlSourceIT`；驱动不在 Maven Central，缺 jar 时 `assumeTrue` 跳过 |
 | SAP HANA | 源 + 目标 | HANA Express 2.00.082（手工实例） | `com.sap.db:ngdbc`（已在 Maven Central，不随包再分发） | 结构同步、LIMIT/OFFSET、`UPSERT … WITH PRIMARY KEY`、轮询；真 CDC 不支持 | 手工 | 2026-11-01 spike；v1.12.0 未重跑 | 基本 DDL/分页/upsert 已实测；**DECIMAL identity 规则未真库验证**：按官方文档保留 scale 0 的 `DECIMAL(p,0)`，正数 scale 强制提升到整数段 |
@@ -68,8 +68,9 @@ Jync 自身的元数据（连接、任务、游标、变更日志等）走 Hiber
 | `DorisSourceIT` | `JYNC_DORIS_IT_URL`、`JYNC_DORIS_IT_USER`、`JYNC_DORIS_IT_PASSWORD` | — | URL 指向的库必须已存在；目标用 PostgreSQL 容器 |
 | `ElasticsearchSqlSourceIT` | `JYNC_ES_IT_URL`、`JYNC_ES_IT_DRIVER_JAR` | `JYNC_ES_IT_USER/PASSWORD`、`JYNC_ES_IT_DRIVER_CLASS`（默认 `org.elasticsearch.xpack.sql.jdbc.EsDriver`）、`JYNC_ES_IT_INDEX`（默认 `jync_it_sync`） | 索引通过 REST 写入（ES SQL 只读），目标用 PostgreSQL 容器 |
 | `PgSameInstanceDirectFallbackIT` | `JYNC_PG_FALLBACK_IT_URL`、`JYNC_PG_FALLBACK_IT_PASSWORD` | `JYNC_PG_FALLBACK_IT_USER`（默认 `jync_app`）、`JYNC_PG_FALLBACK_IT_SCHEMA`（默认 `public`） | 同实例直写触发器回退与连接中断重试 |
-| `IncrementalParallelPgCopyFallbackIT`、`ParallelCopyFaultInjectionIT`、`IncrementalParallelDirectBatchFaultIT`、`EtlBatchParallelRealFaultIT`、`EtlBatchParallelFaultMatrixIT` | `JYNC_PG_INC_SRC_URL`、`JYNC_PG_INC_PASSWORD` | `JYNC_PG_INC_USER`（默认 `jync_app`）、`JYNC_PG_INC_SCHEMA`（默认 `public`） | 并行 COPY/DIRECT_BATCH/ETL 批次的断连、取消、租约、重试、超时与崩溃恢复 |
+| `IncrementalParallelPgCopyFallbackIT`、`ParallelCopyFaultInjectionIT`、`IncrementalParallelDirectBatchFaultIT`、`EtlBatchParallelRealFaultIT`、`EtlBatchParallelFaultMatrixIT`、`ConcurrencySoakIT` | `JYNC_PG_INC_SRC_URL`、`JYNC_PG_INC_PASSWORD` | `JYNC_PG_INC_USER`（默认 `jync_app`）、`JYNC_PG_INC_SCHEMA`（默认 `public`）；`ConcurrencySoakIT` 可选 `JYNC_SOAK_WINDOWS`、`JYNC_SOAK_ROWS`、`JYNC_SOAK_ETL_ROUNDS` | 并行 COPY/DIRECT_BATCH/ETL 批次的断连、取消、租约、重试、超时、崩溃恢复与资源不泄漏长稳回归 |
 | `GaussDbCopyIT`、`GaussDbCdcSourceIT` | `JYNC_GAUSSDB_IT_URL`、`JYNC_GAUSSDB_IT_JAR`、`JYNC_GAUSSDB_IT_PASSWORD` | `JYNC_GAUSSDB_IT_USER`、`JYNC_GAUSSDB_IT_SCHEMA`、`JYNC_GAUSSDB_IT_PG_URL`（PG 兼容库方向） | 扩展类型 BINARY COPY、pgoutput CDC、publication 刷新 |
+| `SameInstanceProductBenchmarkIT` | 对应产品的 `JYNC_MYSQL8_IT_URL`、`JYNC_MYSQL57_IT_URL`、`JYNC_MARIADB_IT_URL`、`JYNC_ORACLE_IT_URL`、`JYNC_DM_IT_URL`、`JYNC_YASHAN_IT_URL`、`JYNC_SQLSERVER_IT_URL` 及各自 USER/PASSWORD/SCHEMA | `JYNC_BENCH_PRODUCT_ROWS`（默认 `5000`） | 非 PostgreSQL 产品的同实例空目标全量、顺序/2 worker 并行增量性能基准；结果只打印 |
 | `PgBinaryCopyExtendedMatrixIT`（以及 `PgBinaryCopyExtendedBenchmarkIT`） | `JYNC_PGBIN_IT_SRC_URL`、`JYNC_PGBIN_IT_DST_URL`、`JYNC_PGBIN_IT_SRC_PASSWORD`、`JYNC_PGBIN_IT_DST_PASSWORD` | `JYNC_PGBIN_IT_SRC_TYPE/DST_TYPE`（默认 `POSTGRESQL`）、`*_USER`、`*_SCHEMA`、`*_JAR`（GaussDB 外置驱动）；基准行数 `JYNC_PGBIN_BENCH_ROWS` | 跨产品扩展类型/数组、ETL 首建目标、UUID/JSON 文本桥接、特殊值、H2/多维数组回退 |
 
 ```bash
@@ -118,7 +119,7 @@ bash scripts/verify-before-image.sh
 JYNC_RUN_BENCH=1 bash scripts/pre-release-check.sh
 ```
 
-`run-verification-matrix.sh` 还会在对应环境变量齐全时运行并行/ETL 故障注入套件、GaussDB COPY/CDC 套件与 `PgBinaryCopyExtendedMatrixIT`；缺少变量时打印 `SKIP` 并列出缺失变量。
+`run-verification-matrix.sh` 还会在对应环境变量齐全时运行并行/ETL 故障注入与长稳套件、GaussDB COPY/CDC 套件与 `PgBinaryCopyExtendedMatrixIT`；缺少变量时打印 `SKIP` 并列出缺失变量。GitHub Actions 工作流 `.github/workflows/ci.yml` 在 push/PR 时运行单元套件，Actions 页面手动触发并勾选 `run_container_matrix` 时运行固定容器验证矩阵；性能基准对比仍由本地/发布机通过 `JYNC_RUN_BENCH=1` 的发布检查运行，避免不同硬件直接对比基线。
 
 > 说明：表中「最后验证」只记录该行实际跑过的版本/日期；标为「v1.11.0 及以前持续回归」「v1.11.0 及以前」的行属于历史容器回归记录，本版（v2.7.x）未重新跑真库容器，相关能力以当前单元测试与容器套件代码为准；有新真库结果时再更新该行。
 

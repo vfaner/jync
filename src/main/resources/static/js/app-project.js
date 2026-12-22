@@ -1927,8 +1927,7 @@
       if (!btn) { return; }
       e.preventDefault();
       var text = btn.getAttribute('data-copy-text') || '';
-      function copied() { toast(t('incremental.parallel.copied') === 'incremental.parallel.copied'
-          ? t('cdc.dm.rlog.copied') : t('incremental.parallel.copied'), 'ok'); }
+      function copied() { toast(t('incremental.parallel.copied'), 'ok'); }
       function fallback() {
         var area = document.createElement('textarea');
         area.value = text;

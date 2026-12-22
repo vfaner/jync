@@ -66,6 +66,93 @@
       "ms": 148,
       "rows": 20000,
       "path": "DIRECT_BATCH"
+    },
+    "product.dm.full_empty.ms": {
+      "ms": 242,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER",
+      "maxRegressionPercent": 60
+    },
+    "product.dm.inc_par2.ms": {
+      "ms": 442,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.dm.inc_single.ms": {
+      "ms": 455,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mariadb.full_empty.ms": {
+      "ms": 187,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER"
+    },
+    "product.mariadb.inc_par2.ms": {
+      "ms": 63,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mariadb.inc_single.ms": {
+      "ms": 55,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mysql57.full_empty.ms": {
+      "ms": 150,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER"
+    },
+    "product.mysql57.inc_par2.ms": {
+      "ms": 67,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mysql57.inc_single.ms": {
+      "ms": 73,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mysql8.full_empty.ms": {
+      "ms": 144,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER"
+    },
+    "product.mysql8.inc_par2.ms": {
+      "ms": 75,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.mysql8.inc_single.ms": {
+      "ms": 46,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.sqlserver.full_empty.ms": {
+      "ms": 337,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER",
+      "maxRegressionPercent": 60
+    },
+    "product.sqlserver.inc_par2.ms": {
+      "ms": 103,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.sqlserver.inc_single.ms": {
+      "ms": 117,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
     }
   }
 }

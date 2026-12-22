@@ -224,7 +224,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 增量轮询与 CDC 批次参数
 
-- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），该参数需在 application.yml 配置并重启，不在系统设置/AI 可热调的 15 项参数内。
+- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），该参数需在 application.yml 配置并重启，不在系统设置/AI 可热调的 19 项参数内。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
 - Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 7200 张，每 900 张一块）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，并在 SQL 层排除引擎内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##` 临时表），超过 7200 张时由会话在读取 `SQL_REDO`/合并续片前跳过未选表，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
@@ -1131,10 +1131,13 @@ config/sync-settings.json；系统日志滚动保留 30 天
   批处理与 keepalive 开关；set 设置、remove 删除，合计最多 20 项），不能改主机、端口、库名、账号、密码、自定义 URL、驱动 jar 或
   连接类型。连接可能被多个任务共用，调用者必须能编辑该连接且所有使用它的任务都已停止；
   若连接还被其他账号的任务使用，只有管理员可以通过助手修改。卡片列出旧值→新值和受影响任务。
-- 管理员可查看 / 调整 15 项系统性能参数（system_params / update_system_params）：批量、
+- 管理员可查看 / 调整 19 项系统性能参数（system_params / update_system_params）：批量、
   fetch、chunk、chunk-target-bytes、自适应 chunk、重试次数、单表全量并行度、多表并发数、
-  连接池上限、一源多目标上限，以及 CDC 目标并行开关/worker 数（`sync.cdc.jdbc-parallel-apply`、
-  `sync.cdc.jdbc-parallel-apply-workers`，均带 sync. 前缀，值为字符串；set 设置、reset 恢复
+  连接池上限、一源多目标上限、CDC 目标并行开关/worker 数（`sync.cdc.jdbc-parallel-apply`、
+  `sync.cdc.jdbc-parallel-apply-workers`），以及增量并行阈值、增量 PG COPY 阈值、增量
+  staging bulk 阈值和 ETL 批次并行度（`sync.incremental-parallel-min-rows`、
+  `sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、
+  `sync.etl.batch-parallelism`，均带 sync. 前缀，值为字符串；set 设置、reset 恢复
   application.yml 基准）。`sync.batch-size` 在本节点保存后对运行中 CDC 消费者的下一批立即
   生效，其他节点约 30 秒收敛，轮询任务下一轮生效；CDC 并行参数对之后启动/重启的 CDC 任务
   生效；其余参数对后续同步轮次生效。只管理员可用。恢复默认回到各节点自己的 application.yml，

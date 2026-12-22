@@ -1,0 +1,53 @@
+name: CI
+
+# 日常 CI 只跑不依赖外部数据库的单元/控制器套件；固定容器矩阵通过 Actions 页面
+# 手动触发（workflow_dispatch），避免每次 push 都占用几十分钟 Docker 资源。
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_container_matrix:
+        description: "run scripts/run-verification-matrix.sh (Docker container/matrix suite)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit and controller tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run unit suite
+        run: mvn -B test
+
+  container-matrix:
+    name: Fixed container verification matrix
+    if: github.event_name == 'workflow_dispatch' && inputs.run_container_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run verification matrix script
+        run: bash scripts/run-verification-matrix.sh

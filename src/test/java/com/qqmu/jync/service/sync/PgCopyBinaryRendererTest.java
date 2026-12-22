@@ -129,6 +129,8 @@ class PgCopyBinaryRendererTest {
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_int4")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "text[]")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_timestamptz")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_json")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_jsonb")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_unknown")).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, null)).isFalse();
         // H2/multi-dim array spellings must stay on the batched writer, never binary COPY.
@@ -165,6 +167,11 @@ class PgCopyBinaryRendererTest {
                 new Object[]{"{NaN,Infinity,-Infinity}"},
                 List.of(Types.ARRAY), List.of("_numeric"));
         assertThat(specials).isNotEmpty();
+
+        byte[] jsonArrays = PgCopyBinaryRenderer.renderRow(
+                new Object[]{"{\"{\\\"a\\\":1}\",NULL}", "{\"{\\\"b\\\":[1,2]}\",\"\"}"},
+                List.of(Types.ARRAY, Types.ARRAY), List.of("_json", "_jsonb"));
+        assertThat(jsonArrays).isNotEmpty();
     }
 
     @Test

@@ -40,6 +40,16 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 > 完整的日志字段说明、瓶颈判断表、连接池硬约束与分步调优见[部署与运维手册](https://jync.qqmu.com/docs/jync-ops-guide.pdf)；性能曲线与采样配置见[用户操作手册](https://jync.qqmu.com/docs/jync-user-guide.pdf)。
 
+## 运行时性能参数与并行批次
+
+- **页面运行时调优**：管理员在「系统设置 → 诊断与开关」的「运行时性能参数」卡片中可以修改 19 项白名单参数（批量、fetch、chunk、重试、全量并行度、表并发、连接池、一多目标上限、CDC 并行开关/worker 数、增量并行阈值、增量 PG COPY/staging 阈值、ETL 批次并行度）。修改写入元数据库 `system_setting` 并附带审计记录，当前实例立即生效（连接池/CDC 并行开关等启动期参数按各自边界在后续消费者/连接池生效），其他节点约 30 秒收敛；清空输入恢复 application.yml 默认。参数也会随配置包导出/导入，导入完成后立即刷新当前实例。
+- **按目标库阈值**：`sync.incremental-parallel-min-rows-by-target.<DBTYPE>` 与 `sync.incremental-bulk-min-rows-by-target.<DBTYPE>` 可在页面按目标产品覆盖全局阈值，`0` 表示对该目标关闭；非法产品名/越界值会被拒绝。
+- **项目级阈值**：任务进度页可为单个同步任务设置 `incrementalParallelMinRows`（0 禁用，留空跟随全局/目标默认）；该值优先于全局和目标库覆盖，运行中的任务需先停止再修改。
+- **小窗口并行保护**：并行增量仍受阈值和 `full-load-parallelism` 约束；当窗口行数较少时实际 worker 数会按每 worker 至少约 5000 行收敛（开启并行时最少 2 个），避免范围查询、连接借用和线程初始化为小窗口带来额外开销。并行增量连续失败后自动回退单流并进入表级退避，Prometheus 暴露 `jync_incremental_parallel_fallback_total`、`jync_incremental_parallel_blocked_total` 与各阶段耗时。
+- **ETL 批次并行**：全局 `sync.etl.batch-parallelism`（1 串行，2..8 并行）可在批次表单中按批次覆盖；批次详情显示批次覆盖/全局默认和最近运行实际并行度。并行批次有界在途窗口（约 2×worker）与动态并发门控（成员失败降低并发、连续成功后恢复），成员失败不影响其他成员；运行详情可只重试失败/跳过/取消的成员（取消运行还会补上未开始的排队成员），重试沿用失败成员已有断点检查点，已成功成员不重复执行。
+- **升级说明**：本版新增字段 `etl_batch.parallelism`、`etl_batch_run.parallelism`、`etl_batch_run.retry_of_run_id` 由 `ddl-auto=update` 自动追加（无需手工改表）；升级前仍建议备份 `data/` 后替换 jar 重启。旧行字段为空时等价于不覆盖/未记录，行为与旧版一致。
+- 基准与回归命令见 [性能回归基准](performance-regression.md)，真库验证范围/环境变量见 [真实数据库验证矩阵](verification-matrix.md)。
+
 ## 调度设置
 
 调度决定"增量多久追一次"，分三层：全局默认、任务级覆盖、日志 CDC 的常驻消费。

@@ -11,6 +11,7 @@
 | `EtlBatchParallelBenchmarkIT` | ETL 批次 4 个成员 × N 行，批次并行度 1 / 2 / 4 | 每轮 4 个目标表总行数正确、批次成功 |
 | `EtlBatchParallelBenchmarkIT` | 4 成员中 1 个成员失败，再只重试失败成员 | 首轮 `failed=1/ok=3`，重试 `members=1` 且最终 4 表完整 |
 | `PgBinaryCopyExtendedBenchmarkIT` | 扩展标量 + 数组的跨产品 BINARY COPY 全量装载 | 目标行数正确，打印实际路径（`COPY_PASSTHROUGH` / `JDBC_COPY`） |
+| `SameInstanceProductBenchmarkIT` | MySQL 8/5.7、MariaDB、Oracle、DM、Yashan、SQL Server 同实例空目标全量、顺序与 2 worker 并行增量 | 每轮目标行数正确，打印 `SAME_INSTANCE_SERVER` / `DIRECT_BATCH` / `PARALLEL_BATCH` 路径 |
 
 `EtlBatchParallelBenchmarkIT` 的源端是测试 JVM 内的 H2 内存表，目标端是真实 PostgreSQL，因此主要衡量目标侧并行装载与重试开销，不测量源库读取瓶颈。
 
@@ -53,6 +54,8 @@ JYNC_BENCH_PG_URL=... JYNC_BENCH_PG_PASSWORD=... \
 - `JYNC_BENCH_ROWS`（默认 20000）、`JYNC_BENCH_PAYLOAD`（默认 256）：增量基准每个窗口的行数和文本宽度。
 - `JYNC_BENCH_ETL_ROWS`（默认 20000）、`JYNC_BENCH_ETL_PAYLOAD`（默认 256）：ETL 基准每个成员的行数和文本宽度。
 - `JYNC_PGBIN_BENCH_ROWS`（默认 10000）：扩展类型 BINARY COPY 基准的行数。
+- `JYNC_BENCH_PRODUCT_ROWS`（默认 5000）：非 PostgreSQL 产品基准的行数（并行增量窗口为一半）。
+- 产品基准在这些环境变量存在时自动加入脚本：`JYNC_MYSQL8_IT_URL`、`JYNC_MYSQL57_IT_URL`、`JYNC_MARIADB_IT_URL`、`JYNC_ORACLE_IT_URL`、`JYNC_DM_IT_URL`、`JYNC_YASHAN_IT_URL`、`JYNC_SQLSERVER_IT_URL`（及已有用户名/密码/schema 变量）。
 
 ## 基线（2026-12-22，本机实测）
 
@@ -80,6 +83,18 @@ JYNC_BENCH_PG_URL=... JYNC_BENCH_PG_PASSWORD=... \
 | 批次并行度 4 | 163 ms / 490,798 行/秒 | 164 ms / 487,805 行/秒 | 并行成员 |
 | 1 成员失败首轮 | 204 ms | 193 ms | 失败成员触发并发退避 |
 | 只重试失败成员 | 90 ms | 95 ms | 只重跑失败成员 20,000 行 |
+
+### 非 PostgreSQL 产品同实例直写与并行增量（5,000 行全量 / 2,500 行窗口，本机容器实测）
+
+| 产品 | 全量（`SAME_INSTANCE_SERVER`） | 顺序增量（`DIRECT_BATCH`） | 2 worker 增量（`PARALLEL_BATCH`） |
+| --- | --- | --- | --- |
+| MySQL 8.4 | 144 ms / 34,722 行/秒 | 46 ms / 54,348 行/秒 | 75 ms / 33,333 行/秒 |
+| MySQL 5.7 | 150 ms / 33,333 行/秒 | 73 ms / 34,247 行/秒 | 67 ms / 37,313 行/秒 |
+| MariaDB 11.4 | 187 ms / 26,738 行/秒 | 55 ms / 45,455 行/秒 | 63 ms / 39,683 行/秒 |
+| 达梦 DM8 | 242 ms / 20,661 行/秒 | 455 ms / 5,495 行/秒 | 442 ms / 5,656 行/秒 |
+| SQL Server 2022 | 337 ms / 14,837 行/秒 | 117 ms / 21,368 行/秒 | 103 ms / 24,272 行/秒 |
+
+小窗口下并行增量包含线程池与范围拆分开销，MySQL/MariaDB 上可能少于或接近顺序增量；回归重点是路径不退回 `DIRECT_BATCH` 以及大窗口下的吞吐趋势。产品小窗口基线在 `docs/performance-baseline.json` 中使用较宽的 `maxRegressionPercent=60`，Oracle/DM/Yashan/SQL Server 在有实例时可直接跑同一环境变量驱动的基准并记录结果。
 
 ### 跨产品扩展类型 BINARY COPY（10,000 行）
 
