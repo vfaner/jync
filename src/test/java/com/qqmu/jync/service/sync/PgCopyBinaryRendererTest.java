@@ -72,6 +72,34 @@ class PgCopyBinaryRendererTest {
     }
 
     @Test
+    void rendersCommonPostgresArrays() throws Exception {
+        List<Integer> types = List.of(Types.ARRAY, Types.ARRAY, Types.ARRAY, Types.ARRAY);
+        List<String> names = java.util.Arrays.asList("_int4", "_text", "_bool", "_uuid");
+        Object[] row = {
+                "{1,NULL,3}",
+                "{a,\"b,c\",NULL}",
+                "{t,f}",
+                "{\"123e4567-e89b-12d3-a456-426614174000\"}"
+        };
+        byte[] encoded = PgCopyBinaryRenderer.renderRow(row, types, names);
+        // Tuple header (int16 field count) + lengths; verify the int4 array payload structure.
+        byte[] expectedInt4Prefix = {
+                0, 4,                         // four fields in the tuple
+                0, 0, 0, 40,                  // int4[] field length
+                0, 0, 0, 1,                   // ndim = 1
+                0, 0, 0, 1,                   // hasNull = 1
+                0, 0, 0, 23,                  // element OID int4
+                0, 0, 0, 3,                   // dimension length = 3
+                0, 0, 0, 1,                   // lower bound = 1
+                0, 0, 0, 4, 0, 0, 0, 1,       // 1
+                (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, // NULL
+                0, 0, 0, 4, 0, 0, 0, 3        // 3
+        };
+        assertThat(java.util.Arrays.copyOf(encoded, expectedInt4Prefix.length))
+                .containsExactly(expectedInt4Prefix);
+    }
+
+    @Test
     void numericEncodingMatchesExpectedGroups() throws Exception {
         byte[] zero = PgCopyBinaryRenderer.encodeNumeric(BigDecimal.ZERO);
         assertThat(zero).containsExactly(0, 0, 0, 0, 0, 0, 0, 0);
@@ -97,6 +125,48 @@ class PgCopyBinaryRendererTest {
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "json")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "xml")).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, null)).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_int4")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "text[]")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_timestamptz")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_unknown")).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, null)).isFalse();
+    }
+
+    @Test
+    void targetTypeNamesSelectTheCorrectWireFormat() throws Exception {
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.LONGVARCHAR, "jsonb"))
+                .isEqualTo(Types.OTHER);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.VARCHAR, "json"))
+                .isEqualTo(Types.OTHER);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.VARCHAR, "uuid"))
+                .isEqualTo(Types.OTHER);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.VARCHAR, "text"))
+                .isEqualTo(Types.VARCHAR);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.OTHER, "_int4"))
+                .isEqualTo(Types.ARRAY);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.OTHER, "timestamp[]"))
+                .isEqualTo(Types.ARRAY);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.OTHER, "timetz"))
+                .isEqualTo(Types.TIME_WITH_TIMEZONE);
+        assertThat(PgCopyBinaryRenderer.targetJdbcType(Types.OTHER, "timestamptz"))
+                .isEqualTo(Types.TIMESTAMP_WITH_TIMEZONE);
+
+        int jsonbType = PgCopyBinaryRenderer.targetJdbcType(Types.LONGVARCHAR, "jsonb");
+        byte[] jsonb = PgCopyBinaryRenderer.renderRow(new Object[]{"{\"a\":1}"},
+                List.of(jsonbType), List.of("jsonb"));
+        assertThat(jsonb[6]).isEqualTo((byte) 1);
+        assertThat(jsonb[7]).isEqualTo((byte) '{');
+        int jsonType = PgCopyBinaryRenderer.targetJdbcType(Types.LONGVARCHAR, "json");
+        byte[] json = PgCopyBinaryRenderer.renderRow(new Object[]{"{\"a\":1}"},
+                List.of(jsonType), List.of("json"));
+        assertThat(json[6]).isEqualTo((byte) '{');
+
+        // openGauss reports DATE[] as _timestamp and renders dates as timestamps; the array
+        // encoders accept both date-only and timestamp-form tokens.
+        assertThat(PgCopyBinaryRenderer.renderRow(new Object[]{"{2026-01-02}"},
+                List.of(Types.ARRAY), List.of("_timestamp"))).isNotEmpty();
+        assertThat(PgCopyBinaryRenderer.renderRow(new Object[]{"{2026-01-02 00:00:00}"},
+                List.of(Types.ARRAY), List.of("_date"))).isNotEmpty();
     }
 
     @Test

@@ -30,6 +30,7 @@ import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
+import com.qqmu.jync.service.etl.EtlProgressStore;
 import com.qqmu.jync.service.etl.EtlResultText;
 import com.qqmu.jync.service.etl.EtlTaskService;
 
@@ -47,6 +48,9 @@ class EtlBatchDetailViewTest {
 
     @MockitoBean
     private EtlTaskService etlTaskService;
+
+    @MockitoBean
+    private EtlProgressStore progressStore;
 
     @Test
     void theBatchDetailShowsMembersAndALocalizedLastResult() throws Exception {
@@ -147,6 +151,71 @@ class EtlBatchDetailViewTest {
         assertThat(fragment).contains("id=\"etl-live\"")
                 .doesNotContain("<!DOCTYPE html>")
                 .doesNotContain("id=\"nav\"");
+    }
+
+    @Test
+    void liveProgressListsEachActiveMemberWithItsPhaseAndCounters() throws Exception {
+        EtlBatch batch = new EtlBatch();
+        batch.setId(5L);
+        batch.setName("nightly");
+        batch.setSourceDbId(1L);
+        batch.setTargetDbId(2L);
+        EtlTask first = new EtlTask();
+        first.setId(7L);
+        first.setName("orders");
+        EtlTask second = new EtlTask();
+        second.setId(8L);
+        second.setName("items");
+        EtlProgress orders = new EtlProgress();
+        orders.setProgressKey("task:7");
+        orders.setTaskId(7L);
+        orders.setBatchId(5L);
+        orders.setPhase("COPY");
+        orders.setRowsRead(120L);
+        orders.setRowsWritten(100L);
+        orders.setStartedAt(Instant.now().minusSeconds(2));
+        orders.setHeartbeatAt(Instant.now());
+        EtlProgress items = new EtlProgress();
+        items.setProgressKey("task:8");
+        items.setTaskId(8L);
+        items.setBatchId(5L);
+        items.setPhase("MERGE");
+        items.setRowsRead(40L);
+        items.setRowsWritten(39L);
+        items.setStartedAt(Instant.now().minusSeconds(1));
+        items.setHeartbeatAt(Instant.now());
+        when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
+        when(etlBatchService.members(5L)).thenReturn(List.of(first, second));
+        when(etlBatchService.isRunning(5L)).thenReturn(true);
+        when(etlBatchService.recentRuns(5L)).thenReturn(List.of());
+        when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of());
+        EtlProgress batchProgress = new EtlProgress();
+        batchProgress.setProgressKey("batch:5");
+        batchProgress.setBatchId(5L);
+        batchProgress.setTotalMembers(2);
+        batchProgress.setCompletedMembers(0);
+        batchProgress.setPhase("RUNNING");
+        batchProgress.setStartedAt(Instant.now().minusSeconds(2));
+        batchProgress.setHeartbeatAt(Instant.now());
+        when(etlBatchService.progress(5L)).thenReturn(Optional.of(batchProgress));
+        when(progressStore.activeSince(org.mockito.ArgumentMatchers.any())).thenReturn(
+                List.of(orders, items));
+        when(etlTaskService.isRunning(7L)).thenReturn(true);
+        when(etlTaskService.isRunning(8L)).thenReturn(true);
+        when(etlTaskService.connections()).thenReturn(List.of());
+
+        String page = mvc.perform(get("/etl/batches/5")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page)
+                .contains("实时进度")
+                .contains("orders")
+                .contains("items")
+                .contains("MERGE")
+                .contains("120 / 100")
+                .contains("40 / 39");
     }
 
     private static RequestPostProcessor asAdmin() {

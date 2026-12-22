@@ -53,6 +53,32 @@ public final class PgCopyBinaryRenderer {
         return out;
     }
 
+    /**
+     * JDBC type used by the binary COPY encoder for a target column, derived from the target
+     * catalog's type name when the driver reports a generic or text bind type. PG-family
+     * products share the COPY protocol but not every target type mapping: jsonb/json/uuid
+     * carry their own binary forms while a text column holding the same source text must be
+     * sent as plain UTF-8; arrays and zoned time types are normalized to their wire branch.
+     */
+    public static int targetJdbcType(int driverJdbcType, String targetTypeName) {
+        String name = targetTypeName == null ? ""
+                : targetTypeName.trim().toLowerCase(java.util.Locale.ROOT)
+                        .replaceAll("\\s+", " ");
+        if ("jsonb".equals(name) || "json".equals(name) || "uuid".equals(name)) {
+            return Types.OTHER;
+        }
+        if (name.startsWith("_") || name.endsWith("[]")) {
+            return Types.ARRAY;
+        }
+        if ("timetz".equals(name) || "time with time zone".equals(name)) {
+            return Types.TIME_WITH_TIMEZONE;
+        }
+        if ("timestamptz".equals(name) || "timestamp with time zone".equals(name)) {
+            return Types.TIMESTAMP_WITH_TIMEZONE;
+        }
+        return driverJdbcType;
+    }
+
     /** Whether one JDBC type has a safe binary COPY encoder. */
     public static boolean supports(Integer jdbcType) {
         if (jdbcType == null) {
@@ -103,6 +129,9 @@ public final class PgCopyBinaryRenderer {
             }
             String name = typeName.trim().toLowerCase(java.util.Locale.ROOT);
             return "uuid".equals(name) || "json".equals(name) || "jsonb".equals(name);
+        }
+        if (jdbcType == Types.ARRAY) {
+            return arrayElement(typeName) != null;
         }
         return supports(jdbcType);
     }
@@ -352,6 +381,16 @@ public final class PgCopyBinaryRenderer {
                     }
                     throw new SQLException("unsupported binary COPY OTHER type " + typeName);
                 }
+                case Types.ARRAY: {
+                    ArrayElement element = arrayElement(typeName);
+                    if (element == null) {
+                        throw new SQLException("unsupported binary COPY ARRAY type " + typeName);
+                    }
+                    byte[] encoded = encodeArray(value, element);
+                    writeInt(out, encoded.length);
+                    out.write(encoded, 0, encoded.length);
+                    return;
+                }
                 case Types.BINARY:
                 case Types.VARBINARY:
                 case Types.LONGVARBINARY:
@@ -374,6 +413,269 @@ public final class PgCopyBinaryRenderer {
         } catch (RuntimeException e) {
             throw new SQLException("cannot encode binary COPY column " + column + ": "
                     + e.getMessage(), e);
+        }
+    }
+
+    private record ArrayElement(int oid, String kind) {
+    }
+
+    private static ArrayElement arrayElement(String typeName) {
+        if (typeName == null) {
+            return null;
+        }
+        String name = typeName.trim().toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("\\s+", " ");
+        if (name.startsWith("_")) {
+            name = name.substring(1);
+        } else if (name.endsWith("[]")) {
+            name = name.substring(0, name.length() - 2).trim();
+        } else {
+            // Only PostgreSQL-style array type names are binary-encoded; H2's
+            // "INTEGER ARRAY" maps onto a portable text column cross-family, so it
+            // must keep the batched bind path.
+            return null;
+        }
+        return switch (name) {
+            case "bool", "boolean" -> new ArrayElement(16, "bool");
+            case "int2", "smallint" -> new ArrayElement(21, "int2");
+            case "int4", "int", "integer" -> new ArrayElement(23, "int4");
+            case "int8", "bigint" -> new ArrayElement(20, "int8");
+            case "float4", "real" -> new ArrayElement(700, "float4");
+            case "float8", "double", "double precision" -> new ArrayElement(701, "float8");
+            case "numeric", "decimal" -> new ArrayElement(1700, "numeric");
+            case "text" -> new ArrayElement(25, "text");
+            case "varchar", "character varying", "nvarchar", "varchar2" ->
+                    new ArrayElement(1043, "text");
+            case "char", "character", "bpchar", "nchar" ->
+                    new ArrayElement(1042, "text");
+            case "uuid" -> new ArrayElement(2950, "uuid");
+            case "date" -> new ArrayElement(1082, "date");
+            case "time" -> new ArrayElement(1083, "time");
+            case "timestamp" -> new ArrayElement(1114, "timestamp");
+            case "timestamptz", "timestamp with time zone" ->
+                    new ArrayElement(1184, "timestamptz");
+            default -> null;
+        };
+    }
+
+    private static byte[] encodeArray(Object value, ArrayElement element)
+            throws SQLException {
+        List<Object> elements = arrayElements(value);
+        boolean hasNull = elements.stream().anyMatch(java.util.Objects::isNull);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(32 + elements.size() * 8);
+        if (elements.isEmpty()) {
+            writeInt(out, 0);
+            writeInt(out, 0);
+            writeInt(out, element.oid());
+            return out.toByteArray();
+        }
+        writeInt(out, 1);
+        writeInt(out, hasNull ? 1 : 0);
+        writeInt(out, element.oid());
+        writeInt(out, elements.size());
+        writeInt(out, 1);
+        for (Object item : elements) {
+            if (item == null) {
+                writeInt(out, -1);
+                continue;
+            }
+            byte[] bytes = encodeArrayElement(item, element.kind());
+            writeInt(out, bytes.length);
+            out.write(bytes, 0, bytes.length);
+        }
+        return out.toByteArray();
+    }
+
+    private static List<Object> arrayElements(Object value) throws SQLException {
+        if (value instanceof java.sql.Array sqlArray) {
+            Object array = sqlArray.getArray();
+            return arrayElements(array);
+        }
+        if (value != null && value.getClass().isArray()) {
+            int length = java.lang.reflect.Array.getLength(value);
+            List<Object> elements = new ArrayList<>(length);
+            for (int i = 0; i < length; i++) {
+                Object item = java.lang.reflect.Array.get(value, i);
+                if (item != null && item.getClass().isArray()) {
+                    throw new SQLException("multi-dimensional arrays are not supported");
+                }
+                elements.add(item);
+            }
+            return elements;
+        }
+        String text = value == null ? "{}" : value.toString().trim();
+        if (!text.startsWith("{") || !text.endsWith("}")) {
+            throw new SQLException("unsupported ARRAY literal '" + value + "'");
+        }
+        String body = text.substring(1, text.length() - 1);
+        List<Object> elements = new ArrayList<>();
+        StringBuilder token = new StringBuilder();
+        boolean quoted = false;
+        boolean tokenQuoted = false;
+        boolean tokenStarted = false;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (quoted) {
+                if (c == '\\' && i + 1 < body.length()) {
+                    token.append(body.charAt(++i));
+                } else if (c == '"') {
+                    quoted = false;
+                } else {
+                    token.append(c);
+                }
+                continue;
+            }
+            if (c == '"') {
+                quoted = true;
+                tokenQuoted = true;
+                tokenStarted = true;
+            } else if (c == ',') {
+                elements.add(arrayToken(token, tokenQuoted, tokenStarted));
+                token.setLength(0);
+                tokenQuoted = false;
+                tokenStarted = false;
+            } else if (c == '{' || c == '}') {
+                throw new SQLException("multi-dimensional arrays are not supported");
+            } else {
+                tokenStarted = true;
+                if (c == '\\' && i + 1 < body.length()) {
+                    token.append(body.charAt(++i));
+                } else {
+                    token.append(c);
+                }
+            }
+        }
+        if (quoted) {
+            throw new SQLException("unterminated quoted ARRAY element");
+        }
+        if (tokenStarted) {
+            elements.add(arrayToken(token, tokenQuoted, tokenStarted));
+        }
+        return elements;
+    }
+
+    private static Object arrayToken(StringBuilder token, boolean quoted, boolean started) {
+        String text = token.toString();
+        if (!quoted && (!started || text.equalsIgnoreCase("NULL"))) {
+            return null;
+        }
+        return quoted ? text : text.trim();
+    }
+
+    private static byte[] encodeArrayElement(Object value, String kind) throws SQLException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        switch (kind) {
+            case "bool" -> out.write(parseBoolean(value) ? 1 : 0);
+            case "int2" -> {
+                long n = toLong(value);
+                if (n < Short.MIN_VALUE || n > Short.MAX_VALUE) {
+                    throw new SQLException("smallint array element out of range");
+                }
+                writeShort(out, (int) n);
+            }
+            case "int4" -> writeInt(out, Math.toIntExact(toLong(value)));
+            case "int8" -> writeLong(out, toLong(value));
+            case "float4" -> writeInt(out, Float.floatToIntBits(toFloat(value)));
+            case "float8" -> writeLong(out, Double.doubleToLongBits(toDouble(value)));
+            case "numeric" -> {
+                byte[] bytes = encodeNumeric(toBigDecimal(value));
+                out.write(bytes, 0, bytes.length);
+            }
+            case "text" -> {
+                byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
+                out.write(bytes, 0, bytes.length);
+            }
+            case "uuid" -> {
+                byte[] bytes = uuidBytes(value);
+                out.write(bytes, 0, bytes.length);
+            }
+            case "date" -> {
+                LocalDate date = dateValue(value);
+                writeInt(out, (int) ChronoUnit.DAYS.between(PG_EPOCH_DATE, date));
+            }
+            case "time" -> writeLong(out, localTimeMicros(value));
+            case "timestamp" -> {
+                LocalDateTime ts = localDateTimeValue(value);
+                writeLong(out, ChronoUnit.MICROS.between(PG_EPOCH_TIMESTAMP, ts));
+            }
+            case "timestamptz" -> writeLong(out,
+                    ChronoUnit.MICROS.between(PG_EPOCH_INSTANT, instantValue(value)));
+            default -> throw new SQLException("unsupported binary COPY array element " + kind);
+        }
+        return out.toByteArray();
+    }
+
+    private static boolean parseBoolean(Object value) {
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        if (value instanceof Number n) {
+            return n.intValue() != 0;
+        }
+        String text = value.toString().trim();
+        return "t".equalsIgnoreCase(text) || "true".equalsIgnoreCase(text)
+                || "1".equals(text) || "y".equalsIgnoreCase(text);
+    }
+
+    private static float toFloat(Object value) {
+        return value instanceof Number n ? n.floatValue()
+                : Float.parseFloat(value.toString().trim());
+    }
+
+    private static double toDouble(Object value) {
+        return value instanceof Number n ? n.doubleValue()
+                : Double.parseDouble(value.toString().trim());
+    }
+
+    private static LocalDate dateValue(Object value) throws SQLException {
+        if (value instanceof LocalDate d) {
+            return d;
+        }
+        if (value instanceof java.sql.Date d) {
+            return d.toLocalDate();
+        }
+        String text = value.toString().trim();
+        try {
+            return LocalDate.parse(text);
+        } catch (RuntimeException ignored) {
+            // openGauss stores DATE as a timestamp and renders a date array element as
+            // "2026-01-02 00:00:00"; accept the timestamp form as its calendar date.
+            try {
+                return java.sql.Timestamp.valueOf(text).toLocalDateTime().toLocalDate();
+            } catch (RuntimeException ignored2) {
+                if (text.length() > 10) {
+                    try {
+                        return LocalDate.parse(text.substring(0, 10));
+                    } catch (RuntimeException ignored3) {
+                        // fall through to the descriptive error
+                    }
+                }
+                throw new SQLException("invalid date array element '" + value + "'");
+            }
+        }
+    }
+
+    private static LocalDateTime localDateTimeValue(Object value) throws SQLException {
+        if (value instanceof LocalDateTime dt) {
+            return dt;
+        }
+        if (value instanceof java.sql.Timestamp ts) {
+            return ts.toLocalDateTime();
+        }
+        if (value instanceof java.sql.Date d) {
+            return d.toLocalDate().atStartOfDay();
+        }
+        String text = value.toString().trim();
+        try {
+            return java.sql.Timestamp.valueOf(text).toLocalDateTime();
+        } catch (RuntimeException ignored) {
+            // openGauss reports DATE[] as a timestamp array in JDBC metadata (and stores
+            // its DATE as a timestamp); a date-only token converts to midnight.
+            try {
+                return LocalDate.parse(text).atStartOfDay();
+            } catch (RuntimeException e) {
+                throw new SQLException("invalid timestamp array element '" + value + "'");
+            }
         }
     }
 

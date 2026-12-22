@@ -1383,6 +1383,28 @@ public class ProjectService {
     }
 
     /**
+     * Sets or clears one project's incremental parallel row threshold. {@code null} returns to
+     * the global/target default; 0 disables parallel incremental windows for this project.
+     * Refused while a cycle is running so the in-flight cycle never mixes two thresholds.
+     */
+    @Transactional
+    public Project updateParallelThreshold(Long projectId, Integer minRows, AccessGuard actor) {
+        if (minRows != null
+                && (minRows < 0 || minRows > ProjectTuning.MAX_INCREMENTAL_PARALLEL_MIN_ROWS)) {
+            throw new IllegalArgumentException("error.project.parallelThreshold.range");
+        }
+        Project project = require(projectId);
+        actor.requireEditable(project.getOwnerUsername());
+        if (isRunning(project)) {
+            throw new IllegalStateException(
+                    stoppedButRunningKey(project, "error.project.config.running"));
+        }
+        SyncConfig config = loadConfig(project);
+        config.setIncrementalParallelMinRows(minRows);
+        return saveConfig(projectId, config, null, actor);
+    }
+
+    /**
      * Persists the sync settings and, when {@code captureStrategy} names a strategy other
      * than the row's current one, runs the C2 strategy-switch flow after commit.
      *

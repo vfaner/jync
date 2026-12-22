@@ -6,6 +6,10 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -84,6 +88,8 @@ public final class IncrementalPathStats {
     private static final Map<String, PhaseTotals> COPY_PHASES = new ConcurrentHashMap<>();
     private static final LongAdder PARALLEL_FALLBACK = new LongAdder();
     private static final LongAdder PARALLEL_BLOCKED = new LongAdder();
+    private static final int RECENT_WINDOW_LIMIT = 8;
+    private static final Map<Long, Deque<Long>> RECENT_WINDOWS = new ConcurrentHashMap<>();
 
     private IncrementalPathStats() {
     }
@@ -112,6 +118,28 @@ public final class IncrementalPathStats {
                 previous.durationNanos() + nanos));
         if (reason != null) {
             REASON_TOTALS.merge(reason.code(), 1L, Long::sum);
+        }
+        if (read > 0) {
+            Deque<Long> recent = RECENT_WINDOWS.computeIfAbsent(scope,
+                    ignored -> new ArrayDeque<>());
+            synchronized (recent) {
+                recent.addLast(read);
+                while (recent.size() > RECENT_WINDOW_LIMIT) {
+                    recent.removeFirst();
+                }
+            }
+        }
+    }
+
+    /** Last few non-empty incremental window sizes for a project, oldest first. */
+    public static List<Long> recentWindowRows(Long projectId) {
+        Long scope = projectId == null ? -1L : projectId;
+        Deque<Long> recent = RECENT_WINDOWS.get(scope);
+        if (recent == null) {
+            return List.of();
+        }
+        synchronized (recent) {
+            return List.copyOf(new ArrayList<>(recent));
         }
     }
 
@@ -207,6 +235,7 @@ public final class IncrementalPathStats {
     public static void evictProject(Long projectId) {
         if (projectId != null) {
             BY_PROJECT.remove(projectId);
+            RECENT_WINDOWS.remove(projectId);
         }
     }
 
@@ -217,5 +246,6 @@ public final class IncrementalPathStats {
         COPY_PHASES.clear();
         PARALLEL_FALLBACK.reset();
         PARALLEL_BLOCKED.reset();
+        RECENT_WINDOWS.clear();
     }
 }

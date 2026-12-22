@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.SystemSetting;
 import com.qqmu.jync.repository.SystemSettingRepository;
 import com.qqmu.jync.service.auth.AccessGuard;
@@ -76,7 +77,18 @@ public class SystemTuningService {
          * or restarted after the change.
          */
         CDC_PARALLEL_APPLY("sync.cdc.jdbc-parallel-apply", Kind.BOOLEAN, 0, 1),
-        CDC_PARALLEL_APPLY_WORKERS("sync.cdc.jdbc-parallel-apply-workers", Kind.INT, 1, 8);
+        CDC_PARALLEL_APPLY_WORKERS("sync.cdc.jdbc-parallel-apply-workers", Kind.INT, 1, 8),
+        /** Incremental parallel window threshold; 0 disables parallel windows globally. */
+        INCREMENTAL_PARALLEL_MIN_ROWS("sync.incremental-parallel-min-rows", Kind.INT,
+                0, 10_000_000),
+        /** Incremental COPY OUT -> COPY IN staging threshold; 0 disables the path. */
+        INCREMENTAL_PG_COPY_MIN_ROWS("sync.incremental-pg-copy-min-rows", Kind.INT,
+                0, 10_000_000),
+        /** Incremental staging bulk threshold (targets enabled by the target-types list). */
+        INCREMENTAL_BULK_MIN_ROWS("sync.incremental-bulk-min-rows", Kind.INT,
+                0, 10_000_000),
+        /** ETL batch member worker count; 1 keeps sequential order, 2..8 parallel. */
+        ETL_BATCH_PARALLELISM("sync.etl.batch-parallelism", Kind.INT, 1, 8);
 
         private final String property;
         private final Kind kind;
@@ -143,6 +155,14 @@ public class SystemTuningService {
                         String.valueOf(properties.getCdc().isJdbcParallelApply());
                 case CDC_PARALLEL_APPLY_WORKERS ->
                         String.valueOf(properties.getCdc().getJdbcParallelApplyWorkers());
+                case INCREMENTAL_PARALLEL_MIN_ROWS ->
+                        String.valueOf(properties.getIncrementalParallelMinRows());
+                case INCREMENTAL_PG_COPY_MIN_ROWS ->
+                        String.valueOf(properties.getIncrementalPgCopyMinRows());
+                case INCREMENTAL_BULK_MIN_ROWS ->
+                        String.valueOf(properties.getIncrementalBulkMinRows());
+                case ETL_BATCH_PARALLELISM ->
+                        String.valueOf(properties.getEtl().getBatchParallelism());
             };
         }
 
@@ -173,6 +193,14 @@ public class SystemTuningService {
                         .setJdbcParallelApply(Boolean.parseBoolean(value));
                 case CDC_PARALLEL_APPLY_WORKERS -> properties.getCdc()
                         .setJdbcParallelApplyWorkers(Integer.parseInt(value));
+                case INCREMENTAL_PARALLEL_MIN_ROWS ->
+                        properties.setIncrementalParallelMinRows(Integer.parseInt(value));
+                case INCREMENTAL_PG_COPY_MIN_ROWS ->
+                        properties.setIncrementalPgCopyMinRows(Integer.parseInt(value));
+                case INCREMENTAL_BULK_MIN_ROWS ->
+                        properties.setIncrementalBulkMinRows(Integer.parseInt(value));
+                case ETL_BATCH_PARALLELISM ->
+                        properties.getEtl().setBatchParallelism(Integer.parseInt(value));
             }
         }
 
@@ -215,11 +243,28 @@ public class SystemTuningService {
         }
     }
 
+    /** One effective per-target override row shown on the system settings page. */
+    public record TargetOverride(String key, String kind, String databaseType,
+                                 String value, String base) {
+    }
+
+    /** Result of setting or clearing one per-target override. */
+    public record TargetChange(String key, String before, String after, boolean reset) {
+    }
+
+    public static final String PARALLEL_TARGET_PREFIX =
+            "sync.incremental-parallel-min-rows-by-target.";
+    public static final String BULK_TARGET_PREFIX =
+            "sync.incremental-bulk-min-rows-by-target.";
+
     private final SyncProperties properties;
     private final SystemSettingRepository repository;
     private final SystemSettingService settings;
     private final Map<String, String> base = new LinkedHashMap<>();
     private final Map<String, String> applied = new LinkedHashMap<>();
+    private final Map<String, Integer> baseParallelTargets = new LinkedHashMap<>();
+    private final Map<String, Integer> baseBulkTargets = new LinkedHashMap<>();
+    private final Map<String, String> appliedTargets = new LinkedHashMap<>();
     private final Set<String> invalidWarned = ConcurrentHashMap.newKeySet();
 
     public SystemTuningService(SyncProperties properties, SystemSettingRepository repository,
@@ -229,6 +274,20 @@ public class SystemTuningService {
         this.settings = settings;
         for (Tunable tunable : Tunable.values()) {
             base.put(tunable.property, tunable.read(properties));
+        }
+        copyTargetBase(properties.getIncrementalParallelMinRowsByTarget(), baseParallelTargets);
+        copyTargetBase(properties.getIncrementalBulkMinRowsByTarget(), baseBulkTargets);
+    }
+
+    private static void copyTargetBase(Map<String, Integer> source, Map<String, Integer> target) {
+        if (source == null) {
+            return;
+        }
+        for (Map.Entry<String, Integer> entry : source.entrySet()) {
+            DatabaseType type = targetType(entry.getKey());
+            if (type != null && entry.getValue() != null) {
+                target.put(type.name(), Math.max(0, entry.getValue()));
+            }
         }
     }
 
@@ -249,10 +308,11 @@ public class SystemTuningService {
     @Scheduled(initialDelay = 30_000L, fixedDelay = 30_000L)
     public synchronized void refresh() {
         Map<String, String> next = readOverrides();
-        if (next.equals(applied)) {
+        Map<String, String> nextTargets = readTargetOverrides();
+        if (next.equals(applied) && nextTargets.equals(appliedTargets)) {
             return;
         }
-        applyOverrides(next);
+        applyOverrides(next, nextTargets);
     }
 
     public synchronized List<Item> items() {
@@ -267,6 +327,83 @@ public class SystemTuningService {
                     tunable.kind == Kind.BOOLEAN ? null : tunable.max));
         }
         return out;
+    }
+
+    /**
+     * Per-target incremental threshold overrides currently in effect. Only overridden targets
+     * are returned: the effective global values are already in {@link #items()} and the form
+     * lists every target type for adding one.
+     */
+    public synchronized List<TargetOverride> targetOverrides() {
+        Map<String, String> parallel = readTargetOverrides(PARALLEL_TARGET_PREFIX);
+        Map<String, String> bulk = readTargetOverrides(BULK_TARGET_PREFIX);
+        List<TargetOverride> out = new ArrayList<>();
+        for (Map.Entry<String, String> entry : parallel.entrySet()) {
+            out.add(new TargetOverride(PARALLEL_TARGET_PREFIX + entry.getKey(), "parallel",
+                    entry.getKey(), entry.getValue(),
+                    String.valueOf(baseParallelTargets.getOrDefault(entry.getKey(), 0))));
+        }
+        for (Map.Entry<String, String> entry : bulk.entrySet()) {
+            out.add(new TargetOverride(BULK_TARGET_PREFIX + entry.getKey(), "bulk",
+                    entry.getKey(), entry.getValue(),
+                    String.valueOf(baseBulkTargets.getOrDefault(entry.getKey(), 0))));
+        }
+        return out;
+    }
+
+    /**
+     * Sets (or clears, when {@code rawValue} is blank) a per-target incremental threshold.
+     * Admin-only; validates the target/product name and numeric range, persists the row and
+     * applies it to the live properties immediately.
+     */
+    @Transactional
+    public synchronized TargetChange applyTarget(String kind, String databaseType,
+                                                 String rawValue, AccessGuard actor) {
+        if (actor == null || !actor.isAdmin()) {
+            throw new AccessDeniedException(AccessGuard.DENIED_KEY);
+        }
+        String normalizedKind = kind == null ? "" : kind.trim().toLowerCase(java.util.Locale.ROOT);
+        String prefix;
+        Map<String, Integer> bases;
+        if ("parallel".equals(normalizedKind)) {
+            prefix = PARALLEL_TARGET_PREFIX;
+            bases = baseParallelTargets;
+        } else if ("bulk".equals(normalizedKind)) {
+            prefix = BULK_TARGET_PREFIX;
+            bases = baseBulkTargets;
+        } else {
+            throw new IllegalArgumentException("error.system.param.invalid");
+        }
+        DatabaseType type = targetType(databaseType);
+        if (type == null) {
+            throw new IllegalArgumentException("error.system.param.invalid");
+        }
+        String key = prefix + type.name();
+        Map<String, String> before = readTargetOverrides(prefix);
+        String beforeValue = before.getOrDefault(type.name(),
+                String.valueOf(bases.getOrDefault(type.name(), 0)));
+        boolean reset = rawValue == null || rawValue.isBlank();
+        String after;
+        if (reset) {
+            after = String.valueOf(bases.getOrDefault(type.name(), 0));
+            if (before.containsKey(type.name())) {
+                settings.removeValue(key);
+            }
+        } else {
+            long parsed;
+            try {
+                parsed = Long.parseLong(rawValue.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("error.system.param.invalid");
+            }
+            if (parsed < 0 || parsed > 10_000_000L) {
+                throw new IllegalArgumentException("error.system.param.range");
+            }
+            after = String.valueOf(parsed);
+            settings.putValue(key, after);
+        }
+        applyOverrides(readOverrides(), readTargetOverrides());
+        return new TargetChange(key, beforeValue, after, reset);
     }
 
     /**
@@ -333,7 +470,7 @@ public class SystemTuningService {
                 settings.putValue(change.key(), change.after());
             }
         }
-        applyOverrides(readOverrides());
+        applyOverrides(readOverrides(), readTargetOverrides());
     }
 
     private Map<String, String> readOverrides() {
@@ -348,16 +485,65 @@ public class SystemTuningService {
             } catch (IllegalArgumentException e) {
                 // A hand-edited or imported row must not break startup; fall back to YAML.
                 // Warn once per distinct bad value instead of every 30-second refresh.
-                if (invalidWarned.add(row.getKey() + "=" + row.getValue())) {
-                    log.warn("Ignoring invalid system tuning override {}={}", row.getKey(),
-                            row.getValue());
-                }
+                warnInvalid(row.getKey(), row.getValue());
             }
         }
         return out;
     }
 
-    private void applyOverrides(Map<String, String> overrides) {
+    private Map<String, String> readTargetOverrides() {
+        Map<String, String> out = new LinkedHashMap<>();
+        readTargetOverrides(PARALLEL_TARGET_PREFIX)
+                .forEach((type, value) -> out.put(PARALLEL_TARGET_PREFIX + type, value));
+        readTargetOverrides(BULK_TARGET_PREFIX)
+                .forEach((type, value) -> out.put(BULK_TARGET_PREFIX + type, value));
+        return out;
+    }
+
+    private Map<String, String> readTargetOverrides(String prefix) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (SystemSetting row : repository.findAll()) {
+            String key = row.getKey();
+            if (key == null || !key.startsWith(prefix)) {
+                continue;
+            }
+            DatabaseType type = targetType(key.substring(prefix.length()));
+            if (type == null) {
+                warnInvalid(key, row.getValue());
+                continue;
+            }
+            try {
+                out.put(type.name(), normalizeTargetValue(row.getValue()));
+            } catch (IllegalArgumentException e) {
+                warnInvalid(key, row.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static String normalizeTargetValue(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("error.system.param.invalid");
+        }
+        long value;
+        try {
+            value = Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("error.system.param.invalid");
+        }
+        if (value < 0 || value > 10_000_000L) {
+            throw new IllegalArgumentException("error.system.param.range");
+        }
+        return String.valueOf(value);
+    }
+
+    private void warnInvalid(String key, String value) {
+        if (invalidWarned.add(key + "=" + value)) {
+            log.warn("Ignoring invalid system tuning override {}={}", key, value);
+        }
+    }
+
+    private void applyOverrides(Map<String, String> overrides, Map<String, String> targets) {
         for (Tunable tunable : Tunable.values()) {
             String value = overrides.getOrDefault(tunable.property, base.get(tunable.property));
             try {
@@ -370,11 +556,54 @@ public class SystemTuningService {
                 overrides.remove(tunable.property);
             }
         }
-        if (!applied.equals(overrides)) {
-            log.info("Applied system tuning overrides: {}", overrides);
+        Map<String, Integer> parallel = new LinkedHashMap<>(baseParallelTargets);
+        Map<String, Integer> bulk = new LinkedHashMap<>(baseBulkTargets);
+        List<String> badTargetKeys = new ArrayList<>();
+        for (Map.Entry<String, String> entry : targets.entrySet()) {
+            String key = entry.getKey();
+            String typeName = key.startsWith(PARALLEL_TARGET_PREFIX)
+                    ? key.substring(PARALLEL_TARGET_PREFIX.length())
+                    : key.startsWith(BULK_TARGET_PREFIX)
+                    ? key.substring(BULK_TARGET_PREFIX.length()) : key;
+            DatabaseType type = targetType(typeName);
+            if (type == null) {
+                badTargetKeys.add(key);
+                continue;
+            }
+            try {
+                int value = Integer.parseInt(normalizeTargetValue(entry.getValue()));
+                if (key.startsWith(PARALLEL_TARGET_PREFIX)) {
+                    parallel.put(type.name(), value);
+                } else {
+                    bulk.put(type.name(), value);
+                }
+            } catch (IllegalArgumentException e) {
+                badTargetKeys.add(key);
+            }
+        }
+        badTargetKeys.forEach(targets::remove);
+        properties.setIncrementalParallelMinRowsByTarget(parallel);
+        properties.setIncrementalBulkMinRowsByTarget(bulk);
+        if (!applied.equals(overrides) || !appliedTargets.equals(targets)) {
+            log.info("Applied system tuning overrides: {} targets={}", overrides, targets);
         }
         applied.clear();
         applied.putAll(overrides);
+        appliedTargets.clear();
+        appliedTargets.putAll(targets);
+    }
+
+    private static DatabaseType targetType(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        for (DatabaseType type : DatabaseType.values()) {
+            if (type.name().equalsIgnoreCase(trimmed)) {
+                return type;
+            }
+        }
+        return null;
     }
 
     private String effective(Tunable tunable, Map<String, String> overrides) {

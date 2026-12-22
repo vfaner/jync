@@ -1038,6 +1038,55 @@ class CdcOperationsServiceTest {
         verify(stateWriter, never()).resetProject(1L);
     }
 
+    @Test
+    void adoptionFallsBackToGaussDbConfirmedFlushSlotColumn() throws SQLException {
+        Project project = project();
+        project.setSyncConfig("{\"captureStrategy\":\"PG_LOGICAL_CDC\"}");
+        source(DatabaseType.GAUSSDB);
+        when(contextFactory.parseConfig(project)).thenReturn(new SyncConfig());
+        ReflectionTestUtils.setField(service, "properties", new SyncProperties());
+        Connection conn = org.mockito.Mockito.mock(Connection.class);
+        java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);
+        when(dataSourceManager.getConnection(any())).thenReturn(conn);
+        when(conn.getAutoCommit()).thenReturn(true);
+        when(conn.createStatement()).thenReturn(st);
+        when(st.executeQuery(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            if (sql.contains("pg_type")) {
+                when(rs.next()).thenReturn(true);
+                when(rs.getLong(1)).thenReturn(0L);
+            } else if (sql.contains("pg_current_xlog_location")
+                    || sql.contains("pg_current_wal_lsn")) {
+                when(rs.next()).thenReturn(true);
+                when(rs.getString(1)).thenReturn("0/16B6C60");
+            } else {
+                when(rs.next()).thenReturn(false);
+            }
+            return rs;
+        });
+        when(conn.prepareStatement(anyString())).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.contains("confirmed_flush_lsn")) {
+                throw new SQLException(
+                        "column \"confirmed_flush_lsn\" does not exist", "42703");
+            }
+            java.sql.PreparedStatement ps = org.mockito.Mockito.mock(
+                    java.sql.PreparedStatement.class);
+            java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            when(rs.next()).thenReturn(true);
+            when(rs.getString(1)).thenReturn("0/16B6C00");
+            when(rs.getString(2)).thenReturn("0/16B6C10");
+            when(ps.executeQuery()).thenReturn(rs);
+            return ps;
+        });
+
+        service.adoptExternalBaseline(1L, null, null, null, "0/16B6C50", null);
+
+        verify(positionStore).adoptExternalBaseline(1L, null, null, null, null,
+                "0/16B6C50", null, Set.of(CdcPosition.EXTERNAL_ALL_TABLES));
+    }
+
     private void stubPgCurrentLsn(String current) throws SQLException {
         Connection conn = org.mockito.Mockito.mock(Connection.class);
         java.sql.Statement st = org.mockito.Mockito.mock(java.sql.Statement.class);

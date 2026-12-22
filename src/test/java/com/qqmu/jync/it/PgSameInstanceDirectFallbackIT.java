@@ -159,6 +159,93 @@ class PgSameInstanceDirectFallbackIT {
         }
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_PG_FALLBACK_IT_URL", matches = ".+")
+    void connectionDropMidLoadRetriesOnFreshConnections() throws Exception {
+        String url = System.getenv("JYNC_PG_FALLBACK_IT_URL");
+        String user = System.getenv("JYNC_PG_FALLBACK_IT_USER");
+        if (user == null || user.isBlank()) {
+            user = "jync_app";
+        }
+        String pass = System.getenv("JYNC_PG_FALLBACK_IT_PASSWORD");
+        assumeTrue(pass != null && !pass.isBlank(), "JYNC_PG_FALLBACK_IT_PASSWORD is required");
+        String schema = System.getenv("JYNC_PG_FALLBACK_IT_SCHEMA");
+        if (schema == null || schema.isBlank()) {
+            schema = "public";
+        }
+        String src = "jync_drop_src";
+        String dst = "jync_drop_dst";
+        String fn = "jync_kill_once";
+        String seq = "jync_kill_seq";
+        try (Connection c = DriverManager.getConnection(url, user, pass);
+             Statement st = c.createStatement()) {
+            st.execute("DROP TRIGGER IF EXISTS \"" + fn + "\" ON \"" + schema + "\".\"" + dst + "\"");
+            st.execute("DROP TABLE IF EXISTS \"" + schema + "\".\"" + dst + "\"");
+            st.execute("DROP TABLE IF EXISTS \"" + schema + "\".\"" + src + "\"");
+            st.execute("DROP FUNCTION IF EXISTS \"" + schema + "\".\"" + fn + "\"()");
+            st.execute("DROP SEQUENCE IF EXISTS \"" + schema + "\".\"" + seq + "\"");
+            String ddl = " (id BIGINT PRIMARY KEY, name TEXT, updated_seq BIGINT NOT NULL)";
+            st.execute("CREATE TABLE \"" + schema + "\".\"" + src + "\"" + ddl);
+            st.execute("CREATE TABLE \"" + schema + "\".\"" + dst + "\"" + ddl);
+            st.execute("CREATE INDEX jync_drop_upd ON \"" + schema + "\".\"" + src
+                    + "\" (updated_seq)");
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO \""
+                    + schema + "\".\"" + src + "\" VALUES (?,?,?)")) {
+                for (int i = 1; i <= 5; i++) {
+                    ps.setLong(1, i);
+                    ps.setString(2, "row" + i);
+                    ps.setLong(3, i);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            st.execute("CREATE SEQUENCE \"" + schema + "\".\"" + seq + "\"");
+            st.execute("CREATE OR REPLACE FUNCTION \"" + schema + "\".\"" + fn
+                    + "\"() RETURNS trigger AS $$ BEGIN"
+                    + " IF nextval('\"" + schema + "\".\"" + seq + "\"') = 1 THEN"
+                    + " PERFORM pg_terminate_backend(pg_backend_pid());"
+                    + " END IF; RETURN NEW; END; $$ LANGUAGE plpgsql");
+            st.execute("CREATE TRIGGER \"" + fn + "\" BEFORE INSERT OR UPDATE ON \""
+                    + schema + "\".\"" + dst + "\" FOR EACH ROW EXECUTE FUNCTION \""
+                    + schema + "\".\"" + fn + "\"()");
+        }
+        DatabaseConfig source = savedConfig("drop-src", url, schema, user, pass,
+                ConnectionRole.SOURCE);
+        DatabaseConfig target = savedConfig("drop-dst", url, schema, user, pass,
+                ConnectionRole.TARGET);
+        SyncConfig config = new SyncConfig();
+        config.setTables(Set.of(src));
+        config.setTableNameMapping(Map.of(src, dst));
+        config.setCursorColumns(Map.of(src, "updated_seq"));
+        config.setSyncProcedures(false);
+        config.setSyncViews(false);
+        config.setSyncIndexes(false);
+        Project project = new Project();
+        project.setName("pg-disconnect-retry-it");
+        project.setSourceDbId(source.getId());
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig(factory.serializeConfig(config));
+        project.setEnabled(false);
+        project = projects.save(project);
+        try {
+            SyncResult result = engine.runCycle(factory.build(project, "it-lock", null));
+            assertThat(result.isSuccess()).as("%s", result.getErrors()).isTrue();
+            assertThat(scalar(url, user, pass, "SELECT COUNT(*) FROM \"" + schema + "\".\""
+                    + dst + "\"")).isEqualTo("5");
+            assertThat(scalar(url, user, pass, "SELECT is_called FROM \"" + schema
+                    + "\".\"" + seq + "\"")).isEqualTo("t");
+        } finally {
+            try (Connection c = DriverManager.getConnection(url, user, pass);
+                 Statement st = c.createStatement()) {
+                st.execute("DROP TRIGGER IF EXISTS \"" + fn + "\" ON \"" + schema + "\".\"" + dst + "\"");
+                st.execute("DROP TABLE IF EXISTS \"" + schema + "\".\"" + dst + "\"");
+                st.execute("DROP TABLE IF EXISTS \"" + schema + "\".\"" + src + "\"");
+                st.execute("DROP FUNCTION IF EXISTS \"" + schema + "\".\"" + fn + "\"()");
+                st.execute("DROP SEQUENCE IF EXISTS \"" + schema + "\".\"" + seq + "\"");
+            }
+        }
+    }
+
     private static void dropTriggerAndTables(Statement st, String schema, String src,
                                              String dst, String fn) throws Exception {
         st.execute("DROP TRIGGER IF EXISTS \"" + fn + "\" ON \"" + schema + "\".\"" + dst + "\"");

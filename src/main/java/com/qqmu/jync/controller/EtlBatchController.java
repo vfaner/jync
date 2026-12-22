@@ -138,6 +138,7 @@ public class EtlBatchController {
             memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
             memberNames.put(member.getId(), member.getName());
         }
+        Map<Long, EtlProgress> memberProgressRows = new java.util.LinkedHashMap<>();
         if (progressStore != null) {
             for (EtlProgress memberProgress : progressStore.activeSince(
                     java.time.Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
@@ -146,6 +147,7 @@ public class EtlBatchController {
                 if (memberProgress.getTaskId() != null
                         && id.equals(memberProgress.getBatchId())) {
                     memberRunning.put(memberProgress.getTaskId(), true);
+                    memberProgressRows.put(memberProgress.getTaskId(), memberProgress);
                 }
             }
         }
@@ -154,6 +156,7 @@ public class EtlBatchController {
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
         model.addAttribute("memberNames", memberNames);
+        model.addAttribute("memberProgressRows", memberProgressRows);
         Map<Long, EtlPathStats.Decision> etlPaths = new HashMap<>();
         for (EtlTask member : members) {
             EtlPathStats.Decision decision = EtlPathStats.snapshot(member.getId());
@@ -162,6 +165,8 @@ public class EtlBatchController {
             }
         }
         model.addAttribute("etlPaths", etlPaths);
+        model.addAttribute("etlBatchParallel",
+                com.qqmu.jync.service.etl.EtlBatchParallelStats.snapshot(id));
         EtlProgress progress = etlBatchService.progress(id).orElse(null);
         model.addAttribute("running", etlBatchService.isRunning(id) || progress != null
                 || anyMemberRunning);
@@ -210,10 +215,23 @@ public class EtlBatchController {
         for (EtlTaskRepository.NameOption option : etlTaskService.namesByIds(taskIds)) {
             taskNames.put(option.getId(), option.getName());
         }
+        int retryable = 0;
+        for (EtlRun memberRun : memberRuns) {
+            if (memberRun.getEtlTaskId() != null
+                    && taskIdSet.contains(memberRun.getEtlTaskId())
+                    && !Boolean.TRUE.equals(memberRun.getSuccess())) {
+                retryable++;
+            }
+        }
         model.addAttribute("batch", batch);
         model.addAttribute("run", run);
         model.addAttribute("runs", memberRuns);
         model.addAttribute("taskNames", taskNames);
+        model.addAttribute("retryableCount", retryable);
+        model.addAttribute("running", etlBatchService.isRunning(id));
+        model.addAttribute("retryOfRun",
+                run.getRetryOfRunId() == null ? null
+                        : etlBatchService.batchRun(run.getRetryOfRunId()).orElse(null));
         return "etl-batch-run-detail";
     }
 
@@ -371,6 +389,23 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return EtlNavigation.back(request, "/etl/batches/" + id);
+    }
+
+    /** Retries only the failed/skipped/canceled members of one earlier batch run. */
+    @PostMapping("/{id:\\d+}/runs/{runId}/retry")
+    public String retryFailed(@PathVariable Long id, @PathVariable String runId,
+                              RedirectAttributes flash, HttpServletRequest request) {
+        try {
+            etlBatchService.requireEditable(id, AccessGuard.current());
+            if (etlBatchService.submitRetryFailed(id, runId)) {
+                flash.addFlashAttribute("message", "msg.etl.batch.retry.started");
+            } else {
+                flash.addFlashAttribute("error", "error.etl.batch.running");
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/batches/" + id + "/runs/" + runId;
     }
 
     @PostMapping("/{id}/start")

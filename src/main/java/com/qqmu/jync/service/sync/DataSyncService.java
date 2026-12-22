@@ -2224,8 +2224,12 @@ public class DataSyncService {
                                             String windowSql, List<Object> params,
                                             boolean nullCursorBranch, PendingNullScan pending,
                                             IncrementalWindowCount windowCount) {
-        int threshold = properties.incrementalParallelMinRowsFor(ctx == null ? null
-                : ctx.effectiveTargetType());
+        Integer projectThreshold = ctx == null || ctx.getConfig() == null
+                ? null : ctx.getConfig().getIncrementalParallelMinRows();
+        int threshold = projectThreshold != null
+                ? Math.max(0, projectThreshold)
+                : properties.incrementalParallelMinRowsFor(ctx == null ? null
+                        : ctx.effectiveTargetType());
         if (threshold <= 0 || sourceConn == null || table == null || strategy == null
                 || ctx == null || ctx.getConnectionProvider() == null || params == null
                 || !table.hasPrimaryKey()
@@ -8889,12 +8893,43 @@ public class DataSyncService {
                 // replayable value from its spill file, or a one-shot value from the live
                 // stream up to sync.pg-copy-stream-lob-max-bytes, and spills anything larger
                 // for the batched fallback. The LOB policy stays as before.
+                // Binary COPY encoding follows the TARGET column shape, not the source bind
+                // type: PG-family products share the family but not every text/binary mapping
+                // (jsonb carries a version byte while text does not; a source uuid into a
+                // varchar column must stay text). The catalog snapshot is cached per table.
+                Map<String, Integer> binaryTypeByColumn = typeByColumn;
+                Map<String, String> binaryTypeNameByColumn = typeNameByColumn;
+                if (properties.isPgCopyBaseline() && ctx.getTargetConfig() != null
+                        && PgCopyBridge.familySupported(ctx.getTargetConfig().getType())) {
+                    Map<String, TargetTableVerifier.TargetColumnSnapshot> targetColumns =
+                            targetColumnSnapshot(targetConn, ctx, targetTable);
+                    if (!targetColumns.isEmpty()) {
+                        Map<String, Integer> targetTypes = new HashMap<>();
+                        Map<String, String> targetTypeNames = new HashMap<>();
+                        boolean complete = true;
+                        for (String column : sqlColumns) {
+                            TargetTableVerifier.TargetColumnSnapshot snapshot =
+                                    targetColumns.get(column.toUpperCase(java.util.Locale.ROOT));
+                            if (snapshot == null) {
+                                complete = false;
+                                break;
+                            }
+                            targetTypes.put(column, PgCopyBinaryRenderer.targetJdbcType(snapshot.jdbcType(),
+                                    snapshot.typeName()));
+                            targetTypeNames.put(column, snapshot.typeName());
+                        }
+                        if (complete) {
+                            binaryTypeByColumn = targetTypes;
+                            binaryTypeNameByColumn = targetTypeNames;
+                        }
+                    }
+                }
                 boolean pgBinaryCopy = properties.isPgCopyBaseline()
                         && ctx.getTargetConfig() != null
                         && PgCopyBridge.availableForBinaryCopy(targetConn,
                                 ctx.getTargetConfig().getType())
-                        && PgCopyBinaryRenderer.supportsAll(typeByColumn, typeNameByColumn,
-                                sqlColumns);
+                        && PgCopyBinaryRenderer.supportsAll(binaryTypeByColumn,
+                                binaryTypeNameByColumn, sqlColumns);
                 String baseCopyStatement = properties.isPgCopyBaseline() && insertFirstWrite
                         && !emulated && commitEachBatch && blobColumns.isEmpty()
                         // A table whose streamed values cannot be materialized (the knob is
@@ -9012,7 +9047,10 @@ public class DataSyncService {
                             // writes: the staging insert when staging, so a failed COPY can
                             // still fill staging in batches and keep the set-based merge.
                             ? writeWithPgCopy(targetConn, copySql, writeUpsertSql, sqlColumns,
-                                    bindOrder, typeByColumn, typeNameByColumn, rs, readPlan,
+                                    bindOrder,
+                                    pgBinaryCopy ? binaryTypeByColumn : typeByColumn,
+                                    pgBinaryCopy ? binaryTypeNameByColumn : typeNameByColumn,
+                                    rs, readPlan,
                                     ctx, cleanser, pkTrack, sink, throughput, bulkRows,
                                     spillSession, commitEachBatch,
                                     copyLatch(ctx, targetTable), pgBinaryCopy)

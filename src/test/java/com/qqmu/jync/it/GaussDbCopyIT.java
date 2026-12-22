@@ -413,20 +413,22 @@ class GaussDbCopyIT {
                 dropQuietly(st, schema, table);
                 st.execute("CREATE TABLE " + q(schema, table) + " (id BIGINT PRIMARY KEY,"
                         + " u UUID, j JSON, jb JSONB, tm TIME, ttz TIMETZ,"
-                        + " tstz TIMESTAMPTZ)");
+                        + " tstz TIMESTAMPTZ, ia INTEGER[], ta TEXT[])");
             }
             c.setAutoCommit(false);
             String copySql = PgCopyBridge.copyInSqlWithFormat(
                     "COPY " + q(schema, table)
-                            + " (id, u, j, jb, tm, ttz, tstz) FROM STDIN CSV", true);
+                            + " (id, u, j, jb, tm, ttz, tstz, ia, ta) FROM STDIN CSV", true);
             List<Integer> types = List.of(Types.BIGINT, Types.OTHER, Types.OTHER, Types.OTHER,
-                    Types.TIME, Types.TIME_WITH_TIMEZONE, Types.TIMESTAMP_WITH_TIMEZONE);
+                    Types.TIME, Types.TIME_WITH_TIMEZONE, Types.TIMESTAMP_WITH_TIMEZONE,
+                    Types.ARRAY, Types.ARRAY);
             List<String> typeNames = java.util.Arrays.asList(null, "uuid", "json", "jsonb",
-                    null, null, null);
+                    null, null, null, "_int4", "_text");
             byte[] row = PgCopyBinaryRenderer.renderRow(new Object[]{1L,
                     "123e4567-e89b-12d3-a456-426614174000", "{\"a\":1}", "{\"b\":[1,2]}",
                     "03:04:05.123456", "03:04:05+08:00",
-                    Timestamp.from(java.time.Instant.parse("2026-01-02T03:04:05Z"))},
+                    Timestamp.from(java.time.Instant.parse("2026-01-02T03:04:05Z")),
+                    "{1,NULL,3}", "{x,\"y,z\",NULL}"},
                     types, typeNames);
             try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(c, copySql)) {
                 copy.write(PgCopyBinaryRenderer.HEADER, 0,
@@ -445,10 +447,12 @@ class GaussDbCopyIT {
                          + " jb = '{\"b\":[1,2]}'::jsonb,"
                          + " tm = time '03:04:05.123456',"
                          + " ttz = timetz '03:04:05+08',"
-                         + " tstz = timestamptz '2026-01-02 03:04:05+00' FROM "
+                         + " tstz = timestamptz '2026-01-02 03:04:05+00',"
+                         + " ia[1] = 1 AND ia[2] IS NULL AND ia[3] = 3,"
+                         + " ta[1] = 'x' AND ta[2] = 'y,z' AND ta[3] IS NULL FROM "
                          + q(schema, table) + " WHERE id = 1")) {
                 assertThat(rs.next()).isTrue();
-                for (int i = 1; i <= 6; i++) {
+                for (int i = 1; i <= 8; i++) {
                     assertThat(rs.getBoolean(i)).as("column check " + i).isTrue();
                 }
             } finally {

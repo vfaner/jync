@@ -194,10 +194,15 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
             case Types.TIME_WITH_TIMEZONE:
                 // H2's java.sql.Time drops fractional seconds from getObject(); its string
                 // literal preserves them and both the binary renderer and bind path parse
+                // it. PostgreSQL/openGauss TIMETZ also loses its offset when read as a
+                // java.sql.Time, so its literal is read the same way the sync reader reads
                 // it. Other drivers keep their ordinary temporal object (MySQL's TIME
                 // domain still falls back to the literal when the driver cannot build one).
-                return sourceType == DatabaseType.H2
-                        ? resultSet.getString(oneBasedIndex) : timeValue(oneBasedIndex);
+                if (sourceType == DatabaseType.H2 || (sourceType != null
+                        && sourceType.getFamily() == DatabaseType.DialectFamily.POSTGRES)) {
+                    return resultSet.getString(oneBasedIndex);
+                }
+                return timeValue(oneBasedIndex);
             default:
                 if (sourceType == DatabaseType.TDENGINE) {
                     // The shared reader is what gives TDengine its VARCHAR -> String and

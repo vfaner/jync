@@ -58,7 +58,7 @@ class SystemTuningServiceTest {
 
     @Test
     void baseValuesComeFromApplicationYmlAndAreNotOverriddenByDefault() {
-        assertThat(tuning.items()).hasSize(15)   // + pool / CDC parallel apply（AI 调并发时要连池一起调）
+        assertThat(tuning.items()).hasSize(19)   // + pool / CDC / incremental / ETL parallel tuning
                 .anySatisfy(item -> {
                     assertThat(item.key()).isEqualTo("sync.batch-size");
                     assertThat(item.value()).isEqualTo("500");
@@ -172,6 +172,63 @@ class SystemTuningServiceTest {
         tuning.refresh();
 
         assertThat(properties.getFullLoadFetchSize()).isEqualTo(5000);
+    }
+
+    @Test
+    void incrementalAndEtlParallelTunablesApplyAndValidate() {
+        tuning.apply(Map.of("sync.incremental-parallel-min-rows", "5000",
+                "sync.incremental-pg-copy-min-rows", "2500",
+                "sync.incremental-bulk-min-rows", "750",
+                "sync.etl.batch-parallelism", "4"), List.of(), admin());
+
+        assertThat(properties.getIncrementalParallelMinRows()).isEqualTo(5000);
+        assertThat(properties.getIncrementalPgCopyMinRows()).isEqualTo(2500);
+        assertThat(properties.getIncrementalBulkMinRows()).isEqualTo(750);
+        assertThat(properties.getEtl().getBatchParallelism()).isEqualTo(4);
+        assertThat(rows).containsEntry("sync.etl.batch-parallelism", "4");
+
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.etl.batch-parallelism", "9"), List.of()))
+                .hasMessage("error.system.param.range");
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.incremental-parallel-min-rows", "-1"), List.of()))
+                .hasMessage("error.system.param.range");
+        // 0 is a meaningful "disabled" value, not a missing override.
+        tuning.apply(Map.of("sync.incremental-parallel-min-rows", "0"), List.of(), admin());
+        assertThat(properties.getIncrementalParallelMinRows()).isZero();
+    }
+
+    @Test
+    void perTargetThresholdsApplyResetAndRejectUnknownProducts() {
+        var change = tuning.applyTarget("parallel", "POSTGRESQL", "12000", admin());
+        assertThat(change.key())
+                .isEqualTo("sync.incremental-parallel-min-rows-by-target.POSTGRESQL");
+        assertThat(change.before()).isEqualTo("0");
+        assertThat(change.after()).isEqualTo("12000");
+        assertThat(properties.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isEqualTo(12000);
+        assertThat(tuning.targetOverrides()).hasSize(1);
+
+        tuning.applyTarget("parallel", "POSTGRESQL", "", admin());
+        assertThat(rows).doesNotContainKey(
+                "sync.incremental-parallel-min-rows-by-target.POSTGRESQL");
+        assertThat(properties.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isEqualTo(0);
+        assertThat(tuning.targetOverrides()).isEmpty();
+
+        tuning.applyTarget("bulk", "oracle", "300", admin());
+        assertThat(properties.incrementalBulkMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.ORACLE)).isEqualTo(300);
+
+        assertThatThrownBy(() -> tuning.applyTarget("parallel", "NOT_A_DB", "1", admin()))
+                .hasMessage("error.system.param.invalid");
+        assertThatThrownBy(() -> tuning.applyTarget("other", "POSTGRESQL", "1", admin()))
+                .hasMessage("error.system.param.invalid");
+        assertThatThrownBy(() -> tuning.applyTarget("parallel", "POSTGRESQL", "10000001",
+                admin())).hasMessage("error.system.param.range");
+        assertThatThrownBy(() -> tuning.applyTarget("parallel", "POSTGRESQL", "1",
+                AccessGuard.of("ops1", UserRole.OPS)))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     private AccessGuard admin() {

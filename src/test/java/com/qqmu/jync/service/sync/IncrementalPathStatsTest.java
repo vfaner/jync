@@ -106,6 +106,7 @@ class IncrementalPathStatsTest {
                 null, 30_000L, 30_000L, 1_000_000L);
         IncrementalPathStats.record(7L, "small", IncrementalPathStats.Path.COPY_PASSTHROUGH,
                 null, 2_000L, 2_000L, 1_000_000L);
+        assertThat(IncrementalPathStats.recentWindowRows(7L)).containsExactly(30_000L, 2_000L);
         IncrementalPathStats.ThresholdSuggestion suggestion =
                 IncrementalPathStats.parallelThresholdSuggestion(7L, 0);
         assertThat(suggestion).isNotNull();

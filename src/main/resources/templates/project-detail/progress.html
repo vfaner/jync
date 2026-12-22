@@ -66,7 +66,39 @@
             </span>
         </div>
         <div class="small muted" style="margin:0 0 8px"
-             th:if="${parallelCopyHint != null}" th:text="${parallelCopyHint}">Hint</div>
+             th:if="${parallelCopyHint != null}">
+            <span th:text="${parallelCopyHint}">Hint</span>
+            <code th:if="${parallelCopyHintConfig != null}"
+                  th:text="${parallelCopyHintConfig}">config</code>
+            <button type="button" class="btn btn-ghost btn-sm"
+                    th:if="${parallelCopyHintConfig != null}"
+                    th:attr="data-copy-text=${parallelCopyHintConfig}"
+                    th:text="#{incremental.parallel.copy}">Copy</button>
+            <span th:if="${parallelCopyRecentText != null}"
+                  th:text="${parallelCopyRecentText}">—</span>
+        </div>
+        <div class="small muted" style="margin:0 0 8px"
+             th:if="${parallelMetricsText != null}"
+             th:text="${parallelMetricsText}">metrics</div>
+        <div class="small muted" style="margin:0 0 8px"
+             th:if="${parallelThresholdEffective != null}">
+            <span th:text="#{incremental.parallel.effective(${parallelThresholdEffective}, ${parallelThresholdTarget})}">Effective</span>
+            <span th:if="${parallelThresholdOverride}"
+                  th:text="#{incremental.parallel.sourceProject}">project</span>
+            <span th:unless="${parallelThresholdOverride}"
+                  th:text="#{incremental.parallel.sourceGlobal}">global</span>
+            <form method="post" style="display:inline-flex;gap:6px;align-items:center;margin:0 0 0 8px"
+                  th:if="${access.canEdit(project.ownerUsername) and !project.enabled and !lockHeld}"
+                  th:action="@{/projects/{id}/progress/parallel-threshold(id=${project.id})}">
+                <input type="number" min="0" max="10000000" name="minRows" class="input mono"
+                       style="width:110px" th:value="${parallelThresholdProject}"
+                       th:placeholder="${parallelThresholdGlobal}"
+                       th:attr="aria-label=#{incremental.parallel.thresholdLabel}">
+                <button type="submit" class="btn btn-primary btn-sm"
+                        th:text="#{common.save}">Save</button>
+                <span class="help" th:text="#{incremental.parallel.thresholdHelp}">0 disables; blank follows global</span>
+            </form>
+        </div>
         <div th:if="${#lists.isEmpty(tableStatuses)}" class="empty">
             <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hourglass'"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>

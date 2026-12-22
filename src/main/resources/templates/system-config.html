@@ -770,6 +770,103 @@
                 </div>
             </div>
 
+            <!-- 运行时性能参数：保存进元数据库并立即写入当前实例，无需重启；清空输入框恢复 yml 默认。 -->
+            <div class="card" data-sc-group="ops" th:if="${tuningItems != null}">
+                <div class="card-head">
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
+                        <span th:text="#{systemConfig.tuning.title}">Runtime performance parameters</span></h2>
+                </div>
+                <div class="card-body">
+                    <p class="help" style="margin:0 0 14px"
+                       th:text="#{systemConfig.tuning.help}">Changes apply immediately without a restart. Clear a value to restore the configuration-file default.</p>
+                    <div class="tbl-wrap">
+                        <table class="tbl">
+                            <thead>
+                            <tr>
+                                <th th:text="#{systemConfig.tuning.parameter}">Parameter</th>
+                                <th th:text="#{systemConfig.tuning.effective}">Effective value</th>
+                                <th th:text="#{systemConfig.tuning.source}">Source</th>
+                                <th th:text="#{systemConfig.tuning.range}">Range</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            <tr th:each="item : ${tuningItems}">
+                                <td class="mono small" th:text="${item.key()}">sync.batch-size</td>
+                                <td>
+                                    <form method="post" th:action="@{/system-config/tuning}"
+                                          style="display:inline-flex;gap:6px;align-items:center">
+                                        <input type="hidden" name="key" th:value="${item.key()}">
+                                        <input class="input mono" name="value" style="width:140px"
+                                               th:value="${item.value()}"
+                                               th:attr="aria-label=${item.key()}">
+                                        <button type="submit" class="btn btn-primary btn-sm"
+                                                th:text="#{common.save}">Save</button>
+                                    </form>
+                                </td>
+                                <td>
+                                    <span class="chip chip-ok" th:if="${item.overridden()}"
+                                          th:text="#{systemConfig.tuning.overridden}">Override</span>
+                                    <span class="chip" th:unless="${item.overridden()}"
+                                          th:text="#{systemConfig.tuning.default}">Default</span>
+                                    <span class="small muted mono" th:text="${item.base()}">500</span>
+                                </td>
+                                <td class="small muted"
+                                    th:text="${item.min() != null
+                                             ? item.min() + ' .. ' + item.max() : 'true / false'}">1 .. 8</td>
+                            </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <h3 style="margin:18px 0 8px"
+                        th:text="#{systemConfig.tuning.targetTitle}">Per-target incremental thresholds</h3>
+                    <p class="help" style="margin:0 0 10px"
+                       th:text="#{systemConfig.tuning.targetHelp}">A per-target value overrides the global threshold for that target product. A project-level value, when set, takes precedence.</p>
+                    <div class="tbl-wrap" th:if="${tuningTargetOverrides != null and !#lists.isEmpty(tuningTargetOverrides)}">
+                        <table class="tbl">
+                            <thead>
+                            <tr>
+                                <th th:text="#{systemConfig.tuning.parameter}">Parameter</th>
+                                <th th:text="#{systemConfig.tuning.effective}">Effective value</th>
+                                <th th:text="#{systemConfig.tuning.range}">Default</th>
+                                <th></th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            <tr th:each="target : ${tuningTargetOverrides}">
+                                <td class="mono small" th:text="${target.key()}">key</td>
+                                <td class="mono" th:text="${target.value()}">1000</td>
+                                <td class="mono small muted" th:text="${target.base()}">0</td>
+                                <td>
+                                    <form method="post" th:action="@{/system-config/tuning-target}"
+                                          style="display:inline">
+                                        <input type="hidden" name="kind" th:value="${target.kind()}">
+                                        <input type="hidden" name="databaseType" th:value="${target.databaseType()}">
+                                        <input type="hidden" name="value" value="">
+                                        <button type="submit" class="btn btn-ghost btn-sm"
+                                                th:text="#{systemConfig.tuning.reset}">Reset</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <form method="post" th:action="@{/system-config/tuning-target}"
+                          style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+                        <select class="select" name="kind">
+                            <option value="parallel" th:text="#{systemConfig.tuning.kindParallel}">Incremental parallel</option>
+                            <option value="bulk" th:text="#{systemConfig.tuning.kindBulk}">Incremental bulk</option>
+                        </select>
+                        <select class="select" name="databaseType">
+                            <option th:each="type : ${tuningTargetTypes}" th:value="${type}" th:text="${type}">POSTGRESQL</option>
+                        </select>
+                        <input class="input mono" name="value" type="number" min="0" max="10000000"
+                               style="width:140px" th:placeholder="#{systemConfig.tuning.valuePlaceholder}">
+                        <button type="submit" class="btn btn-primary btn-sm"
+                                th:text="#{common.save}">Save</button>
+                    </form>
+                </div>
+            </div>
+
             <div class="ops-grid">
             <!-- 诊断包：POST 下载 zip，CSRF 由 Thymeleaf 表单自动注入。整页仅管理员可访问，
                  所以不需要再按角色判断。 -->

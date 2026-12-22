@@ -4,6 +4,8 @@ package com.qqmu.jync.model;
 public enum EtlRunTrigger {
     MANUAL,
     SCHEDULE,
+    /** Re-run of the failed/skipped members of one earlier batch run. */
+    RETRY,
     /** A node of an ETL workflow DAG. */
     WORKFLOW,
     /**

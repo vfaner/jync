@@ -82,6 +82,14 @@ public class EtlBatchRun {
     @Column(name = "rows_written", nullable = false)
     private Long rowsWritten;
 
+    /** Member worker count used by this run (1 when sequential). */
+    @Column(name = "parallelism")
+    private Integer parallelism;
+
+    /** When this was a retry, the run whose failed/skipped members were selected. */
+    @Column(name = "retry_of_run_id", length = 64)
+    private String retryOfRunId;
+
     /**
      * No member succeeded. The run is a failure, not a partial success; the list and history
      * badges use this so an all-failed batch never reads as "partial".

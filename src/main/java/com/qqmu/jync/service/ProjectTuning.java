@@ -36,6 +36,7 @@ public final class ProjectTuning {
 
     public static final int MAX_BATCH_SIZE = 20_000;
     public static final int MAX_PARALLELISM = FullLoadCapacity.MAX_PARALLELISM;
+    public static final int MAX_INCREMENTAL_PARALLEL_MIN_ROWS = 10_000_000;
     public static final long MIN_POLL_INTERVAL_MS = 200L;
     public static final long MAX_POLL_INTERVAL_MS = 86_400_000L;
     public static final long MIN_CDC_IDLE_POLL_MS = CdcReconnectBackoff.MIN_IDLE_POLL_MS;
@@ -45,6 +46,8 @@ public final class ProjectTuning {
         BATCH_SIZE("batchSize", "option.batchSize", 1, MAX_BATCH_SIZE),
         FULL_LOAD_PARALLELISM("fullLoadParallelism", "option.fullLoadParallelism",
                 1, MAX_PARALLELISM),
+        INCREMENTAL_PARALLEL_MIN_ROWS("incrementalParallelMinRows",
+                "option.incrementalParallelMinRows", 0, MAX_INCREMENTAL_PARALLEL_MIN_ROWS),
         POLL_INTERVAL_MS("pollIntervalMs", "option.pollInterval",
                 MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS),
         CDC_IDLE_POLL_MS("cdcIdlePollMs", "option.cdcIdlePoll",
@@ -129,6 +132,8 @@ public final class ProjectTuning {
             switch (change.field()) {
                 case BATCH_SIZE -> config.setBatchSize((int) value);
                 case FULL_LOAD_PARALLELISM -> config.setFullLoadParallelism((int) value);
+                case INCREMENTAL_PARALLEL_MIN_ROWS ->
+                        config.setIncrementalParallelMinRows((int) value);
                 case POLL_INTERVAL_MS -> config.setPollIntervalMs(value);
                 case CDC_IDLE_POLL_MS -> config.setCdcIdlePollMs(value);
             }
@@ -151,16 +156,22 @@ public final class ProjectTuning {
                     ? null : config.getBatchSize().longValue();
             case FULL_LOAD_PARALLELISM -> config.getFullLoadParallelism() == null
                     ? null : config.getFullLoadParallelism().longValue();
+            case INCREMENTAL_PARALLEL_MIN_ROWS ->
+                    config.getIncrementalParallelMinRows() == null
+                            ? null : config.getIncrementalParallelMinRows().longValue();
             case POLL_INTERVAL_MS -> config.getPollIntervalMs();
             case CDC_IDLE_POLL_MS -> config.getCdcIdlePollMs();
         };
+        if (field == Field.INCREMENTAL_PARALLEL_MIN_ROWS) {
+            return value == null ? null : Math.max(0L, value);
+        }
         return value == null || value <= 0 ? null : value;
     }
 
     private static boolean appliesTo(Field field, CaptureStrategy strategy,
                                      SyncTargetKind targetKind) {
         return switch (field) {
-            case BATCH_SIZE, FULL_LOAD_PARALLELISM -> true;
+            case BATCH_SIZE, FULL_LOAD_PARALLELISM, INCREMENTAL_PARALLEL_MIN_ROWS -> true;
             // A Redis target has no Quartz trigger at all: the interval would be dead config.
             case POLL_INTERVAL_MS -> !strategy.isLogCdc()
                     && !targetKind.isEventTarget();

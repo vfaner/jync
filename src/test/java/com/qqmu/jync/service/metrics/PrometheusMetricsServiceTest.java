@@ -12,7 +12,9 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.AppMetricSample;
 import com.qqmu.jync.model.DbMetricSample;
 import com.qqmu.jync.model.TaskMetricSample;
@@ -81,6 +83,35 @@ class PrometheusMetricsServiceTest {
                 .contains("jync_app_system_memory_ratio 0.55")
                 .contains("jync_app_disk_usage_ratio 0.61")
                 .contains("jync_app_last_sample_timestamp_seconds 1793527200");
+    }
+
+    @Test
+    void runtimeTuningAndEffectiveParallelThresholdsAreExposed() {
+        SyncProperties properties = new SyncProperties();
+        properties.setIncrementalParallelMinRows(3000);
+        properties.getIncrementalParallelMinRowsByTarget()
+                .put("OPENGAUSS", 7000);
+        properties.getEtl().setBatchParallelism(4);
+        com.qqmu.jync.service.settings.SystemTuningService tuning =
+                mock(com.qqmu.jync.service.settings.SystemTuningService.class);
+        when(tuning.items()).thenReturn(List.of(
+                new com.qqmu.jync.service.settings.SystemTuningService.Item(
+                        "sync.incremental-parallel-min-rows", "3000", "0", true, "INT",
+                        0L, 10_000_000L),
+                new com.qqmu.jync.service.settings.SystemTuningService.Item(
+                        "sync.adaptive-chunk-size", "true", "true", false, "BOOLEAN",
+                        null, null)));
+        ReflectionTestUtils.setField(service, "properties", properties);
+        ReflectionTestUtils.setField(service, "tuning", tuning);
+
+        String body = service.scrape();
+
+        assertThat(body)
+                .contains("jync_system_tuning_value{key=\"sync.incremental-parallel-min-rows\"} 3000")
+                .contains("jync_system_tuning_value{key=\"sync.adaptive-chunk-size\"} 1")
+                .contains("jync_incremental_parallel_min_rows_effective{target=\"POSTGRESQL\"} 3000")
+                .contains("jync_incremental_parallel_min_rows_effective{target=\"OPENGAUSS\"} 7000")
+                .contains("jync_etl_batch_parallelism_configured 4");
     }
 
     @Test

@@ -86,6 +86,26 @@ class ProjectTuningTest {
     }
 
     @Test
+    void incrementalParallelThresholdAcceptsZeroAndPositiveWithinItsBounds() {
+        SyncConfig config = polling();
+        ProjectTuning.apply(config, ProjectTuning.validate(config,
+                Map.of("incrementalParallelMinRows", 0L)));
+        assertThat(config.getIncrementalParallelMinRows()).isZero();
+        assertThat(ProjectTuning.view(config)).containsEntry("incrementalParallelMinRows", 0L);
+
+        ProjectTuning.apply(config, ProjectTuning.validate(config,
+                Map.of("incrementalParallelMinRows", 5000L)));
+        assertThat(config.getIncrementalParallelMinRows()).isEqualTo(5000);
+        assertThatThrownBy(() -> ProjectTuning.validate(config,
+                Map.of("incrementalParallelMinRows", -1L)))
+                .hasMessage("error.support.param.range");
+        assertThatThrownBy(() -> ProjectTuning.validate(config,
+                Map.of("incrementalParallelMinRows",
+                        (long) ProjectTuning.MAX_INCREMENTAL_PARALLEL_MIN_ROWS + 1L)))
+                .hasMessage("error.support.param.range");
+    }
+
+    @Test
     void cursorAndScheduleRulesFollowTheStrategyAndTarget() {
         SyncConfig polling = polling();
         polling.setTables(new java.util.LinkedHashSet<>(java.util.List.of("ORDERS")));

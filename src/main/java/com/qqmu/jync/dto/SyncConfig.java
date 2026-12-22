@@ -95,6 +95,14 @@ public class SyncConfig {
     private Integer fullLoadParallelism;
 
     /**
+     * Minimum incremental window row count before the project splits the window into primary
+     * key ranges and copies them with parallel workers; null follows the global/target default
+     * ({@code sync.incremental-parallel-min-rows[-by-target]}) and 0 disables parallel windows
+     * for this project.
+     */
+    private Integer incrementalParallelMinRows;
+
+    /**
      * Explicit cursor column per table, e.g. {@code {"orders": "updated_at"}}.
      * Overrides auto-detection, which is a heuristic and can pick the wrong column.
      */

@@ -1056,15 +1056,42 @@ public class ProjectController {
                 : databaseConfigService.findById(project.getTargetDbId())
                         .map(DatabaseConfig::effectiveType).orElse(null);
         if (targetType != null) {
+            Integer projectThreshold = config.getIncrementalParallelMinRows();
+            int globalThreshold = properties.incrementalParallelMinRowsFor(targetType);
+            int effectiveThreshold = projectThreshold != null
+                    ? Math.max(0, projectThreshold) : globalThreshold;
+            model.addAttribute("parallelThresholdProject", projectThreshold);
+            model.addAttribute("parallelThresholdGlobal", globalThreshold);
+            model.addAttribute("parallelThresholdEffective", effectiveThreshold);
+            model.addAttribute("parallelThresholdOverride",
+                    projectThreshold != null && projectThreshold == effectiveThreshold);
+            model.addAttribute("parallelThresholdTarget", targetType.name());
             IncrementalPathStats.ThresholdSuggestion suggestion =
-                    IncrementalPathStats.parallelThresholdSuggestion(id,
-                            properties.incrementalParallelMinRowsFor(targetType));
+                    IncrementalPathStats.parallelThresholdSuggestion(id, effectiveThreshold);
             if (suggestion != null) {
                 model.addAttribute("parallelCopyHint", messages.get(
                         "incremental.parallel.hint", LocaleContextHolder.getLocale(),
                         suggestion.observedRows(), targetType.name(),
                         suggestion.suggestedMinRows()));
+                model.addAttribute("parallelCopyHintConfig",
+                        "sync.incremental-parallel-min-rows-by-target."
+                                + targetType.name() + "=" + suggestion.suggestedMinRows());
+                java.util.List<Long> recent = IncrementalPathStats.recentWindowRows(id);
+                if (!recent.isEmpty()) {
+                    model.addAttribute("parallelCopyRecentText", messages.get(
+                            "incremental.parallel.recent",
+                            LocaleContextHolder.getLocale(),
+                            recent.stream().map(String::valueOf)
+                                    .collect(java.util.stream.Collectors.joining(" → "))));
+                }
             }
+        }
+        long parallelFallback = IncrementalPathStats.parallelFallbackCount();
+        long parallelBlocked = IncrementalPathStats.parallelBlockedCount();
+        if (parallelFallback > 0 || parallelBlocked > 0) {
+            model.addAttribute("parallelMetricsText", messages.get(
+                    "incremental.parallel.metrics", LocaleContextHolder.getLocale(),
+                    parallelFallback, parallelBlocked));
         }
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {
@@ -1434,6 +1461,31 @@ public class ProjectController {
      * missing #cdc-card as "reload the page" and lets the full detail route (or the login
      * redirect) show the real state.
      */
+    /** Sets or clears this project's incremental parallel row threshold without a restart. */
+    @PostMapping("/{id}/progress/parallel-threshold")
+    public String saveParallelThreshold(@PathVariable Long id,
+                                        @RequestParam(required = false) String minRows,
+                                        RedirectAttributes flash) {
+        try {
+            Integer value = null;
+            if (minRows != null && !minRows.isBlank()) {
+                try {
+                    value = Integer.parseInt(minRows.trim());
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("error.project.parallelThreshold.range");
+                }
+            }
+            projectService.updateParallelThreshold(id, value, AccessGuard.current());
+            flash.addFlashAttribute("message", value == null
+                    ? "msg.project.parallelThreshold.reset"
+                    : "msg.project.parallelThreshold.saved");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.project.parallelThreshold.range" : e.getMessage());
+        }
+        return "redirect:/projects/" + id;
+    }
+
     /** Parsed config cache for polling fragments; keyed by project id + updatedAt. */
     private record CachedProjectConfig(java.time.Instant updatedAt,
                                        com.qqmu.jync.dto.SyncConfig config) {

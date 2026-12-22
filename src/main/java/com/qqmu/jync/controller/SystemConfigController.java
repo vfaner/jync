@@ -14,6 +14,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.audit.AuditDetail;
+import com.qqmu.jync.service.auth.AccessGuard;
 import com.qqmu.jync.service.settings.AiAvailability;
 import com.qqmu.jync.service.settings.RequireHttpsResolver;
 import com.qqmu.jync.service.settings.SystemSettingKey;
@@ -60,6 +61,9 @@ public class SystemConfigController {
     /** 飞书机器人接入设置（页面存储，回落 sync.ai.bridge.feishu.*）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.ai.bridge.FeishuBridgeSettings feishuBridgeSettings;
+    /** 运行时性能参数（已在白名单内，保存后无需重启）；可选以保持切片测试。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SystemTuningService systemTuning;
 
     public SystemConfigController(RequireHttpsResolver requireHttps,
                                   UpdateCheckResolver updateCheck,
@@ -145,7 +149,78 @@ public class SystemConfigController {
                 securityPolicy == null ? null : securityPolicy.policy();
         model.addAttribute("securityPolicy", policy);
         model.addAttribute("baselineChecks", baselineChecks(policy, https, request));
+        if (systemTuning != null) {
+            model.addAttribute("tuningItems", systemTuning.items());
+            model.addAttribute("tuningTargetOverrides", systemTuning.targetOverrides());
+        }
+        model.addAttribute("tuningTargetTypes",
+                java.util.Arrays.stream(com.qqmu.jync.model.DatabaseType.values())
+                        .map(Enum::name).toList());
         return "system-config";
+    }
+
+    /**
+     * Saves one whitelisted runtime performance parameter. An empty value clears the stored
+     * override and returns to the application.yml base. The change applies to the live
+     * properties bean immediately and is audited with its old and new values.
+     */
+    @PostMapping("/system-config/tuning")
+    public String saveTuning(@RequestParam String key,
+                             @RequestParam(required = false) String value,
+                             HttpServletRequest request,
+                             RedirectAttributes flash) {
+        if (systemTuning == null) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        try {
+            AccessGuard actor = AccessGuard.current();
+            var changes = value == null || value.isBlank()
+                    ? systemTuning.preview(java.util.Map.of(), java.util.List.of(key))
+                    : systemTuning.preview(java.util.Map.of(key, value), java.util.List.of());
+            if (value == null || value.isBlank()) {
+                systemTuning.apply(java.util.Map.of(), java.util.List.of(key), actor);
+            } else {
+                systemTuning.apply(java.util.Map.of(key, value), java.util.List.of(), actor);
+            }
+            for (var change : changes) {
+                audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                        AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                                change.key(), change.before(), change.after()));
+            }
+            flash.addFlashAttribute("message", "msg.systemConfig.tuning.saved");
+        } catch (IllegalArgumentException | IllegalStateException
+                 | org.springframework.security.access.AccessDeniedException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.systemConfig.setting.invalid" : e.getMessage());
+        }
+        return "redirect:/system-config";
+    }
+
+    /** Saves or clears one per-target incremental threshold override. */
+    @PostMapping("/system-config/tuning-target")
+    public String saveTuningTarget(@RequestParam String kind,
+                                   @RequestParam String databaseType,
+                                   @RequestParam(required = false) String value,
+                                   HttpServletRequest request,
+                                   RedirectAttributes flash) {
+        if (systemTuning == null) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        try {
+            var change = systemTuning.applyTarget(kind, databaseType, value,
+                    AccessGuard.current());
+            audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                    AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                            change.key(), change.before(), change.after()));
+            flash.addFlashAttribute("message", "msg.systemConfig.tuning.saved");
+        } catch (IllegalArgumentException | IllegalStateException
+                 | org.springframework.security.access.AccessDeniedException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.systemConfig.setting.invalid" : e.getMessage());
+        }
+        return "redirect:/system-config";
     }
 
     /**

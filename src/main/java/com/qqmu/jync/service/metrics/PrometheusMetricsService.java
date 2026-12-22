@@ -47,6 +47,12 @@ public class PrometheusMetricsService {
     private final AppMetricSampleRepository appSamples;
     private final DatabaseConfigRepository configRepository;
     private final ProjectRepository projectRepository;
+    /** Optional so hand-built unit tests can skip tuning gauges. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties properties;
+    /** Optional for the same reason; exposes the effective runtime tuning whitelist. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SystemTuningService tuning;
 
     public PrometheusMetricsService(DbMetricSampleRepository dbSamples,
                                     TaskMetricSampleRepository taskSamples,
@@ -71,6 +77,7 @@ public class PrometheusMetricsService {
         appendFullLoadPaths(out);
         appendIncrementalPaths(out);
         appendEtlPaths(out);
+        appendTuning(out);
         return out.toString();
     }
 
@@ -291,6 +298,59 @@ public class PrometheusMetricsService {
                     number(parallelFallback));
             sample(out, "jync_incremental_parallel_blocked_total", "",
                     number(parallelBlocked));
+        }
+    }
+
+    /**
+     * Effective runtime tuning values, so dashboards and alerts see the same numbers the
+     * system settings page shows. Numeric values only; booleans are exported as 0/1.
+     */
+    private void appendTuning(StringBuilder out) {
+        if (tuning != null) {
+            List<com.qqmu.jync.service.settings.SystemTuningService.Item> items;
+            try {
+                items = tuning.items();
+            } catch (RuntimeException e) {
+                // A metadata-store hiccup must not turn the whole scrape into a 500; the
+                // tuning gauges are simply omitted until the next scrape.
+                items = List.of();
+            }
+            if (!items.isEmpty()) {
+                heading(out, "jync_system_tuning_value", "gauge",
+                        "Effective runtime performance parameter value (booleans as 0/1).");
+                for (var item : items) {
+                    String value = item.value();
+                    String numeric;
+                    if ("true".equalsIgnoreCase(value)) {
+                        numeric = "1";
+                    } else if ("false".equalsIgnoreCase(value)) {
+                        numeric = "0";
+                    } else {
+                        try {
+                            numeric = new BigDecimal(value.trim()).toPlainString();
+                        } catch (RuntimeException e) {
+                            continue;
+                        }
+                    }
+                    sample(out, "jync_system_tuning_value", label("key", item.key()),
+                            numeric);
+                }
+            }
+        }
+        if (properties != null) {
+            heading(out, "jync_incremental_parallel_min_rows_effective", "gauge",
+                    "Effective incremental parallel row threshold for each target product "
+                            + "(global or per-target; per-project overrides are applied per run).");
+            for (com.qqmu.jync.model.DatabaseType type :
+                    com.qqmu.jync.model.DatabaseType.values()) {
+                sample(out, "jync_incremental_parallel_min_rows_effective",
+                        label("target", type.name()),
+                        number(properties.incrementalParallelMinRowsFor(type)));
+            }
+            heading(out, "jync_etl_batch_parallelism_configured", "gauge",
+                    "Configured ETL batch member worker count (1 keeps sequential order).");
+            sample(out, "jync_etl_batch_parallelism_configured", "",
+                    number(properties.getEtl().getBatchParallelism()));
         }
     }
 

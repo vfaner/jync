@@ -783,30 +783,66 @@ public class CdcOperationsService {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
         }
-        try (Connection conn = dataSourceManager.getConnection(source);
-             java.sql.PreparedStatement ps = conn.prepareStatement(
-                     "SELECT restart_lsn, confirmed_flush_lsn FROM pg_replication_slots"
-                             + " WHERE slot_name = ? AND database = current_database()")) {
-            ps.setString(1, slot);
-            try (java.sql.ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new IllegalArgumentException("error.cdc.external.pgSlotMissing");
-                }
-                // A never-consumed slot reports confirmed_flush_lsn = NULL; restart_lsn is
-                // the real earliest WAL the slot can still deliver.
-                String restart = rs.getString(1);
-                String confirmed = rs.getString(2);
-                if (restart == null
-                        || CdcPositionStore.compareLsn(restart, lsn) > 0
-                        || (confirmed != null
-                                && CdcPositionStore.compareLsn(confirmed, lsn) > 0)) {
-                    throw new IllegalArgumentException("error.cdc.external.pgSlotAhead");
-                }
+        try (Connection conn = dataSourceManager.getConnection(source)) {
+            PgSlotPositions positions = readPgSlotPositions(conn, slot);
+            if (positions == null) {
+                throw new IllegalArgumentException("error.cdc.external.pgSlotMissing");
+            }
+            // A never-consumed slot reports confirmed_flush = NULL; restart_lsn is
+            // the real earliest WAL the slot can still deliver.
+            if (positions.restart() == null
+                    || CdcPositionStore.compareLsn(positions.restart(), lsn) > 0
+                    || (positions.confirmed() != null
+                            && CdcPositionStore.compareLsn(positions.confirmed(), lsn) > 0)) {
+                throw new IllegalArgumentException("error.cdc.external.pgSlotAhead");
             }
         } catch (SQLException e) {
             log.warn("Could not read PG replication slot '{}' for the external baseline: {}",
                     slot, e.getMessage());
             throw new IllegalArgumentException("error.cdc.external.probeFailed", e);
+        }
+    }
+
+    private record PgSlotPositions(String restart, String confirmed) {
+    }
+
+    /**
+     * Reads a PG-family slot's restart and confirmed position. Native PostgreSQL and
+     * KingbaseES expose {@code confirmed_flush_lsn}; GaussDB uses {@code confirmed_flush}.
+     * A failed first statement can abort an open transaction, so roll back before retrying.
+     */
+    private static PgSlotPositions readPgSlotPositions(Connection conn, String slot)
+            throws SQLException {
+        String base = "SELECT restart_lsn, %s FROM pg_replication_slots"
+                + " WHERE slot_name = ? AND database = current_database()";
+        try {
+            return queryPgSlotPositions(conn, String.format(base, "confirmed_flush_lsn"), slot);
+        } catch (SQLException first) {
+            boolean missingColumn = "42703".equals(first.getSQLState())
+                    || (first.getMessage() != null
+                        && first.getMessage().toLowerCase(java.util.Locale.ROOT)
+                                .contains("confirmed_flush_lsn"));
+            if (!missingColumn) {
+                throw first;
+            }
+            if (!conn.getAutoCommit()) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                    // The retry below reports whatever the connection can still do.
+                }
+            }
+            return queryPgSlotPositions(conn, String.format(base, "confirmed_flush"), slot);
+        }
+    }
+
+    private static PgSlotPositions queryPgSlotPositions(Connection conn, String sql,
+                                                        String slot) throws SQLException {
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, slot);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? new PgSlotPositions(rs.getString(1), rs.getString(2)) : null;
+            }
         }
     }
 

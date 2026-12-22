@@ -34,6 +34,7 @@
   var bindEtlSourceKind = Jync.bindEtlSourceKind;
   var bindEtlWriteMode = Jync.bindEtlWriteMode;
   var bindExternalBaselineReverify = Jync.bindExternalBaselineReverify;
+  var bindCopyText = Jync.bindCopyText;
   var bindExternalScopeBackfill = Jync.bindExternalScopeBackfill;
   var bindFanoutStatusRefresh = Jync.bindFanoutStatusRefresh;
   var bindFanoutTable = Jync.bindFanoutTable;
@@ -130,6 +131,7 @@
     callBind(bindCdcRefresh);
     callBind(bindExternalScopeBackfill);
     callBind(bindExternalBaselineReverify);
+    callBind(bindCopyText);
     callBind(bindBatchCheck);
     callBind(bindPreviewCellCopy);
     callBind(bindFullLoadRefresh, callBind(bindProgressFilter));

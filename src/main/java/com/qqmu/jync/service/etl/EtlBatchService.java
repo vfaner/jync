@@ -36,6 +36,7 @@ import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTargetKind;
+import com.qqmu.jync.model.EtlRun;
 import com.qqmu.jync.model.EtlRunTrigger;
 import com.qqmu.jync.model.EtlBatchRun;
 import com.qqmu.jync.model.EtlTask;
@@ -986,6 +987,51 @@ public class EtlBatchService {
     }
 
     public boolean submit(Long batchId, EtlRunTrigger trigger) {
+        return submitSelected(batchId, trigger, null, null);
+    }
+
+    /**
+     * Queues a retry of only the members that failed, were skipped, or were canceled in the
+     * given earlier run. Member rows already successful in that run are not executed again;
+     * each retried member keeps its existing checkpoints, so a partially loaded table resumes
+     * from its saved position.
+     */
+    public boolean submitRetryFailed(Long batchId, String sourceRunId) {
+        if (!batchRepository.existsById(batchId)) {
+            throw new IllegalArgumentException("error.etl.batch.not.found");
+        }
+        EtlBatchRun source = sourceRunId == null ? null
+                : batchRunRepository.findById(sourceRunId).orElse(null);
+        if (source == null || !batchId.equals(source.getBatchId())) {
+            throw new IllegalArgumentException("error.etl.batch.run.notFound");
+        }
+        List<EtlTask> current = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        if (current.isEmpty()) {
+            throw new IllegalStateException("error.etl.batch.empty");
+        }
+        Set<Long> currentIds = new LinkedHashSet<>();
+        for (EtlTask member : current) {
+            if (member.getId() != null) {
+                currentIds.add(member.getId());
+            }
+        }
+        Set<Long> failedIds = new LinkedHashSet<>();
+        for (EtlRun memberRun : taskService.runsForBatchRun(sourceRunId)) {
+            Long taskId = memberRun.getEtlTaskId();
+            if (taskId != null && currentIds.contains(taskId)
+                    && !Boolean.TRUE.equals(memberRun.getSuccess())) {
+                failedIds.add(taskId);
+            }
+        }
+        if (failedIds.isEmpty()) {
+            throw new IllegalStateException("error.etl.batch.retry.none");
+        }
+        return submitSelected(batchId, EtlRunTrigger.RETRY,
+                new ArrayList<>(failedIds), sourceRunId);
+    }
+
+    private boolean submitSelected(Long batchId, EtlRunTrigger trigger,
+                                   List<Long> onlyTaskIds, String retryOfRunId) {
         if (!batchRepository.existsById(batchId)) {
             // A stale tab pressing Run: "no tables yet" would send the operator looking in the
             // wrong place.
@@ -994,7 +1040,8 @@ public class EtlBatchService {
         if (!guard.tryAcquire(batchKey(batchId))) {
             // Do not create a bogus SKIPPED batch history row on every other cluster node
             // when this node's cron firing loses the race to the lease winner.
-            if (trigger == EtlRunTrigger.MANUAL || guard.isRunning(batchKey(batchId))) {
+            if (trigger == EtlRunTrigger.MANUAL || trigger == EtlRunTrigger.RETRY
+                    || guard.isRunning(batchKey(batchId))) {
                 recordSkipped(batchId, trigger, "already running");
             }
             return false;
@@ -1002,19 +1049,32 @@ public class EtlBatchService {
         EtlRunControl.Handle control = null;
         try {
             List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            if (onlyTaskIds != null) {
+                Set<Long> selected = new LinkedHashSet<>(onlyTaskIds);
+                members = members.stream()
+                        .filter(member -> member.getId() != null
+                                && selected.contains(member.getId()))
+                        .toList();
+                if (members.isEmpty()) {
+                    throw new IllegalStateException("error.etl.batch.retry.none");
+                }
+            }
             if (members.isEmpty()) {
                 throw new IllegalStateException("error.etl.batch.empty");
             }
+            final List<Long> selectedIds = onlyTaskIds == null ? null
+                    : List.copyOf(onlyTaskIds);
+            final int memberCount = members.size();
             // Registered before queueing, so "running" and "cancelable" become true together.
             control = runControl.registerBatch(batchId);
             // Shared row from submit time: a queued batch is visible and cancelable on
             // another node before a worker picks it up.
-            progressStore.queueBatch(batchId, trigger, members.size(), Instant.now(),
+            progressStore.queueBatch(batchId, trigger, memberCount, Instant.now(),
                     control.runToken());
             EtlRunControl.Handle queued = control;
             executor.execute(() -> {
                 try {
-                    execute(batchId, trigger, queued);
+                    execute(batchId, trigger, queued, selectedIds, retryOfRunId);
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
@@ -1096,9 +1156,26 @@ public class EtlBatchService {
 
     /** {@code provided} is the handle submit registered before queueing; null registers one. */
     void execute(Long batchId, EtlRunTrigger trigger, EtlRunControl.Handle provided) {
+        execute(batchId, trigger, provided, null, null);
+    }
+
+    /**
+     * Runs all members, or only {@code onlyTaskIds} when a failed-member retry selected a
+     * subset. The member filter is applied to the freshly loaded member list so a task removed
+     * after submit is never executed by a stale id.
+     */
+    void execute(Long batchId, EtlRunTrigger trigger, EtlRunControl.Handle provided,
+                 List<Long> onlyTaskIds, String retryOfRunId) {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
-        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        List<EtlTask> allMembers = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        List<EtlTask> members = allMembers;
+        if (onlyTaskIds != null) {
+            Set<Long> selected = new LinkedHashSet<>(onlyTaskIds);
+            members = allMembers.stream()
+                    .filter(member -> member.getId() != null && selected.contains(member.getId()))
+                    .toList();
+        }
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
         EtlRunControl.Handle control = provided != null
@@ -1107,6 +1184,7 @@ public class EtlBatchService {
         int ok = 0;
         int failed = 0;
         int skipped = 0;
+        int usedParallelism = 1;
         long rowsRead = 0;
         long rowsWritten = 0;
         boolean leaseLost = false;
@@ -1119,6 +1197,7 @@ public class EtlBatchService {
                         : properties.getEtl().getBatchParallelism();
                 int parallelism = Math.min(8, Math.max(1, configuredParallelism));
                 if (parallelism <= 1 || members.size() <= 1) {
+                    usedParallelism = 1;
                     try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
                         for (EtlTask member : members) {
                             if (guard.isLeaseLost(batchKey(batchId))) {
@@ -1174,6 +1253,7 @@ public class EtlBatchService {
                         }
                     }
                 } else {
+                    usedParallelism = parallelism;
                     AtomicInteger okCount = new AtomicInteger();
                     AtomicInteger failedCount = new AtomicInteger();
                     AtomicInteger skippedCount = new AtomicInteger();
@@ -1183,7 +1263,12 @@ public class EtlBatchService {
                     AtomicBoolean leaseLostFlag = new AtomicBoolean();
                     AtomicBoolean canceledFlag = new AtomicBoolean();
                     int poolSize = Math.max(2, parallelism + 1);
-                    EtlBatchParallelStats.recordRun();
+                    EtlBatchParallelStats.recordRun(batchId);
+                    // A bounded in-flight window (2x workers) plus the adaptive gate gives the
+                    // batch backpressure: large batches do not queue every member at once, and
+                    // failures shrink the number of active members until successes restore it.
+                    int maxInFlight = Math.max(1, Math.min(members.size(), parallelism * 2));
+                    EtlBatchConcurrencyGate gate = new EtlBatchConcurrencyGate(parallelism);
                     try (EtlConnections connections = new EtlConnections(dataSourceManager,
                             poolSize)) {
                         ExecutorService memberPool = Executors.newFixedThreadPool(parallelism, r -> {
@@ -1191,25 +1276,36 @@ public class EtlBatchService {
                             thread.setDaemon(true);
                             return thread;
                         });
-                        List<Future<?>> futures = new ArrayList<>();
+                        java.util.concurrent.ExecutorCompletionService<Void> completions =
+                                new java.util.concurrent.ExecutorCompletionService<>(memberPool);
+                        java.util.Iterator<EtlTask> pending = members.iterator();
+                        int inFlight = 0;
                         try {
-                            for (EtlTask member : members) {
+                            java.util.function.Function<EtlTask, java.util.concurrent.Callable<Void>>
+                                    factory = member -> () -> {
                                 long submittedAt = System.nanoTime();
-                                futures.add(memberPool.submit(() -> {
-                                    EtlBatchParallelStats.recordMemberQueueWait(
+                                boolean gateAcquired = false;
+                                Boolean outcome = null;
+                                try {
+                                    if (leaseLostFlag.get() || canceledFlag.get()) {
+                                        return null;
+                                    }
+                                    gate.acquire();
+                                    gateAcquired = true;
+                                    EtlBatchParallelStats.recordMemberQueueWait(batchId,
                                             System.nanoTime() - submittedAt);
                                     if (leaseLostFlag.get() || canceledFlag.get()) {
-                                        return;
+                                        return null;
                                     }
                                     if (guard.isLeaseLost(batchKey(batchId))) {
                                         leaseLostFlag.set(true);
-                                        return;
+                                        return null;
                                     }
                                     if (control.isCancelled()
                                             || progressStore.isBatchCancelRequested(batchId,
                                                     batchRunId)) {
                                         canceledFlag.set(true);
-                                        return;
+                                        return null;
                                     }
                                     Long memberId = member.getId();
                                     progressStore.updateBatch(batchId, memberId,
@@ -1220,20 +1316,21 @@ public class EtlBatchService {
                                         completedCount.incrementAndGet();
                                         log.info("ETL batch {} skipped task {}: it is already"
                                                 + " running", batchId, memberId);
-                                        return;
+                                        return null;
                                     }
                                     try {
                                         if (guard.isTaskLeaseLost(memberId)) {
                                             failedCount.incrementAndGet();
+                                            outcome = true;
                                             log.warn("ETL task {} inside batch {} lost its lease;"
                                                     + " skipped", memberId, batchId);
-                                            return;
+                                            return null;
                                         }
                                         if (control.isCancelled()
                                                 || progressStore.isBatchCancelRequested(batchId,
                                                         batchRunId)) {
                                             canceledFlag.set(true);
-                                            return;
+                                            return null;
                                         }
                                         EtlRunResult result = taskService.executeWithin(
                                                 memberId, connections, trigger, batchRunId);
@@ -1243,11 +1340,14 @@ public class EtlBatchService {
                                             canceledFlag.set(true);
                                         } else if (result.success()) {
                                             okCount.incrementAndGet();
+                                            outcome = false;
                                         } else {
                                             failedCount.incrementAndGet();
+                                            outcome = true;
                                         }
                                     } catch (RuntimeException e) {
                                         failedCount.incrementAndGet();
+                                        outcome = true;
                                         taskService.recordFailure(memberId, e.getMessage(),
                                                 trigger, batchRunId);
                                         log.warn("ETL task {} failed inside batch {}: {}",
@@ -1259,20 +1359,36 @@ public class EtlBatchService {
                                                 completedCount.get(), readCount.get(),
                                                 writtenCount.get());
                                     }
-                                }));
+                                } finally {
+                                    if (gateAcquired) {
+                                        gate.release(outcome);
+                                    }
+                                }
+                                return null;
+                            };
+                            while (inFlight < maxInFlight && pending.hasNext()) {
+                                completions.submit(factory.apply(pending.next()));
+                                inFlight++;
                             }
-                            for (Future<?> future : futures) {
+                            while (inFlight > 0) {
+                                Future<Void> done = completions.take();
+                                inFlight--;
                                 try {
-                                    future.get();
-                                } catch (InterruptedException e) {
-                                    Thread.currentThread().interrupt();
-                                    leaseLostFlag.set(true);
+                                    done.get();
                                 } catch (ExecutionException e) {
                                     log.warn("ETL batch {} member worker crashed: {}", batchId,
                                             e.getCause() == null ? e.toString()
                                                     : e.getCause().toString());
                                 }
+                                while (inFlight < maxInFlight && pending.hasNext()
+                                        && !leaseLostFlag.get() && !canceledFlag.get()) {
+                                    completions.submit(factory.apply(pending.next()));
+                                    inFlight++;
+                                }
                             }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            leaseLostFlag.set(true);
                         } finally {
                             memberPool.shutdownNow();
                             boolean interrupted = Thread.interrupted();
@@ -1307,7 +1423,7 @@ public class EtlBatchService {
             recordRun(batch, batchRunId, startedAt, trigger, canceled,
                     canceled ? (control.isCancelled() ? control.cancelReason()
                             : "error.etl.cancelled") : null, members.size(), ok, failed,
-                    skipped, rowsRead, rowsWritten,
+                    skipped, rowsRead, rowsWritten, usedParallelism, retryOfRunId,
                     leaseLost ? "ETL lease lost; another node took this batch over" : null);
         } finally {
             progressStore.finishBatch(batchId, control.runToken());
@@ -1541,7 +1657,8 @@ public class EtlBatchService {
     private void recordRun(EtlBatch batch, String batchRunId, Instant startedAt,
                            EtlRunTrigger trigger, boolean canceled, String cancelReason,
                            int members, int ok, int failed, int skipped, long rowsRead,
-                           long rowsWritten, String failureDetail) {
+                           long rowsWritten, int parallelism, String retryOfRunId,
+                           String failureDetail) {
         // Re-read: the batch was loaded before the members ran, and a settings edit meanwhile
         // bumps @Version. Writing the pre-run snapshot would lose that edit or fail the merge,
         // turning a run that finished every member into "crashed outside the member loop".
@@ -1587,6 +1704,8 @@ public class EtlBatchService {
         run.setSkippedCount(skipped);
         run.setRowsRead(rowsRead);
         run.setRowsWritten(rowsWritten);
+        run.setParallelism(parallelism);
+        run.setRetryOfRunId(retryOfRunId);
         try {
             batchRunRepository.save(run);
         } catch (RuntimeException e) {
@@ -1652,6 +1771,7 @@ public class EtlBatchService {
                 run.setSkippedCount(0);
                 run.setRowsRead(0L);
                 run.setRowsWritten(0L);
+                run.setParallelism(1);
                 try {
                     batchRunRepository.save(run);
                 } catch (RuntimeException e) {

@@ -93,7 +93,9 @@ class EtlBatchRunDetailViewTest {
         assertThat(page).contains("批次运行详情")
                 .contains("orders")
                 .contains("失败")
-                .contains("定时");
+                .contains("定时")
+                .contains("重试 1 个失败成员")
+                .contains("action=\"/etl/batches/5/runs/run-1/retry\"");
     }
 
     private static RequestPostProcessor asAdmin() {

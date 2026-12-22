@@ -719,6 +719,21 @@ class JdbcEtlSourceTest {
     }
 
     @Test
+    void aPostgresTimeValueIsReadAsTheServerLiteralToKeepFractionAndOffset() throws SQLException {
+        when(metadata.getColumnType(1)).thenReturn(Types.TIME);
+        when(metadata.getColumnTypeName(1)).thenReturn("TIMETZ");
+        when(resultSet.getString(1)).thenReturn("03:04:05.123456+08");
+        when(resultSet.next()).thenReturn(true, false);
+        EtlSourceCursor cursor = source(DatabaseType.POSTGRESQL)
+                .query(task(EtlWriteMode.APPEND, "id"), null);
+
+        assertThat(cursor.next()).isTrue();
+        assertThat(cursor.getObject(1)).isEqualTo("03:04:05.123456+08");
+        verify(resultSet, never()).getObject(1);
+        cursor.close();
+    }
+
+    @Test
     void aScriptRunsItsLeadingStatementsBeforeTheResumableQuery() throws SQLException {
         JdbcEtlSource source = source(DatabaseType.H2);
         EtlTask task = task(EtlWriteMode.APPEND, "id");

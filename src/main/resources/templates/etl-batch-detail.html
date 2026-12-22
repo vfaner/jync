@@ -90,6 +90,18 @@
                                      ? #messages.msg('etl.nextRunAt', #temporals.format(nextRun, 'yyyy-MM-dd HH:mm:ss'))
                                      : #messages.msg('etl.notScheduled')}">—</td>
                     </tr>
+                    <tr th:if="${etlBatchParallel != null and etlBatchParallel.runs() > 0}">
+                        <td class="muted" th:text="#{etl.batch.parallel.title}">Parallel run</td>
+                        <td class="small">
+                            <span th:text="#{etl.batch.parallel.runs}">Runs</span>
+                            <span class="mono" th:text="${etlBatchParallel.runs()}">0</span>
+                            <span th:text="#{etl.batch.parallel.members}">Members</span>
+                            <span class="mono" th:text="${etlBatchParallel.members()}">0</span>
+                            <span th:text="#{etl.batch.parallel.avgWait}">Avg queue wait</span>
+                            <span class="mono"
+                                  th:text="|${#numbers.formatDecimal(etlBatchParallel.averageQueueWaitNanos() / 1000000.0, 1, 1)} ms|">0.0 ms</span>
+                        </td>
+                    </tr>
                     <tr>
                         <td class="muted" th:text="#{common.status}">Status</td>
                         <td>
@@ -343,6 +355,31 @@
                      th:text="${progress.rowsPerSecond > 0
                               ? #numbers.formatDecimal(progress.rowsPerSecond, 1, 1) : '—'}">—</div>
             </div>
+            <div class="tbl-wrap" style="margin-top:12px"
+                 th:if="${memberProgressRows != null and !#maps.isEmpty(memberProgressRows)}">
+                <table class="tbl">
+                    <thead>
+                    <tr>
+                        <th th:text="#{etl.monitor.currentMember}">Member</th>
+                        <th th:text="#{etl.monitor.phase}">Phase</th>
+                        <th th:text="#{etl.monitor.rowsReadWritten}">Read / written</th>
+                        <th th:text="#{etl.monitor.duration}">Elapsed</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="entry : ${memberProgressRows}">
+                        <td class="small"
+                            th:text="${memberNames.get(entry.key) != null
+                                     ? memberNames.get(entry.key) : entry.key}">member</td>
+                        <td class="small mono" th:text="${entry.value.phase}">COPY</td>
+                        <td class="small"
+                            th:text="|${entry.value.rowsRead} / ${entry.value.rowsWritten}|">0 / 0</td>
+                        <td class="small"
+                            th:text="${#numbers.formatDecimal(entry.value.elapsedMillis / 1000.0, 0, 1) + ' s'}">0 s</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
     </div>
 
@@ -467,7 +504,13 @@
                             th:text="${#temporals.format(run.finishedAt, 'yyyy-MM-dd HH:mm:ss')}">—</td>
                         <td class="small"
                             th:text="${#numbers.formatDecimal(run.durationMs / 1000.0, 0, 1) + ' s'}">—</td>
-                        <td class="small" th:text="|${run.okCount}/${run.members}|">—</td>
+                        <td class="small">
+                            <span th:text="|${run.okCount}/${run.members}|">—</span>
+                            <span class="small muted mono" th:if="${run.parallelism != null and run.parallelism > 1}"
+                                  th:text="|×${run.parallelism}|">×2</span>
+                            <span class="chip" th:if="${run.retryOfRunId != null}"
+                                  th:text="#{etl.batch.retry.badge}">Retry</span>
+                        </td>
                         <td class="small" th:text="|${run.rowsRead} / ${run.rowsWritten}|">0 / 0</td>
                         <td class="small"
                             th:text="${#messages.msg('etl.run.trigger.' + run.triggerType)}">—</td>

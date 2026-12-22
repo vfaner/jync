@@ -158,12 +158,247 @@ class GaussDbCdcSourceIT {
         } finally {
             try {
                 manager.ensureStopped(projectId);
+                Project fresh = projects.findById(projectId).orElse(null);
+                if (fresh != null && Boolean.TRUE.equals(fresh.getEnabled())) {
+                    fresh.setEnabled(false);
+                    projects.save(fresh);
+                }
             } catch (RuntimeException ignored) {
                 // best effort
             }
             cleanObjects(srcUrl, user, pass, jar, schema, table);
             try {
                 dropTable(dstUrl, user, pass, jar, schema, table);
+            } catch (Exception ignored) {
+                // best effort
+            }
+        }
+    }
+
+    @Test
+    void restartResumesAndExtendedTypesReplay() throws Exception {
+        String srcUrl = System.getenv("JYNC_GAUSSDB_IT_URL");
+        String dstUrl = env("JYNC_GAUSSDB_IT_PG_URL", "");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!dstUrl.isBlank(), "JYNC_GAUSSDB_IT_PG_URL is required");
+        assumeTrue(!jar.isBlank(), "JYNC_GAUSSDB_IT_JAR is required");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "JYNC_GAUSSDB_IT_PASSWORD is required");
+        String schema = env("JYNC_GAUSSDB_IT_SCHEMA", "public");
+        String table = "gdb_cdc_types";
+        DatabaseConfig source = saved("gdb-cdc-types-src", srcUrl, schema, user, pass,
+                ConnectionRole.SOURCE, jar);
+        DatabaseConfig target = saved("gdb-cdc-types-tgt", dstUrl, schema, user, pass,
+                ConnectionRole.TARGET, jar);
+        cleanObjects(srcUrl, user, pass, jar, schema, table);
+        dropTable(dstUrl, user, pass, jar, schema, table);
+        String ddl = " (id BIGINT PRIMARY KEY, u UUID, j JSON, jb JSONB, ia INTEGER[],"
+                + " bin BYTEA, tm TIME, tstz TIMESTAMPTZ, name TEXT)";
+        String uuid = "123e4567-e89b-12d3-a456-426614174000";
+        String uuid2 = "123e4567-e89b-12d3-a456-426614174001";
+        try (Connection sc = open(srcUrl, user, pass, jar);
+             Connection tc = open(dstUrl, user, pass, jar);
+             Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
+            sst.execute("CREATE TABLE \"" + schema + "\".\"" + table + "\"" + ddl);
+            tst.execute("CREATE TABLE \"" + schema + "\".\"" + table + "\"" + ddl);
+            sst.execute("INSERT INTO \"" + schema + "\".\"" + table
+                    + "\" VALUES (1, '" + uuid + "', '{\"a\":1}', '{\"b\":[1,2]}',"
+                    + " '{1,2,3}', '\\x6162', '03:04:05',"
+                    + " '2026-01-02 03:04:05+00', 'seed')");
+        }
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(CaptureStrategy.PG_LOGICAL_CDC);
+        config.getTables().add(table);
+        Project project = new Project();
+        project.setName("gauss-cdc-types-it");
+        project.setSourceDbId(source.getId());
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig(factory.serializeConfig(config));
+        project.setEnabled(true);
+        project = projects.save(project);
+        taskStore.ensureTask(project);
+        final long projectId = project.getId();
+        try {
+            manager.ensureStarted(project);
+            waitFor("types baseline done", 120_000, () -> positions.find(projectId)
+                    .map(CdcPosition::isBaselineDone).orElse(false));
+            waitFor("seed type row", 60_000, () -> {
+                try {
+                    return count(dstUrl, user, pass, jar, "SELECT COUNT(*) FROM \"" + schema
+                            + "\".\"" + table + "\"") == 1;
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            String lsnBefore = positions.find(projectId).map(CdcPosition::getLsn).orElse("");
+            manager.ensureStopped(projectId);
+
+            try (Connection sc = open(srcUrl, user, pass, jar);
+                 Statement st = sc.createStatement()) {
+                st.execute("INSERT INTO \"" + schema + "\".\"" + table + "\" VALUES (2, '"
+                        + uuid2 + "', '{\"c\":3}', '{\"d\":[4,5]}', '{4,5}',"
+                        + " '\\x6364', '05:06:07', '2026-02-03 04:05:06+00', 'second')");
+                st.execute("UPDATE \"" + schema + "\".\"" + table
+                        + "\" SET name = 'changed' WHERE id = 1");
+            }
+            try (Connection tc = open(dstUrl, user, pass, jar);
+                 Statement st = tc.createStatement()) {
+                st.execute("DELETE FROM \"" + schema + "\".\"" + table + "\" WHERE id = 1");
+            }
+            manager.ensureStarted(projects.findById(projectId).orElseThrow());
+            waitFor("resumed typed changes", 90_000, () -> {
+                try {
+                    return count(dstUrl, user, pass, jar, "SELECT COUNT(*) FROM \""
+                            + schema + "\".\"" + table + "\"") == 2
+                            && "changed".equals(str(dstUrl, user, pass, jar,
+                                    "SELECT name FROM \"" + schema + "\".\"" + table
+                                            + "\" WHERE id = 1"))
+                            && "second".equals(str(dstUrl, user, pass, jar,
+                                    "SELECT name FROM \"" + schema + "\".\"" + table
+                                            + "\" WHERE id = 2"))
+                            && "true".equalsIgnoreCase(str(dstUrl, user, pass, jar,
+                                    "SELECT (u = '" + uuid + "'::uuid)::text FROM \""
+                                            + schema + "\".\"" + table
+                                            + "\" WHERE id = 1"))
+                            && "true".equalsIgnoreCase(str(dstUrl, user, pass, jar,
+                                    "SELECT (ia = '{1,2,3}'::integer[])::text FROM \""
+                                            + schema + "\".\"" + table
+                                            + "\" WHERE id = 1"))
+                            && "true".equalsIgnoreCase(str(dstUrl, user, pass, jar,
+                                    "SELECT (encode(bin,'hex') = '6162')::text FROM \""
+                                            + schema + "\".\"" + table
+                                            + "\" WHERE id = 1"));
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            String lsnAfter = positions.find(projectId).map(CdcPosition::getLsn).orElse("");
+            assertThat(lsnAfter).matches("(?i)0/[0-9a-f]+");
+            assertThat(lsnBefore).isNotBlank();
+            manager.ensureStopped(projectId);
+        } finally {
+            try {
+                manager.ensureStopped(projectId);
+                Project fresh = projects.findById(projectId).orElse(null);
+                if (fresh != null && Boolean.TRUE.equals(fresh.getEnabled())) {
+                    fresh.setEnabled(false);
+                    projects.save(fresh);
+                }
+            } catch (RuntimeException ignored) {
+                // best effort
+            }
+            cleanObjects(srcUrl, user, pass, jar, schema, table);
+            try {
+                dropTable(dstUrl, user, pass, jar, schema, table);
+            } catch (Exception ignored) {
+                // best effort
+            }
+        }
+    }
+
+    @Test
+    void publicationRefreshPublishesAnAddedTable() throws Exception {
+        String srcUrl = System.getenv("JYNC_GAUSSDB_IT_URL");
+        String dstUrl = env("JYNC_GAUSSDB_IT_PG_URL", "");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!dstUrl.isBlank() && !jar.isBlank(), "env missing");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "env missing");
+        String schema = env("JYNC_GAUSSDB_IT_SCHEMA", "public");
+        String t1 = "gdb_pub_t1";
+        String t2 = "gdb_pub_t2";
+        DatabaseConfig source = saved("gdb-pub-src", srcUrl, schema, user, pass,
+                ConnectionRole.SOURCE, jar);
+        DatabaseConfig target = saved("gdb-pub-tgt", dstUrl, schema, user, pass,
+                ConnectionRole.TARGET, jar);
+        cleanObjects(srcUrl, user, pass, jar, schema, t1);
+        cleanObjects(srcUrl, user, pass, jar, schema, t2);
+        dropTable(dstUrl, user, pass, jar, schema, t1);
+        dropTable(dstUrl, user, pass, jar, schema, t2);
+        String ddl = " (id BIGINT PRIMARY KEY, name TEXT)";
+        try (Connection sc = open(srcUrl, user, pass, jar);
+             Connection tc = open(dstUrl, user, pass, jar);
+             Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
+            sst.execute("CREATE TABLE \"" + schema + "\".\"" + t1 + "\"" + ddl);
+            sst.execute("CREATE TABLE \"" + schema + "\".\"" + t2 + "\"" + ddl);
+            tst.execute("CREATE TABLE \"" + schema + "\".\"" + t1 + "\"" + ddl);
+            tst.execute("CREATE TABLE \"" + schema + "\".\"" + t2 + "\"" + ddl);
+            sst.execute("INSERT INTO \"" + schema + "\".\"" + t1
+                    + "\" VALUES (1, 'seed-one')");
+            sst.execute("INSERT INTO \"" + schema + "\".\"" + t2
+                    + "\" VALUES (1, 'seed-two')");
+        }
+        SyncConfig initial = new SyncConfig();
+        initial.setCaptureStrategy(CaptureStrategy.PG_LOGICAL_CDC);
+        initial.getTables().add(t1);
+        Project project = new Project();
+        project.setName("gauss-cdc-pub-it");
+        project.setSourceDbId(source.getId());
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig(factory.serializeConfig(initial));
+        project.setEnabled(true);
+        project = projects.save(project);
+        final long projectId = project.getId();
+        // Pre-create the real publication with only t1, then expand the project selection;
+        // the consumer must ALTER it to include t2 before the slot starts decoding.
+        try (Connection sc = open(srcUrl, user, pass, jar); Statement st = sc.createStatement()) {
+            st.execute("CREATE PUBLICATION \"jync_gdb_pub_" + projectId + "\" FOR TABLE \""
+                    + schema + "\".\"" + t1 + "\"");
+        }
+        SyncConfig expanded = new SyncConfig();
+        expanded.setCaptureStrategy(CaptureStrategy.PG_LOGICAL_CDC);
+        expanded.getTables().add(t1);
+        expanded.getTables().add(t2);
+        project.setSyncConfig(factory.serializeConfig(expanded));
+        project = projects.save(project);
+        taskStore.ensureTask(project);
+        final Project runningProject = project;
+        try {
+            manager.ensureStarted(runningProject);
+            waitFor("publication baseline", 120_000, () -> positions.find(projectId)
+                    .map(CdcPosition::isBaselineDone).orElse(false));
+            waitFor("both seed rows", 60_000, () -> {
+                try {
+                    return count(dstUrl, user, pass, jar, "SELECT COUNT(*) FROM \"" + schema
+                            + "\".\"" + t1 + "\"") == 1
+                            && count(dstUrl, user, pass, jar, "SELECT COUNT(*) FROM \""
+                                    + schema + "\".\"" + t2 + "\"") == 1;
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            try (Connection sc = open(srcUrl, user, pass, jar); Statement st = sc.createStatement()) {
+                st.execute("INSERT INTO \"" + schema + "\".\"" + t2
+                        + "\" VALUES (2, 'added-table')");
+            }
+            waitFor("added table change", 90_000, () -> {
+                try {
+                    return "added-table".equals(str(dstUrl, user, pass, jar,
+                            "SELECT name FROM \"" + schema + "\".\"" + t2
+                                    + "\" WHERE id = 2"));
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            manager.ensureStopped(projectId);
+        } finally {
+            try {
+                manager.ensureStopped(projectId);
+                Project fresh = projects.findById(projectId).orElse(null);
+                if (fresh != null && Boolean.TRUE.equals(fresh.getEnabled())) {
+                    fresh.setEnabled(false);
+                    projects.save(fresh);
+                }
+            } catch (RuntimeException ignored) {
+                // best effort
+            }
+            cleanObjects(srcUrl, user, pass, jar, schema, t1);
+            cleanObjects(srcUrl, user, pass, jar, schema, t2);
+            try {
+                dropTable(dstUrl, user, pass, jar, schema, t1);
+                dropTable(dstUrl, user, pass, jar, schema, t2);
             } catch (Exception ignored) {
                 // best effort
             }

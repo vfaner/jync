@@ -2309,6 +2309,44 @@ class ProjectServiceTest {
     }
 
     @Test
+    void parallelThresholdUpdatePersistsAndCanBeCleared() {
+        Project stopped = project(1L);
+        stopped.setEnabled(false);
+        SyncConfig stored = new SyncConfig();
+        stored.setCaptureStrategy(com.qqmu.jync.model.CaptureStrategy.POLLING);
+        stored.setTables(new java.util.LinkedHashSet<>(java.util.List.of("orders")));
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(stopped));
+        when(taskStore.find(1L)).thenReturn(Optional.empty());
+        when(contextFactory.parseConfig(stopped)).thenReturn(stored);
+        when(contextFactory.serializeConfig(any())).thenReturn("{}");
+        when(projectRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.updateParallelThreshold(1L, 5000, AccessGuard.system());
+        assertThat(stored.getIncrementalParallelMinRows()).isEqualTo(5000);
+
+        service.updateParallelThreshold(1L, 0, AccessGuard.system());
+        assertThat(stored.getIncrementalParallelMinRows()).isZero();
+
+        service.updateParallelThreshold(1L, null, AccessGuard.system());
+        assertThat(stored.getIncrementalParallelMinRows()).isNull();
+        assertThatThrownBy(() -> service.updateParallelThreshold(1L, -1,
+                AccessGuard.system())).hasMessage("error.project.parallelThreshold.range");
+    }
+
+    @Test
+    void parallelThresholdUpdateIsRefusedWhileTheProjectIsRunning() {
+        Project running = project(1L);
+        running.setEnabled(true);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(running));
+
+        assertThatThrownBy(() -> service.updateParallelThreshold(1L, 1000,
+                AccessGuard.system()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.project.config.running");
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
     void batchCursorSettingsAreSavedAndTheAffectedCursorIsCleared() {
         Project project = project(7L);
         SyncConfig stored = new SyncConfig();

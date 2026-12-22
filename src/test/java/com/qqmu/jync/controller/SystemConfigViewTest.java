@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 
@@ -28,12 +29,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.AuditAction;
 import com.qqmu.jync.model.UserRole;
 import com.qqmu.jync.service.AdminAuditService;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.settings.AiAvailability;
 import com.qqmu.jync.service.settings.RequireHttpsResolver;
 import com.qqmu.jync.service.settings.SystemSettingService;
+import com.qqmu.jync.service.settings.SystemTuningService;
 import com.qqmu.jync.service.settings.UpdateCheckResolver;
 import com.qqmu.jync.service.tls.TlsCertificateInfo;
 import com.qqmu.jync.service.tls.TlsCertificateService;
@@ -80,6 +83,8 @@ class SystemConfigViewTest {
     private AiAvailability aiAvailability;
     @MockitoBean
     private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetailsPolicy;
+    @MockitoBean
+    private SystemTuningService systemTuning;
 
     private static RequestPostProcessor as(UserRole role) {
         AppUser user = new AppUser();
@@ -572,5 +577,83 @@ class SystemConfigViewTest {
                 .andExpect(flash().attribute("message", "msg.systemConfig.security.saved"));
         verify(systemSettingService, org.mockito.Mockito.times(3))
                 .putValue(anyString(), anyString());
+    }
+
+    @Test
+    void adminSeesRuntimeTuningAndCanSaveScalarAndTargetOverrides() throws Exception {
+        when(systemTuning.items()).thenReturn(List.of(
+                new SystemTuningService.Item("sync.incremental-parallel-min-rows", "5000",
+                        "0", true, "INT", 0L, 10_000_000L)));
+        when(systemTuning.targetOverrides()).thenReturn(List.of(
+                new SystemTuningService.TargetOverride(
+                        "sync.incremental-parallel-min-rows-by-target.OPENGAUSS",
+                        "parallel", "OPENGAUSS", "7000", "0")));
+        when(systemTuning.preview(Map.of("sync.incremental-parallel-min-rows", "8000"),
+                List.of())).thenReturn(List.of(new SystemTuningService.Change(
+                SystemTuningService.Tunable.INCREMENTAL_PARALLEL_MIN_ROWS,
+                "5000", "8000", false, false)));
+        when(systemTuning.applyTarget(org.mockito.ArgumentMatchers.eq("parallel"),
+                org.mockito.ArgumentMatchers.eq("POSTGRESQL"),
+                org.mockito.ArgumentMatchers.eq("12000"),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new SystemTuningService.TargetChange(
+                        "sync.incremental-parallel-min-rows-by-target.POSTGRESQL",
+                        "0", "12000", false));
+
+        String page = render(UserRole.ADMIN);
+
+        assertThat(page)
+                .contains("运行时性能参数")
+                .contains("sync.incremental-parallel-min-rows")
+                .contains("action=\"/system-config/tuning\"")
+                .contains("action=\"/system-config/tuning-target\"")
+                .contains("sync.incremental-parallel-min-rows-by-target.OPENGAUSS")
+                .contains("7000");
+
+        mvc.perform(post("/system-config/tuning")
+                        .param("key", "sync.incremental-parallel-min-rows")
+                        .param("value", "8000")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .redirectedUrl("/system-config"))
+                .andExpect(flash().attribute("message", "msg.systemConfig.tuning.saved"));
+        verify(systemTuning).apply(
+                org.mockito.ArgumentMatchers.eq(
+                        Map.of("sync.incremental-parallel-min-rows", "8000")),
+                org.mockito.ArgumentMatchers.eq(List.of()),
+                org.mockito.ArgumentMatchers.any());
+        verify(adminAuditService).record(org.mockito.ArgumentMatchers.eq(
+                AuditAction.SYSTEM_SETTING_SAVE), org.mockito.ArgumentMatchers.anyString());
+
+        mvc.perform(post("/system-config/tuning-target")
+                        .param("kind", "parallel")
+                        .param("databaseType", "POSTGRESQL")
+                        .param("value", "12000")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("message", "msg.systemConfig.tuning.saved"));
+        verify(systemTuning).applyTarget(org.mockito.ArgumentMatchers.eq("parallel"),
+                org.mockito.ArgumentMatchers.eq("POSTGRESQL"),
+                org.mockito.ArgumentMatchers.eq("12000"),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void aTuningResetClearsTheScalarOverride() throws Exception {
+        when(systemTuning.preview(Map.of(), List.of("sync.chunk-size")))
+                .thenReturn(List.of(new SystemTuningService.Change(
+                        SystemTuningService.Tunable.CHUNK_SIZE, "2000", "100000", false, true)));
+
+        mvc.perform(post("/system-config/tuning")
+                        .param("key", "sync.chunk-size")
+                        .param("value", "")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("message", "msg.systemConfig.tuning.saved"));
+
+        verify(systemTuning).apply(org.mockito.ArgumentMatchers.eq(Map.of()),
+                org.mockito.ArgumentMatchers.eq(List.of("sync.chunk-size")),
+                org.mockito.ArgumentMatchers.any());
     }
 }

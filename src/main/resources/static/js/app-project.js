@@ -1920,6 +1920,33 @@
 
 
   /** Re-runs the external-baseline structure check from the CDC card. */
+  /** Generic copy-to-clipboard for configuration snippets rendered with data-copy-text. */
+  function bindCopyText() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-copy-text]') : null;
+      if (!btn) { return; }
+      e.preventDefault();
+      var text = btn.getAttribute('data-copy-text') || '';
+      function copied() { toast(t('incremental.parallel.copied') === 'incremental.parallel.copied'
+          ? t('cdc.dm.rlog.copied') : t('incremental.parallel.copied'), 'ok'); }
+      function fallback() {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        try { document.execCommand('copy'); copied(); } catch (err) { /* manual copy */ }
+        document.body.removeChild(area);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(copied).catch(fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
   function bindExternalBaselineReverify() {
     document.addEventListener('click', function (e) {
       var target = e.target && e.target.closest
@@ -1995,6 +2022,7 @@
   Jync.bindCursorPriority = bindCursorPriority;
   Jync.bindExternalScopeBackfill = bindExternalScopeBackfill;
   Jync.bindExternalBaselineReverify = bindExternalBaselineReverify;
+  Jync.bindCopyText = bindCopyText;
   Jync.LOG_CDC_STRATEGIES = LOG_CDC_STRATEGIES;
   Jync.isLogCdcStrategy = isLogCdcStrategy;
 })();
