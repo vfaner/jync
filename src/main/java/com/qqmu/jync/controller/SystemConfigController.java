@@ -175,8 +175,13 @@ public class SystemConfigController {
         if (key == null) {
             return "core";
         }
-        if (key.contains("incremental")) {
+        if (key.contains("incremental") || key.startsWith("sync.structure-interval")) {
             return "incremental";
+        }
+        if (key.startsWith("sync.small-table-fast-path")
+                || key.startsWith("sync.same-instance-chunk")
+                || key.startsWith("sync.bulk-merge")) {
+            return "fullLoad";
         }
         if (key.startsWith("sync.etl.")) {
             return "etl";

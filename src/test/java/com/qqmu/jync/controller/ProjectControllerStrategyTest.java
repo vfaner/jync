@@ -847,6 +847,47 @@ class ProjectControllerStrategyTest {
         assertThat(enabledPage).doesNotContain("id=\"cdc-rebaseline-disabled-hint\"");
     }
 
+    private Project stubProgressStrategyDetail(CaptureStrategy strategy) {
+        Project project = stubDetail(DatabaseType.MYSQL);
+        project.setTargetDbId(6L);
+        DatabaseConfig target = new DatabaseConfig();
+        target.setId(6L);
+        target.setType(DatabaseType.MYSQL);
+        when(databaseConfigService.findById(6L)).thenReturn(Optional.of(target));
+        SyncConfig config = new SyncConfig();
+        config.setCaptureStrategy(strategy);
+        when(projectService.loadConfig(project)).thenReturn(config);
+        return project;
+    }
+
+    @Test
+    void parallelThresholdControlIsOnlyRenderedForPollingIncrementalProjects() throws Exception {
+        stubProgressStrategyDetail(CaptureStrategy.BINLOG_CDC);
+        String cdcPage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(cdcPage).doesNotContain("Effective: 0 row(s) (MYSQL)")
+                .doesNotContain("/progress/parallel-threshold")
+                .doesNotContain("data-open-modal=\"parallel-threshold-modal\"");
+
+        stubProgressStrategyDetail(CaptureStrategy.FULL_COMPARE);
+        String fullComparePage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(fullComparePage).doesNotContain("Effective: 0 row(s) (MYSQL)")
+                .doesNotContain("/progress/parallel-threshold")
+                .doesNotContain("data-open-modal=\"parallel-threshold-modal\"");
+
+        stubProgressStrategyDetail(CaptureStrategy.POLLING);
+        String pollingPage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(pollingPage).contains("Effective: 0 row(s) (MYSQL)")
+                .contains("/progress/parallel-threshold")
+                .contains("data-open-modal=\"parallel-threshold-modal\"")
+                .contains("id=\"parallel-threshold-modal\"");
+    }
+
     /**
      * 确认框必须按状态和「首次加载前清空目标表」开关分别给出准确文案：
      * 启用前不能宣称会立刻全量，也不能把未清空时的加载简化成只有主键 upsert。

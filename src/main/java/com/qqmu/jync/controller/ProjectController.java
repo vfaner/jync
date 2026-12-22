@@ -1055,7 +1055,10 @@ public class ProjectController {
         DatabaseType targetType = project.getTargetDbId() == null ? null
                 : databaseConfigService.findById(project.getTargetDbId())
                         .map(DatabaseConfig::effectiveType).orElse(null);
-        if (targetType != null) {
+        CaptureStrategy storedStrategy = config.getCaptureStrategyOrDefault();
+        boolean parallelIncrementalApplies = !storedStrategy.isLogCdc()
+                && storedStrategy != CaptureStrategy.FULL_COMPARE;
+        if (targetType != null && parallelIncrementalApplies) {
             Integer projectThreshold = config.getIncrementalParallelMinRows();
             int globalThreshold = properties.incrementalParallelMinRowsFor(targetType);
             int effectiveThreshold = projectThreshold != null
@@ -1085,12 +1088,14 @@ public class ProjectController {
                 }
             }
         }
-        long parallelFallback = IncrementalPathStats.parallelFallbackCount();
-        long parallelBlocked = IncrementalPathStats.parallelBlockedCount();
-        if (parallelFallback > 0 || parallelBlocked > 0) {
-            model.addAttribute("parallelMetricsText", messages.get(
-                    "incremental.parallel.metrics", LocaleContextHolder.getLocale(),
-                    parallelFallback, parallelBlocked));
+        if (parallelIncrementalApplies) {
+            long parallelFallback = IncrementalPathStats.parallelFallbackCount();
+            long parallelBlocked = IncrementalPathStats.parallelBlockedCount();
+            if (parallelFallback > 0 || parallelBlocked > 0) {
+                model.addAttribute("parallelMetricsText", messages.get(
+                        "incremental.parallel.metrics", LocaleContextHolder.getLocale(),
+                        parallelFallback, parallelBlocked));
+            }
         }
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {

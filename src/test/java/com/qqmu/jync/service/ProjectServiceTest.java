@@ -2347,6 +2347,28 @@ class ProjectServiceTest {
     }
 
     @Test
+    void parallelThresholdUpdateIsRejectedForCdcAndFullCompare() {
+        for (com.qqmu.jync.model.CaptureStrategy strategy : java.util.List.of(
+                com.qqmu.jync.model.CaptureStrategy.BINLOG_CDC,
+                com.qqmu.jync.model.CaptureStrategy.FULL_COMPARE)) {
+            Project stopped = project(1L);
+            stopped.setEnabled(false);
+            SyncConfig stored = new SyncConfig();
+            stored.setCaptureStrategy(strategy);
+            when(projectRepository.findById(1L)).thenReturn(Optional.of(stopped));
+            when(taskStore.find(1L)).thenReturn(Optional.empty());
+            when(contextFactory.parseConfig(stopped)).thenReturn(stored);
+
+            assertThatThrownBy(() -> service.updateParallelThreshold(1L, 1000,
+                    AccessGuard.system()))
+                    .as("strategy %s", strategy)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("error.project.parallelThreshold.unsupported");
+        }
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
     void batchCursorSettingsAreSavedAndTheAffectedCursorIsCleared() {
         Project project = project(7L);
         SyncConfig stored = new SyncConfig();

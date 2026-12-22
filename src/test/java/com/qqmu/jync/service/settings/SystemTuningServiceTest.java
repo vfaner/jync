@@ -58,7 +58,7 @@ class SystemTuningServiceTest {
 
     @Test
     void baseValuesComeFromApplicationYmlAndAreNotOverriddenByDefault() {
-        assertThat(tuning.items()).hasSize(19)   // + pool / CDC / incremental / ETL parallel tuning
+        assertThat(tuning.items()).hasSize(26)   // + full-load / pool / CDC / incremental / ETL tuning
                 .anySatisfy(item -> {
                     assertThat(item.key()).isEqualTo("sync.batch-size");
                     assertThat(item.value()).isEqualTo("500");
@@ -233,6 +233,37 @@ class SystemTuningServiceTest {
         // 0 is a meaningful "disabled" value, not a missing override.
         tuning.apply(Map.of("sync.incremental-parallel-min-rows", "0"), List.of(), admin());
         assertThat(properties.getIncrementalParallelMinRows()).isZero();
+    }
+
+    @Test
+    void fullLoadAndCdcBatchTunablesApplyAndValidate() {
+        tuning.apply(Map.of(
+                        "sync.small-table-fast-path-rows", "12000",
+                        "sync.small-table-fast-path-max-bytes", "134217728",
+                        "sync.same-instance-chunk-max-rows", "10000",
+                        "sync.same-instance-chunk-target-bytes", "16777216",
+                        "sync.bulk-merge-min-rows", "2000",
+                        "sync.structure-interval-ms", "30000",
+                        "sync.cdc.apply-batch-size", "1000"),
+                List.of(), admin());
+
+        assertThat(properties.getSmallTableFastPathRows()).isEqualTo(12000L);
+        assertThat(properties.getSmallTableFastPathMaxBytes()).isEqualTo(134217728L);
+        assertThat(properties.getSameInstanceChunkMaxRows()).isEqualTo(10000);
+        assertThat(properties.getSameInstanceChunkTargetBytes()).isEqualTo(16777216L);
+        assertThat(properties.getBulkMergeMinRows()).isEqualTo(2000L);
+        assertThat(properties.getStructureIntervalMs()).isEqualTo(30000L);
+        assertThat(properties.getCdc().getApplyBatchSize()).isEqualTo(1000);
+
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.small-table-fast-path-max-bytes", "4294967297"), List.of()))
+                .hasMessage("error.system.param.range");
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.same-instance-chunk-max-rows", "1000001"), List.of()))
+                .hasMessage("error.system.param.range");
+        assertThatThrownBy(() -> tuning.preview(
+                Map.of("sync.cdc.apply-batch-size", "20001"), List.of()))
+                .hasMessage("error.system.param.range");
     }
 
     @Test

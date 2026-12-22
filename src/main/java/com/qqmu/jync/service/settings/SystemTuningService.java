@@ -54,6 +54,20 @@ public class SystemTuningService {
                 1_048_576L, 1_073_741_824L),
         ADAPTIVE_CHUNK_SIZE("sync.adaptive-chunk-size", Kind.BOOLEAN, 0, 1),
         MIN_ADAPTIVE_CHUNK_SIZE("sync.min-adaptive-chunk-size", Kind.INT, 100, 100_000),
+        /** Small-table full-load fast path thresholds; 0 disables the respective guard. */
+        SMALL_TABLE_FAST_PATH_ROWS("sync.small-table-fast-path-rows", Kind.LONG,
+                0, 10_000_000L),
+        SMALL_TABLE_FAST_PATH_MAX_BYTES("sync.small-table-fast-path-max-bytes", Kind.LONG,
+                0, 4L * 1024 * 1024 * 1024),
+        /** Same-instance server-side full-load page limits; 0 removes the cap. */
+        SAME_INSTANCE_CHUNK_MAX_ROWS("sync.same-instance-chunk-max-rows", Kind.INT,
+                0, 1_000_000),
+        SAME_INSTANCE_CHUNK_TARGET_BYTES("sync.same-instance-chunk-target-bytes", Kind.LONG,
+                0, 1024L * 1024 * 1024),
+        /** Non-empty target full load: staging + set-based merge row threshold. */
+        BULK_MERGE_MIN_ROWS("sync.bulk-merge-min-rows", Kind.LONG, 0, 10_000_000L),
+        /** Polling source-metadata cache interval; 0 re-reads every cycle. */
+        STRUCTURE_INTERVAL_MS("sync.structure-interval-ms", Kind.LONG, 0, 86_400_000L),
         MAX_RETRIES("sync.max-retries", Kind.INT, 0, 10),
         /** Intra-table chunk workers; the project form can override per project. */
         FULL_LOAD_PARALLELISM("sync.full-load-parallelism", Kind.INT, 1, 8),
@@ -78,6 +92,8 @@ public class SystemTuningService {
          */
         CDC_PARALLEL_APPLY("sync.cdc.jdbc-parallel-apply", Kind.BOOLEAN, 0, 1),
         CDC_PARALLEL_APPLY_WORKERS("sync.cdc.jdbc-parallel-apply-workers", Kind.INT, 1, 8),
+        /** CDC target commit batch rows; 0 falls back to sync.batch-size. */
+        CDC_APPLY_BATCH_SIZE("sync.cdc.apply-batch-size", Kind.INT, 0, 20_000),
         /** Incremental parallel window threshold; 0 disables parallel windows globally. */
         INCREMENTAL_PARALLEL_MIN_ROWS("sync.incremental-parallel-min-rows", Kind.INT,
                 0, 10_000_000),
@@ -143,6 +159,17 @@ public class SystemTuningService {
                 case ADAPTIVE_CHUNK_SIZE -> String.valueOf(properties.isAdaptiveChunkSize());
                 case MIN_ADAPTIVE_CHUNK_SIZE ->
                         String.valueOf(properties.getMinAdaptiveChunkSize());
+                case SMALL_TABLE_FAST_PATH_ROWS ->
+                        String.valueOf(properties.getSmallTableFastPathRows());
+                case SMALL_TABLE_FAST_PATH_MAX_BYTES ->
+                        String.valueOf(properties.getSmallTableFastPathMaxBytes());
+                case SAME_INSTANCE_CHUNK_MAX_ROWS ->
+                        String.valueOf(properties.getSameInstanceChunkMaxRows());
+                case SAME_INSTANCE_CHUNK_TARGET_BYTES ->
+                        String.valueOf(properties.getSameInstanceChunkTargetBytes());
+                case BULK_MERGE_MIN_ROWS -> String.valueOf(properties.getBulkMergeMinRows());
+                case STRUCTURE_INTERVAL_MS ->
+                        String.valueOf(properties.getStructureIntervalMs());
                 case MAX_RETRIES -> String.valueOf(properties.getMaxRetries());
                 case FULL_LOAD_PARALLELISM ->
                         String.valueOf(properties.getFullLoadParallelism());
@@ -155,6 +182,8 @@ public class SystemTuningService {
                         String.valueOf(properties.getCdc().isJdbcParallelApply());
                 case CDC_PARALLEL_APPLY_WORKERS ->
                         String.valueOf(properties.getCdc().getJdbcParallelApplyWorkers());
+                case CDC_APPLY_BATCH_SIZE ->
+                        String.valueOf(properties.getCdc().getApplyBatchSize());
                 case INCREMENTAL_PARALLEL_MIN_ROWS ->
                         String.valueOf(properties.getIncrementalParallelMinRows());
                 case INCREMENTAL_PG_COPY_MIN_ROWS ->
@@ -180,6 +209,18 @@ public class SystemTuningService {
                         Boolean.parseBoolean(value));
                 case MIN_ADAPTIVE_CHUNK_SIZE ->
                         properties.setMinAdaptiveChunkSize(Integer.parseInt(value));
+                case SMALL_TABLE_FAST_PATH_ROWS ->
+                        properties.setSmallTableFastPathRows(Long.parseLong(value));
+                case SMALL_TABLE_FAST_PATH_MAX_BYTES ->
+                        properties.setSmallTableFastPathMaxBytes(Long.parseLong(value));
+                case SAME_INSTANCE_CHUNK_MAX_ROWS ->
+                        properties.setSameInstanceChunkMaxRows(Integer.parseInt(value));
+                case SAME_INSTANCE_CHUNK_TARGET_BYTES ->
+                        properties.setSameInstanceChunkTargetBytes(Long.parseLong(value));
+                case BULK_MERGE_MIN_ROWS ->
+                        properties.setBulkMergeMinRows(Long.parseLong(value));
+                case STRUCTURE_INTERVAL_MS ->
+                        properties.setStructureIntervalMs(Long.parseLong(value));
                 case MAX_RETRIES -> properties.setMaxRetries(Integer.parseInt(value));
                 case FULL_LOAD_PARALLELISM ->
                         properties.setFullLoadParallelism(Integer.parseInt(value));
@@ -193,6 +234,8 @@ public class SystemTuningService {
                         .setJdbcParallelApply(Boolean.parseBoolean(value));
                 case CDC_PARALLEL_APPLY_WORKERS -> properties.getCdc()
                         .setJdbcParallelApplyWorkers(Integer.parseInt(value));
+                case CDC_APPLY_BATCH_SIZE -> properties.getCdc()
+                        .setApplyBatchSize(Integer.parseInt(value));
                 case INCREMENTAL_PARALLEL_MIN_ROWS ->
                         properties.setIncrementalParallelMinRows(Integer.parseInt(value));
                 case INCREMENTAL_PG_COPY_MIN_ROWS ->

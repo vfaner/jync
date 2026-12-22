@@ -1400,6 +1400,10 @@ public class ProjectService {
                     stoppedButRunningKey(project, "error.project.config.running"));
         }
         SyncConfig config = loadConfig(project);
+        CaptureStrategy strategy = config.getCaptureStrategyOrDefault();
+        if (strategy.isLogCdc() || strategy == CaptureStrategy.FULL_COMPARE) {
+            throw new IllegalStateException("error.project.parallelThreshold.unsupported");
+        }
         config.setIncrementalParallelMinRows(minRows);
         return saveConfig(projectId, config, null, actor);
     }

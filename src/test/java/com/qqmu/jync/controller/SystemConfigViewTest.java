@@ -609,7 +609,7 @@ class SystemConfigViewTest {
                 .doesNotContain("??")
                 .doesNotContain("systemConfig.tuning.group")
                 .contains("sync.incremental-parallel-min-rows")
-                .contains("增量窗口达到该行数后启用并行 COPY；0 表示全局关闭。")
+                .contains("轮询增量窗口达到该行数后按主键分片并行写入（受 full-load-parallelism 与连接池限制）；0 表示全局关闭，不影响首次全量并行和 CDC 并行回放。")
                 .contains("action=\"/system-config/tuning\"")
                 .contains("action=\"/system-config/tuning-target\"")
                 .contains("sync.incremental-parallel-min-rows-by-target.OPENGAUSS")

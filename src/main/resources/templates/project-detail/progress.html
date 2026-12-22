@@ -42,6 +42,17 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-ul'"/></svg>
                 <span th:text="#{cursor.priority.open}">Bulk set cursor</span>
             </button>
+            <!--/* 单表增量并行阈值只在轮询增量项目上有意义；收进弹窗，避免在进度卡片里
+                   占一行表单。 */-->
+            <button type="button" class="btn btn-ghost btn-sm"
+                    data-role="parallel-threshold-open"
+                    data-open-modal="parallel-threshold-modal"
+                    data-cdc-visibility="non-cdc"
+                    th:if="${parallelThresholdEffective != null}"
+                    th:attr="title=#{incremental.parallel.openHint}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
+                <span th:text="#{incremental.parallel.open}">Parallel threshold</span>
+            </button>
         </div>
     </div>
     <div class="card-body tight">
@@ -80,25 +91,6 @@
         <div class="small muted" style="margin:0 0 8px"
              th:if="${parallelMetricsText != null}"
              th:text="${parallelMetricsText}">metrics</div>
-        <div class="small muted" style="margin:0 0 8px"
-             th:if="${parallelThresholdEffective != null}">
-            <span th:text="#{incremental.parallel.effective(${parallelThresholdEffective}, ${parallelThresholdTarget})}">Effective</span>
-            <span th:if="${parallelThresholdOverride}"
-                  th:text="#{incremental.parallel.sourceProject}">project</span>
-            <span th:unless="${parallelThresholdOverride}"
-                  th:text="#{incremental.parallel.sourceGlobal}">global</span>
-            <form method="post" style="display:inline-flex;gap:6px;align-items:center;margin:0 0 0 8px"
-                  th:if="${access.canEdit(project.ownerUsername) and !project.enabled and !lockHeld}"
-                  th:action="@{/projects/{id}/progress/parallel-threshold(id=${project.id})}">
-                <input type="number" min="0" max="10000000" name="minRows" class="input mono"
-                       style="width:110px" th:value="${parallelThresholdProject}"
-                       th:placeholder="${parallelThresholdGlobal}"
-                       th:attr="aria-label=#{incremental.parallel.thresholdLabel}">
-                <button type="submit" class="btn btn-primary btn-sm"
-                        th:text="#{common.save}">Save</button>
-                <span class="help" th:text="#{incremental.parallel.thresholdHelp}">0 disables; blank follows global</span>
-            </form>
-        </div>
         <div th:if="${#lists.isEmpty(tableStatuses)}" class="empty">
             <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hourglass'"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>
@@ -566,6 +558,60 @@
             <button type="button" class="btn btn-ghost btn-sm"
                     data-close-modal="batch-check-modal"
                     th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
+
+<!--/* 单表增量并行阈值：仅轮询增量项目渲染。项目级覆盖优先于目标产品默认和全局默认。 */-->
+<div class="modal" id="parallel-threshold-modal" aria-hidden="true" role="dialog" aria-modal="true"
+     th:if="${parallelThresholdEffective != null}"
+     th:attr="aria-label=#{incremental.parallel.modalTitle}">
+    <div class="modal-mask" data-close-modal="parallel-threshold-modal"></div>
+    <div class="modal-dialog">
+        <button type="button" class="modal-close" data-close-modal="parallel-threshold-modal"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{incremental.parallel.modalTitle}">Per-table incremental parallel threshold</h3>
+            <p class="small muted" th:text="#{incremental.parallel.modalDesc}">Description</p>
+        </div>
+        <p class="small" style="margin:0 0 12px">
+            <span th:text="#{incremental.parallel.effective(${parallelThresholdEffective}, ${parallelThresholdTarget})}">Effective</span>
+            <span th:if="${parallelThresholdOverride}"
+                  th:text="#{incremental.parallel.sourceProject}">project</span>
+            <span th:unless="${parallelThresholdOverride}"
+                  th:text="#{incremental.parallel.sourceGlobal}">global</span>
+        </p>
+        <form method="post"
+              th:if="${access.canEdit(project.ownerUsername) and !project.enabled and !lockHeld}"
+              th:action="@{/projects/{id}/progress/parallel-threshold(id=${project.id})}">
+            <label class="small muted" for="parallel-threshold-input"
+                   th:text="#{incremental.parallel.thresholdInput}">Project override (rows)</label>
+            <input id="parallel-threshold-input" type="number" min="0" max="10000000"
+                   name="minRows" class="input mono"
+                   style="width:100%;margin:6px 0"
+                   th:value="${parallelThresholdProject}"
+                   th:placeholder="${parallelThresholdGlobal}"
+                   th:attr="aria-label=#{incremental.parallel.thresholdLabel}">
+            <p class="help" style="margin:0 0 12px"
+               th:text="#{incremental.parallel.thresholdHelp}">0 disables; blank follows global</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-close-modal="parallel-threshold-modal"
+                        th:text="#{common.cancel}">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-sm"
+                        th:text="#{common.save}">Save</button>
+            </div>
+        </form>
+        <div th:unless="${access.canEdit(project.ownerUsername) and !project.enabled and !lockHeld}">
+            <p class="small muted"
+               th:text="#{incremental.parallel.readonly}">Readonly hint</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-close-modal="parallel-threshold-modal"
+                        th:text="#{common.close}">Close</button>
+            </div>
         </div>
     </div>
 </div>
