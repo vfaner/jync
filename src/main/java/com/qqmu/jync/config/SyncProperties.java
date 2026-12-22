@@ -703,7 +703,8 @@ public class SyncProperties {
      * {@link DatabaseType} name. A value overrides both the global threshold and the
      * target-types list; 0 disables that target.
      */
-    private Map<String, Integer> incrementalBulkMinRowsByTarget = new LinkedHashMap<>();
+    private volatile Map<String, Integer> incrementalBulkMinRowsByTarget =
+            new LinkedHashMap<>();
 
     /**
      * Minimum row count in an incremental polling window before PostgreSQL/Kingbase targets
@@ -724,7 +725,8 @@ public class SyncProperties {
      * {@link DatabaseType} name. A missing key falls back to
      * {@link #incrementalParallelMinRows}; 0 disables parallel windows for that target.
      */
-    private Map<String, Integer> incrementalParallelMinRowsByTarget = new LinkedHashMap<>();
+    private volatile Map<String, Integer> incrementalParallelMinRowsByTarget =
+            new LinkedHashMap<>();
 
     /** Effective incremental staging-bulk row threshold for one target type; 0 disables it. */
     public int incrementalBulkMinRowsFor(DatabaseType type) {
@@ -1168,6 +1170,13 @@ public class SyncProperties {
             private int groupCommitTransactions = 16;
             /** Net rows per group before an immediate commit; 0 disables the row bound. */
             private long groupCommitMaxRows = 20_000L;
+            /**
+             * Warn on the CDC status panel when the source's oldest continuous archive SCN
+             * is within this many SCNs below the current resume position. RMAN deletes can
+             * move the floor past the position; warn before that happens. 0 disables the
+             * proximity warning (an already-expired floor still shows as critical).
+             */
+            private long archiveFloorWarnScns = 5_000_000L;
         }
 
         @Getter

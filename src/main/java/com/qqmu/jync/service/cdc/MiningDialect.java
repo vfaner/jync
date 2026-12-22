@@ -44,6 +44,24 @@ public interface MiningDialect {
     /** Log files covering {@code (startScn, highWaterScn]}, in mining order. */
     List<String> logfilesCovering(Connection source, long startScn) throws SQLException;
 
+    /** Result of archive discovery: the files to hand to ADD_LOGFILE, in mining order. */
+    record ArchiveSelection(List<String> logfiles) {
+        public ArchiveSelection {
+            logfiles = logfiles == null ? List.of() : List.copyOf(logfiles);
+        }
+    }
+
+    /**
+     * Discovers the log files for one mining cycle and, on dialects that can inspect
+     * per-file SCN metadata, validates that the chain actually covers
+     * {@code [startScn, highWaterScn]}. Defaults to {@link #logfilesCovering} so dialects
+     * without the richer catalog (DM) keep their existing discovery path.
+     */
+    default ArchiveSelection selectArchiveLogs(Connection source, long startScn,
+                                               long highWaterScn) throws SQLException {
+        return new ArchiveSelection(logfilesCovering(source, startScn));
+    }
+
     /** Issues ADD_LOGFILE for each path, then START_LOGMNR for the range. */
     void startMining(Connection source, List<String> logfiles, long startScn,
                      long highWaterScn) throws SQLException;
@@ -78,11 +96,23 @@ public interface MiningDialect {
     }
 
     /**
+     * As above, narrowed to transactions that could affect the project's selected tables.
+     * Oracle uses the pushed-down table filter to ignore unrelated long-running
+     * transactions; dialects that cannot narrow fall back to the unfiltered query.
+     */
+    default Long oldestActiveTransactionScn(Connection source,
+                                            LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        return oldestActiveTransactionScn(source);
+    }
+
+    /**
      * The lowest SCN the source can still mine from, or null when this dialect cannot say.
      *
      * <p>Diagnostics only — nothing here decides whether to mine. Oracle answers with the
-     * smallest {@code FIRST_CHANGE#} across archived logs and the CURRENT online group; that
-     * number is the boundary below which every SCN is gone for good. DM returns null: it
+     * earliest SCN from which archived logs and the CURRENT online group form a continuous
+     * chain through the newest redo (walking back stops at the last archive gap), so a stale
+     * pre-gap log cannot hide a retention hole. DM returns null: it
      * mines archived files only and treats "none yet" as a normal poll (see
      * {@link #waitsForArchives()}), so an empty/nonexistent floor there means "not yet",
      * not "purged".

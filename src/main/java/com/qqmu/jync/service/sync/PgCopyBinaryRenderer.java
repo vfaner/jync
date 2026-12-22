@@ -133,6 +133,16 @@ public final class PgCopyBinaryRenderer {
         if (jdbcType == Types.ARRAY) {
             return arrayElement(typeName) != null;
         }
+        if (jdbcType == Types.BIT && typeName != null) {
+            // PostgreSQL's bit/varbit columns share JDBC Types.BIT but use a length-prefixed
+            // bit-string wire format, not the one-byte boolean encoding below.
+            String name = typeName.trim().toLowerCase(java.util.Locale.ROOT);
+            if ("bit".equals(name) || name.startsWith("bit(")
+                    || "varbit".equals(name) || name.startsWith("varbit(")
+                    || "bit varying".equals(name)) {
+                return false;
+            }
+        }
         return supports(jdbcType);
     }
 
@@ -243,14 +253,7 @@ public final class PgCopyBinaryRenderer {
             switch (jdbcType) {
                 case Types.BOOLEAN:
                 case Types.BIT: {
-                    boolean flag;
-                    if (value instanceof Boolean b) {
-                        flag = b;
-                    } else if (value instanceof Number n) {
-                        flag = n.doubleValue() != 0d;
-                    } else {
-                        flag = Boolean.parseBoolean(value.toString());
-                    }
+                    boolean flag = binaryBoolean(value);
                     writeInt(out, 1);
                     out.write(flag ? 1 : 0);
                     return;
@@ -578,16 +581,20 @@ public final class PgCopyBinaryRenderer {
 
     private static Object arrayToken(StringBuilder token, boolean quoted, boolean started) {
         String text = token.toString();
-        if (!quoted && (!started || text.equalsIgnoreCase("NULL"))) {
-            return null;
+        if (!quoted) {
+            String trimmed = text.trim();
+            if (!started || trimmed.isEmpty() || trimmed.equalsIgnoreCase("NULL")) {
+                return null;
+            }
+            return trimmed;
         }
-        return quoted ? text : text.trim();
+        return text;
     }
 
     private static byte[] encodeArrayElement(Object value, String kind) throws SQLException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         switch (kind) {
-            case "bool" -> out.write(parseBoolean(value) ? 1 : 0);
+            case "bool" -> out.write(binaryBoolean(value) ? 1 : 0);
             case "int2" -> {
                 long n = toLong(value);
                 if (n < Short.MIN_VALUE || n > Short.MAX_VALUE) {
@@ -655,16 +662,33 @@ public final class PgCopyBinaryRenderer {
         return out.toByteArray();
     }
 
-    private static boolean parseBoolean(Object value) {
+    private static boolean binaryBoolean(Object value) throws SQLException {
         if (value instanceof Boolean b) {
             return b;
         }
         if (value instanceof Number n) {
-            return n.intValue() != 0;
+            return n.doubleValue() != 0d;
+        }
+        if (value instanceof byte[] bytes) {
+            for (byte b : bytes) {
+                if (b != 0) {
+                    return true;
+                }
+            }
+            return false;
         }
         String text = value.toString().trim();
-        return "t".equalsIgnoreCase(text) || "true".equalsIgnoreCase(text)
-                || "1".equals(text) || "y".equalsIgnoreCase(text);
+        if ("1".equals(text) || "t".equalsIgnoreCase(text)
+                || "true".equalsIgnoreCase(text) || "y".equalsIgnoreCase(text)
+                || "yes".equalsIgnoreCase(text) || "on".equalsIgnoreCase(text)) {
+            return true;
+        }
+        if ("0".equals(text) || "f".equalsIgnoreCase(text)
+                || "false".equalsIgnoreCase(text) || "n".equalsIgnoreCase(text)
+                || "no".equalsIgnoreCase(text) || "off".equalsIgnoreCase(text)) {
+            return false;
+        }
+        throw new SQLException("invalid BOOLEAN value '" + value + "'");
     }
 
     private static float toFloat(Object value) {

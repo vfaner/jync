@@ -44,13 +44,12 @@
         <!-- JVM args for the forked test JVM; the lob-memory-it profile sets a small heap
              so PostgresToOracleLobIT proves the LOB read path does not buffer whole values. -->
         <jync.test.jvmArgs></jync.test.jvmArgs>
-        <!-- Embedded metadata store. 2.3.232 writes MVStore format 3; an existing 2.1 store
-             is migrated on first start by H2FormatMigration (export → replay → row-count
-             check → atomic replace, backup *.mv.db.backup-2.1). The 2.1.214 engine that reads
-             the old format is bundled as a separate resource, not as this dependency, and is
-             scheduled for removal in v2.8.0. GHSA-22wj only concerns the H2 web console,
-             which is disabled (spring.h2.console.enabled=false). External MySQL/PostgreSQL/
-             domestic metadata stores are unaffected. -->
+        <!-- Embedded metadata store. 2.3.232 writes MVStore format 3. v2.8.0 removed the
+             bundled legacy H2 engine and first-boot migrator; old-format stores (write
+             format 2) must be migrated with v2.7.x or through the config-package
+             export/import path first. GHSA-22wj only concerns the H2 web console, which is
+             disabled (spring.h2.console.enabled=false). External MySQL/PostgreSQL/domestic
+             metadata stores are unaffected. -->
         <h2.version>2.3.232</h2.version>
     </properties>
 
@@ -661,33 +660,6 @@
     <build>
         <finalName>jync</finalName>
         <plugins>
-            <plugin>
-                <!-- The embedded store of installs created before v2.7.2 is H2 2.1 (MVStore
-                     write format 2), which the current engine refuses to open. H2FormatMigration
-                     exports it with the OLD engine at first boot, so that engine ships inside
-                     the jar as a resource. Drop this plugin and the resource a few releases
-                     out, once installs have migrated. -->
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-dependency-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>bundle-legacy-h2</id>
-                        <phase>process-resources</phase>
-                        <goals><goal>copy</goal></goals>
-                        <configuration>
-                            <artifactItems>
-                                <artifactItem>
-                                    <groupId>com.h2database</groupId>
-                                    <artifactId>h2</artifactId>
-                                    <version>2.1.214</version>
-                                    <destFileName>h2-2.1.214.jar</destFileName>
-                                </artifactItem>
-                            </artifactItems>
-                            <outputDirectory>${project.build.outputDirectory}/h2-legacy</outputDirectory>
-                        </configuration>
-                    </execution>
-                </executions>
-            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

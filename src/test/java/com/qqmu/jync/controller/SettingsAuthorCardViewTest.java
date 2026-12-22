@@ -43,7 +43,7 @@ import com.qqmu.jync.util.CryptoUtil;
         "app.docker-url=https://hub.docker.com/r/vfaner/jync",
         "app.contact-qq=817094/2912167928",
         "app.contact-qq-group=426669837",
-        "app.contact-email=vfaner@88.com",
+        "app.contact-email=817094@qq.com",
         "app.contact-wechat=qqmu66",
         "app.site-url=https://jync.qqmu.com"})
 class SettingsAuthorCardViewTest {
@@ -108,7 +108,7 @@ class SettingsAuthorCardViewTest {
         assertThat(page).contains("2912167928");
         assertThat(page).doesNotContain("817094/2912167928");
         assertThat(page).contains("426669837");
-        assertThat(page).contains("vfaner@88.com");
+        assertThat(page).contains("817094@qq.com");
         assertThat(page).contains("qqmu66");
         // dt tags: the donate dialog has its own 微信 pay tab, so the bare word proves nothing.
         assertThat(page).contains(">微信</dt>");
@@ -134,8 +134,8 @@ class SettingsAuthorCardViewTest {
                 "mqqapi://card/show_pslcard?src_type=internal&amp;version=1"
                         + "&amp;groupcode=426669837"));
         // 邮箱：mailto 唤起本地邮件客户端。
-        assertThat(page).containsPattern("<a[^>]*href=\"mailto:vfaner@88\\.com\"[^>]*>"
-                + "[^<]*vfaner@88\\.com[^<]*</a>");
+        assertThat(page).containsPattern("<a[^>]*href=\"mailto:817094@qq\\.com\"[^>]*>"
+                + "[^<]*817094@qq\\.com[^<]*</a>");
     }
 
     @Test
@@ -146,7 +146,7 @@ class SettingsAuthorCardViewTest {
         int qq1 = page.indexOf("tencent://message/?uin=817094");
         int qq2 = page.indexOf("tencent://message/?uin=2912167928");
         int group = page.indexOf("groupcode=426669837");
-        int email = page.indexOf("mailto:vfaner@88.com");
+        int email = page.indexOf("mailto:817094@qq.com");
         int wechat = page.indexOf(">qqmu66<");
         assertThat(qq1).isGreaterThan(-1);
         assertThat(qq2).isGreaterThan(qq1);

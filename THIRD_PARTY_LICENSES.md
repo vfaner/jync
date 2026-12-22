@@ -20,7 +20,7 @@ Jync（捷同，原 SyncTool）自身以 Apache License, 2.0 发布（见 `pom.x
 | 瀚高 HighGo | `com.highgo:HgdbJdbc:6.2.4` | Apache License 2.0 | `META-INF/LICENSE` |
 | 海量 Vastbase | `cn.com.vastdata:vastbase-jdbc:2.11v` | Apache License 2.0 | `META-INF/LICENSE` |
 | 崖山 YashanDB | `com.yashandb:yashandb-jdbc:1.7.10` | Apache License 2.0 | `META-INF/LICENSE` |
-| H2（本工具的元数据库） | `com.h2database:h2:2.1.214` | MPL 2.0 / EPL 1.0（双许可） | — |
+| H2（本工具的元数据库） | `com.h2database:h2:2.3.232` | MPL 2.0 / EPL 1.0（双许可） | — |
 
 其中 PostgreSQL、MariaDB、SQL Server、ojdbc8、orai18n、DB2 jcc 的版本由 Spring Boot 2.7.18 的依赖管理统一锁定（orai18n 与 ojdbc8 版本必须一致）。TiDB、中兴 GoldenDB、腾讯 TDSQL（MySQL 版）与阿里 PolarDB（MySQL 版）预置类型复用 MySQL 驱动（MySQL 协议兼容），不单独内置构件。
 

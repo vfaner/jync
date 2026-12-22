@@ -260,10 +260,11 @@ resident size long after the work — easily mistaken for a leak. On small machi
 enough; do not drop below 1g, and do not reduce full-load parallelism just to save memory
 (that directly lowers transfer throughput).
 
-Upgrading from an earlier release: back up `data/` and **replace the jar** — an embedded H2
-metadata store in the 2.1 format is migrated automatically on first start (backed up as
-`*.mv.db.backup-2.1` first, every table's row count verified; the original stays untouched
-on failure).
+Upgrading from an earlier release: back up `data/` and replace the jar. v2.8.0 removed the
+bundled H2 2.1 legacy engine and first-boot migrator: H2 2.3-format stores upgrade directly;
+a store still in H2 2.1 format (write format 2, the default through v2.7.1) must first be
+started once with v2.7.2–v2.7.6 to auto-migrate, or exported as a config package from the old
+release and imported into the new one.
 
 Open `http://<host>:8080` and sign in with `admin / 123456`, `ops / 123456` or `view / 123456`; the first login forces a password change.
 
@@ -384,7 +385,7 @@ Every Jync feature is free and open source — no paid tier, no feature gating. 
 | QQ | [817094](https://wpa.qq.com/msgrd?v=3&uin=817094&site=qq&menu=yes) / [2912167928](https://wpa.qq.com/msgrd?v=3&uin=2912167928&site=qq&menu=yes) |
 | QQ group | [426669837 · Mumu Open Source Workshop](https://qun.qq.com/universal-share/share?ac=1&authKey=xm%2BfgdraFGDpH8GHkV4DbuMjArg6BsPdNnXKUqcWvFXI1ocS56TcioSRYOVBvn5Q&busi_data=eyJncm91cENvZGUiOiI0MjY2Njk4MzciLCJ0b2tlbiI6Ind0V1pMYlVieXJkQmtnMVgveUFsOHFnbFhTd28wUE03dy9uVUErVExBdnlkMENnMis0UmhqWlJjcURzRHFnUEMiLCJ1aW4iOiI4MTcwOTQifQ%3D%3D&data=tZVIfZoO6N9QWSJE6ZbdZR15OmuLpSVucid5TicWYaMgb9Go1B975NZk0iZOo69AEzXQ4XucFtenImLltzFI5w&svctype=4&tempid=h5_group_info) |
 | WeChat | qqmu66 |
-| Email | [vfaner@88.com](mailto:vfaner@88.com) |
+| Email | [817094@qq.com](mailto:817094@qq.com) |
 | Website | <https://jync.qqmu.com> |
 
 ## License

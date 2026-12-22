@@ -412,26 +412,13 @@ public class DataSourceManager {
             return null;
         }
         String result = url.trim();
-        if (!hasUrlParam(result, "replication")) {
-            result = appendUrlParam(result, "replication=database");
+        if (!hasUrlParameter(result, "replication")) {
+            result = appendUrlSetting(result, "replication=database");
         }
-        if (!hasUrlParam(result, "assumeMinServerVersion")) {
-            result = appendUrlParam(result, "assumeMinServerVersion=9.4");
+        if (!hasUrlParameter(result, "assumeMinServerVersion")) {
+            result = appendUrlSetting(result, "assumeMinServerVersion=9.4");
         }
         return result;
-    }
-
-    private static boolean hasUrlParam(String url, String name) {
-        return java.util.regex.Pattern.compile(
-                        "(?i)[?&;]\\s*" + java.util.regex.Pattern.quote(name) + "\\s*=")
-                .matcher(url).find();
-    }
-
-    private static String appendUrlParam(String url, String pair) {
-        if (url.endsWith("?") || url.endsWith("&")) {
-            return url + pair;
-        }
-        return url + (url.contains("?") ? "&" : "?") + pair;
     }
 
     /** Builds the JDBC URL from the template for the type, or uses the custom URL verbatim. */
@@ -555,14 +542,20 @@ public class DataSourceManager {
         if (hasUrlParameter(url, key)) {
             return url;
         }
-        String separator = url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?");
-        return url + separator + key + "=true";
+        return appendUrlSetting(url, key + "=true");
     }
 
     private static String setUrlParameter(String url, String key, String value) {
+        if (url == null || key == null) {
+            return url;
+        }
+        // Inside a '?' query, ';' is data rather than a separator; only the semicolon-style
+        // URL form (no '?') treats ';' as a parameter delimiter (matches hasUrlParameter).
+        boolean queryUrl = url.indexOf('?') >= 0;
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                        "(?i)([?&;]\\s*" + java.util.regex.Pattern.quote(key)
-                                + "\\s*=\\s*)([^&;]*)")
+                        "(?i)(" + (queryUrl ? "[?&]" : ";")
+                                + "\\s*" + java.util.regex.Pattern.quote(key)
+                                + "\\s*=\\s*)(" + (queryUrl ? "[^&]*" : "[^&;]*") + ")")
                 .matcher(url);
         if (!matcher.find()) {
             return url;
@@ -591,11 +584,11 @@ public class DataSourceManager {
         if (rewrite != null && rewrite.equalsIgnoreCase("false")) {
             return url;
         }
-        return appendGaussDbParam(url, "batchMode=off");
+        return appendUrlSetting(url, "batchMode=off");
     }
 
     private static String urlParameterValue(String url, String key) {
-        for (String token : url.split("[?&;]")) {
+        for (String token : urlParameterTokens(url)) {
             int eq = token.indexOf('=');
             if (eq > 0 && token.substring(0, eq).trim().equalsIgnoreCase(key)) {
                 return token.substring(eq + 1).trim();
@@ -605,9 +598,9 @@ public class DataSourceManager {
     }
 
     private static boolean hasUrlParameter(String url, String key) {
-        // Both separator styles exist in the bundled products; tokens from the scheme/host
-        // portion simply never match the property name.
-        for (String token : url.split("[?&;]")) {
+        // Both separator styles exist in the bundled products; a ';' inside a '?' query
+        // value is data, not a separator, so only the URL's own style is tokenized.
+        for (String token : urlParameterTokens(url)) {
             int eq = token.indexOf('=');
             String name = (eq >= 0 ? token.substring(0, eq) : token).trim();
             if (name.equalsIgnoreCase(key)) {
@@ -615,6 +608,17 @@ public class DataSourceManager {
             }
         }
         return false;
+    }
+
+    private static String[] urlParameterTokens(String url) {
+        if (url == null) {
+            return new String[0];
+        }
+        int query = url.indexOf('?');
+        if (query >= 0) {
+            return url.substring(query + 1).split("&", -1);
+        }
+        return url.split(";", -1);
     }
 
     /**
@@ -651,7 +655,7 @@ public class DataSourceManager {
         if (explicit.matcher(url).find()) {
             return url;
         }
-        return appendGaussDbParam(url, "blobMode=off");
+        return appendUrlSetting(url, "blobMode=off");
     }
 
     /**
@@ -717,8 +721,8 @@ public class DataSourceManager {
     private static final java.util.regex.Pattern STRINGTYPE_QUERY_PARAM =
             java.util.regex.Pattern.compile("(?i)[?&]\\s*stringtype=");
 
-    /** Appends one GaussDB property, picking the separator from the URL's own style. */
-    private static String appendGaussDbParam(String url, String pair) {
+    /** Appends one URL property, picking the separator from the URL's own style. */
+    private static String appendUrlSetting(String url, String pair) {
         // A trailing ';' only closes the parameter list on a semicolon-style URL; on a
         // '?'-style URL it is part of the last value, so the next pair must still start
         // with '&'.
@@ -743,10 +747,6 @@ public class DataSourceManager {
     /** Same, for a '?'-style URL where ';' inside the query is data, not a separator. */
     private static final java.util.regex.Pattern BLOB_MODE_QUERY_PARAM =
             java.util.regex.Pattern.compile("(?i)[?&]\\s*blobMode=");
-
-    /** Matches an existing {@code tinyInt1isBit} pair and nothing else in the query. */
-    private static final java.util.regex.Pattern TINY_INT_BIT_PARAM =
-            java.util.regex.Pattern.compile("(?i)([?&;])tinyInt1isBit=[^&;]*");
 
     /**
      * Forces {@code tinyInt1isBit=false} on MySQL-protocol URLs.
@@ -776,25 +776,16 @@ public class DataSourceManager {
                 && !lower.startsWith("jdbc:mariadb:")) {
             return url;
         }
-        java.util.regex.Matcher existing = TINY_INT_BIT_PARAM.matcher(url);
+        // In a '?' query a ';' is part of the preceding value, never a parameter separator.
+        boolean queryUrl = url.indexOf('?') >= 0;
+        java.util.regex.Pattern existingPattern = queryUrl
+                ? java.util.regex.Pattern.compile("(?i)([?&])tinyInt1isBit=[^&]*")
+                : java.util.regex.Pattern.compile("(?i)([&;])tinyInt1isBit=[^&;]*");
+        java.util.regex.Matcher existing = existingPattern.matcher(url);
         if (existing.find()) {
             return existing.replaceAll("$1tinyInt1isBit=false");
         }
-        // Same separator rule as appendExtraParams: SQL Server-style URLs that use ';'
-        // without a '?' keep using ';', everything else uses '?'/'&'.
-        String sep;
-        if (url.indexOf('?') >= 0) {
-            sep = endsWithParamSeparator(url) ? "" : "&";
-        } else if (url.indexOf(';') >= 0) {
-            sep = url.endsWith(";") ? "" : ";";
-        } else {
-            sep = "?";
-        }
-        return url + sep + "tinyInt1isBit=false";
-    }
-
-    private static boolean endsWithParamSeparator(String url) {
-        return url.endsWith("?") || url.endsWith("&") || url.endsWith(";");
+        return appendUrlSetting(url, "tinyInt1isBit=false");
     }
 
     /**
@@ -817,8 +808,7 @@ public class DataSourceManager {
                 || lower.contains("nettimeoutforstreamingresults=")) {
             return url;
         }
-        return url + (endsWithParamSeparator(url) ? "" : (url.indexOf('?') >= 0 ? "&" : "?"))
-                + "netTimeoutForStreamingResults=0";
+        return appendUrlSetting(url, "netTimeoutForStreamingResults=0");
     }
 
     /**
@@ -850,9 +840,7 @@ public class DataSourceManager {
         } else {
             return url;   // no universal socket-timeout property for other drivers
         }
-        String sep = endsWithParamSeparator(url) ? ""
-                : (url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?"));
-        return url + sep + param;
+        return appendUrlSetting(url, param);
     }
 
     /**
@@ -999,10 +987,21 @@ public class DataSourceManager {
         // URL still gets per-key validation instead of one opaque rejected blob.
         String[] tokens = extra.trim().split("[&;]");
 
-        // SQL Server and DB2-style URLs use ';' separators; the rest use '?'/'&'.
-        boolean semicolonUrl = url.contains(";") && !url.contains("?");
-        String firstSep = url.contains("?") ? "&" : (semicolonUrl ? ";" : "?");
-        String restSep = "?".equals(firstSep) ? "&" : firstSep;
+        // SQL Server and DB2-style URLs use ';' separators; the rest use '?'/'&'. A URL that
+        // already ends with a separator must not receive a second one (and '?' query URLs
+        // treat a trailing ';' as data, so the next pair still starts with '&').
+        String firstSep;
+        String restSep;
+        if (url.indexOf('?') >= 0) {
+            firstSep = url.endsWith("?") || url.endsWith("&") ? "" : "&";
+            restSep = "&";
+        } else if (url.indexOf(';') >= 0) {
+            firstSep = url.endsWith(";") ? "" : ";";
+            restSep = ";";
+        } else {
+            firstSep = "?";
+            restSep = "&";
+        }
 
         List<String> accepted = new ArrayList<>();
         for (String token : tokens) {

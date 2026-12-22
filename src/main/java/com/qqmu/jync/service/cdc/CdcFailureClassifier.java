@@ -396,40 +396,63 @@ public final class CdcFailureClassifier {
     }
 
     /**
-     * Adds the two numbers a PURGED report needs to be actionable: the SCN the consumer was
-     * resuming from and the oldest SCN the source can still mine. The raw Oracle text
-     * ("ORA-01291: missing logfile") names neither, so an operator cannot tell whether the
-     * gap is minutes or days wide, or whether the archive retention is simply too short —
-     * both of which decide whether re-baselining will work at all.
+     * Adds the numbers a PURGED report needs to be actionable: the SCN the consumer was
+     * resuming from, the actual mining floor when an open transaction/resume floor widened
+     * it, and the oldest SCN from which the source still has continuous redo. The raw
+     * Oracle text ("ORA-01291: missing logfile") names none of them, so an operator cannot
+     * tell whether the gap is minutes or days wide, whether retention is too short, or
+     * whether a long transaction's start archive is the missing one.
      *
      * <p>Pure formatting: the caller probes the source (best effort) and passes nulls when
      * it could not read a value, so the wording never depends on a live database here.
      */
     public static String withPurgeHint(String detail, Long anchorScn, Long oldestMineableScn) {
-        if (anchorScn == null && oldestMineableScn == null) {
+        return withPurgeHint(detail, anchorScn, null, oldestMineableScn);
+    }
+
+    public static String withPurgeHint(String detail, Long anchorScn, Long miningStartScn,
+                                       Long oldestMineableScn) {
+        if (anchorScn == null && miningStartScn == null && oldestMineableScn == null) {
             return detail;
         }
         StringBuilder text = new StringBuilder(detail)
                 .append(" [resume SCN ").append(anchorScn == null ? "unknown" : anchorScn);
+        boolean floorBeforeResume = miningStartScn != null && anchorScn != null
+                && miningStartScn < anchorScn;
+        if (floorBeforeResume) {
+            text.append("; mining start SCN ").append(miningStartScn)
+                    .append(" (open transaction/resume floor)");
+        }
         if (oldestMineableScn != null) {
-            text.append("; oldest still-available redo starts at SCN ")
+            text.append("; oldest continuous redo starts at SCN ")
                     .append(oldestMineableScn);
         }
-        boolean gapWithinRetention = anchorScn != null && oldestMineableScn != null
-                && oldestMineableScn <= anchorScn;
-        if (gapWithinRetention) {
-            // The oldest available log is older than the resume point, yet a file in the
-            // range is missing: this is a gap/deleted archive, not "retention starts too
-            // late". Raising retention alone will not fix it; continuity must be checked.
-            text.append("; a log file needed between the resume point and now is missing")
+        if (oldestMineableScn == null) {
+            text.append("; the logs covering the resume point are gone, so retrying cannot")
+                    .append(" work — rebuild the baseline from a fresh snapshot, and raise the")
+                    .append(" source's archive retention first if the full load outlasted it]");
+            return text.toString();
+        }
+        if (anchorScn != null && oldestMineableScn > anchorScn) {
+            // The resume SCN itself is older than everything the source can still mine:
+            // retention is too short or the needed archives were all removed.
+            text.append("; the logs covering the resume point are gone, so retrying cannot")
+                    .append(" work — rebuild the baseline from a fresh snapshot, and raise the")
+                    .append(" source's archive retention first if the full load outlasted it]");
+        } else if (floorBeforeResume && oldestMineableScn > miningStartScn) {
+            // The resume SCN may still be covered, but the open transaction/resume floor
+            // predates the retained chain: its earlier DML cannot be mined safely.
+            text.append("; the redo covering the open-transaction/resume floor is gone, so")
+                    .append(" that transaction's earlier DML cannot be mined safely. Check")
+                    .append(" RMAN retention and V$ARCHIVED_LOG continuity; retrying cannot")
+                    .append(" work — rebuild the baseline from a fresh snapshot after restoring")
+                    .append(" the missing logs]");
+        } else {
+            text.append("; a log file needed between the mining start and now is missing")
                     .append(" (archive gap, a deleted file, another thread, or a resetlogs")
                     .append(" incarnation). Check V$ARCHIVED_LOG continuity and the archive")
                     .append(" destinations; retrying cannot work, so rebuild the baseline")
                     .append(" from a fresh snapshot after restoring the missing logs]");
-        } else {
-            text.append("; the logs covering the resume point are gone, so retrying cannot")
-                    .append(" work — rebuild the baseline from a fresh snapshot, and raise the")
-                    .append(" source's archive retention first if the full load outlasted it]");
         }
         return text.toString();
     }

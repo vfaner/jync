@@ -148,6 +148,12 @@ public final class CdcRuntimeStats {
 
     /** LogMiner watermark — populated only for LOGMINER_CDC projects; null otherwise. */
     private volatile Long positionScn;
+    /** Oldest SCN from which the source still has continuous redo; null when not sampled. */
+    private volatile Long archiveFloorScn;
+    /** True when the resume position is near or beyond that archive floor. */
+    private volatile boolean archiveFloorWarning;
+    /** True when the resume position (or open-transaction floor) is already below it. */
+    private volatile boolean archiveFloorCritical;
 
     /** LSN watermark — populated only for PG_LOGICAL_CDC / SQLSERVER_CDC; null otherwise. */
     private volatile String positionLsn;
@@ -775,6 +781,31 @@ public final class CdcRuntimeStats {
     }
 
     /**
+     * Records the source's oldest continuous archive SCN for the status panel and decides
+     * whether it is close enough to the resume position to warn before the next RMAN
+     * cleanup removes the required log.
+     *
+     * @param warnGapScns warn when {@code positionScn - floorScn} is at most this many
+     *                    SCNs; {@code <= 0} disables the proximity warning
+     */
+    public void recordArchiveFloor(Long floorScn, long positionScn, Long resumeFloorScn,
+                                   long warnGapScns) {
+        this.archiveFloorScn = floorScn;
+        if (floorScn == null) {
+            this.archiveFloorWarning = false;
+            this.archiveFloorCritical = false;
+            return;
+        }
+        boolean critical = floorScn > positionScn
+                || (resumeFloorScn != null && resumeFloorScn > 0
+                        && floorScn > resumeFloorScn);
+        boolean near = warnGapScns > 0 && positionScn >= floorScn
+                && positionScn - floorScn <= warnGapScns;
+        this.archiveFloorCritical = critical;
+        this.archiveFloorWarning = critical || near;
+    }
+
+    /**
      * Record how much WAL the slot holds back.
      *
      * @param warnBytes threshold above which the panel flags the value; {@code <= 0}
@@ -1083,6 +1114,9 @@ public final class CdcRuntimeStats {
         snapshot.put("gtidSet", gtidSet);
         snapshot.put("positionScn", positionScn);
         snapshot.put("positionLsn", positionLsn);
+        snapshot.put("archiveFloorScn", archiveFloorScn);
+        snapshot.put("archiveFloorWarning", archiveFloorWarning);
+        snapshot.put("archiveFloorCritical", archiveFloorCritical);
         snapshot.put("retainedWalBytes", retainedWalBytes);
         snapshot.put("retainedWalLabel", getRetainedWalLabel());
         snapshot.put("retainedWalHigh", retainedWalHigh);

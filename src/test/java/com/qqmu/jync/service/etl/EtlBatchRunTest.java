@@ -509,6 +509,27 @@ class EtlBatchRunTest {
     }
 
     @Test
+    void aParallelWorkerCrashIsRecordedAsAFailedMemberNotASuccess() {
+        SyncProperties properties = new SyncProperties();
+        properties.getEtl().setBatchParallelism(2);
+        ReflectionTestUtils.setField(service, "properties", properties);
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        when(taskService.executeWithin(eq(1L), any(), any(), any()))
+                .thenThrow(new AssertionError("boom"));
+        when(taskService.executeWithin(eq(2L), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+
+        service.execute(5L);
+
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        EtlBatchRun saved = history.getValue();
+        assertThat(saved.getSuccess()).isFalse();
+        assertThat(saved.getFailedCount()).isEqualTo(1);
+        assertThat(saved.getOkCount()).isEqualTo(1);
+    }
+
+    @Test
     void retryFailedMembersRunsOnlyFailedOrSkippedMembersAndLinksTheSourceRun() throws Exception {
         EtlBatch batch = stubSubmitBatch(List.of(member(1L), member(2L), member(3L)));
         EtlBatchRun source = new EtlBatchRun();
@@ -567,6 +588,34 @@ class EtlBatchRunTest {
         verify(batchRunRepository).save(history.capture());
         assertThat(history.getValue().getMembers()).isEqualTo(2);
         assertThat(history.getValue().getOkCount()).isEqualTo(2);
+    }
+
+    @Test
+    void retryableMemberCountMatchesTheCanceledRetrySelection() {
+        stubSubmitBatch(List.of(member(1L), member(2L), member(3L)));
+        EtlBatchRun source = new EtlBatchRun();
+        source.setRunId("run-canceled");
+        source.setBatchId(5L);
+        source.setCanceled(true);
+        when(taskService.runsForBatchRun("run-canceled"))
+                .thenReturn(List.of(run(1L, true, false, false),
+                        run(2L, false, true, false)));
+
+        assertThat(service.retryableMemberCount(5L, source)).isEqualTo(2);
+        assertThat(service.retryableMemberCount(9L, source)).isZero();
+    }
+
+    @Test
+    void aBusyMemberSkippedInTheBatchIsRecordedAgainstTheBatchRun() {
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        when(taskService.executeWithin(eq(1L), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+        guard.tryAcquire(2L);
+
+        service.execute(5L);
+
+        verify(taskService).recordBatchSkipped(eq(2L), eq("already running"),
+                any(), any());
     }
 
     @Test

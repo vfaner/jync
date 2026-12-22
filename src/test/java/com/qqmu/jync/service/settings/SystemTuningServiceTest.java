@@ -249,6 +249,28 @@ class SystemTuningServiceTest {
                 .isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test
+    void perTargetResetReportsTheEffectiveYamlFallback() {
+        SyncProperties custom = new SyncProperties();
+        custom.setIncrementalParallelMinRows(5000);
+        custom.setIncrementalBulkMinRows(1500);
+        SystemTuningService scoped = new SystemTuningService(custom, repository, settings);
+
+        scoped.applyTarget("parallel", "POSTGRESQL", "12000", admin());
+        var resetParallel = scoped.applyTarget("parallel", "POSTGRESQL", "", admin());
+        assertThat(resetParallel.after()).isEqualTo("5000");
+        assertThat(custom.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isEqualTo(5000);
+
+        scoped.applyTarget("bulk", "DM", "0", admin());
+        assertThat(scoped.targetOverrides()).singleElement()
+                .satisfies(item -> assertThat(item.base()).isEqualTo("1500"));
+        var resetBulk = scoped.applyTarget("bulk", "DM", "", admin());
+        assertThat(resetBulk.after()).isEqualTo("1500");
+        assertThat(custom.incrementalBulkMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.DM)).isEqualTo(1500);
+    }
+
     private AccessGuard admin() {
         return AccessGuard.of("admin", UserRole.ADMIN);
     }

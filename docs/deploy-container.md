@@ -210,7 +210,7 @@ kubectl apply -k deploy/k8s/
 
 - 元数据表结构走 `ddl-auto: update` 自动演进，无需手工迁移；从 2.4.3 升级会新增 `migration_run.run_node` 与 `sync_progress.full_load_without_cursor` 两列。
 - **容器内不要用应用内「一键升级」换 jar**：页面会识别容器环境并把按钮改为展示 `docker pull` / `docker compose up -d` 命令，服务端也会拒绝直接替换请求。宿主机自动更新可加 Watchtower（`docker-compose.release.yml` 内有示例注释）。
-- 内嵌 H2 与随包的旧引擎迁移器会打开旧格式的 `/app/data/jync.mv.db`：首启自动导出→重放→行数校验→原子替换（原文件留 `*.mv.db.backup-2.1`）。**不要自行把镜像里的 H2 换成其它版本**，迁移逻辑与版本是配套的。
+- v2.8.0 起镜像不再内置 H2 2.1 旧引擎与自动迁移器；仍为 2.1 格式的 `/app/data/jync.mv.db` 请先用 v2.7.2–v2.7.6 镜像启动完成自动迁移，或从旧版本导出配置包后导入新版本。**不要自行把镜像里的 H2 换成其它版本**。
 - **升级前备份 `/app/data`**（H2 库文件）；停机期间源库的变更由游标机制在重启后自动补齐。
 - 从旧版 SyncTool（≤ 1.2.x）升级：把旧 `synctool.mv.db` 放进 `/app/data`，首启时 `LegacyStoreMigration` 会自动改名接管。
 

@@ -262,8 +262,12 @@ public class SystemTuningService {
     private final SystemSettingService settings;
     private final Map<String, String> base = new LinkedHashMap<>();
     private final Map<String, String> applied = new LinkedHashMap<>();
+    /** Explicit YAML per-target overrides; these are the fallback map applied at runtime. */
     private final Map<String, Integer> baseParallelTargets = new LinkedHashMap<>();
     private final Map<String, Integer> baseBulkTargets = new LinkedHashMap<>();
+    /** Effective YAML baseline per target, including the global/enabled-types fallbacks. */
+    private final Map<String, Integer> defaultParallelTargets = new LinkedHashMap<>();
+    private final Map<String, Integer> defaultBulkTargets = new LinkedHashMap<>();
     private final Map<String, String> appliedTargets = new LinkedHashMap<>();
     private final Set<String> invalidWarned = ConcurrentHashMap.newKeySet();
 
@@ -277,6 +281,15 @@ public class SystemTuningService {
         }
         copyTargetBase(properties.getIncrementalParallelMinRowsByTarget(), baseParallelTargets);
         copyTargetBase(properties.getIncrementalBulkMinRowsByTarget(), baseBulkTargets);
+        // A reset must show the value the target actually falls back to: the explicit YAML
+        // per-target override when present, otherwise the global threshold for targets enabled
+        // by incremental-bulk-target-types, otherwise 0.
+        for (DatabaseType type : DatabaseType.values()) {
+            defaultParallelTargets.put(type.name(),
+                    Math.max(0, properties.incrementalParallelMinRowsFor(type)));
+            defaultBulkTargets.put(type.name(),
+                    Math.max(0, properties.incrementalBulkMinRowsFor(type)));
+        }
     }
 
     private static void copyTargetBase(Map<String, Integer> source, Map<String, Integer> target) {
@@ -341,12 +354,12 @@ public class SystemTuningService {
         for (Map.Entry<String, String> entry : parallel.entrySet()) {
             out.add(new TargetOverride(PARALLEL_TARGET_PREFIX + entry.getKey(), "parallel",
                     entry.getKey(), entry.getValue(),
-                    String.valueOf(baseParallelTargets.getOrDefault(entry.getKey(), 0))));
+                    String.valueOf(defaultParallelTargets.getOrDefault(entry.getKey(), 0))));
         }
         for (Map.Entry<String, String> entry : bulk.entrySet()) {
             out.add(new TargetOverride(BULK_TARGET_PREFIX + entry.getKey(), "bulk",
                     entry.getKey(), entry.getValue(),
-                    String.valueOf(baseBulkTargets.getOrDefault(entry.getKey(), 0))));
+                    String.valueOf(defaultBulkTargets.getOrDefault(entry.getKey(), 0))));
         }
         return out;
     }
@@ -364,13 +377,10 @@ public class SystemTuningService {
         }
         String normalizedKind = kind == null ? "" : kind.trim().toLowerCase(java.util.Locale.ROOT);
         String prefix;
-        Map<String, Integer> bases;
         if ("parallel".equals(normalizedKind)) {
             prefix = PARALLEL_TARGET_PREFIX;
-            bases = baseParallelTargets;
         } else if ("bulk".equals(normalizedKind)) {
             prefix = BULK_TARGET_PREFIX;
-            bases = baseBulkTargets;
         } else {
             throw new IllegalArgumentException("error.system.param.invalid");
         }
@@ -380,15 +390,18 @@ public class SystemTuningService {
         }
         String key = prefix + type.name();
         Map<String, String> before = readTargetOverrides(prefix);
+        int currentEffective = "parallel".equals(normalizedKind)
+                ? properties.incrementalParallelMinRowsFor(type)
+                : properties.incrementalBulkMinRowsFor(type);
         String beforeValue = before.getOrDefault(type.name(),
-                String.valueOf(bases.getOrDefault(type.name(), 0)));
+                String.valueOf(Math.max(0, currentEffective)));
         boolean reset = rawValue == null || rawValue.isBlank();
         String after;
         if (reset) {
-            after = String.valueOf(bases.getOrDefault(type.name(), 0));
             if (before.containsKey(type.name())) {
                 settings.removeValue(key);
             }
+            after = null;
         } else {
             long parsed;
             try {
@@ -403,6 +416,11 @@ public class SystemTuningService {
             settings.putValue(key, after);
         }
         applyOverrides(readOverrides(), readTargetOverrides());
+        if (reset) {
+            after = String.valueOf(Math.max(0, "parallel".equals(normalizedKind)
+                    ? properties.incrementalParallelMinRowsFor(type)
+                    : properties.incrementalBulkMinRowsFor(type)));
+        }
         return new TargetChange(key, beforeValue, after, reset);
     }
 

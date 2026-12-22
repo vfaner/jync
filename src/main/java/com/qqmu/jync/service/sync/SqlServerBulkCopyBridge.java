@@ -130,7 +130,10 @@ public final class SqlServerBulkCopyBridge {
                 @SuppressWarnings("unchecked")
                 Class<? extends Connection> driverType =
                         (Class<? extends Connection>) h.connectionClass;
-                driverConnection = conn.unwrap(driverType);
+                Connection unwrapped = conn.unwrap(driverType);
+                if (unwrapped != null) {
+                    driverConnection = unwrapped;
+                }
             }
         } catch (java.sql.SQLException | RuntimeException ignored) {
             driverConnection = conn;

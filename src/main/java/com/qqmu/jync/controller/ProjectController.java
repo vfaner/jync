@@ -1063,8 +1063,7 @@ public class ProjectController {
             model.addAttribute("parallelThresholdProject", projectThreshold);
             model.addAttribute("parallelThresholdGlobal", globalThreshold);
             model.addAttribute("parallelThresholdEffective", effectiveThreshold);
-            model.addAttribute("parallelThresholdOverride",
-                    projectThreshold != null && projectThreshold == effectiveThreshold);
+            model.addAttribute("parallelThresholdOverride", projectThreshold != null);
             model.addAttribute("parallelThresholdTarget", targetType.name());
             IncrementalPathStats.ThresholdSuggestion suggestion =
                     IncrementalPathStats.parallelThresholdSuggestion(id, effectiveThreshold);

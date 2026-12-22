@@ -289,17 +289,15 @@ class MetadataStoreFailureAnalyzerTest {
     }
 
     /**
-     * Jync pins H2 2.1.214 because every 1.x release wrote MVStore format 2 and H2 2.2+ refuses
-     * that file. The inverse case is just as fatal and just as easy to name: a store written by
-     * H2 2.2+ (format 3) cannot be opened by the bundled 2.1.214, and the operator needs to know
-     * it is a version mismatch, not corruption.
+     * The embedded H2 2.3 line uses MVStore write format 3. A store written by a newer engine
+     * (format 4+) is a version mismatch, not corruption.
      */
     @Test
     void aNewerMvStoreWriteFormatIsNamedAsAVersionMismatch() throws Exception {
         Path store = tempDir.resolve("data/jync");
         Files.createDirectories(store.getParent());
         Files.writeString(Path.of(store + ".mv.db"),
-                "H:2,block:3,blockSize:1000,chunk:2,clean:1,created:1a1f80f45a3,format:3,"
+                "H:2,block:3,blockSize:1000,chunk:2,clean:1,created:1a1f80f45a3,format:4,"
                         + "version:2,fletcher:95b899e2\n");
         Environment env = new MockEnvironment().withProperty("spring.datasource.url",
                 "jdbc:h2:file:" + store + ";MODE=MySQL");
@@ -308,13 +306,31 @@ class MetadataStoreFailureAnalyzerTest {
                 .analyze(wrappedFailure());
 
         assertThat(analysis.getDescription())
-                .contains("写格式 3")
-                .contains("H2 2.2")
-                .contains("2.1.214");
+                .contains("写格式 4")
+                .contains("2.3.232")
+                .contains("更新版本的 H2");
     }
 
     @Test
     void theSupportedWriteFormatIsReportedAsNormal() throws Exception {
+        Path store = tempDir.resolve("data/jync");
+        Files.createDirectories(store.getParent());
+        Files.writeString(Path.of(store + ".mv.db"),
+                "H:2,block:3,blockSize:1000,chunk:2,clean:1,created:1a1f80f8406,format:3,"
+                        + "version:2,fletcher:a4cb6be4\n");
+        Environment env = new MockEnvironment().withProperty("spring.datasource.url",
+                "jdbc:h2:file:" + store + ";MODE=MySQL");
+
+        FailureAnalysis analysis = new MetadataStoreFailureAnalyzer(env, tempDir, null)
+                .analyze(wrappedFailure());
+
+        assertThat(analysis.getDescription())
+                .contains("写格式 3")
+                .doesNotContain("无法直接打开");
+    }
+
+    @Test
+    void anOlderMvStoreWriteFormatPointsToTheV27MigrationPath() throws Exception {
         Path store = tempDir.resolve("data/jync");
         Files.createDirectories(store.getParent());
         Files.writeString(Path.of(store + ".mv.db"),
@@ -328,7 +344,9 @@ class MetadataStoreFailureAnalyzerTest {
 
         assertThat(analysis.getDescription())
                 .contains("写格式 2")
-                .doesNotContain("H2 2.2");
+                .contains("H2 2.1")
+                .contains("v2.7.x")
+                .contains("配置包");
     }
 
     /**

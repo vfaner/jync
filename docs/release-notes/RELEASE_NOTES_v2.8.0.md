@@ -30,6 +30,7 @@
 ## 升级
 
 - `etl_batch.parallelism`、`etl_batch_run.parallelism/retry_of_run_id` 等新列由 `ddl-auto=update` 自动追加，无需手工改表；升级前仍建议备份 `data/` 后替换 `jync.jar` 重启。
+- 内嵌 H2 元数据库为 2.3.232，本版起移除 H2 2.1 旧引擎与首启自动迁移器；仍为 2.1 格式（写格式 2）的存量库请先用 v2.7.x 启动完成自动迁移，或从旧版本导出配置包后导入。
 - 新运行时参数与批次并行度默认保持旧行为（全局批次并行度默认 1，增量并行阈值默认 0 关闭）；可在系统设置页按需调整。
 - GaussDB CDC 需源库 `wal_level=logical` 并使用内置 `pgoutput`；不支持 `START_REPLICATION` 时按轮询拉取运行。
 - 容器拉取 `vfaner/jync:2.8.0` / `latest`（GitHub/Gitee/Docker Hub 对应版本）后重建；性能回归与验证矩阵命令见 `docs/performance-regression.md`、`docs/verification-matrix.md`。

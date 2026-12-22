@@ -144,7 +144,22 @@ public class MetadataStoreFailureAnalyzer implements FailureAnalyzer {
                 + "拷贝出来当备份。";
     }
 
+    /** Current bundled H2 version, read at runtime so diagnostics do not go stale on a bump. */
+    private static String h2Version() {
+        try {
+            Object version = Class.forName("org.h2.engine.Constants")
+                    .getField("VERSION").get(null);
+            if (version != null && !version.toString().isBlank()) {
+                return version.toString();
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Fall through to the release line; diagnostics must never fail to render.
+        }
+        return "2.3";
+    }
+
     private static String corruptedAction(String target) {
+        String h2Version = h2Version();
         Path file = Path.of(target + ".mv.db");
         Path dir = file.toAbsolutePath().getParent();
         String dirText = dir == null ? "." : dir.toString();
@@ -158,9 +173,9 @@ public class MetadataStoreFailureAnalyzer implements FailureAnalyzer {
                 + "2. 先备份整个数据目录 " + dirText + "（至少包含 " + file.getFileName()
                 + "、" + traced.getFileName() + " 与 " + locked.getFileName()
                 + "），下面的操作全部在副本上进行。\n"
-                + "3. 在 jync.jar 所在目录用本版本内置的 H2 2.1.214 恢复（Linux/macOS 示例，"
+                + "3. 在 jync.jar 所在目录用本版本内置的 H2 " + h2Version + " 恢复（Linux/macOS 示例，"
                 + "Windows 换成对应路径写法；H2 账号口令默认 sa / 空，改过就用实际值）：\n"
-                + "   unzip -p jync.jar BOOT-INF/lib/h2-2.1.214.jar > h2.jar\n"
+                + "   unzip -p jync.jar BOOT-INF/lib/h2-" + h2Version + ".jar > h2.jar\n"
                 + "   mkdir -p /tmp/jync-recover && cp \"" + file + "\" /tmp/jync-recover/\n"
                 + "   cd /tmp/jync-recover && java -cp h2.jar org.h2.tools.Recover -dir . -db "
                 + db + "\n"
@@ -363,10 +378,10 @@ public class MetadataStoreFailureAnalyzer implements FailureAnalyzer {
     }
 
     /**
-     * Jync pins H2 2.1.214 so that every 1.x metadata store stays readable; that release only
-     * supports MVStore write format 2, and a store written by H2 2.2+ (format 3) fails at open
-     * with "Unsupported database file version". Reading the format out of the plain-text header
-     * tells the two apart from a truncated or overwritten file without opening the store.
+     * Jync runs the current H2 2.3 line, which writes and reads MVStore write format 3. A
+     * store written by an older engine (format 2 or below) or a newer engine (format 4+)
+     * fails at open with "Unsupported database file version". Reading the format out of the plain-text
+     * header names the mismatch and its migration path without opening the store.
      */
     private static String storeFormat(Path data) {
         byte[] head;
@@ -392,16 +407,18 @@ public class MetadataStoreFailureAnalyzer implements FailureAnalyzer {
             // which is exactly what this page exists to replace.
             return "文件头里的写格式数字无法解析，可能已损坏";
         }
-        if (value == 2) {
-            return "写格式 2";
+        if (value == 3) {
+            return "写格式 3";
         }
-        if (value > 2) {
-            return "写格式 " + value + "——比本版本内置的 H2 2.1.214 所支持的写格式 2 更新"
-                    + "（H2 2.2 起使用写格式 3），这个库是被更新的 H2 写过的；"
-                    + "请用写入该文件的版本导出数据，或恢复升级前的备份";
+        String version = h2Version();
+        if (value > 3) {
+            return "写格式 " + value + "——比本版本内置的 H2 " + version + " 所支持的写格式 3 更新，"
+                    + "这个库是被更新版本的 H2 写过的；请用写入该文件的版本导出数据，"
+                    + "或恢复升级前的备份";
         }
-        return "写格式 " + value + "——比本版本内置的 H2 2.1.214 所支持的写格式 2 更旧，"
-                + "无法直接打开，请用 H2 2.1 的导出/导入完成迁移";
+        return "写格式 " + value + "——比本版本内置的 H2 " + version + " 所支持的写格式 3 更旧"
+                + "（H2 2.1 使用写格式 2），无法直接打开；请先用 v2.7.x 启动完成自动迁移，"
+                + "或在旧版本导出配置包后导入新版本";
     }
 
     private static void appendFreeSpace(Path dir, StringBuilder sb) {

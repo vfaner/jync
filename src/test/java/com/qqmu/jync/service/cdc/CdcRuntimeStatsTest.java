@@ -378,4 +378,32 @@ class CdcRuntimeStatsTest {
         assertThat(stored).hasSize(241).endsWith("…");
     }
 
+
+    @Test
+    void archiveFloorWarningTracksProximityAndAnExpiredFloor() {
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.recordArchiveFloor(1_000_100L, 1_000_000L, null, 5_000_000L);
+        assertThat(stats.snapshot())
+                .containsEntry("archiveFloorScn", 1_000_100L)
+                .containsEntry("archiveFloorCritical", true)
+                .containsEntry("archiveFloorWarning", true);
+
+        stats.recordArchiveFloor(999_999_000L, 1_000_000_000L, null, 5_000_000L);
+        assertThat(stats.snapshot())
+                .containsEntry("archiveFloorCritical", false)
+                .containsEntry("archiveFloorWarning", true);
+
+        stats.recordArchiveFloor(900_000_000L, 1_000_000_000L, null, 5_000_000L);
+        assertThat(stats.snapshot())
+                .containsEntry("archiveFloorCritical", false)
+                .containsEntry("archiveFloorWarning", false);
+
+        // An open-transaction floor older than the continuous archive chain is critical
+        // even while the resume position itself is still covered.
+        stats.recordArchiveFloor(950_000_000L, 1_000_000_000L, 940_000_000L, 5_000_000L);
+        assertThat(stats.snapshot())
+                .containsEntry("archiveFloorCritical", true)
+                .containsEntry("archiveFloorWarning", true);
+    }
+
 }

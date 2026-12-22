@@ -136,6 +136,24 @@
       "path": "DIRECT_BATCH",
       "maxRegressionPercent": 60
     },
+    "product.oracle.full_empty.ms": {
+      "ms": 438,
+      "rows": 5000,
+      "path": "SAME_INSTANCE_SERVER",
+      "maxRegressionPercent": 60
+    },
+    "product.oracle.inc_par2.ms": {
+      "ms": 65,
+      "rows": 2500,
+      "path": "PARALLEL_BATCH",
+      "maxRegressionPercent": 60
+    },
+    "product.oracle.inc_single.ms": {
+      "ms": 89,
+      "rows": 2500,
+      "path": "DIRECT_BATCH",
+      "maxRegressionPercent": 60
+    },
     "product.sqlserver.full_empty.ms": {
       "ms": 337,
       "rows": 5000,

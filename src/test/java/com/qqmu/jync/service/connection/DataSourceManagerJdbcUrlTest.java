@@ -209,6 +209,47 @@ class DataSourceManagerJdbcUrlTest {
     }
 
     @Test
+    void aSemicolonInsideAQueryValueDoesNotMasqueradeAsBatchMode() {
+        DatabaseConfig c = config(DatabaseType.GAUSSDB, "h", 8000);
+        c.setCustomUrl("jdbc:gaussdb://h:8000/db?options=a;batchMode=on&reWriteBatchedInserts=true");
+
+        String url = manager.buildJdbcUrl(c);
+
+        assertThat(url).contains("options=a;batchMode=on")
+                .contains("reWriteBatchedInserts=true")
+                .contains("batchMode=off")
+                .doesNotContain("reWriteBatchedInserts=false");
+    }
+
+    @Test
+    void customUrlsEndingWithASeparatorDoNotGetADoubleSeparator() {
+        DatabaseConfig query = config(DatabaseType.MYSQL, "h", 3306);
+        query.setCustomUrl("jdbc:mysql://h:3306/db?");
+        query.setExtraParams("useSSL=false");
+        assertThat(manager.buildJdbcUrl(query))
+                .startsWith("jdbc:mysql://h:3306/db?useSSL=false")
+                .doesNotContain("?&");
+
+        DatabaseConfig semicolon = config(DatabaseType.GAUSSDB, "h", 8000);
+        semicolon.setCustomUrl("jdbc:gaussdb://h:8000/db;");
+        semicolon.setExtraParams("currentSchema=public");
+        assertThat(manager.buildJdbcUrl(semicolon))
+                .startsWith("jdbc:gaussdb://h:8000/db;currentSchema=public")
+                .doesNotContain(";;");
+    }
+
+    @Test
+    void mysqlTinyIntFlagInsideAQueryValueIsNotRewrittenAsAParameter() {
+        DatabaseConfig c = config(DatabaseType.MYSQL, "h", 3306);
+        c.setCustomUrl("jdbc:mysql://h:3306/db?options=a;tinyInt1isBit=true");
+
+        String url = manager.buildJdbcUrl(c);
+
+        assertThat(url).contains("options=a;tinyInt1isBit=true")
+                .contains("&tinyInt1isBit=false");
+    }
+
+    @Test
     void otherPresetsKeepTheirBinaryBindingMode() {
         // PostgreSQL, openGauss, KingbaseES and GaussDB all get the stringtype fix that lets
         // a text-bound json/uuid reach the native column. KingbaseES was verified with the

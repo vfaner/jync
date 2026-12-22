@@ -575,11 +575,25 @@ class CdcBaselineServiceTest {
         when(scnRs.next()).thenReturn(true);
         when(scnRs.getLong(1)).thenReturn(currentScn);
         stubNoActiveLogMinerTransactions(st);
+        java.sql.PreparedStatement archivePs = mock(java.sql.PreparedStatement.class);
+        when(oracle.prepareStatement(LogMinerSession.Q_ARCHIVED_LOGS_SINCE))
+                .thenReturn(archivePs);
         ResultSet floorRs = mock(ResultSet.class);
-        when(st.executeQuery(contains("MIN(FIRST_CHANGE#)"))).thenReturn(floorRs);
-        when(floorRs.next()).thenReturn(true);
-        when(floorRs.getLong(1)).thenReturn(floor == null ? 0L : floor);
-        when(floorRs.wasNull()).thenReturn(floor == null);
+        when(archivePs.executeQuery()).thenReturn(floorRs);
+        if (floor == null) {
+            when(floorRs.next()).thenReturn(false);
+        } else {
+            when(floorRs.next()).thenReturn(true, false);
+            when(floorRs.getString(1)).thenReturn("/arch/1.log");
+            when(floorRs.getInt(2)).thenReturn(1);
+            when(floorRs.getLong(3)).thenReturn(1L);
+            when(floorRs.getLong(4)).thenReturn(floor);
+            when(floorRs.getLong(5)).thenReturn(Long.MAX_VALUE);
+            when(floorRs.getInt(6)).thenReturn(1);
+        }
+        ResultSet noRedo = mock(ResultSet.class);
+        when(st.executeQuery(LogMinerSession.Q_CURRENT_REDO_MEMBERS)).thenReturn(noRedo);
+        when(noRedo.next()).thenReturn(false);
         return oracle;
     }
 
@@ -630,7 +644,7 @@ class CdcBaselineServiceTest {
         when(scnRs.next()).thenReturn(true);
         when(scnRs.getLong(1)).thenReturn(77_777L);
         stubNoActiveLogMinerTransactions(st);
-        when(st.executeQuery(contains("MIN(FIRST_CHANGE#)")))
+        when(oracle.prepareStatement(LogMinerSession.Q_ARCHIVED_LOGS_SINCE))
                 .thenThrow(new SQLException("ORA-00942: table or view does not exist"));
         when(dataSourceManager.getConnection(any())).thenReturn(oracle);
         when(engine.runCycle(any(SyncContext.class))).thenReturn(new SyncResult());

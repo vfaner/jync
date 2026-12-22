@@ -7,8 +7,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import lombok.extern.slf4j.Slf4j;
@@ -80,24 +81,13 @@ public final class OracleLogMinerDialect implements MiningDialect {
     }
 
     /**
-     * Floor of what this source can still mine: the smallest FIRST_CHANGE# over the
-     * archived logs (DEST_ID 1, the ones {@link #logfilesCovering} discovers) and the
-     * CURRENT online group, which has not been archived yet. Each source alone is wrong:
-     * archived files miss the group still being written, and the online group alone misses
-     * every older archive. NULL (no rows, or every FIRST_CHANGE# NULL) stays null — the
-     * caller must not read it as SCN 0, which would look like "everything is covered".
+     * One archived or CURRENT online redo file with its SCN span. {@code nextChange} is
+     * exclusive; the online CURRENT group extends to {@link Long#MAX_VALUE} because its
+     * upper bound is the live high-water, not a fixed archived value.
      */
-    private static final String Q_OLDEST_MINEABLE_SCN =
-            "SELECT MIN(FIRST_CHANGE#) FROM ("
-                    // Deleted archives keep a V$ARCHIVED_LOG row with the old SCN. Counting
-                    // them made the floor look older than the anchor and produced the
-                    // misleading "resume is covered, yet a file is missing" hint.
-                    + "SELECT FIRST_CHANGE# FROM V$ARCHIVED_LOG"
-                    + " WHERE DELETED = 'NO' AND NAME IS NOT NULL"
-                    + " AND NVL(STANDBY_DEST, 'NO') = 'NO'"
-                    + " AND NVL(STATUS, 'A') = 'A'"
-                    + " UNION ALL"
-                    + " SELECT FIRST_CHANGE# FROM V$LOG WHERE STATUS = 'CURRENT')";
+    private record ArchiveSpan(String name, int thread, long sequence, long firstChange,
+                               long nextChange, int destId, int group) {
+    }
 
     /**
      * Whether an archived log or the CURRENT online group actually contains the anchor
@@ -110,6 +100,8 @@ public final class OracleLogMinerDialect implements MiningDialect {
         String sql = "SELECT COUNT(*) FROM ("
                 + "SELECT 1 FROM V$ARCHIVED_LOG WHERE DELETED = 'NO' AND NAME IS NOT NULL"
                 + " AND NVL(STANDBY_DEST, 'NO') = 'NO' AND NVL(STATUS, 'A') = 'A'"
+                + " AND NVL(RESETLOGS_CHANGE#, 0) ="
+                + " NVL((SELECT RESETLOGS_CHANGE# FROM V$DATABASE), 0)"
                 + " AND FIRST_CHANGE# <= " + scn + " AND NEXT_CHANGE# > " + scn
                 + " UNION ALL "
                 + "SELECT 1 FROM V$LOG WHERE STATUS = 'CURRENT' AND FIRST_CHANGE# <= " + scn
@@ -138,59 +130,267 @@ public final class OracleLogMinerDialect implements MiningDialect {
         }
     }
 
+    /**
+     * Oracle narrows the open-transaction floor to transactions holding a TM lock on a
+     * table in the project's selection: an unrelated long transaction in another schema
+     * should not pull the mining start back across archive rotations and get the project
+     * parked after RMAN deletes those files. On any query/permission failure, including an
+     * IN list above Oracle's expression budget, fall back to the all-transactions query so
+     * safety never depends on this optimization.
+     */
     @Override
-    public Long oldestMineableScn(Connection source) throws SQLException {
-        try (Statement st = source.createStatement();
-             ResultSet rs = st.executeQuery(Q_OLDEST_MINEABLE_SCN)) {
-            if (!rs.next()) {
-                return null;
+    public Long oldestActiveTransactionScn(Connection source,
+                                           LogMinerSession.ContentsFilter filter)
+            throws SQLException {
+        if (filter == null || filter.ownerUpper == null) {
+            return oldestActiveTransactionScn(source);
+        }
+        if (filter.rowTablesUpper != null && filter.rowTablesUpper.isEmpty()) {
+            // Explicit empty selection: no tracked table can carry DML to replay.
+            return null;
+        }
+        List<String> tables = filter.tablesUpper;
+        if (tables.isEmpty() && filter.rowTablesUpper != null
+                && filter.rowTablesUpper.size() <= LogMinerSession.MAX_IN_LIST_CHUNK) {
+            tables = List.copyOf(filter.rowTablesUpper);
+        }
+        if (tables.isEmpty() || tables.size() > LogMinerSession.MAX_IN_LIST_CHUNK) {
+            return oldestActiveTransactionScn(source);
+        }
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < tables.size(); i++) {
+            if (i > 0) {
+                placeholders.append(',');
             }
-            long floor = rs.getLong(1);
-            return rs.wasNull() ? null : floor;
+            placeholders.append('?');
+        }
+        String sql = "SELECT MIN(T.START_SCN) FROM V$TRANSACTION T"
+                + " WHERE (T.USED_UBLK > 0 OR T.USED_UREC > 0)"
+                + " AND EXISTS (SELECT 1 FROM V$LOCK L"
+                + " JOIN V$SESSION S ON S.SID = L.SID"
+                + " JOIN ALL_OBJECTS O ON O.OBJECT_ID = L.ID1"
+                + " WHERE S.SADDR = T.SES_ADDR AND L.TYPE = 'TM'"
+                + " AND O.OWNER = ? AND O.OBJECT_NAME IN (" + placeholders + "))";
+        try (PreparedStatement ps = source.prepareStatement(sql)) {
+            ps.setString(1, filter.ownerUpper);
+            int index = 2;
+            for (String table : tables) {
+                ps.setString(index++, table);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                long scn = rs.getLong(1);
+                return rs.wasNull() ? null : scn;
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not narrow V$TRANSACTION to tracked tables ({}); using all"
+                    + " open transactions as the file floor", e.getMessage());
+            return oldestActiveTransactionScn(source);
         }
     }
 
-    @Override
-    public List<String> logfilesCovering(Connection source, long startScn) throws SQLException {
-        // LogMiner identifies a log file by thread + sequence number, not by path, and
-        // raises ORA-01289 when the same (thread, sequence) is added twice. Three shapes
-        // produce that duplicate on a live database:
-        //   * V$ARCHIVED_LOG also carries a row for the CURRENT group, and on a FRA
-        //     database that row's NAME is the online member path — same path twice;
-        //   * a multiplexed CURRENT group has several members sharing one sequence;
-        //   * ALTER SYSTEM ARCHIVE LOG CURRENT archives the group without switching it, so
-        //     an archived copy and the still-CURRENT online member share a sequence.
-        // Keep insertion order (archived first, then redo) and add at most one file per
-        // thread+sequence.
-        Set<String> logfiles = new LinkedHashSet<>();
-        Set<String> addedSequences = new HashSet<>();
-        // A numeric bind, not string substitution: no injection surface and a stable plan.
+    private List<ArchiveSpan> readArchivedSpans(Connection source, long startScn,
+                                                 long highWaterScn) throws SQLException {
+        List<ArchiveSpan> out = new ArrayList<>();
         try (PreparedStatement ps = source.prepareStatement(LogMinerSession.Q_ARCHIVED_LOGS_SINCE)) {
             ps.setLong(1, startScn);
+            ps.setLong(2, highWaterScn);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    if (addedSequences.add(MiningDialect.threadSequence(rs.getInt(2), rs.getLong(3)))) {
-                        logfiles.add(rs.getString(1));
+                    String name = rs.getString(1);
+                    if (name == null || name.isBlank()) {
+                        continue;
                     }
+                    int thread = rs.getInt(2);
+                    long sequence = rs.getLong(3);
+                    long first = rs.getLong(4);
+                    long next = rs.getLong(5);
+                    int dest = rs.getInt(6);
+                    if (next <= first) {
+                        // Malformed/stale metadata cannot establish a chain; leaving it
+                        // out makes validation report the exact uncovered SCN.
+                        log.debug("Ignoring archived log {} with invalid SCN span {}..{}",
+                                name, first, next);
+                        continue;
+                    }
+                    out.add(new ArchiveSpan(name, thread, sequence, first, next, dest, 0));
                 }
             }
         }
-        Set<Integer> archivedGroups = new HashSet<>();
+        return out;
+    }
+
+    private List<ArchiveSpan> readCurrentRedoSpans(Connection source) throws SQLException {
+        List<ArchiveSpan> out = new ArrayList<>();
         try (Statement st = source.createStatement();
              ResultSet rs = st.executeQuery(LogMinerSession.Q_CURRENT_REDO_MEMBERS)) {
             while (rs.next()) {
                 int group = rs.getInt(1);
                 String member = rs.getString(2);
-                String sequence = MiningDialect.threadSequence(rs.getInt(3), rs.getLong(4));
-                // One member per group: Oracle needs only one copy of a multiplexed group.
-                // A group whose sequence is already archived (ARCHIVE LOG CURRENT) is
-                // already covered, so its online member must not be added again.
-                if (archivedGroups.add(group) && addedSequences.add(sequence)) {
-                    logfiles.add(member);
+                if (member == null || member.isBlank()) {
+                    continue;
                 }
+                out.add(new ArchiveSpan(member, rs.getInt(3), rs.getLong(4), rs.getLong(5),
+                        Long.MAX_VALUE, 0, group));
             }
         }
-        return new ArrayList<>(logfiles);
+        return out;
+    }
+
+    /**
+     * Selection order is archive first (ordered by FIRST_CHANGE#, DEST_ID) and one file per
+     * thread+sequence, then one member per CURRENT group whose sequence is not archived yet.
+     * LogMiner rejects duplicate (thread, sequence) identities with ORA-01289.
+     */
+    private List<ArchiveSpan> selectSpans(List<ArchiveSpan> archived, List<ArchiveSpan> redo) {
+        List<ArchiveSpan> selected = new ArrayList<>();
+        Set<String> addedSequences = new HashSet<>();
+        for (ArchiveSpan span : archived) {
+            if (addedSequences.add(MiningDialect.threadSequence(span.thread(), span.sequence()))) {
+                selected.add(span);
+            }
+        }
+        Set<Integer> archivedGroups = new HashSet<>();
+        for (ArchiveSpan span : redo) {
+            if (archivedGroups.add(span.group())
+                    && addedSequences.add(MiningDialect.threadSequence(span.thread(), span.sequence()))) {
+                selected.add(span);
+            }
+        }
+        return selected;
+    }
+
+    @Override
+    public List<String> logfilesCovering(Connection source, long startScn) throws SQLException {
+        List<ArchiveSpan> selected = selectSpans(
+                readArchivedSpans(source, startScn, Long.MAX_VALUE),
+                readCurrentRedoSpans(source));
+        List<String> logfiles = new ArrayList<>(selected.size());
+        for (ArchiveSpan span : selected) {
+            logfiles.add(span.name());
+        }
+        return logfiles;
+    }
+
+    @Override
+    public MiningDialect.ArchiveSelection selectArchiveLogs(Connection source, long startScn,
+                                                            long highWaterScn)
+            throws SQLException {
+        List<ArchiveSpan> selected = selectSpans(
+                readArchivedSpans(source, startScn, highWaterScn),
+                readCurrentRedoSpans(source));
+        validateContinuousCoverage(selected, startScn, highWaterScn);
+        List<String> logfiles = new ArrayList<>(selected.size());
+        for (ArchiveSpan span : selected) {
+            logfiles.add(span.name());
+        }
+        return new MiningDialect.ArchiveSelection(logfiles);
+    }
+
+    /**
+     * Every thread present in the selection must cover the whole requested SCN range
+     * without a hole. Oracle LogMiner validates the chain only inside START_LOGMNR and
+     * reports the unhelpful "ORA-01291: missing logfile"; doing the same walk here gives
+     * the operator the exact thread/sequence/SCN and turns it into a clear PURGED verdict.
+     */
+    private void validateContinuousCoverage(List<ArchiveSpan> selected, long startScn,
+                                            long highWaterScn)
+            throws LogMinerSession.ArchiveCoverageException {
+        if (selected.isEmpty()) {
+            return; // caller reports the existing "no logs cover" message
+        }
+        Map<Integer, List<ArchiveSpan>> byThread = new LinkedHashMap<>();
+        for (ArchiveSpan span : selected) {
+            byThread.computeIfAbsent(span.thread(), ignored -> new ArrayList<>()).add(span);
+        }
+        Long oldestContinuous = oldestContinuousFloor(selected);
+        for (Map.Entry<Integer, List<ArchiveSpan>> entry : byThread.entrySet()) {
+            int thread = entry.getKey();
+            List<ArchiveSpan> spans = entry.getValue();
+            long cursor = startScn;
+            while (cursor < highWaterScn) {
+                ArchiveSpan covered = null;
+                for (ArchiveSpan span : spans) {
+                    if (span.firstChange() <= cursor && span.nextChange() > cursor
+                            && (covered == null || span.nextChange() > covered.nextChange())) {
+                        covered = span;
+                    }
+                }
+                if (covered == null) {
+                    ArchiveSpan next = null;
+                    for (ArchiveSpan span : spans) {
+                        if (span.firstChange() > cursor
+                                && (next == null || span.firstChange() < next.firstChange())) {
+                            next = span;
+                        }
+                    }
+                    String gap = next == null
+                            ? "no further archived or online redo log in the requested range"
+                            : "next available log (sequence " + next.sequence()
+                                    + ") starts at SCN " + next.firstChange();
+                    String message = "No archived or online redo logs cover SCN " + cursor
+                            + " between mining start SCN " + startScn
+                            + " and current SCN " + highWaterScn
+                            + " (thread " + thread + ": " + gap
+                            + "; oldest continuous redo starts at SCN "
+                            + (oldestContinuous == null ? "unknown" : oldestContinuous)
+                            + "). Check V$ARCHIVED_LOG continuity, RMAN retention and"
+                            + " resetlogs incarnation; archive gap or deleted file";
+                    throw new LogMinerSession.ArchiveCoverageException(message, startScn,
+                            cursor, oldestContinuous);
+                }
+                if (covered.nextChange() == Long.MAX_VALUE) {
+                    break;
+                }
+                cursor = covered.nextChange();
+            }
+        }
+    }
+
+    /**
+     * The earliest SCN from which redo is continuously available through the newest file
+     * for every thread present. Starting from the newest span and walking backwards stops
+     * at the last hole, so the number reflects what can really be mined rather than the
+     * minimum FIRST_CHANGE# of a stale archive from before a gap.
+     */
+    private Long oldestContinuousFloor(List<ArchiveSpan> spans) {
+        if (spans.isEmpty()) {
+            return null;
+        }
+        Map<Integer, List<ArchiveSpan>> byThread = new LinkedHashMap<>();
+        for (ArchiveSpan span : spans) {
+            byThread.computeIfAbsent(span.thread(), ignored -> new ArrayList<>()).add(span);
+        }
+        Long floor = null;
+        for (List<ArchiveSpan> threadSpans : byThread.values()) {
+            threadSpans.sort((a, b) -> {
+                int byFirst = Long.compare(a.firstChange(), b.firstChange());
+                if (byFirst != 0) {
+                    return byFirst;
+                }
+                return Long.compare(b.nextChange(), a.nextChange());
+            });
+            long chainStart = threadSpans.get(threadSpans.size() - 1).firstChange();
+            for (int i = threadSpans.size() - 2; i >= 0; i--) {
+                ArchiveSpan previous = threadSpans.get(i);
+                if (previous.nextChange() >= chainStart) {
+                    chainStart = Math.min(chainStart, previous.firstChange());
+                } else {
+                    break;
+                }
+            }
+            floor = floor == null ? chainStart : Math.max(floor, chainStart);
+        }
+        return floor;
+    }
+
+    @Override
+    public Long oldestMineableScn(Connection source) throws SQLException {
+        List<ArchiveSpan> all = new ArrayList<>(readArchivedSpans(source, 0L, Long.MAX_VALUE));
+        all.addAll(readCurrentRedoSpans(source));
+        return oldestContinuousFloor(selectSpans(all, List.of()));
     }
 
     @Override

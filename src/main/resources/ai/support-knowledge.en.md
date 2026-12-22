@@ -6,7 +6,7 @@ A new "Completion" tab (all off by default) notifies only actions with a definit
 
 Jync is developed and maintained by 沐沐开源工坊 under the Apache License, 2.0. Official website:
 https://jync.qqmu.com. Contact: QQ 817094 / 2912167928; WeChat qqmu66; QQ group 426669837;
-email vfaner@88.com. The Jync name, logo and author attribution must not be replaced when
+email 817094@qq.com. The Jync name, logo and author attribution must not be replaced when
 redistributing — see TRADEMARK.md in the repository.
 
 ## Documentation and manual downloads
@@ -1397,7 +1397,7 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 - With Docker, pull the new tag and recreate the container; the data volume stays. In K8s, change
   newTag in the kustomization.
 - Changes made on the source while Jync is down are caught up from the cursor or CDC position.
-- Do not replace the bundled H2 version: the bundled legacy-engine migrator is matched to it. An old-format metadata store is migrated on first start (backup, per-table row-count verification, original untouched on failure).
+- Do not replace the bundled H2 version: embedded H2 is 2.3.232 (write format 3), and v2.8.0 removed the 2.1 legacy engine and first-boot migrator. A store still in 2.1 format must first be migrated with v2.7.2–v2.7.6, or exported as a config package from the old release and imported into the new one.
 
 ## Metadata store support (Dameng / GaussDB / YashanDB / KingbaseES)
 
@@ -1888,7 +1888,7 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - The LOB table list shows per-table counts. With `LOGMNR_PARSE_LOB=0` (default), CLOB/BLOB appear as `OUT_CLOB`/`OUT_BLOB`. `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` plus `LOB_MAX_INROW_LEN=8000` (restart if needed) makes values up to 8 KB minable.
 - LOB content above 8 KB or stored out of row is not in the archived redo; standard LogMiner cannot recover it. Split those tables into polling/ETL tasks, or move large LOBs to separate tables and keep a reference.
 - `sync.cdc.logminer.missing-lob-policy=skip` keeps the old target value and counts the skip; `fail` stops at the first missing-column change.
-- A LogMiner `PURGED` (ORA-01291) detail includes the resume SCN and oldest still-available redo. If the oldest is EARLIER than resume but a file is still missing, it is an archive gap/deleted file/thread/resetlogs issue — raising retention will not help; check `V$ARCHIVED_LOG` continuity. If the oldest is LATER than resume, retention is too short. Rows with `DELETED=YES` are no longer selected or counted in the floor.
+- A LogMiner `PURGED` (ORA-01291) detail includes the resume SCN, mining start SCN (only when an open transaction or persisted resume floor widened the start), and the oldest continuous redo. If the oldest continuous redo is LATER than resume, retention is too short. If the oldest is EARLIER than resume but a file is still missing, it is an archive gap/deleted file/thread/resetlogs issue — raising retention will not help; check `V$ARCHIVED_LOG` continuity. If mining start is earlier than the oldest continuous redo, the archive covering an open transaction/resume floor was deleted and that transaction's earlier DML cannot be mined safely. Before ADD_LOGFILE/START_LOGMNR, Jync validates continuous coverage by thread/sequence/resetlogs and reports the missing SCN and next available sequence directly. Rows with `DELETED=YES` are not selected or counted in the floor; `oldestMineableScn` walks back from the newest redo and stops at the last gap. The CDC status panel shows the source archive floor and warns when it approaches or passes the position.
 
 ## MySQL auto-increment synced to Dameng
 
@@ -1904,6 +1904,7 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - If the deployed build selects only `DEST_ID = 1` while the local archive copy is on `DEST_ID = 2` (destination 1 is standby/remote), Jync cannot see it and reports a missing file. The current implementation reads all destinations, deduplicates by thread+sequence and prefers the local copy; still verify the files exist after deploying such a build.
 - Check `V$ARCHIVED_LOG`: `DEST_ID`, `DELETED`, `STATUS`, sequence continuity and whether each `NEXT_CHANGE#` equals the next `FIRST_CHANGE#`; also require a row with `FIRST_CHANGE# <= resume AND NEXT_CHANGE# > resume`. If none exists, the anchor is not covered (archive gap or resetlogs/incarnation); rebuilding cannot recover it. Every RAC thread must be continuous.
 - The current implementation checks whether the anchor is covered by an archived log or CURRENT redo before marking the baseline done, so a source gap fails early with a clear message instead of a later ORA-01291.
+- When RMAN purges archives daily, retention must cover the full baseline plus idle/down windows and the longest open transaction; do not run an unbounded `DELETE ARCHIVELOG ALL`, and make sure `BACKED UP n TIMES` does not leave holes in the middle of a thread's sequence chain. Jync refreshes and retries once when an archive disappears between discovery and ADD_LOGFILE; logs that are genuinely gone are never skipped.
 - Fix by restoring missing archives, or after confirming they are unnecessary run `CROSSCHECK` + `DELETE EXPIRED` to clear stale control-file rows, then rebuild. Logs that are truly gone cannot be recovered incrementally; re-run a full baseline and keep enough retention afterwards.
 - `LogMiner cannot add archive file '<path>' (missing, deleted or not locally accessible on the source)` names the exact file Jync tried to add. Check that path's `DEST_ID`/`STANDBY_DEST` (standby/remote copies are unreadable), `DELETED`/`STATUS` and local existence; a continuous SCN list in `V$ARCHIVED_LOG` is not sufficient if the selected destination is remote.
 
@@ -1938,7 +1939,7 @@ When the source and target schemas differ (for example `public` → `app`), sche
 
 ## Upgrading and compatibility notes
 
-- **Replace the jar and start**: an embedded H2 metadata store in the old format is migrated automatically on first start (backed up as `*.mv.db.backup-2.1`, every table's row count verified; the original stays untouched on failure and the next start retries). The jar carries the legacy engine; IDE runs without it can use `-Djync.h2.legacy-jar` or one `mvn process-resources` first.
+- **H2 upgrades**: the embedded H2 is 2.3.232 (write format 3); since v2.8.0 the H2 2.1 legacy engine and first-boot migrator are no longer bundled. A store still in 2.1 format must first be started once with v2.7.2–v2.7.6 to auto-migrate, or exported as a config package from the old release and imported into the new one; a 2.3-format store can replace the jar directly.
 - **The metadata schema evolves on first start** (`ddl-auto: update`); back up the metadata database and the `data/` directory first. Rolling upgrades: drain -> replace -> confirm ACTIVE -> next node.
 - **Metadata store choices**: embedded H2 (zero dependencies) or an external MySQL / PostgreSQL / Oracle / Dameng / GaussDB / YashanDB / KingbaseES. Moving from embedded H2 to an external store goes through the config-package export / import - changing the connection string alone does not migrate data.
 - **Fast-path switches**: `sync.pg-copy-baseline`, `sync.mssql-bulk-baseline`, `sync.oracle-direct-path-baseline` (must be off when the Oracle target has INSERT triggers). Small tables (<= `sync.small-table-fast-path-rows`) replay whole on retry - no mid-table resume.

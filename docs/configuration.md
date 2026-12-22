@@ -214,6 +214,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.logminer.group-commit` | `true` | 将多个 LogMiner 源事务按主键跨事务折叠（后到覆盖先到）后合并为一次目标提交，位点推进到组内最后一个 COMMIT。默认开启（已在 Oracle 23ai Free 真机验证：6 个插入/更新/删除事务收敛到与逐事务提交相同的最终状态）。失败整组从原 SCN 幂等重放 |
 | `sync.cdc.logminer.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
 | `sync.cdc.logminer.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限。开启组提交后，`sync.lob.spill-max-bytes` 按**组**而不是单个源事务计（组会跨事务共用 spill 会话），接近上限时 Jync 会提前提交该组 |
+| `sync.cdc.logminer.archive-floor-warn-scns` | `5000000` | Oracle CDC 状态页预警阈值：源端最早连续可用的归档 SCN 距当前位点不超过该值（或位点/未提交事务下界已被下界越过）时显示“接近/已越过归档下界”；`0` 关闭“接近”预警（已越过仍标红）。实际缺失归档仍需恢复或重建基线 |
 | `sync.cdc.ystream.group-commit` | `true` | YStream 版的跨事务折叠提交；保存点仍只在单个源事务内生效。已在 YashanDB 23.4.7.100 真机验证（`YStreamGroupCommitIT`） |
 | `sync.cdc.ystream.group-commit-transactions` | `16` | 一组最多合并的源事务数 |
 | `sync.cdc.ystream.group-commit-max-rows` | `20000` | 一组最多净行数；`0` 关闭行数上限 |
@@ -512,7 +513,7 @@ app:
 - **忘记密码**：无法找回。停服务后清空元数据库的 `app_user` 表（或只把目标账号的 `password_hash` 改成一个已知密码的 BCrypt 串），重启后会重新种入三个默认账号（密码 `123456`，登录后强制改密）。注意只删除单个账号不会补种——播种只在用户表为空时执行。默认 H2 元数据库可用 H2 Shell 操作：
 
   ```bash
-  java -cp h2-2.1.214.jar org.h2.tools.Shell \
+  java -cp h2-2.3.232.jar org.h2.tools.Shell \
     -url "jdbc:h2:file:./data/jync;MODE=MySQL;AUTO_SERVER=TRUE" \
     -user sa -password "" -sql "DELETE FROM app_user"
   ```

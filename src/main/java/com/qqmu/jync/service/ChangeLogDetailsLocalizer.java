@@ -78,13 +78,10 @@ public class ChangeLogDetailsLocalizer {
                     + "|PARSE_STRIKE_OUT): (.+)$", Pattern.DOTALL);
     /** The optional suffix appended by CdcFailureClassifier.withPurgeHint to a PURGED cause. */
     private static final Pattern PURGE_HINT_SUFFIX = Pattern.compile(
-            "^(.*?) \\[resume SCN (unknown|\\d+)(?:; oldest still-available redo starts at"
-                    + " SCN (\\d+))?(?:; a log file needed between the resume point and now"
-                    + " is missing \\(archive gap, a deleted file, another thread, or a"
-                    + " resetlogs incarnation\\).*?\\]|; the logs covering the resume point"
-                    + " are gone, so retrying cannot work — rebuild the baseline from a fresh"
-                    + " snapshot, and raise the source's archive retention first if the full"
-                    + " load outlasted it\\])$", Pattern.DOTALL);
+            "^(.*?) \\[resume SCN (unknown|\\d+)"
+                    + "(?:; mining start SCN (\\d+) \\(open transaction/resume floor\\))?"
+                    + "(?:; oldest (?:still-available|continuous) redo starts at SCN (\\d+))?"
+                    + "(?:;.*?\\]|\\])$", Pattern.DOTALL);
     private static final Pattern SEQUENCE_ALIGN_SUMMARY = Pattern.compile(
             "^序列对齐：检查 (\\d+) 张表，对齐 (\\d+) 个序列，已一致 (\\d+) 个，跳过 (\\d+) 个，"
                     + "失败 (\\d+) 个(?:；(.*))?$", Pattern.DOTALL);
@@ -1340,15 +1337,25 @@ public class ChangeLogDetailsLocalizer {
         Matcher pm = PURGE_HINT_SUFFIX.matcher(cause);
         if (pm.matches()) {
             String anchor = pm.group(2);
-            String oldest = pm.group(3);
+            String miningStart = pm.group(3);
+            String oldest = pm.group(4);
             String key; Object[] args;
+            boolean floorBeforeResume = miningStart != null && !anchor.equals("unknown")
+                    && Long.parseLong(miningStart) < Long.parseLong(anchor);
             if (oldest != null && !anchor.equals("unknown")
-                    && Long.parseLong(oldest) <= Long.parseLong(anchor)) {
-                key = "log.detail.cdc.purgeHintGap";
-                args = new Object[]{anchor, oldest};
-            } else if (oldest != null) {
+                    && Long.parseLong(oldest) > Long.parseLong(anchor)) {
                 key = "log.detail.cdc.purgeHint";
                 args = new Object[]{anchor, oldest};
+            } else if (oldest != null && floorBeforeResume
+                    && Long.parseLong(oldest) > Long.parseLong(miningStart)) {
+                key = "log.detail.cdc.purgeHintFloor";
+                args = new Object[]{anchor, miningStart, oldest};
+            } else if (oldest != null) {
+                key = "log.detail.cdc.purgeHintGap";
+                args = new Object[]{anchor, oldest};
+            } else if (floorBeforeResume) {
+                key = "log.detail.cdc.purgeHintFloorNoFloor";
+                args = new Object[]{anchor, miningStart};
             } else {
                 key = "log.detail.cdc.purgeHintNoFloor";
                 args = new Object[]{anchor};

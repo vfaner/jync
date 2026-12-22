@@ -357,7 +357,7 @@ class CdcFailureClassifierTest {
         assertThat(detail)
                 .startsWith("PURGED: ORA-01291: missing logfile")
                 .contains("resume SCN 7095423")
-                .contains("oldest still-available redo starts at SCN 7106400")
+                .contains("oldest continuous redo starts at SCN 7106400")
                 .contains("rebuild the baseline");
     }
 
@@ -371,8 +371,8 @@ class CdcFailureClassifierTest {
 
         assertThat(detail)
                 .contains("resume SCN 7106400")
-                .contains("oldest still-available redo starts at SCN 7095423")
-                .contains("a log file needed between the resume point and now is missing")
+                .contains("oldest continuous redo starts at SCN 7095423")
+                .contains("a log file needed between the mining start and now is missing")
                 .contains("V$ARCHIVED_LOG")
                 .contains("rebuild the baseline");
     }
@@ -384,7 +384,20 @@ class CdcFailureClassifierTest {
 
         assertThat(detail)
                 .contains("resume SCN 7095423")
-                .doesNotContain("oldest still-available redo")
+                .doesNotContain("oldest continuous redo")
+                .contains("rebuild the baseline");
+    }
+
+    @Test
+    void purgedHintNamesTheMiningFloorWhenAnOpenTransactionStartedBeforeARetainedLog() {
+        String detail = CdcFailureClassifier.withPurgeHint(
+                "PURGED: ORA-01291: missing logfile", 7_106_400L, 7_100_000L, 7_101_000L);
+
+        assertThat(detail)
+                .contains("resume SCN 7106400")
+                .contains("mining start SCN 7100000 (open transaction/resume floor)")
+                .contains("oldest continuous redo starts at SCN 7101000")
+                .contains("open-transaction/resume floor is gone")
                 .contains("rebuild the baseline");
     }
 

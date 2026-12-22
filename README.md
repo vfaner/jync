@@ -147,7 +147,7 @@ Windows 上同样建议显式写 `-Xms512m -Xmx2g`（至少 1g）：不写 `-Xmx
 
 访问 `http://<服务器>:8080`，使用 `admin / 123456`、`ops / 123456` 或 `view / 123456` 登录，首次登录强制修改密码。
 
-从旧版本升级：备份 `data/` 后**直接替换 jar 启动**即可——2.1 格式的 H2 元数据库会在首启自动迁移（先备份为 `*.mv.db.backup-2.1`，全表行数校验，失败时原文件不动）。
+从旧版本升级：备份 `data/` 后替换 jar 启动。v2.8.0 起已移除随包的 H2 2.1 旧引擎与自动迁移器：H2 2.3 格式可直接替换；仍停留在 H2 2.1 格式（写格式 2，v2.7.1 及更早默认）的存量库，请先用 v2.7.2–v2.7.6 启动一次完成自动迁移，或从旧版本导出配置包后导入新版本。
 
 需要覆盖配置时，使用叠加式配置：
 
@@ -258,7 +258,7 @@ Jync 的全部能力免费开源：没有付费版，也不做功能阉割。如
 | QQ | [817094](https://wpa.qq.com/msgrd?v=3&uin=817094&site=qq&menu=yes) / [2912167928](https://wpa.qq.com/msgrd?v=3&uin=2912167928&site=qq&menu=yes) |
 | QQ 群 | [426669837 · 沐沐开源工坊](https://qun.qq.com/universal-share/share?ac=1&authKey=xm%2BfgdraFGDpH8GHkV4DbuMjArg6BsPdNnXKUqcWvFXI1ocS56TcioSRYOVBvn5Q&busi_data=eyJncm91cENvZGUiOiI0MjY2Njk4MzciLCJ0b2tlbiI6Ind0V1pMYlVieXJkQmtnMVgveUFsOHFnbFhTd28wUE03dy9uVUErVExBdnlkMENnMis0UmhqWlJjcURzRHFnUEMiLCJ1aW4iOiI4MTcwOTQifQ%3D%3D&data=tZVIfZoO6N9QWSJE6ZbdZR15OmuLpSVucid5TicWYaMgb9Go1B975NZk0iZOo69AEzXQ4XucFtenImLltzFI5w&svctype=4&tempid=h5_group_info) |
 | 微信 | qqmu66 |
-| 邮箱 | [vfaner@88.com](mailto:vfaner@88.com) |
+| 邮箱 | [817094@qq.com](mailto:817094@qq.com) |
 | 官网 | <https://jync.qqmu.com> |
 
 ## 开源协议

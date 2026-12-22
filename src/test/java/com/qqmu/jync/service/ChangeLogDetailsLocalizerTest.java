@@ -7,6 +7,8 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.ResourceBundleMessageSource;
 
+import com.qqmu.jync.service.cdc.CdcFailureClassifier;
+
 /**
  * The change log's 详情 column follows the UI language.
  *
@@ -280,6 +282,23 @@ class ChangeLogDetailsLocalizerTest {
                 "CDC transaction flush failed: cdc target table missing: source table customers"
                         + " cannot be applied to target jync_target.customers because that table"
                         + " does not exist");
+    }
+
+    @Test
+    void purgeHintWithMiningFloorIsTranslatedWithoutEnglishLeak() {
+        String raw = "PURGED: ORA-01291: missing logfile "
+                + CdcFailureClassifier.withPurgeHint("ORA-01291: missing logfile",
+                        7_106_400L, 7_100_000L, 7_101_000L);
+        String zh = localizer.localize(raw, ZH);
+        assertThat(zh)
+                .contains("所需日志已清理", "恢复 SCN 7106400", "实际挖掘起点 SCN 7100000",
+                        "最早连续可用的 redo 始于 SCN 7101000", "未提交事务", "重建基线")
+                .doesNotContain("resume SCN")
+                .doesNotContain("oldest continuous redo");
+        assertThat(localizer.localize(raw, Locale.ENGLISH))
+                .contains("resume SCN 7106400")
+                .contains("mining start SCN 7100000 (open transaction/resume floor)")
+                .contains("oldest continuous redo starts at SCN 7101000");
     }
 
     /** The verdict label that starts every parked row, with the cause left verbatim. */

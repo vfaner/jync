@@ -8,11 +8,11 @@ import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Process-local counters for ETL batch members that actually ran through the opt-in
- * parallel pool. Members are submitted together to a fixed pool, so the elapsed time from
- * submit to worker entry is the queue wait the operator needs to size
- * {@code sync.etl.batch-parallelism}: long waits mean the members are not independent
- * enough to benefit from more workers. Per-batch snapshots feed the batch detail page;
- * process-wide totals feed Prometheus.
+ * parallel pool. Members flow through a bounded in-flight window into the fixed worker
+ * pool, so the elapsed time from submit to worker entry is the queue wait the operator
+ * needs to size {@code sync.etl.batch-parallelism}: long waits mean the members are not
+ * independent enough to benefit from more workers. Per-batch snapshots feed the batch
+ * detail page; process-wide totals feed Prometheus.
  */
 public final class EtlBatchParallelStats {
 

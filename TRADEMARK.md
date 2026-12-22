@@ -12,7 +12,7 @@ Apache License 2.0 第 6 条明确不授予商标权，因此作者保留的只�
 - 保留源码与发行包中的版权声明、许可声明与 `NOTICE`（第 4 条的要求）；修改过的文件按第 4(b) 条标注；
 - 不要把上述名称、logo 或品牌署名替换成你自己的。你可以为自己的修改补充版权声明，但不要移除或覆盖原有署名。
 
-如果确实需要去掉品牌标识、改名后发行（白标），请先联系作者取得书面同意：vfaner@88.com。
+如果确实需要去掉品牌标识、改名后发行（白标），请先联系作者取得书面同意：817094@qq.com。
 
 `NOTICE` 与页脚署名的作用是让使用者能分辨官方版本与修改版。
 
@@ -30,6 +30,6 @@ When redistributing, please follow:
 - keep the copyright, license and `NOTICE` notices in the source and in the distribution (Section 4), and mark modified files (Section 4(b));
 - do not replace those names, the logo or the workshop credit with your own. You may add a copyright notice for your own changes, but do not remove or overwrite the original credit.
 
-If you genuinely need to remove the brand marks and distribute under a different name (white-label), contact the author for written permission first: vfaner@88.com.
+If you genuinely need to remove the brand marks and distribute under a different name (white-label), contact the author for written permission first: 817094@qq.com.
 
 The `NOTICE` and the footer credit exist so users can tell the official build from a modified one.

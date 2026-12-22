@@ -116,11 +116,20 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
     private volatile Connection cachedRootMining;
     private volatile LogMinerSession currentSession;
     /**
-     * Oldest still-mineable SCN, sampled on a PURGED cycle while the source connection is
-     * still open, for the fatal-stop detail. Null when the cycle was not a purge or the
-     * probe could not read it.
+     * Oldest continuously mineable SCN, sampled on a PURGED cycle while the source
+     * connection is still open, for the fatal-stop detail. Null when the cycle was not a
+     * purge or the probe could not read it.
      */
     private volatile Long purgeFloorScn;
+    /**
+     * Actual file-discovery floor used by the failed open (the open transaction / persisted
+     * resume floor), when it was older than the resume SCN. Included in the PURGED hint so
+     * an uncovered long transaction is not blamed on the newer resume point.
+     */
+    private volatile Long purgeMiningStartScn;
+    /** Throttle for the status panel's source archive-floor sample. */
+    private static final long ARCHIVE_FLOOR_SAMPLE_INTERVAL_MS = 60_000L;
+    private volatile long lastArchiveFloorSampleMs;
     /** P0-2: decided once per consumer lifetime; see {@link #decideMiningPlan}. */
     private volatile MiningPlan miningPlan;
     /** P0-2: CDB name (= root service name), resolved with the plan when ROOT. */
@@ -285,6 +294,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                 }
                 lastFailure.set(null);
                 purgeFloorScn = null;
+                purgeMiningStartScn = null;
                 connectedAtNs.set(0L);
                 // Between mining sessions is the only safe point: the targeted load opens
                 // its own source connection and writes the target.
@@ -312,6 +322,7 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     long safeResumeScn = session.safeResumeScn();
                     advanceCeilingScn = safeResumeScn;
                     Long activeFloor = session.activeTransactionFloorScn();
+                    sampleArchiveFloor(session, lastScn, resumeFloorScn);
                     // Compare with the position this session is about to persist, not the
                     // anchor it opened at: a transaction that started between the anchor and
                     // the high-water still has pre-advance DML in files the new anchor alone
@@ -394,6 +405,9 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // no extra round trip.
                     if (CdcFailureClassifier.classify(e) == CdcFailureClassifier.Kind.PURGED) {
                         purgeFloorScn = probeOldestMineableScn();
+                        purgeMiningStartScn = miningStartFromFailure(e, lastScn, resumeFloorScn);
+                        stats.recordArchiveFloor(purgeFloorScn, lastScn, resumeFloorScn,
+                                properties.getCdc().getLogminer().getArchiveFloorWarnScns());
                     }
                     drained = 0;
                     // A cycle can commit transactions and then die (stream reset, network
@@ -1535,13 +1549,49 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
             // told apart from "archive retention is one hour too short". The floor was
             // read on the failing cycle itself (purgeFloorScn) — by the time this runs the
             // cycle's finally block has already closed and nulled the source connection.
-            detail = CdcFailureClassifier.withPurgeHint(detail, anchorScn, purgeFloorScn);
+            detail = CdcFailureClassifier.withPurgeHint(detail, anchorScn,
+                    purgeMiningStartScn, purgeFloorScn);
         }
         stats.setLastError(detail);
         taskStore.recordCdcFailure(projectId, detail);
         stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
                 ChangeType.ERROR, detail, false, 0L);
         log.error("LogMiner consumer for project {} parking in ERROR — {}", projectId, detail);
+    }
+
+    /**
+     * Refreshes the status panel's source archive floor at most once a minute. Uses the
+     * already-open mining connection, so the 5-second fragment refresh never hits the
+     * source; failures only drop the diagnostic sample.
+     */
+    private void sampleArchiveFloor(LogMinerSession session, long positionScn,
+                                    Long resumeFloorScn) {
+        long now = System.currentTimeMillis();
+        if (now - lastArchiveFloorSampleMs < ARCHIVE_FLOOR_SAMPLE_INTERVAL_MS) {
+            return;
+        }
+        lastArchiveFloorSampleMs = now;
+        try {
+            Long floor = session.oldestMineableScn();
+            stats.recordArchiveFloor(floor, positionScn, resumeFloorScn,
+                    properties.getCdc().getLogminer().getArchiveFloorWarnScns());
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not sample the source archive floor for project {}: {}",
+                    project.getId(), e.getMessage());
+        }
+    }
+
+    private static Long miningStartFromFailure(Throwable failure, long anchorScn,
+                                               Long resumeFloorScn) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof LogMinerSession.ArchiveCoverageException gap) {
+                return gap.miningStartScn() < anchorScn ? gap.miningStartScn() : null;
+            }
+        }
+        if (resumeFloorScn != null && resumeFloorScn > 0 && resumeFloorScn < anchorScn) {
+            return resumeFloorScn;
+        }
+        return null;
     }
 
     /**

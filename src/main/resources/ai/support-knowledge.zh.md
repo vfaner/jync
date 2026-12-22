@@ -3,7 +3,7 @@
 ## 作者与联系方式
 
 Jync（捷同）由沐沐开源工坊开发和维护，采用 Apache-2.0 许可。官网：https://jync.qqmu.com。
-联系方式：QQ 817094 / 2912167928；微信 qqmu66；QQ 群 426669837；邮箱 vfaner@88.com。
+联系方式：QQ 817094 / 2912167928；微信 qqmu66；QQ 群 426669837；邮箱 817094@qq.com。
 「Jync / 捷同」名称、logo 与作者署名不得替换后发行，详见仓库中的 TRADEMARK.md。
 
 ## 文档与手册下载
@@ -871,7 +871,7 @@ docker run -d --name jync -p 8080:8080 \
 - 元数据表结构由 ddl-auto: update 自动演进，不需要手工迁移（PostgreSQL 元数据库的 `oid` → `text` 转换见下节）。
 - Docker 换镜像标签重建容器即可，数据卷不动；K8s 改组 kustomization 的 newTag。
 - 停机期间源库的变更由游标或 CDC 位点在重启后自动补齐。
-- 不要自行更换内嵌 H2 的版本：它与随包的旧库迁移器配套；旧格式元数据库首启自动迁移（先备份、逐表行数校验，失败不动原文件）。
+- 不要自行更换内嵌 H2 的版本：内置 H2 为 2.3.232（写格式 3），v2.8.0 起已移除 2.1 旧引擎与首启自动迁移器；仍为 2.1 格式的存量库请先用 v2.7.2–v2.7.6 启动迁移，或从旧版本导出配置包后导入新版本。
 
 ## 元数据库支持（达梦 / GaussDB / 崖山 / 金仓）
 
@@ -1202,7 +1202,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - LOB 表会显示每张表的跳过数。`LOGMNR_PARSE_LOB=0`（默认）时 CLOB/BLOB 以 `OUT_CLOB` / `OUT_BLOB` 出现；执行 `CALL SP_SET_PARA_VALUE(1,'LOGMNR_PARSE_LOB',1)` 与 `CALL SP_SET_PARA_VALUE(1,'LOB_MAX_INROW_LEN',8000)`（必要时重启）后，8KB 以内的 LOB 可以进入 CDC。
 - 超过 8KB 或真正行外存储的 LOB 内容不在归档 redo 里，标准 LogMiner 无法还原；把这几张表拆成轮询任务 / 定时 ETL，或把大 LOB 拆表、只保留引用。
 - `sync.cdc.logminer.missing-lob-policy=skip` 会保留目标旧值并计数；`fail` 会在第一条 redo 缺列处停住，适合不能接受静默偏差的场景。
-- LogMiner 的 `PURGED`（ORA-01291）详情带 resume SCN 与 oldest still-available redo：最老 redo 早于 resume SCN 却仍缺文件，是归档空档/文件被删/其他 thread 或 resetlogs 分支，调大保留期无效，先查 `V$ARCHIVED_LOG` 连续性；最老 redo 晚于 resume SCN 才是保留期不足。`V$ARCHIVED_LOG` 中 `DELETED=YES` 的旧行不再参与选文件或计算下限。
+- LogMiner 的 `PURGED`（ORA-01291）详情带 resume SCN、mining start SCN（仅当未提交事务或持久化恢复下界把挖掘起点拉早时）与 oldest continuous redo：最老连续 redo 晚于 resume SCN 是保留期不足；最老连续 redo 早于 resume SCN 却仍缺文件，是归档空档/文件被删/其他 thread 或 resetlogs 分支，调大保留期无效，先查 `V$ARCHIVED_LOG` 连续性；若 mining start SCN 早于最老连续 redo，说明未提交事务/恢复下界起点的归档已被删，该事务早期 DML 无法安全挖掘。Jync 会在 `ADD_LOGFILE/START_LOGMNR` 前按 thread/sequence/resetlogs 校验连续覆盖，直接报出缺失的 SCN 与下一个可用 sequence；`V$ARCHIVED_LOG` 中 `DELETED=YES` 的旧行不参与选文件或计算下限，`oldestMineableScn` 返回从最新 redo 往前连续可用的下界（遇缺口即停）。CDC 状态页展示源端归档下界并在接近/越过位点时预警。
 
 ## MySQL 自增同步到达梦
 
@@ -1218,6 +1218,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
 - 如果部署的构建只从 `DEST_ID = 1` 选归档，而本地归档实际在 `DEST_ID = 2`（1 号目的地是备库/远程），Jync 就看不到并会报缺文件。当前实现会读取所有 `DEST_ID`，按 thread+sequence 去重并优先本地副本；部署此类构建后仍需确认文件真实存在。
 - 现场检查：`V$ARCHIVED_LOG` 的 `DEST_ID`、`DELETED`、`STATUS`、`SEQUENCE#` 是否连续、相邻 `NEXT_CHANGE#` 是否等于下一个 `FIRST_CHANGE#`；并确认存在 `FIRST_CHANGE# <= resume AND NEXT_CHANGE# > resume` 的行。没有这行说明锚点未被归档覆盖（归档缺口或 resetlogs/incarnation 变化），重建基线也无法恢复。RAC 每个 thread 都必须连续。
 - 当前实现会在基线完成时检查 anchor 是否被归档或 CURRENT redo 覆盖；不覆盖会在标记基线完成前直接报“源端归档缺口”，避免先标完成、稍后才 ORA-01291。
+- 每天定时 RMAN 清理归档时，保留策略必须覆盖「全量期间 + 停机/空闲期间 + 最长未提交事务」；不要无时间限制执行 `DELETE ARCHIVELOG ALL`，也不要让 `BACKED UP n TIMES` 在中间 sequence 留下空洞。RMAN 删除与 CDC 发现文件之间的瞬时窗口，Jync 会刷新一次文件列表重试；确实被删的日志不会自动跳过。
 - 处理：从备份恢复缺失归档，或对确认不需要的已删除 stale 行执行 `CROSSCHECK` + `DELETE EXPIRED` 清理控制文件记录，再重建。日志确实丢失时无法增量恢复，只能重新全量并保证后续保留期。
 - 如果报错是 `LogMiner cannot add archive file '<路径>' (missing, deleted or not locally accessible on the source)`，那是 Jync 已经把要加的具体文件路径报出来了：按这个路径检查 `DEST_ID`/`STANDBY_DEST`（备库/远端不可读）、`DELETED`/`STATUS`、文件是否在本地；不要只看 `V$ARCHIVED_LOG` 的 SCN 是否连续。
 
@@ -1252,7 +1253,7 @@ config/sync-settings.json；系统日志滚动保留 30 天
 
 ## 升级与兼容注意事项
 
-- **直接替换 jar 即可**：内置 H2 元数据库若是旧格式，首启自动迁移（先备份为 `*.mv.db.backup-2.1`，全表行数逐一校验，失败时原文件不动、下次启动重试）；jar 自带旧引擎，IDE 运行缺旧引擎资源时用 `-Djync.h2.legacy-jar` 或先跑一次 `mvn process-resources`。
+- **H2 升级**：内置 H2 为 2.3.232（写格式 3）；v2.8.0 起已移除 H2 2.1 旧引擎与首启自动迁移器。仍为 2.1 格式的存量库请先用 v2.7.2–v2.7.6 启动一次完成自动迁移，或从旧版本导出配置包后导入新版本；2.3 格式可直接替换 jar。
 - **元数据结构随首次启动自动演进**（`ddl-auto: update`）；升级前备份元数据库与 `data/` 目录。多节点滚动升级按「撤离 → 替换 → 确认 ACTIVE → 下一个」执行。
 - **元数据库选择**：内置 H2（零依赖），或换成 MySQL / PostgreSQL / Oracle / 达梦 / GaussDB / 崖山 / 金仓等外部库；从内置 H2 迁移到外部库必须走配置包导出 / 导入，只改连接串不会迁移数据。
 - **快路径开关**：`sync.pg-copy-baseline`、`sync.mssql-bulk-baseline`、`sync.oracle-direct-path-baseline`（Oracle 目标带 INSERT 触发器时必须关）；小表（≤ `sync.small-table-fast-path-rows`）全量整表幂等重放，不做表内断点续传。

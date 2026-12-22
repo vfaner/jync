@@ -145,7 +145,7 @@ app:
   site-url: https://jync.qqmu.com
   contact-qq: 817094/2912167928
   contact-qq-group: 426669837
-  contact-email: vfaner@88.com
+  contact-email: 817094@qq.com
   contact-wechat: qqmu66
   # 设置页的新版本检查，有两条路径：
   #   1) 版本卡的后台检查：GitHub 优先，失败/超时自动改查 Gitee（app.gitee-url），
@@ -480,6 +480,9 @@ sync:
       group-commit: true
       group-commit-transactions: 16
       group-commit-max-rows: 20000
+      # 源端连续归档下界距当前位点不足多少 SCN 时，在 CDC 状态页提前预警；
+      # 0 关闭“接近下界”预警（位点已被下界越过仍会标红）。
+      archive-floor-warn-scns: 5000000
     # 崖山 YStream：跨源事务折叠提交（默认开启；已在 YashanDB 23.4.7.100 真机验证）。
     ystream:
       group-commit: true

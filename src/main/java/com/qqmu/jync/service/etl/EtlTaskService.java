@@ -423,6 +423,7 @@ public class EtlTaskService {
             checkpointStore.clear(id);
             taskRepository.deleteById(id);
         }
+        EtlPathStats.evictTask(id);
         events.publishEvent(new EtlTaskChangedEvent(id, true));
     }
 
@@ -520,6 +521,23 @@ public class EtlTaskService {
 
     /** A trigger that could not start is still visible in history, without replacing lastRun. */
     private void recordSkipped(Long taskId, EtlRunTrigger trigger, String reason) {
+        recordSkipped(taskId, trigger, reason, null);
+    }
+
+    /**
+     * Records a batch member skipped because it was already running, linked to the batch run
+     * so the run detail shows it and a retry can retry it.
+     */
+    void recordBatchSkipped(Long taskId, String reason, EtlRunTrigger trigger,
+                            String batchRunId) {
+        if (taskId == null) {
+            return;
+        }
+        recordSkipped(taskId, trigger, reason, batchRunId);
+    }
+
+    private void recordSkipped(Long taskId, EtlRunTrigger trigger, String reason,
+                               String batchRunId) {
         try {
             EtlTask task = taskRepository.findById(taskId).orElse(null);
             if (task == null) {
@@ -533,6 +551,7 @@ public class EtlTaskService {
             run.setSkipReason(reason);
             run.setStartedAt(now);
             run.setDurationMs(0L);
+            run.setBatchRunId(batchRunId);
             run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
             run.setOccurredAt(now);
             runRepository.save(run);

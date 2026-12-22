@@ -73,6 +73,20 @@ class PgCopyBinaryRendererTest {
     }
 
     @Test
+    void booleanStringsAndByteArraysUseTheirRealTruthValue() throws Exception {
+        byte[] encoded = PgCopyBinaryRenderer.renderRow(
+                new Object[]{"1", "t", "0", "false", new byte[]{0, 1}},
+                List.of(Types.BOOLEAN, Types.BIT, Types.BOOLEAN, Types.BIT, Types.BOOLEAN));
+        assertThat(encoded).containsExactly(
+                0, 5,
+                0, 0, 0, 1, 1,
+                0, 0, 0, 1, 1,
+                0, 0, 0, 1, 0,
+                0, 0, 0, 1, 0,
+                0, 0, 0, 1, 1);
+    }
+
+    @Test
     void rendersCommonPostgresArrays() throws Exception {
         List<Integer> types = List.of(Types.ARRAY, Types.ARRAY, Types.ARRAY, Types.ARRAY);
         List<String> names = java.util.Arrays.asList("_int4", "_text", "_bool", "_uuid");
@@ -126,6 +140,9 @@ class PgCopyBinaryRendererTest {
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "json")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "xml")).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, null)).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.BIT, "bool")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.BIT, "bit(4)")).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.BIT, "varbit")).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_int4")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "text[]")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_timestamptz")).isTrue();
@@ -190,6 +207,11 @@ class PgCopyBinaryRendererTest {
                 0, 0, 0, 0,
                 (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
                 0, 0, 0, 4, 'N', 'U', 'L', 'L');
+
+        assertThat(PgCopyBinaryRenderer.renderRow(
+                new Object[]{"{ NULL }"}, List.of(Types.ARRAY), List.of("_text")))
+                .isEqualTo(PgCopyBinaryRenderer.renderRow(
+                        new Object[]{"{NULL}"}, List.of(Types.ARRAY), List.of("_text")));
     }
 
     @Test

@@ -43,7 +43,8 @@ public class LogMinerSession implements AutoCloseable {
 
     static final String Q_CURRENT_SCN = "SELECT CURRENT_SCN FROM V$DATABASE";
     static final String Q_CURRENT_REDO_MEMBERS =
-            "SELECT F.GROUP#, F.MEMBER, L.THREAD#, L.SEQUENCE# FROM V$LOGFILE F"
+            "SELECT F.GROUP#, F.MEMBER, L.THREAD#, L.SEQUENCE#, L.FIRST_CHANGE#"
+                    + " FROM V$LOGFILE F"
                     + " JOIN V$LOG L ON L.GROUP# = F.GROUP#"
                     + " WHERE L.STATUS = 'CURRENT' ORDER BY F.GROUP#, F.MEMBER";
     static final String Q_ARCHIVED_LOGS_SINCE =
@@ -53,10 +54,16 @@ public class LogMinerSession implements AutoCloseable {
             // No DEST_ID filter: LOG_ARCHIVE_DEST_1 is not always the local copy (a
             // production database may archive locally to DEST_ID 2). Dedupe by
             // thread+sequence below, preferring DEST_ID 1 when both copies exist.
-            "SELECT NAME, THREAD#, SEQUENCE#, DEST_ID FROM V$ARCHIVED_LOG"
+            // RESETLOGS_CHANGE# keeps the chain inside the current incarnation; without it
+            // an older archive with a lower SCN looks like a gap-free predecessor after a
+            // resetlogs and START_LOGMNR fails with ORA-01291.
+            "SELECT NAME, THREAD#, SEQUENCE#, FIRST_CHANGE#, NEXT_CHANGE#, DEST_ID"
+                    + " FROM V$ARCHIVED_LOG"
                     + " WHERE DELETED = 'NO' AND NAME IS NOT NULL"
                     + " AND NVL(STANDBY_DEST, 'NO') = 'NO' AND NVL(STATUS, 'A') = 'A'"
-                    + " AND NEXT_CHANGE# >= ?"
+                    + " AND NVL(RESETLOGS_CHANGE#, 0) ="
+                    + " NVL((SELECT RESETLOGS_CHANGE# FROM V$DATABASE), 0)"
+                    + " AND NEXT_CHANGE# >= ? AND FIRST_CHANGE# <= ?"
                     + " ORDER BY FIRST_CHANGE#, DEST_ID";
 
     private static final String Q_CONTENTS_HEAD =
@@ -225,6 +232,15 @@ public class LogMinerSession implements AutoCloseable {
     /** File-discovery floor used by this session; may precede {@link #startScn()}. */
     public long miningStartScn() {
         return miningStartScn;
+    }
+
+    /**
+     * The source's oldest continuously mineable SCN, for the status panel and PURGED
+     * diagnostics. Diagnostic only: the backing connection may be a dedicated CDB mining
+     * connection, which knows where the mining files actually live.
+     */
+    public Long oldestMineableScn() throws SQLException {
+        return dialect.oldestMineableScn(source);
     }
 
     /**
@@ -712,9 +728,113 @@ public class LogMinerSession implements AutoCloseable {
         return open(source, startScn, batchSize, OracleLogMinerDialect.INSTANCE);
     }
 
-    private static Long readActiveFloor(MiningDialect dialect, Connection source)
-            throws SQLException {
+    private static Long readActiveFloor(MiningDialect dialect, Connection source,
+                                        ContentsFilter filter) throws SQLException {
+        if (filter != null && !filter.isEmpty()) {
+            return dialect.oldestActiveTransactionScn(source, filter);
+        }
         return dialect.oldestActiveTransactionScn(source);
+    }
+
+    /**
+     * Raised by a dialect's archive preflight when the files selected for a mining range
+     * do not form a continuous chain. Carries the actual mining floor so the consumer's
+     * PURGED hint can say whether the resume SCN or an older open-transaction floor was
+     * the uncovered point.
+     */
+    public static final class ArchiveCoverageException extends SQLException {
+        private final long miningStartScn;
+        private final long missingScn;
+        private final Long oldestContinuousScn;
+
+        public ArchiveCoverageException(String message, long miningStartScn, long missingScn,
+                                        Long oldestContinuousScn) {
+            super(message);
+            this.miningStartScn = miningStartScn;
+            this.missingScn = missingScn;
+            this.oldestContinuousScn = oldestContinuousScn;
+        }
+
+        public long miningStartScn() {
+            return miningStartScn;
+        }
+
+        public long missingScn() {
+            return missingScn;
+        }
+
+        public Long oldestContinuousScn() {
+            return oldestContinuousScn;
+        }
+    }
+
+    private static boolean looksLikeArchiveRace(Throwable failure) {
+        for (Throwable c = failure; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String message = c.getMessage();
+            if (message == null) {
+                continue;
+            }
+            String lower = message.toLowerCase(Locale.ROOT);
+            if (lower.contains("logminer cannot add archive file")
+                    || lower.contains("ora-01284")
+                    || lower.contains("ora-01291")
+                    || lower.contains("ora-00308")
+                    || lower.contains("ora-00313")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Starts LogMiner and retries once if the source deleted/replaced a selected archive
+     * between discovery and ADD_LOGFILE (RMAN deleting archives while CDC is polling).
+     * Only a retry with a genuinely different, non-empty selection is attempted: a changed
+     * file list is the proof that the source moved the logs, while the same list would just
+     * repeat the same failure. The original error is rethrown when no new selection exists.
+     */
+    private static void startMiningWithRetry(MiningDialect dialect, Connection source,
+                                             long miningStartScn, long highWaterScn,
+                                             List<String> logfiles) throws SQLException {
+        try {
+            dialect.startMining(source, logfiles, miningStartScn, highWaterScn);
+            return;
+        } catch (SQLException | RuntimeException first) {
+            endMiningQuietly(dialect, source);
+            if (!looksLikeArchiveRace(first)) {
+                throw first;
+            }
+            MiningDialect.ArchiveSelection refreshed;
+            try {
+                refreshed = dialect.selectArchiveLogs(source, miningStartScn, highWaterScn);
+            } catch (SQLException | RuntimeException refreshFailure) {
+                // A precise coverage failure (missing file/thread/sequence) is more
+                // actionable than the raw ORA-01291 from the stale file list.
+                if (refreshFailure instanceof SQLException sql) {
+                    throw sql;
+                }
+                throw refreshFailure;
+            }
+            List<String> next = refreshed == null ? List.of() : refreshed.logfiles();
+            if (next.isEmpty() || next.equals(logfiles)) {
+                throw first;
+            }
+            try {
+                dialect.startMining(source, next, miningStartScn, highWaterScn);
+            } catch (SQLException | RuntimeException second) {
+                endMiningQuietly(dialect, source);
+                throw second;
+            }
+        }
+    }
+
+    private static void endMiningQuietly(MiningDialect dialect, Connection source) {
+        try {
+            dialect.endMining(source);
+        } catch (RuntimeException cleanupFailure) {
+            log.debug("END_LOGMNR after a failed start also failed: {}",
+                    cleanupFailure.getMessage());
+        }
     }
 
     /**
@@ -772,7 +892,7 @@ public class LogMinerSession implements AutoCloseable {
             // Ask on the project's own source connection, not the CDB$ROOT mining
             // connection: on a CDB the root view would either see only root transactions
             // or cap this PDB project with another container's transaction.
-            activeFloor = readActiveFloor(dialect, activeTransactionSource);
+            activeFloor = readActiveFloor(dialect, activeTransactionSource, filter);
         } catch (SQLException e) {
             // Without this view we cannot prove that a transaction started before the
             // resume SCN has committed. The mining account needs SELECT on
@@ -821,32 +941,38 @@ public class LogMinerSession implements AutoCloseable {
             // from startScn (last applied), so already-applied commits are not replayed.
             miningStartScn = activeFloor;
         }
-        List<String> logfiles = dialect.logfilesCovering(source, miningStartScn);
+        MiningDialect.ArchiveSelection selection;
+        try {
+            selection = dialect.selectArchiveLogs(source, miningStartScn, highWaterScn);
+        } catch (SQLException e) {
+            // The Oracle preflight already names the missing thread/sequence/SCN. When
+            // the uncovered floor came from an open transaction or a persisted resume
+            // floor, make that explicit instead of blaming the newer resume SCN.
+            String message = e.getMessage();
+            if (miningStartScn < startScn
+                    && (message == null || !message.contains("mining start SCN"))) {
+                throw new SQLException((message == null ? e.toString() : message)
+                        + " (mining start SCN " + miningStartScn
+                        + " comes from an open transaction/resume floor before resume SCN "
+                        + startScn + ")", e);
+            }
+            throw e;
+        }
+        List<String> logfiles = selection == null ? List.of() : selection.logfiles();
         if (logfiles.isEmpty()) {
             if (dialect.waitsForArchives()) {
                 return idle(source, startScn, dialect);
             }
-            throw new SQLException("No archived or online redo logs cover SCN " + startScn
+            String floorNote = miningStartScn < startScn
+                    ? " (mining start SCN " + miningStartScn + " comes from an open"
+                            + " transaction/resume floor before resume SCN " + startScn + ")"
+                    : "";
+            throw new SQLException("No archived or online redo logs cover SCN " + miningStartScn
+                    + floorNote
                     + "; the source may not be in ARCHIVELOG mode or logs were purged");
         }
 
-        try {
-            dialect.startMining(source, logfiles, miningStartScn, highWaterScn);
-        } catch (SQLException | RuntimeException e) {
-            // ADD_LOGFILE may already have succeeded before START_LOGMNR failed; a pooled
-            // connection must not return with LogMiner files still registered (the next
-            // session would duplicate them, and DM keeps the failure state on the session).
-            try {
-                dialect.endMining(source);
-            } catch (RuntimeException cleanupFailure) {
-                // Keep the original archive-gap/ADD_LOGFILE failure: the classifier uses its
-                // text to park the project as PURGED. The pooled connection is discarded by
-                // the consumer if this cleanup left it unusable.
-                log.debug("END_LOGMNR after a failed start also failed: {}",
-                        cleanupFailure.getMessage());
-            }
-            throw e;
-        }
+        startMiningWithRetry(dialect, source, miningStartScn, highWaterScn, logfiles);
 
         // From here on the mining session is RUNNING. Anything that fails before the caller
         // gets the LogMinerSession object would otherwise leave it running on a connection

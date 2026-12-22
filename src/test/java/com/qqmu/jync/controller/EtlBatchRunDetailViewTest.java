@@ -79,6 +79,7 @@ class EtlBatchRunDetailViewTest {
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.batchRun("run-1")).thenReturn(Optional.of(run));
+        when(etlBatchService.retryableMemberCount(5L, run)).thenReturn(1);
         EtlTaskRepository.NameOption orderOption = mock(EtlTaskRepository.NameOption.class);
         when(orderOption.getId()).thenReturn(7L);
         when(orderOption.getName()).thenReturn("orders");
@@ -96,6 +97,43 @@ class EtlBatchRunDetailViewTest {
                 .contains("定时")
                 .contains("重试 1 个失败成员")
                 .contains("action=\"/etl/batches/5/runs/run-1/retry\"");
+    }
+
+    @Test
+    void canceledRunWithQueuedMembersShowsTheRetryAction() throws Exception {
+        EtlBatch batch = new EtlBatch();
+        batch.setId(5L);
+        batch.setName("nightly");
+        EtlBatchRun run = new EtlBatchRun();
+        run.setRunId("run-canceled");
+        run.setBatchId(5L);
+        run.setStartedAt(Instant.parse("2026-12-03T14:40:00Z"));
+        run.setFinishedAt(Instant.parse("2026-12-03T14:40:01Z"));
+        run.setDurationMs(1_000L);
+        run.setTriggerType("MANUAL");
+        run.setSuccess(false);
+        run.setCanceled(true);
+        run.setMembers(3);
+        run.setOkCount(1);
+        run.setFailedCount(0);
+        run.setSkippedCount(0);
+        run.setRowsRead(5L);
+        run.setRowsWritten(2L);
+
+        when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
+        when(etlBatchService.batchRun("run-canceled")).thenReturn(Optional.of(run));
+        when(etlBatchService.retryableMemberCount(5L, run)).thenReturn(2);
+        when(etlTaskService.runsForBatchRun("run-canceled")).thenReturn(List.of());
+        when(etlTaskService.namesByIds(List.of())).thenReturn(List.of());
+
+        String page = mvc.perform(get("/etl/batches/5/runs/run-canceled")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page)
+                .contains("重试 2 个失败成员")
+                .contains("action=\"/etl/batches/5/runs/run-canceled/retry\"");
     }
 
     private static RequestPostProcessor asAdmin() {

@@ -219,14 +219,7 @@ public class EtlBatchController {
         for (EtlTaskRepository.NameOption option : etlTaskService.namesByIds(taskIds)) {
             taskNames.put(option.getId(), option.getName());
         }
-        int retryable = 0;
-        for (EtlRun memberRun : memberRuns) {
-            if (memberRun.getEtlTaskId() != null
-                    && taskIdSet.contains(memberRun.getEtlTaskId())
-                    && !Boolean.TRUE.equals(memberRun.getSuccess())) {
-                retryable++;
-            }
-        }
+        int retryable = etlBatchService.retryableMemberCount(id, run);
         model.addAttribute("batch", batch);
         model.addAttribute("run", run);
         model.addAttribute("runs", memberRuns);

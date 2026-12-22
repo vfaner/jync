@@ -340,10 +340,18 @@ class LogMinerCdcConsumerFailureEscalationTest {
         ResultSet empty = mock(ResultSet.class);
         when(empty.next()).thenReturn(false);
         ResultSet floorRs = mock(ResultSet.class);
-        when(floorRs.next()).thenReturn(true);
-        when(floorRs.getLong(1)).thenReturn(floor);
+        when(floorRs.next()).thenReturn(true, false);
+        when(floorRs.getString(1)).thenReturn("/arch/1.log");
+        when(floorRs.getInt(2)).thenReturn(1);
+        when(floorRs.getLong(3)).thenReturn(1L);
+        when(floorRs.getLong(4)).thenReturn(floor);
+        when(floorRs.getLong(5)).thenReturn(Long.MAX_VALUE);
+        when(floorRs.getInt(6)).thenReturn(1);
+        java.sql.PreparedStatement floorPs = mock(java.sql.PreparedStatement.class);
+        when(floorPs.executeQuery()).thenReturn(floorRs);
+        when(source.prepareStatement(LogMinerSession.Q_ARCHIVED_LOGS_SINCE))
+                .thenReturn(floorPs);
         when(probe.executeQuery(anyString())).thenReturn(empty);
-        when(probe.executeQuery(contains("MIN(FIRST_CHANGE#)"))).thenReturn(floorRs);
         when(source.createStatement()).thenReturn(probe);
 
         // 挖掘会话在 open 里就撞上 ORA-01291(锚点之后的归档日志已被清掉)。
@@ -365,7 +373,63 @@ class LogMinerCdcConsumerFailureEscalationTest {
         assertThat(detail.getValue())
                 .startsWith("PURGED: ORA-01291")
                 .contains("resume SCN " + anchor)
-                .contains("oldest still-available redo starts at SCN " + floor);
+                .contains("oldest continuous redo starts at SCN " + floor);
+    }
+
+    @Test
+    void aPurgedFailureNamesTheOpenTransactionFloorWhenItIsOlderThanRetainedRedo()
+            throws Exception {
+        long anchor = 1_000_000L;
+        long miningStart = 900_000L;
+        long oldest = 950_000L;
+        CdcPosition anchored = new CdcPosition();
+        anchored.setProjectId(1L);
+        anchored.setScn(anchor);
+        anchored.setResumeFloorScn(miningStart);
+        anchored.setBaselineDone(true);
+        when(positionStore.find(1L)).thenReturn(java.util.Optional.of(anchored));
+
+        Statement probe = mock(Statement.class);
+        ResultSet empty = mock(ResultSet.class);
+        when(empty.next()).thenReturn(false);
+        ResultSet floorRs = mock(ResultSet.class);
+        when(floorRs.next()).thenReturn(true, false);
+        when(floorRs.getString(1)).thenReturn("/arch/1.log");
+        when(floorRs.getInt(2)).thenReturn(1);
+        when(floorRs.getLong(3)).thenReturn(1L);
+        when(floorRs.getLong(4)).thenReturn(oldest);
+        when(floorRs.getLong(5)).thenReturn(Long.MAX_VALUE);
+        when(floorRs.getInt(6)).thenReturn(1);
+        java.sql.PreparedStatement floorPs = mock(java.sql.PreparedStatement.class);
+        when(floorPs.executeQuery()).thenReturn(floorRs);
+        when(source.prepareStatement(LogMinerSession.Q_ARCHIVED_LOGS_SINCE))
+                .thenReturn(floorPs);
+        when(probe.executeQuery(anyString())).thenReturn(empty);
+        when(source.createStatement()).thenReturn(probe);
+
+        LogMinerSessionFactory factory = (c, s, b) -> {
+            throw new LogMinerSession.ArchiveCoverageException(
+                    "No archived or online redo logs cover SCN " + miningStart,
+                    miningStart, miningStart, oldest);
+        };
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("lm-1");
+        LogMinerCdcConsumer consumer = new LogMinerCdcConsumer(project, boundedLock(5),
+                stagedTargetContext(true), positionStore, mock(CdcBaselineService.class),
+                taskStore, mock(com.qqmu.jync.service.sync.SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), properties, factory);
+
+        consumer.run();
+
+        org.mockito.ArgumentCaptor<String> detail = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(taskStore).recordCdcFailure(eq(1L), detail.capture());
+        assertThat(detail.getValue())
+                .startsWith("PURGED:")
+                .contains("resume SCN " + anchor)
+                .contains("mining start SCN " + miningStart + " (open transaction/resume floor)")
+                .contains("oldest continuous redo starts at SCN " + oldest)
+                .contains("open-transaction/resume floor is gone");
     }
 
     @Test

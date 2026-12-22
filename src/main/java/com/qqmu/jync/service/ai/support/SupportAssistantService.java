@@ -425,9 +425,12 @@ public class SupportAssistantService {
                     没读到主键；后者升级 2.4.5 后重启，真正无主键的表只能基线播种。
                   - `Full load of keyless table ... was skipped`：目标表非空或无法确认为空，
                     且表无主键；清空目标表或开启「首次加载前清空目标表」后重试，不要建议重建基线。
-                  - `PURGED` / `ORA-01291`：看 lastError 的 resume SCN 与 oldest still-available
-                    redo。最老 redo 早于 resume SCN 仍缺文件 = 归档空档（调大保留期无效）；
-                    最老 redo 晚于 resume SCN = 保留期不足。两者都需要重建基线。
+                  - `PURGED` / `ORA-01291`：看 lastError 的 resume SCN、mining start SCN 与
+                    oldest continuous redo。最老连续 redo 晚于 resume SCN = 保留期不足；
+                    两者之间缺文件或最老 redo 早于 resume 仍缺 = 归档空档/文件被删/其他
+                    thread 或 resetlogs；若 mining start SCN（未提交事务/恢复下界）早于
+                    最老连续 redo，则是该长事务/下界起点的归档已被删，事务早期 DML 无法
+                    安全挖掘。都需要补齐归档或重建基线；调大保留期只对“保留期不足”有效。
                     有些构建只固定看 `DEST_ID=1`，若本地归档在 DEST_ID 2 会误报缺文件；
                     让用户检查 DEST_ID、STANDBY_DEST、anchor 覆盖行、NEXT_CHANGE#/thread/resetlogs；
                     报 `LogMiner cannot add archive file '<path>'` 时直接按该路径查本地/备库/远端可读性。
@@ -516,7 +519,7 @@ public class SupportAssistantService {
                - 官网：https://jync.qqmu.com
                - Docker Hub：https://hub.docker.com/r/vfaner/jync（Docker Sponsored OSS，
                  linux/amd64 与 linux/arm64 双架构）；备用镜像 ghcr.io/vfaner/jync
-               - QQ：817094、2912167928；微信：qqmu66；QQ 群：426669837；邮箱：vfaner@88.com
+               - QQ：817094、2912167928；微信：qqmu66；QQ 群：426669837；邮箱：817094@qq.com
             八、范围
                - 与 Jync 无关的问题礼貌说明只能回答产品相关问题。
             """;

@@ -175,6 +175,19 @@
                          th:text="#{cdc.status.position.stopped}">Task stopped; position unchanged</div>
                 </dd>
             </div>
+            <div class="kv" th:if="${stats != null and stats.archiveFloorScn != null}">
+                <dt th:text="#{cdc.status.archiveFloor}">Source archive floor</dt>
+                <dd>
+                    <span class="chip mono" th:text="${'SCN ' + stats.archiveFloorScn}">SCN 123</span>
+                    <span class="badge" th:if="${stats.archiveFloorWarning}"
+                          th:classappend="${stats.archiveFloorCritical} ? 'badge-danger' : 'badge-warn'"
+                          th:text="${stats.archiveFloorCritical}
+                                   ? #{cdc.status.archiveFloor.critical}
+                                   : #{cdc.status.archiveFloor.warn}">warning</span>
+                    <div class="small muted" th:if="${stats.archiveFloorWarning}"
+                         th:text="#{cdc.status.archiveFloor.hint}">archive floor hint</div>
+                </dd>
+            </div>
             <div class="kv" th:if="${cdcSlotName != null}"
                  th:with="pgTransport=${cdcStats != null and cdcStats.pgTransport != null
                          ? cdcStats.pgTransport : cdcPgTransport}">

@@ -772,6 +772,24 @@ class ProjectControllerStrategyTest {
     }
 
     @Test
+    void cdcCardRendersTheSourceArchiveFloorAndItsWarning() throws Exception {
+        stubCdcDetail(true);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        stats.recordArchiveFloor(1_000_100L, 1_000_000L, null, 5_000_000L);
+        when(cdcConsumerManager.statsFor(1L)).thenReturn(stats);
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("Source archive floor")
+                .contains("SCN 1000100")
+                .contains("Archive floor passed")
+                .contains("RMAN may purge logs CDC still needs");
+    }
+
+    @Test
     void cdcCardFragmentIsEmptyForNonCdcProject() throws Exception {
         stubDetail(DatabaseType.MYSQL);   // 默认 POLLING
 

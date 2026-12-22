@@ -36,12 +36,22 @@ import ch.qos.logback.core.read.ListAppender;
  */
 class LogMinerSessionTest {
 
-    /** One V$ARCHIVED_LOG row: the file plus the identity LogMiner deduplicates by. */
-    private record Archived(String name, int thread, long sequence) {
+    /** One V$ARCHIVED_LOG row: the file, its identity and its SCN span. */
+    private record Archived(String name, int thread, long sequence, long firstChange,
+                            long nextChange) {
+        Archived(String name, int thread, long sequence) {
+            // Plain fixtures describe a file that covers every test range; range-specific
+            // tests use the five-argument constructor.
+            this(name, thread, sequence, 0L, Long.MAX_VALUE / 4);
+        }
     }
 
     /** One V$LOGFILE/V$LOG row for a CURRENT redo group. */
-    private record Redo(int group, String member, int thread, long sequence) {
+    private record Redo(int group, String member, int thread, long sequence,
+                        long firstChange) {
+        Redo(int group, String member, int thread, long sequence) {
+            this(group, member, thread, sequence, 0L);
+        }
     }
 
     /**
@@ -101,6 +111,11 @@ class LogMinerSessionTest {
                         archivedThreads(archivedLogs));
                 when(archiveRs.getLong(3)).thenReturn(archivedLogs[0].sequence(),
                         archivedSequences(archivedLogs));
+                when(archiveRs.getLong(4)).thenReturn(archivedLogs[0].firstChange(),
+                        archivedFirstChanges(archivedLogs));
+                when(archiveRs.getLong(5)).thenReturn(archivedLogs[0].nextChange(),
+                        archivedNextChanges(archivedLogs));
+                when(archiveRs.getInt(6)).thenReturn(1, repeatedInts(archivedLogs.length));
             }
 
             when(st.executeQuery(LogMinerSession.Q_CURRENT_REDO_MEMBERS)).thenReturn(redoRs);
@@ -117,6 +132,8 @@ class LogMinerSessionTest {
                         redoThreads(redoMembers));
                 when(redoRs.getLong(4)).thenReturn(redoMembers[0].sequence(),
                         redoSequences(redoMembers));
+                when(redoRs.getLong(5)).thenReturn(redoMembers[0].firstChange(),
+                        redoFirstChanges(redoMembers));
             }
 
             when(conn.prepareStatement(LogMinerSession.Q_CONTENTS)).thenReturn(cursor);
@@ -159,6 +176,28 @@ class LogMinerSessionTest {
             for (int i = 1; i < rows.length; i++) {
                 out[i - 1] = rows[i].name();
             }
+            return out;
+        }
+
+        private static Long[] archivedFirstChanges(Archived[] rows) {
+            Long[] out = new Long[rows.length - 1];
+            for (int i = 1; i < rows.length; i++) {
+                out[i - 1] = rows[i].firstChange();
+            }
+            return out;
+        }
+
+        private static Long[] archivedNextChanges(Archived[] rows) {
+            Long[] out = new Long[rows.length - 1];
+            for (int i = 1; i < rows.length; i++) {
+                out[i - 1] = rows[i].nextChange();
+            }
+            return out;
+        }
+
+        private static Integer[] repeatedInts(int count) {
+            Integer[] out = new Integer[count];
+            java.util.Arrays.fill(out, 1);
             return out;
         }
 
@@ -206,6 +245,14 @@ class LogMinerSessionTest {
             Long[] out = new Long[rows.length - 1];
             for (int i = 1; i < rows.length; i++) {
                 out[i - 1] = rows[i].sequence();
+            }
+            return out;
+        }
+
+        private static Long[] redoFirstChanges(Redo[] rows) {
+            Long[] out = new Long[rows.length - 1];
+            for (int i = 1; i < rows.length; i++) {
+                out[i - 1] = rows[i].firstChange();
             }
             return out;
         }
@@ -333,7 +380,8 @@ class LogMinerSessionTest {
         Connection conn = mock(Connection.class);
         MiningDialect dialect = mock(MiningDialect.class);
         when(dialect.highWaterScn(conn)).thenReturn(2000L);
-        when(dialect.logfilesCovering(conn, 1000L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.selectArchiveLogs(conn, 1000L, 2000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/1.log")));
         when(dialect.contentsQuery(conn)).thenReturn("SELECT 1 FROM V$LOGMNR_CONTENTS");
         when(conn.prepareStatement(anyString())).thenThrow(new SQLException("ORA-01034"));
 
@@ -343,6 +391,51 @@ class LogMinerSessionTest {
 
         verify(dialect).startMining(conn, List.of("/arch/1.log"), 1000L, 2000L);
         verify(dialect).endMining(conn);
+    }
+
+    @Test
+    void aConcurrentRmanDeletionRefreshesTheLogListAndRetriesOnce() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/old.log")),
+                        new MiningDialect.ArchiveSelection(List.of("/arch/new.log")));
+        org.mockito.Mockito.doThrow(new SQLException(
+                "LogMiner cannot add archive file '/arch/old.log' (missing, deleted or not"
+                        + " locally accessible on the source)"))
+                .when(dialect).startMining(conn, List.of("/arch/old.log"), 1_000L, 2_000L);
+        when(dialect.contentsQuery(conn)).thenReturn("SELECT 1 FROM V$LOGMNR_CONTENTS");
+        when(conn.prepareStatement("SELECT 1 FROM V$LOGMNR_CONTENTS")).thenReturn(cursor);
+        when(cursor.executeQuery()).thenReturn(rows);
+
+        LogMinerSession session = LogMinerSession.open(conn, 1_000L, 100, dialect);
+
+        verify(dialect).startMining(conn, List.of("/arch/old.log"), 1_000L, 2_000L);
+        verify(dialect).startMining(conn, List.of("/arch/new.log"), 1_000L, 2_000L);
+        verify(dialect, times(1)).endMining(conn);
+        session.close();
+    }
+
+    @Test
+    void aMissingArchiveIsNotRetriedWhenTheRefreshedListIsUnchanged() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/old.log")));
+        org.mockito.Mockito.doThrow(new SQLException(
+                "LogMiner cannot add archive file '/arch/old.log' (missing, deleted or not"
+                        + " locally accessible on the source)"))
+                .when(dialect).startMining(conn, List.of("/arch/old.log"), 1_000L, 2_000L);
+
+        assertThatThrownBy(() -> LogMinerSession.open(conn, 1_000L, 100, dialect))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("LogMiner cannot add archive file");
+        verify(dialect, times(1)).startMining(any(), any(), anyLong(), anyLong());
+        verify(dialect, times(1)).endMining(conn);
     }
 
     @Test
@@ -652,7 +745,8 @@ class LogMinerSessionTest {
         when(dialect.waitsForArchives()).thenReturn(true);
         when(dialect.highWaterScn(conn)).thenReturn(2_000L);
         when(dialect.oldestActiveTransactionScn(conn)).thenReturn(400L);
-        when(dialect.logfilesCovering(conn, 400L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.selectArchiveLogs(conn, 400L, 2000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/1.log")));
         when(dialect.contentsQuery(conn)).thenReturn("select 1 from v$logmnr_contents");
         when(conn.prepareStatement("select 1 from v$logmnr_contents")).thenReturn(cursor);
         when(cursor.executeQuery()).thenReturn(rows);
@@ -809,7 +903,8 @@ class LogMinerSessionTest {
         LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
                 "app", List.of("orders", "customers"));
         when(dialect.highWaterScn(conn)).thenReturn(2_000L);
-        when(dialect.logfilesCovering(conn, 1_000L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/1.log")));
         when(dialect.contentsQuery(conn, filter)).thenReturn("SELECT filtered");
         when(conn.prepareStatement("SELECT filtered")).thenReturn(cursor);
         when(cursor.executeQuery()).thenReturn(rows);
@@ -833,7 +928,8 @@ class LogMinerSessionTest {
         LogMinerSession.ContentsFilter filter =
                 new LogMinerSession.ContentsFilter("app", List.of("orders"), 3);
         when(dialect.highWaterScn(conn)).thenReturn(2_000L);
-        when(dialect.logfilesCovering(conn, 1_000L)).thenReturn(List.of("/arch/1.log"));
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L))
+                .thenReturn(new MiningDialect.ArchiveSelection(List.of("/arch/1.log")));
         when(dialect.contentsQuery(conn, filter))
                 .thenReturn("SELECT x WHERE AND (SRC_CON_ID = ?");
         when(conn.prepareStatement("SELECT x WHERE AND (SRC_CON_ID = ?")).thenReturn(cursor);
