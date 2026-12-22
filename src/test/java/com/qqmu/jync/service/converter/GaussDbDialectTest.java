@@ -52,6 +52,7 @@ class GaussDbDialectTest {
     @Test
     void gaussDbOwnsItsDecisionsInsteadOfInheritingOpenGauss() {
         assertThat(GaussDbDialect.class.getSuperclass()).isEqualTo(PostgresDialect.class);
+        assertThat(gaussDb.supportsOnConflictUpsert()).isFalse();
         assertThat(gaussDb.supportsUpsertGuard()).isFalse();
     }
 

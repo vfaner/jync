@@ -96,7 +96,7 @@ class DataSourceManagerJdbcUrlTest {
 
         String url = manager.buildJdbcUrl(c);
 
-        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&blobMode=off&stringtype=unspecified");
+        assertThat(url).isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&batchMode=off&blobMode=off&stringtype=unspecified");
     }
 
     /**
@@ -136,7 +136,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://192.168.1.10:5160/db?batchMode=on&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -145,7 +145,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?note=xblobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?note=xblobMode=on&reWriteBatchedInserts=true&batchMode=off&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -154,7 +154,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?options=a;blobMode=on");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?options=a;blobMode=on&reWriteBatchedInserts=true&batchMode=off&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -163,7 +163,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db?currentSchema=public;");
 
         assertThat(manager.buildJdbcUrl(c))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&reWriteBatchedInserts=true&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?currentSchema=public;&reWriteBatchedInserts=true&batchMode=off&blobMode=off&stringtype=unspecified");
     }
 
     @Test
@@ -172,7 +172,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db;batchMode=on");
 
         assertThat(manager.buildJdbcUrl(c)).isEqualTo(
-                "jdbc:gaussdb://h:8000/db;batchMode=on;reWriteBatchedInserts=true;blobMode=off;stringtype=unspecified");
+                "jdbc:gaussdb://h:8000/db;batchMode=on;blobMode=off;stringtype=unspecified");
     }
 
     @Test
@@ -181,7 +181,7 @@ class DataSourceManagerJdbcUrlTest {
         c.setCustomUrl("jdbc:gaussdb://h:8000/db;stringtype=varchar");
 
         assertThat(manager.buildJdbcUrl(c)).isEqualTo(
-                "jdbc:gaussdb://h:8000/db;stringtype=varchar;reWriteBatchedInserts=true;blobMode=off");
+                "jdbc:gaussdb://h:8000/db;stringtype=varchar;reWriteBatchedInserts=true;batchMode=off;blobMode=off");
     }
 
     @Test
@@ -193,15 +193,19 @@ class DataSourceManagerJdbcUrlTest {
     }
 
     @Test
-    void theDriversBatchModeIsLeftToTheOperator() {
-        // The private batch fast path must not be silently disabled: the type mismatch it
-        // exposed is fixed at bind time (GaussDbDialect), not by downgrading the connection.
+    void gaussDbBatchModeIsOffUnlessTheOperatorOverridesIt() {
+        // The driver's native batchMode conflicts with reWriteBatchedInserts after a
+        // server-side statement switch; default it off, but respect an explicit override
+        // (and drop the conflicting rewrite flag when batchMode=on is requested).
         assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
-                .doesNotContain("batchMode=");
+                .contains("batchMode=off")
+                .contains("reWriteBatchedInserts=true");
 
         DatabaseConfig explicit = config(DatabaseType.GAUSSDB, "h", 8000);
         explicit.setExtraParams("batchMode=on");
-        assertThat(manager.buildJdbcUrl(explicit)).contains("batchMode=on");
+        assertThat(manager.buildJdbcUrl(explicit))
+                .contains("batchMode=on")
+                .contains("reWriteBatchedInserts=false");
     }
 
     @Test
@@ -218,9 +222,9 @@ class DataSourceManagerJdbcUrlTest {
         assertThat(manager.buildJdbcUrl(config(DatabaseType.KINGBASE, "h", 54321)))
                 .isEqualTo("jdbc:kingbase8://h:54321/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified")
                 .doesNotContain("blobMode");
-        // GaussDB also carries blobMode=off; the stringtype pair follows it.
+        // GaussDB also carries batchMode=off and blobMode=off; stringtype follows them.
         assertThat(manager.buildJdbcUrl(config(DatabaseType.GAUSSDB, "h", 8000)))
-                .isEqualTo("jdbc:gaussdb://h:8000/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&blobMode=off&stringtype=unspecified");
+                .isEqualTo("jdbc:gaussdb://h:8000/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&batchMode=off&blobMode=off&stringtype=unspecified");
         assertThat(manager.buildJdbcUrl(config(DatabaseType.HIGHGO, "h", 5866)))
                 .isEqualTo("jdbc:highgo://h:5866/db?reWriteBatchedInserts=true&preparedStatementCacheQueries=1024&stringtype=unspecified");
         // Vastbase uses the openGauss-derived driver: batchMode must be off when rewrite is on.

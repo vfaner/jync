@@ -536,21 +536,38 @@ public class DataSourceManager {
         } else {
             return url;
         }
-        if (hasUrlParameter(url, key)) {
-            return url;
-        }
-        // openGauss's driver enables its native batchMode by default and rejects the
-        // combination batchMode=on + reWriteBatchedInserts=true. Respect an explicit
-        // batchMode setting; otherwise force batchMode=off and keep the rewrite flag.
-        if (lower.startsWith("jdbc:opengauss:") || lower.startsWith("jdbc:vastbase:")) {
+        // openGauss/GaussDB/Vastbase drivers enable their native batchMode by default and
+        // break when it is combined with the client-side reWriteBatchedInserts rewrite
+        // (openGauss throws at the first executeBatch; GaussDB 506 sends only the first
+        // row's bind parameters after the driver switches to a server-side statement).
+        // Respect an explicit batchMode setting; otherwise force batchMode=off and keep the
+        // rewrite flag.
+        boolean compatBatch = lower.startsWith("jdbc:opengauss:")
+                || lower.startsWith("jdbc:vastbase:")
+                || lower.startsWith("jdbc:gaussdb:");
+        if (compatBatch) {
             String batchMode = urlParameterValue(url, "batchMode");
             if (batchMode != null && !"off".equalsIgnoreCase(batchMode)
                     && !"false".equalsIgnoreCase(batchMode)) {
-                return url;
+                return setUrlParameter(url, key, "false");
             }
+        }
+        if (hasUrlParameter(url, key)) {
+            return url;
         }
         String separator = url.indexOf('?') >= 0 ? "&" : (url.indexOf(';') >= 0 ? ";" : "?");
         return url + separator + key + "=true";
+    }
+
+    private static String setUrlParameter(String url, String key, String value) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                        "(?i)([?&;]\\s*" + java.util.regex.Pattern.quote(key)
+                                + "\\s*=\\s*)([^&;]*)")
+                .matcher(url);
+        if (!matcher.find()) {
+            return url;
+        }
+        return url.substring(0, matcher.start(2)) + value + url.substring(matcher.end(2));
     }
 
     /**
@@ -563,7 +580,8 @@ public class DataSourceManager {
     private String configureOpenGaussBatchMode(String url) {
         String lower = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
         if (url == null || !(lower.startsWith("jdbc:opengauss:")
-                || lower.startsWith("jdbc:vastbase:"))) {
+                || lower.startsWith("jdbc:vastbase:")
+                || lower.startsWith("jdbc:gaussdb:"))) {
             return url;
         }
         if (hasUrlParameter(url, "batchMode")) {
@@ -613,10 +631,11 @@ public class DataSourceManager {
      * columns are the A-compatibility {@code blob} type can set {@code blobMode=on}
      * explicitly. A custom {@code jdbc:gaussdb:} URL gets the same treatment as the preset.
      *
-     * <p>{@code batchMode} is deliberately left alone: the driver's private batch fast
-     * path stays enabled, and the type-inference mismatch that used to surface as
-     * "incorrect binary data format in bind parameter N" is handled where the value is
-     * bound ({@code GaussDbDialect#bindsNumbersWithTargetType}).
+     * <p>{@code batchMode} is forced off when Jync adds {@code reWriteBatchedInserts=true}
+     * (see {@link #configureOpenGaussBatchMode}); the two cannot both be on with this
+     * driver. The type-inference mismatch that used to surface as "incorrect binary data
+     * format in bind parameter N" is still handled where the value is bound
+     * ({@code GaussDbDialect#bindsNumbersWithTargetType}).
      */
     private String disableGaussDbBlobMode(String url) {
         if (url == null) {

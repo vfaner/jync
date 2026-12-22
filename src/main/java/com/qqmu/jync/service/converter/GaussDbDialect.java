@@ -32,6 +32,13 @@ public class GaussDbDialect extends PostgresDialect {
     }
 
     @Override
+    public boolean supportsOnConflictUpsert() {
+        // GaussDB's A- and PG-compatibility parsers both reject ON CONFLICT; its native
+        // upsert is the MySQL-flavoured ON DUPLICATE KEY UPDATE below.
+        return false;
+    }
+
+    @Override
     protected boolean preservesPgOnlyTypes() {
         return true;
     }

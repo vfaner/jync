@@ -29,6 +29,7 @@ import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.cdc.LogCapture;
+import com.qqmu.jync.service.connection.DriverLoader;
 import com.qqmu.jync.service.sync.DataSyncService;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
 import com.qqmu.jync.service.sync.SyncEngine;
@@ -58,6 +59,7 @@ class IncrementalSameInstanceDmlIT {
     @Autowired private SyncContextFactory factory;
     @Autowired private SyncEngine engine;
     @Autowired private CryptoUtil crypto;
+    @Autowired private DriverLoader driverLoader;
 
     @Test
     @EnabledIfEnvironmentVariable(named = "JYNC_INC_SAME_URL", matches = ".+")
@@ -68,6 +70,7 @@ class IncrementalSameInstanceDmlIT {
         String user = env("JYNC_INC_SAME_USER", "jync_app");
         String pass = env("JYNC_INC_SAME_PASSWORD", "");
         assumeTrue(pass != null && !pass.isBlank(), "JYNC_INC_SAME_PASSWORD is required");
+        String jar = env("JYNC_INC_SAME_JAR", "");
         String schema = env("JYNC_INC_SAME_SCHEMA", type == DatabaseType.ORACLE ? "JYNC_APP"
                 : type == DatabaseType.SQLSERVER ? "dbo" : type == DatabaseType.DM ? "SYSDBA"
                 : "public");
@@ -78,11 +81,12 @@ class IncrementalSameInstanceDmlIT {
         String ddl = switch (type) {
             case MYSQL -> " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), UPDATED_SEQ BIGINT NOT NULL)";
             case SQLSERVER -> " (ID BIGINT PRIMARY KEY, NAME NVARCHAR(50), UPDATED_SEQ BIGINT NOT NULL)";
-            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE ->
+            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE, GAUSSDB,
+                    RASESQL, SEABOXSQL ->
                     " (ID BIGINT PRIMARY KEY, NAME TEXT, UPDATED_SEQ BIGINT NOT NULL)";
             default -> " (ID NUMBER(19) PRIMARY KEY, NAME VARCHAR2(50), UPDATED_SEQ NUMBER(19) NOT NULL)";
         };
-        try (Connection c = DriverManager.getConnection(url, user, pass);
+        try (Connection c = open(url, type, user, pass, jar);
              Statement st = c.createStatement()) {
             dropQuietly(st, type, schema, src);
             dropQuietly(st, type, schema, dst);
@@ -102,9 +106,9 @@ class IncrementalSameInstanceDmlIT {
             }
         }
         DatabaseConfig source = savedConfig("is-src", type, url, schema, user, pass,
-                ConnectionRole.SOURCE);
+                ConnectionRole.SOURCE, jar);
         DatabaseConfig target = savedConfig("is-dst", type, url, schema, user, pass,
-                ConnectionRole.TARGET);
+                ConnectionRole.TARGET, jar);
         SyncConfig config = new SyncConfig();
         config.setTables(Set.of(src));
         config.setTableNameMapping(Map.of(src, dst));
@@ -123,7 +127,7 @@ class IncrementalSameInstanceDmlIT {
         try {
             SyncResult first = engine.runCycle(factory.build(project, "it-lock", null));
             assertThat(first.isSuccess()).as("%s", first.getErrors()).isTrue();
-            try (Connection c = DriverManager.getConnection(url, user, pass);
+            try (Connection c = open(url, type, user, pass, jar);
                  PreparedStatement ps = c.prepareStatement("INSERT INTO "
                          + q(type, schema, src) + " VALUES (?,?,?)")) {
                 for (int i = 3; i <= 7; i++) {
@@ -136,11 +140,11 @@ class IncrementalSameInstanceDmlIT {
             }
             SyncResult second = engine.runCycle(factory.build(project, "it-lock", null));
             assertThat(second.isSuccess()).as("%s", second.getErrors()).isTrue();
-            assertThat(scalar(url, user, pass, "SELECT COUNT(*) FROM "
+            assertThat(scalar(url, type, user, pass, jar, "SELECT COUNT(*) FROM "
                     + q(type, schema, dst))).isEqualTo("7");
-            assertThat(scalar(url, user, pass, "SELECT NAME FROM "
+            assertThat(scalar(url, type, user, pass, jar, "SELECT NAME FROM "
                     + q(type, schema, dst) + " WHERE ID = 5")).isEqualTo("new5");
-            try (Connection c = DriverManager.getConnection(url, user, pass);
+            try (Connection c = open(url, type, user, pass, jar);
                  PreparedStatement ps = c.prepareStatement("UPDATE "
                          + q(type, schema, src) + " SET NAME = ?, UPDATED_SEQ = ? WHERE ID = ?")) {
                 for (int i = 3; i <= 7; i++) {
@@ -154,7 +158,7 @@ class IncrementalSameInstanceDmlIT {
             SyncResult third = engine.runCycle(factory.build(project, "it-lock", null));
             assertThat(third.isSuccess()).as("%s", third.getErrors()).isTrue();
             assertThat(third.totalRows()).isEqualTo(5);
-            assertThat(scalar(url, user, pass, "SELECT NAME FROM "
+            assertThat(scalar(url, type, user, pass, jar, "SELECT NAME FROM "
                     + q(type, schema, dst) + " WHERE ID = 5")).isEqualTo("rev5");
             assertThat(LogCapture.messagesAt(Level.INFO, logs))
                     .anyMatch(m -> m.contains("Incremental window of " + src
@@ -163,7 +167,7 @@ class IncrementalSameInstanceDmlIT {
                     .path()).isEqualTo(IncrementalPathStats.Path.SAME_INSTANCE_SERVER);
         } finally {
             LogCapture.detach(DataSyncService.class, logs);
-            try (Connection c = DriverManager.getConnection(url, user, pass);
+            try (Connection c = open(url, type, user, pass, jar);
                  Statement st = c.createStatement()) {
                 dropQuietly(st, type, schema, src);
                 dropQuietly(st, type, schema, dst);
@@ -172,7 +176,8 @@ class IncrementalSameInstanceDmlIT {
     }
 
     private DatabaseConfig savedConfig(String name, DatabaseType type, String url, String schema,
-                                       String user, String pass, ConnectionRole role) {
+                                       String user, String pass, ConnectionRole role,
+                                       String jar) {
         DatabaseConfig config = new DatabaseConfig();
         config.setName(name);
         config.setType(type);
@@ -181,12 +186,31 @@ class IncrementalSameInstanceDmlIT {
         config.setSchemaName(schema);
         config.setUsername(user);
         config.setPassword(crypto.encrypt(pass));
+        if (jar != null && !jar.isBlank()) {
+            config.setCustomJarPath(jar);
+        }
         return configs.save(config);
     }
 
-    private static String scalar(String url, String user, String pass, String sql)
-            throws Exception {
-        try (Connection c = DriverManager.getConnection(url, user, pass);
+    private Connection open(String url, DatabaseType type, String user, String pass,
+                            String jar) throws Exception {
+        if (jar != null && !jar.isBlank()) {
+            ClassLoader loader = driverLoader.ensureDriverLoaded(type.getDriverClassName(), jar);
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            thread.setContextClassLoader(loader);
+            try {
+                return DriverManager.getConnection(url, user, pass);
+            } finally {
+                thread.setContextClassLoader(previous);
+            }
+        }
+        return DriverManager.getConnection(url, user, pass);
+    }
+
+    private String scalar(String url, DatabaseType type, String user, String pass, String jar,
+                          String sql) throws Exception {
+        try (Connection c = open(url, type, user, pass, jar);
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
             return rs.next() ? rs.getString(1) : null;

@@ -24,12 +24,11 @@ class PgCopyBridgeFamilyTest {
     @Test
     void onlyTheValidatedPostgresFamilyPresetsMayUseCopy() {
         assertThat(List.of(DatabaseType.POSTGRESQL, DatabaseType.KINGBASE, DatabaseType.HIGHGO,
-                        DatabaseType.OPENGAUSS, DatabaseType.VASTBASE))
+                        DatabaseType.OPENGAUSS, DatabaseType.VASTBASE, DatabaseType.GAUSSDB,
+                        DatabaseType.RASESQL, DatabaseType.SEABOXSQL))
                 .allMatch(PgCopyBridge::familySupported);
-        // RaseSQL/SeaboxSQL and the other families have not passed the live probe yet,
-        // so they must stay off until validated.
-        assertThat(List.of(DatabaseType.RASESQL, DatabaseType.SEABOXSQL,
-                        DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.ORACLE,
+        // The other families have no PostgreSQL COPY protocol.
+        assertThat(List.of(DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.ORACLE,
                         DatabaseType.SQLSERVER, DatabaseType.DB2, DatabaseType.DM,
                         DatabaseType.OCEANBASE, DatabaseType.MONGODB_NATIVE))
                 .noneMatch(PgCopyBridge::familySupported);

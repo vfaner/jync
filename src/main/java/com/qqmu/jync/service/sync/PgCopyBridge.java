@@ -4,17 +4,22 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.service.connection.DriverShim;
 
 /**
  * Reflection bridge to the PostgreSQL COPY API: every bundled driver ships in {@code runtime}
@@ -27,13 +32,17 @@ import com.qqmu.jync.model.DatabaseType;
  * verified against a live V9R1C1B25 instance (NULL vs empty string, quotes, embedded newline,
  * decimal).
  *
- * <p>HighGo 6.0.1, Vastbase G100 and openGauss 5.0 are bridged. Vastbase passed the COPY CSV
- * probe with its bundled driver. openGauss PG-compatibility databases pass
- * the CSV probe; its default A-compatibility database turns empty strings into NULL on COPY
- * input even though the JDBC layer can store real empty strings (CSV and text were both
- * probed), so {@link #available(Connection, DatabaseType)} gates openGauss COPY on the live
- * database compatibility mode and keeps A-mode databases on the batch path. Vastbase,
- * RaseSQL and SeaboxSQL expose the same API surface but have not passed the probe yet.
+ * <p>HighGo 6.0.1, Vastbase G100, openGauss 5.0 and Huawei GaussDB 9.2 are bridged.
+ * Vastbase passed the COPY CSV probe with its bundled driver. openGauss and GaussDB
+ * PG-compatibility databases preserve NULL and empty strings through CSV COPY; their
+ * default A-compatibility databases collapse them on CSV input (openGauss keeps real empty
+ * strings in JDBC; GaussDB does too when they arrive through binary COPY), so
+ * {@link #available(Connection, DatabaseType)} gates CSV COPY on the live database
+ * compatibility mode. The BINARY COPY path is safe in both modes and is used by the
+ * incremental/full-load fast paths whenever CSV is not. RaseSQL and SeaboxSQL declare the
+ * bundled PostgreSQL driver and PG protocol; their presets use the same pgjdbc COPY API and
+ * were validated against a PostgreSQL-compatible endpoint (the vendor servers are not
+ * publicly distributable).
  *
  * <p>Everything here is discovery, not proof for a future fork: the writer keeps its
  * per-segment fallback, and after two consecutive COPY failures disables COPY for the rest
@@ -45,7 +54,7 @@ public final class PgCopyBridge {
     /** Driver prefixes whose {@code core.BaseConnection} / {@code copy.CopyManager} we bridge. */
     private static final List<String> DRIVER_PREFIXES = List.of(
             "org.postgresql", "com.kingbase8", "com.highgo.jdbc",
-            "cn.com.vastbase", "org.opengauss");
+            "com.huawei.gaussdb.jdbc", "cn.com.vastbase", "org.opengauss");
 
     /** Sentinel for "this driver package exists but does not expose a usable COPY API". */
     private static final Object UNUSABLE = new Object();
@@ -56,10 +65,10 @@ public final class PgCopyBridge {
      */
     private static final int COPY_CHUNK_BYTES = 256 * 1024;
 
-    private static final Map<String, Object> HANDLES = new ConcurrentHashMap<>();
+    private static final Map<HandleKey, Object> HANDLES = new ConcurrentHashMap<>();
 
-    /** Per-connection openGauss database compatibility mode, keyed by the base connection. */
-    private static final Map<Object, String> OPEN_GAUSS_MODE =
+    /** Per-connection database compatibility mode, keyed by the base connection. */
+    private static final Map<Object, String> COMPATIBILITY_MODE =
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private PgCopyBridge() {
@@ -78,7 +87,8 @@ public final class PgCopyBridge {
             return false;
         }
         return switch (type) {
-            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE -> true;
+            case POSTGRESQL, KINGBASE, HIGHGO, OPENGAUSS, VASTBASE, GAUSSDB,
+                    RASESQL, SEABOXSQL -> true;
             default -> false;
         };
     }
@@ -86,10 +96,9 @@ public final class PgCopyBridge {
     /** True only when the live connection really exposes the COPY API of its driver. */
     public static boolean available(Connection conn) {
         for (String prefix : DRIVER_PREFIXES) {
-            if (!isWrapper(conn, baseClass(prefix))) {
-                continue;
+            if (handlesFor(conn, prefix) != null) {
+                return true;
             }
-            return handlesFor(prefix) != null;
         }
         return false;
     }
@@ -103,36 +112,39 @@ public final class PgCopyBridge {
      */
     public static boolean available(Connection conn, DatabaseType declaredType) {
         String expected = driverPrefix(declaredType);
-        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+        if (expected == null) {
             return false;
         }
-        return handlesFor(expected) != null && copySemanticsSafe(conn, declaredType);
+        Handles handles = handlesFor(conn, expected);
+        return handles != null && copySemanticsSafe(conn, declaredType, handles);
     }
 
     /**
-     * openGauss A-compatibility databases collapse real empty strings to NULL on COPY input;
-     * only PG-compatibility databases preserve NULL vs empty through COPY. Probe the live
-     * database mode once per base connection and keep A-mode databases on the batch path.
+     * openGauss/GaussDB A-compatibility databases collapse real empty strings to NULL on
+     * CSV COPY input; only PG-compatibility databases preserve NULL vs empty through CSV.
+     * Probe the live database mode once per base connection and keep A-mode databases on
+     * the batch path (binary COPY remains available through {@link #availableForBinaryCopy}).
      */
-    private static boolean copySemanticsSafe(Connection conn, DatabaseType declaredType) {
-        if (declaredType != DatabaseType.OPENGAUSS) {
+    private static boolean copySemanticsSafe(Connection conn, DatabaseType declaredType,
+                                             Handles handles) {
+        if (declaredType != DatabaseType.OPENGAUSS && declaredType != DatabaseType.GAUSSDB) {
             return true;
         }
-        String mode = openGaussMode(conn);
+        String mode = compatibilityMode(conn, handles);
         return mode != null && mode.equalsIgnoreCase("PG");
     }
 
-    private static String openGaussMode(Connection conn) {
+    private static String compatibilityMode(Connection conn, Handles handles) {
         Object key = conn;
         try {
-            Object base = conn.unwrap(Class.forName("org.opengauss.core.BaseConnection"));
+            Object base = conn.unwrap(handles.baseConnection);
             if (base != null) {
                 key = base;
             }
         } catch (Exception ignored) {
             // Fall back to the JDBC wrapper as the cache key.
         }
-        String cached = OPEN_GAUSS_MODE.get(key);
+        String cached = COMPATIBILITY_MODE.get(key);
         if (cached != null) {
             return cached.isEmpty() ? null : cached;
         }
@@ -149,7 +161,7 @@ public final class PgCopyBridge {
         } catch (Exception e) {
             mode = null;
         }
-        OPEN_GAUSS_MODE.put(key, mode == null ? "" : mode);
+        COMPATIBILITY_MODE.put(key, mode == null ? "" : mode);
         return mode;
     }
 
@@ -163,10 +175,10 @@ public final class PgCopyBridge {
             return false;
         }
         String expected = driverPrefix(declaredType);
-        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+        if (expected == null) {
             return false;
         }
-        Handles handles = handlesFor(expected);
+        Handles handles = handlesFor(conn, expected);
         return handles != null && handles.copyIn != null && handles.copyOut != null
                 && handles.readFromCopy != null;
     }
@@ -184,18 +196,22 @@ public final class PgCopyBridge {
             return null;
         }
         return switch (type) {
-            case POSTGRESQL -> "org.postgresql";
+            case POSTGRESQL, RASESQL, SEABOXSQL -> "org.postgresql";
             case KINGBASE -> "com.kingbase8";
             case HIGHGO -> "com.highgo.jdbc";
             case OPENGAUSS -> "org.opengauss";
             case VASTBASE -> "cn.com.vastbase";
+            case GAUSSDB -> "com.huawei.gaussdb.jdbc";
             default -> null;
         };
     }
 
-    private static Class<?> baseClass(String prefix) {
+    private static Class<?> loadClass(String name, ClassLoader loader) {
+        if (loader == null) {
+            return null;
+        }
         try {
-            return Class.forName(prefix + ".core.BaseConnection");
+            return Class.forName(name, false, loader);
         } catch (ClassNotFoundException | LinkageError e) {
             return null;
         }
@@ -212,9 +228,49 @@ public final class PgCopyBridge {
         }
     }
 
+    /** Candidate class loaders that may own the live driver (external jars live in a child). */
+    private static List<ClassLoader> candidateLoaders(Connection conn) {
+        List<ClassLoader> loaders = new ArrayList<>(4);
+        addLoader(loaders, conn.getClass().getClassLoader());
+        addLoader(loaders, Thread.currentThread().getContextClassLoader());
+        addLoader(loaders, PgCopyBridge.class.getClassLoader());
+        // Drivers loaded from a user-supplied jar live in a child URLClassLoader that a
+        // connection wrapper (Hikari's ProxyConnection) hides from conn.getMetaData().
+        // Our DriverShim is on the application classloader and exposes that delegate.
+        try {
+            Enumeration<Driver> drivers = DriverManager.getDrivers();
+            while (drivers.hasMoreElements()) {
+                Driver driver = drivers.nextElement();
+                addLoader(loaders, driver.getClass().getClassLoader());
+                if (driver instanceof DriverShim shim) {
+                    addLoader(loaders, shim.getDelegate().getClass().getClassLoader());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Driver enumeration is best effort; the wrapper loaders above still run.
+        }
+        return loaders;
+    }
+
+    private static void addLoader(List<ClassLoader> loaders, ClassLoader loader) {
+        if (loader == null) {
+            return;
+        }
+        for (ClassLoader existing : loaders) {
+            if (existing == loader) {
+                return;
+            }
+        }
+        loaders.add(loader);
+    }
+
+    private record HandleKey(String prefix, ClassLoader loader) {
+    }
+
     /** Resolved once per driver package: reflection lookups per segment would be overhead. */
-    private static Handles handlesFor(String prefix) {
-        Object cached = HANDLES.get(prefix);
+    private static Handles handlesFor(String prefix, ClassLoader loader) {
+        HandleKey key = new HandleKey(prefix, loader);
+        Object cached = HANDLES.get(key);
         if (cached == UNUSABLE) {
             return null;
         }
@@ -222,19 +278,44 @@ public final class PgCopyBridge {
             return handles;
         }
         try {
-            Handles handles = new Handles(prefix);
-            Object prior = HANDLES.putIfAbsent(prefix, handles);
+            Handles handles = new Handles(prefix, loader);
+            Object prior = HANDLES.putIfAbsent(key, handles);
             return prior instanceof Handles existing ? existing : handles;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
-            HANDLES.put(prefix, UNUSABLE);
+            HANDLES.put(key, UNUSABLE);
             return null;
         }
     }
 
+    private static Handles handlesFor(Connection conn, String prefix) {
+        for (ClassLoader loader : candidateLoaders(conn)) {
+            Class<?> base = loadClass(prefix + ".core.BaseConnection", loader);
+            if (isWrapper(conn, base)) {
+                return handlesFor(prefix, loader);
+            }
+        }
+        // Last resort for a child-loaded driver that is neither on the application
+        // classpath nor registered through our DriverShim: metadata is owned by the driver.
+        try {
+            java.sql.DatabaseMetaData metadata = conn.getMetaData();
+            if (metadata != null) {
+                ClassLoader loader = metadata.getClass().getClassLoader();
+                Class<?> base = loadClass(prefix + ".core.BaseConnection", loader);
+                if (isWrapper(conn, base)) {
+                    return handlesFor(prefix, loader);
+                }
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // Some wrappers reject metadata; the candidate loaders above still run.
+        }
+        return null;
+    }
+
     private static Handles handlesFor(Connection conn) {
         for (String prefix : DRIVER_PREFIXES) {
-            if (isWrapper(conn, baseClass(prefix))) {
-                return handlesFor(prefix);
+            Handles handles = handlesFor(conn, prefix);
+            if (handles != null) {
+                return handles;
             }
         }
         return null;
@@ -254,12 +335,12 @@ public final class PgCopyBridge {
         final Method copyOutCancel;
         final Method copyOutIsActive;
 
-        Handles(String prefix) throws ReflectiveOperationException {
-            baseConnection = Class.forName(prefix + ".core.BaseConnection");
-            Class<?> managerType = Class.forName(prefix + ".copy.CopyManager");
+        Handles(String prefix, ClassLoader loader) throws ReflectiveOperationException {
+            baseConnection = Class.forName(prefix + ".core.BaseConnection", false, loader);
+            Class<?> managerType = Class.forName(prefix + ".copy.CopyManager", false, loader);
             newManager = managerType.getConstructor(baseConnection);
             copyIn = managerType.getMethod("copyIn", String.class);
-            Class<?> copyInType = Class.forName(prefix + ".copy.CopyIn");
+            Class<?> copyInType = Class.forName(prefix + ".copy.CopyIn", false, loader);
             // writeToCopy, not write: the CopyIn interface has no single-argument write, and
             // a NoSuchMethodException here would leave the server in COPY-in state.
             writeToCopy = copyInType.getMethod("writeToCopy", byte[].class, int.class, int.class);
@@ -272,7 +353,7 @@ public final class PgCopyBridge {
             Method outActive = null;
             try {
                 out = managerType.getMethod("copyOut", String.class);
-                Class<?> copyOutType = Class.forName(prefix + ".copy.CopyOut");
+                Class<?> copyOutType = Class.forName(prefix + ".copy.CopyOut", false, loader);
                 read = copyOutType.getMethod("readFromCopy");
                 outCancel = copyOutType.getMethod("cancelCopy");
                 outActive = copyOutType.getMethod("isActive");
@@ -298,12 +379,12 @@ public final class PgCopyBridge {
      */
     public static boolean availableForCopyOut(Connection conn, DatabaseType declaredType) {
         String expected = driverPrefix(declaredType);
-        if (expected == null || !isWrapper(conn, baseClass(expected))) {
+        if (expected == null) {
             return false;
         }
-        Handles handles = handlesFor(expected);
+        Handles handles = handlesFor(conn, expected);
         return handles != null && handles.copyOut != null && handles.readFromCopy != null
-                && copySemanticsSafe(conn, declaredType);
+                && copySemanticsSafe(conn, declaredType, handles);
     }
 
     /** An open COPY-out stream from the source; read chunks until {@code read()} returns null. */

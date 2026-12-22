@@ -26,6 +26,7 @@ import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.Project;
 import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.connection.DriverLoader;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
 import com.qqmu.jync.service.sync.SyncEngine;
@@ -53,6 +54,7 @@ class CrossProductPgCopyIT {
     @Autowired private SyncContextFactory factory;
     @Autowired private SyncEngine engine;
     @Autowired private CryptoUtil crypto;
+    @Autowired private DriverLoader driverLoader;
 
     @Test
     @EnabledIfEnvironmentVariable(named = "JYNC_CROSS_SRC_URL", matches = ".+")
@@ -73,9 +75,11 @@ class CrossProductPgCopyIT {
         String srcSchema = env("JYNC_CROSS_SRC_SCHEMA", "public");
         String dstSchema = env("JYNC_CROSS_DST_SCHEMA", "public");
         String src = "cross_pg_src", dst = "cross_pg_dst";
+        String srcJar = env("JYNC_CROSS_SRC_JAR", "");
+        String dstJar = env("JYNC_CROSS_DST_JAR", "");
         String ddl = " (id BIGINT PRIMARY KEY, name TEXT, updated_seq BIGINT NOT NULL)";
-        try (Connection sc = DriverManager.getConnection(srcUrl, srcUser, srcPass);
-             Connection tc = DriverManager.getConnection(dstUrl, dstUser, dstPass);
+        try (Connection sc = open(srcUrl, srcType, srcUser, srcPass, srcJar);
+             Connection tc = open(dstUrl, dstType, dstUser, dstPass, dstJar);
              Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
             dropQuietly(sst, srcSchema, src);
             dropQuietly(tst, dstSchema, dst);
@@ -110,7 +114,7 @@ class CrossProductPgCopyIT {
             assertThat(FullLoadPathStats.snapshot(p.getId()).get(src.toUpperCase(Locale.ROOT))
                     .path()).isEqualTo(FullLoadPathStats.Path.COPY_PASSTHROUGH);
 
-            try (Connection sc = DriverManager.getConnection(srcUrl, srcUser, srcPass);
+            try (Connection sc = open(srcUrl, srcType, srcUser, srcPass, srcJar);
                  PreparedStatement ps = sc.prepareStatement("INSERT INTO " + q(srcSchema, src)
                          + " VALUES (?,?,?)")) {
                 for (int i = 3; i <= 7; i++) {
@@ -131,8 +135,8 @@ class CrossProductPgCopyIT {
                     .get(src.toUpperCase(Locale.ROOT)).path())
                     .isEqualTo(IncrementalPathStats.Path.COPY_PASSTHROUGH);
         } finally {
-            try (Connection sc = DriverManager.getConnection(srcUrl, srcUser, srcPass);
-                 Connection tc = DriverManager.getConnection(dstUrl, dstUser, dstPass);
+            try (Connection sc = open(srcUrl, srcType, srcUser, srcPass, srcJar);
+                 Connection tc = open(dstUrl, dstType, dstUser, dstPass, dstJar);
                  Statement sst = sc.createStatement(); Statement tst = tc.createStatement()) {
                 dropQuietly(sst, srcSchema, src);
                 dropQuietly(tst, dstSchema, dst);
@@ -140,14 +144,30 @@ class CrossProductPgCopyIT {
         }
     }
 
+    private Connection open(String url, DatabaseType type, String user, String pass,
+                            String jar) throws Exception {
+        if (jar != null && !jar.isBlank()) {
+            ClassLoader loader = driverLoader.ensureDriverLoaded(type.getDriverClassName(), jar);
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            thread.setContextClassLoader(loader);
+            try {
+                return DriverManager.getConnection(url, user, pass);
+            } finally {
+                thread.setContextClassLoader(previous);
+            }
+        }
+        return DriverManager.getConnection(url, user, pass);
+    }
+
     private Project savedProject(DatabaseType srcType, DatabaseType dstType, String srcUrl,
                                  String dstUrl, String srcSchema, String dstSchema,
                                  String srcUser, String srcPass, String dstUser, String dstPass,
                                  String srcTable, String dstTable) {
         DatabaseConfig source = savedConfig("cross-src", srcType, srcUrl, srcSchema, srcUser,
-                srcPass, ConnectionRole.SOURCE);
+                srcPass, ConnectionRole.SOURCE, env("JYNC_CROSS_SRC_JAR", ""));
         DatabaseConfig target = savedConfig("cross-dst", dstType, dstUrl, dstSchema, dstUser,
-                dstPass, ConnectionRole.TARGET);
+                dstPass, ConnectionRole.TARGET, env("JYNC_CROSS_DST_JAR", ""));
         SyncConfig config = new SyncConfig();
         config.setTables(Set.of(srcTable));
         config.setTableNameMapping(Map.of(srcTable, dstTable));
@@ -166,7 +186,7 @@ class CrossProductPgCopyIT {
 
     private DatabaseConfig savedConfig(String name, DatabaseType type, String url,
                                        String schema, String user, String pass,
-                                       ConnectionRole role) {
+                                       ConnectionRole role, String jar) {
         DatabaseConfig config = new DatabaseConfig();
         config.setName(name);
         config.setType(type);
@@ -175,6 +195,9 @@ class CrossProductPgCopyIT {
         config.setSchemaName(schema);
         config.setUsername(user);
         config.setPassword(crypto.encrypt(pass));
+        if (jar != null && !jar.isBlank()) {
+            config.setCustomJarPath(jar);
+        }
         return configs.save(config);
     }
 
