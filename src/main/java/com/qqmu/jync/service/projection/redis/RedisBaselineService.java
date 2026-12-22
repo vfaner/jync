@@ -137,6 +137,10 @@ public class RedisBaselineService {
         String sourceName = table.getName();
         String targetName = ctx.getConfig().explicitTargetTableName(sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
+        List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            pkTypeNames.add(table.column(pk).map(c -> c.getTypeName()).orElse(null));
+        }
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         List<Object> lastPk = null;
         long written = 0;
@@ -144,7 +148,8 @@ public class RedisBaselineService {
         while (true) {
             List<Object> params = new ArrayList<>();
             String sql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
-                    sourceName, pkColumns, lastPk, null, null, null, pageSize, params);
+                    sourceName, pkColumns, lastPk, null, null, null, pageSize, params,
+                    pkTypeNames);
             List<RedisMutation> page = new ArrayList<>(pageSize);
             List<Object> lastRawKey = null;
             int rowsRead = 0;

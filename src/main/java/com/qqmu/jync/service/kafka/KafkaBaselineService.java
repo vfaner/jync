@@ -170,6 +170,10 @@ public class KafkaBaselineService {
                 : KafkaTopics.resolve(target.getTopicTemplate(), ctx.getProject().getId(),
                         ctx.getSourceSchema(), sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
+        List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            pkTypeNames.add(table.column(pk).map(c -> c.getTypeName()).orElse(null));
+        }
         // IoTDB TAGs are nullable but form the composite key; the keyset walk can skip a
         // NULL-TAG row, so prove none exists before publishing the snapshot.
         ctx.getSourceDialect().validateSourceTableData(conn, ctx.getSourceSchema(), table);
@@ -184,7 +188,8 @@ public class KafkaBaselineService {
         while (true) {
             List<Object> params = new ArrayList<>();
             String sql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
-                    sourceName, pkColumns, lastPk, null, null, null, pageSize, params);
+                    sourceName, pkColumns, lastPk, null, null, null, pageSize, params,
+                    pkTypeNames);
             List<Object> lastRawKey = null;
             int rowsRead = 0;
 

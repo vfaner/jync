@@ -349,13 +349,18 @@ public class ContentAuditService {
             targetSelect.add(targetNames.getOrDefault(column.toUpperCase(Locale.ROOT), column));
         }
         int timeout = properties.getContentAuditTimeoutSeconds();
+        List<String> pkColumns = table.getPrimaryKeys();
+        List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            pkTypeNames.add(table.column(pk).map(ColumnMeta::getTypeName).orElse(null));
+        }
         Map<String, Map<String, Object>> sourceRows = fetchRows(sourceConn,
                 ctx.getSourceDialect(), ctx.getSourceSchema(), tableName,
-                table.getPrimaryKeys(), sourceSelect, keys, strategy, bound, timeout,
+                pkColumns, pkTypeNames, sourceSelect, keys, strategy, bound, timeout,
                 ctx.effectiveSourceType());
         Map<String, Map<String, Object>> targetRows = fetchRows(targetConn,
                 ctx.getTargetDialect(), ctx.getTargetSchema(), targetTable,
-                table.getPrimaryKeys(), targetSelect, keys, strategy, bound, timeout,
+                pkColumns, pkTypeNames, targetSelect, keys, strategy, bound, timeout,
                 ctx.effectiveTargetType());
 
         int matched = 0;
@@ -479,12 +484,13 @@ public class ContentAuditService {
     }
 
     private Map<String, Map<String, Object>> fetchRows(Connection conn, SqlDialect dialect,
-            String schema, String tableName, List<String> pkColumns, List<String> selectColumns,
+            String schema, String tableName, List<String> pkColumns, List<String> pkTypeNames,
+            List<String> selectColumns,
             List<List<Object>> keys, CursorStrategy strategy, Object bound, int timeoutSeconds,
             com.qqmu.jync.model.DatabaseType type) throws SQLException {
         List<Object> params = new ArrayList<>();
         String sql = KeysetChunker.keysSelectSql(dialect, schema, tableName, pkColumns,
-                selectColumns, keys, strategy, bound, params);
+                selectColumns, keys, strategy, bound, params, pkTypeNames);
         Map<String, Map<String, Object>> rows = new LinkedHashMap<>();
         if (type == com.qqmu.jync.model.DatabaseType.IOTDB) {
             try (IotdbReadQuery query = IotdbReadQuery.execute(conn, sql, params,

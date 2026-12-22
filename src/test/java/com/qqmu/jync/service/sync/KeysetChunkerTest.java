@@ -167,6 +167,30 @@ class KeysetChunkerTest {
     }
 
     @Test
+    void postgresUuidKeyRangesAndKeyFetchesCastTheirBoundValues() {
+        List<String> types = List.of("uuid");
+        List<Object> countParams = new ArrayList<>();
+        String count = KeysetChunker.rangeCountSql(new PostgresDialect(), "public", "EVENTS",
+                List.of("ID"), List.of("550e8400-e29b-41d4-a716-446655440000"),
+                List.of("550e8400-e29b-41d4-a716-446655440001"), null, null,
+                countParams, types);
+        assertThat(count).contains("\"ID\" > CAST(? AS uuid)")
+                .contains("\"ID\" <= CAST(? AS uuid)");
+
+        List<Object> pageParams = new ArrayList<>();
+        String page = KeysetChunker.keyPageSql(new PostgresDialect(), "public", "EVENTS",
+                List.of("ID"), null, List.of("550e8400-e29b-41d4-a716-446655440001"),
+                null, null, 10, pageParams, types);
+        assertThat(page).contains("\"ID\" <= CAST(? AS uuid)");
+
+        List<Object> selectParams = new ArrayList<>();
+        String select = KeysetChunker.keysSelectSql(new PostgresDialect(), "public", "EVENTS",
+                List.of("ID"), null, List.of(List.of("550e8400-e29b-41d4-a716-446655440000")),
+                null, null, selectParams, types);
+        assertThat(select).contains("\"ID\" IN (CAST(? AS uuid))");
+    }
+
+    @Test
     void sqlServerGetsBracketQuotingAndTopPaging() {
         List<Object> params = new ArrayList<>();
         String sql = KeysetChunker.pageSql(new SqlServerDialect(), "dbo", "ORDERS",

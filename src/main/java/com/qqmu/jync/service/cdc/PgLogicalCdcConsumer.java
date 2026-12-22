@@ -2392,16 +2392,24 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     idleFlushLsn = null;
                 }
                 if (rowsThisCall == 0 && idleFlushLsn != null) {
+                    // Same invariant as the commit path: a node that lost the lease mid-
+                    // drain must not move the shared slot (or the stored position) — the
+                    // takeover node may still need the WAL this would release. A metadata
+                    // store failure here must fail the cycle (and keep the source slot
+                    // unadvanced), not be swallowed as a best-effort slot-refresh miss:
+                    // otherwise the next reconnect can acknowledge past a non-durable LSN.
+                    ctx.requireLease();
+                    positionStore.advanceLsn(projectId, idleFlushLsn);
+                    if (!positionStore.flushDurably(projectId)) {
+                        log.warn("PG slot '{}' of project {} not advanced to {}: the local"
+                                + " position could not be persisted; will replay from the"
+                                + " slot's confirmed position",
+                                slotName, projectId, idleFlushLsn);
+                        throw new SQLException("the local CDC position could not be persisted"
+                                + " before idle advancing replication slot '" + slotName
+                                + "' to " + idleFlushLsn);
+                    }
                     try {
-                        // Same invariant as the commit path: a node that lost the lease mid-
-                        // drain must not move the shared slot (or the stored position) — the
-                        // takeover node may still need the WAL this would release.
-                        ctx.requireLease();
-                        positionStore.advanceLsn(projectId, idleFlushLsn);
-                        if (!positionStore.flushDurably(projectId)) {
-                            throw new SQLException("the local CDC position could not be"
-                                    + " persisted before idle slot advance");
-                        }
                         advanceSlot(conn, slotName, idleFlushLsn);
                         committedLsn = idleFlushLsn;
                         lastPositionLsn = idleFlushLsn;

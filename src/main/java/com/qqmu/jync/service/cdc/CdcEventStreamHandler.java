@@ -2025,7 +2025,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         Map<String, TableChange> copy = new LinkedHashMap<>();
         for (Map.Entry<String, TableChange> entry : buffered.entrySet()) {
             TableChange source = entry.getValue();
-            TableChange clone = new TableChange(source.binding, source.trackBefore);
+            TableChange clone = new TableChange(source.binding, source.trackBefore,
+                    source.truncate, source.restartIdentity);
             clone.upserts.putAll(source.upserts);
             clone.deletes.putAll(source.deletes);
             clone.partialKeys.addAll(source.partialKeys);
@@ -2040,7 +2041,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         buffered.clear();
         for (Map.Entry<String, TableChange> entry : snapshot.entrySet()) {
             TableChange source = entry.getValue();
-            TableChange restored = new TableChange(source.binding, source.trackBefore);
+            TableChange restored = new TableChange(source.binding, source.trackBefore,
+                    source.truncate, source.restartIdentity);
             restored.upserts.putAll(source.upserts);
             restored.deletes.putAll(source.deletes);
             restored.partialKeys.addAll(source.partialKeys);

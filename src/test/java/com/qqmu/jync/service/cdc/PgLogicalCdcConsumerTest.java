@@ -731,6 +731,47 @@ class PgLogicalCdcConsumerTest {
         verify(conn).commit();
     }
 
+    @Test
+    void anIdleCycleFailsWhenTheLocalPositionCannotBeMadeDurable() throws Exception {
+        SyncProperties idle = new SyncProperties();
+        idle.getCdc().getPg().setIdleFlushMs(1L);
+
+        Connection conn = mock(Connection.class);
+        when(conn.getAutoCommit()).thenReturn(true);
+
+        PreparedStatement peek = mock(PreparedStatement.class);
+        ResultSet noChanges = mock(ResultSet.class);
+        when(noChanges.next()).thenReturn(false);
+        when(peek.executeQuery()).thenReturn(noChanges);
+        when(conn.prepareStatement(contains("pg_logical_slot_peek_changes")))
+                .thenReturn(peek);
+
+        Statement probe = mock(Statement.class);
+        ResultSet flushRs = mock(ResultSet.class);
+        when(flushRs.next()).thenReturn(true);
+        when(flushRs.getString(1)).thenReturn("0/16BC000");
+        when(probe.executeQuery(contains("pg_current_wal_flush_lsn"))).thenReturn(flushRs);
+        ResultSet prepared = mock(ResultSet.class);
+        when(prepared.next()).thenReturn(false);
+        when(probe.executeQuery(contains("pg_prepared_xacts"))).thenReturn(prepared);
+        when(conn.createStatement()).thenReturn(probe);
+
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.flushDurably(org.mockito.ArgumentMatchers.anyLong())).thenReturn(false);
+        PgLogicalCdcConsumer consumer = new PgLogicalCdcConsumer(
+                projectOf(93L), mock(SyncLockService.LockHandle.class),
+                mock(com.qqmu.jync.service.sync.SyncContext.class), positionStore,
+                mock(CdcBaselineService.class), mock(SyncTaskStore.class),
+                mock(SyncStateWriter.class), mock(DataSourceManager.class),
+                new CdcRuntimeStats(), idle);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> consumer.drain(conn, "jync_93"))
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("could not be persisted");
+        verify(conn, never()).prepareStatement(contains("pg_replication_slot_advance"));
+    }
+
     private static Project projectOf(long id) {
         Project project = new Project();
         project.setId(id);

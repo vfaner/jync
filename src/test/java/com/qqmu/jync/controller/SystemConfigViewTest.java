@@ -603,12 +603,23 @@ class SystemConfigViewTest {
         String page = render(UserRole.ADMIN);
 
         assertThat(page)
-                .contains("运行时性能参数")
+                .contains("data-sc-tab=\"tuning\"")
+                .contains("性能参数")
+                .contains("增量同步路径")
+                .doesNotContain("??")
+                .doesNotContain("systemConfig.tuning.group")
                 .contains("sync.incremental-parallel-min-rows")
+                .contains("增量窗口达到该行数后启用并行 COPY；0 表示全局关闭。")
                 .contains("action=\"/system-config/tuning\"")
                 .contains("action=\"/system-config/tuning-target\"")
                 .contains("sync.incremental-parallel-min-rows-by-target.OPENGAUSS")
-                .contains("7000");
+                .contains("7000")
+                .contains("id=\"tuning-edit-modal\"")
+                .contains("data-tuning-edit=\"sync.incremental-parallel-min-rows\"")
+                .contains("data-tuning-min=\"0\"")
+                .contains("data-tuning-max=\"10000000\"")
+                .contains("data-role=\"tuning-range\"")
+                .contains("#pencil");
 
         mvc.perform(post("/system-config/tuning")
                         .param("key", "sync.incremental-parallel-min-rows")

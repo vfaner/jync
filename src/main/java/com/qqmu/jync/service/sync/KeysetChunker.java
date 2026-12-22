@@ -210,8 +210,18 @@ public final class KeysetChunker {
                                     List<String> pkColumns, List<Object> lastPk,
                                     List<Object> upperKey, CursorStrategy strategy,
                                     Object upperBound, int limit, List<Object> paramsOut) {
+        return keyPageSql(dialect, schema, table, pkColumns, lastPk, upperKey, strategy,
+                upperBound, limit, paramsOut, null);
+    }
+
+    /** Type-aware variant; UUID primary keys need the PostgreSQL cast in their boundaries. */
+    public static String keyPageSql(SqlDialect dialect, String schema, String table,
+                                    List<String> pkColumns, List<Object> lastPk,
+                                    List<Object> upperKey, CursorStrategy strategy,
+                                    Object upperBound, int limit, List<Object> paramsOut,
+                                    List<String> pkTypeNames) {
         String where = rangeWhere(dialect, pkColumns, lastPk, upperKey, strategy, upperBound,
-                paramsOut);
+                paramsOut, pkTypeNames);
         List<String> projected = new ArrayList<>(pkColumns.size());
         for (String column : pkColumns) {
             projected.add(dialect.quoteIdentifier(column));
@@ -239,8 +249,18 @@ public final class KeysetChunker {
                                        List<String> pkColumns, List<Object> lowerExclusive,
                                        List<Object> upperInclusive, CursorStrategy strategy,
                                        Object upperBound, List<Object> paramsOut) {
+        return rangeCountSql(dialect, schema, table, pkColumns, lowerExclusive, upperInclusive,
+                strategy, upperBound, paramsOut, null);
+    }
+
+    /** Type-aware variant; UUID primary keys need the PostgreSQL cast in their boundaries. */
+    public static String rangeCountSql(SqlDialect dialect, String schema, String table,
+                                       List<String> pkColumns, List<Object> lowerExclusive,
+                                       List<Object> upperInclusive, CursorStrategy strategy,
+                                       Object upperBound, List<Object> paramsOut,
+                                       List<String> pkTypeNames) {
         String where = rangeWhere(dialect, pkColumns, lowerExclusive, upperInclusive, strategy,
-                upperBound, paramsOut);
+                upperBound, paramsOut, pkTypeNames);
         StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM ")
                 .append(dialect.qualify(schema, table));
         if (!where.isEmpty()) {
@@ -278,6 +298,16 @@ public final class KeysetChunker {
                                        List<List<Object>> keys,
                                        CursorStrategy strategy, Object upperBound,
                                        List<Object> paramsOut) {
+        return keysSelectSql(dialect, schema, table, pkColumns, selectColumns, keys, strategy,
+                upperBound, paramsOut, null);
+    }
+
+    /** Type-aware variant; UUID primary keys need the PostgreSQL cast in their boundaries. */
+    public static String keysSelectSql(SqlDialect dialect, String schema, String table,
+                                       List<String> pkColumns, List<String> selectColumns,
+                                       List<List<Object>> keys,
+                                       CursorStrategy strategy, Object upperBound,
+                                       List<Object> paramsOut, List<String> pkTypeNames) {
         if (keys == null || keys.isEmpty()) {
             throw new IllegalArgumentException("A key fetch needs at least one key");
         }
@@ -285,7 +315,7 @@ public final class KeysetChunker {
         if (pkColumns.size() == 1) {
             match.append('(').append(dialect.quoteIdentifier(pkColumns.get(0))).append(" IN (");
             for (int i = 0; i < keys.size(); i++) {
-                match.append(i > 0 ? ", ?" : "?");
+                match.append(i > 0 ? ", " : "").append(placeholder(dialect, 0, pkTypeNames));
                 paramsOut.add(keys.get(i).get(0));
             }
             match.append("))");
@@ -307,7 +337,8 @@ public final class KeysetChunker {
                     if (i > 0) {
                         match.append(" AND ");
                     }
-                    match.append(dialect.quoteIdentifier(pkColumns.get(i))).append(" = ?");
+                    match.append(dialect.quoteIdentifier(pkColumns.get(i))).append(" = ")
+                            .append(placeholder(dialect, i, pkTypeNames));
                     paramsOut.add(key.get(i));
                 }
                 match.append(')');
@@ -335,20 +366,22 @@ public final class KeysetChunker {
     private static String rangeWhere(SqlDialect dialect, List<String> pkColumns,
                                      List<Object> lowerExclusive, List<Object> upperInclusive,
                                      CursorStrategy strategy, Object upperBound,
-                                     List<Object> paramsOut) {
+                                     List<Object> paramsOut, List<String> pkTypeNames) {
         if (pkColumns == null || pkColumns.isEmpty()) {
             throw new IllegalArgumentException("Key-range queries require a primary key");
         }
         StringBuilder where = new StringBuilder();
         if (lowerExclusive != null) {
-            String lower = keysetWhere(dialect, pkColumns, lowerExclusive, paramsOut, null);
+            String lower = keysetWhere(dialect, pkColumns, lowerExclusive, paramsOut,
+                    pkTypeNames);
             where.append(lowerExclusive.size() > 1 ? "(" + lower + ")" : lower);
         }
         if (upperInclusive != null) {
             if (where.length() > 0) {
                 where.append(" AND ");
             }
-            String upper = upperWhere(dialect, pkColumns, upperInclusive, paramsOut, null);
+            String upper = upperWhere(dialect, pkColumns, upperInclusive, paramsOut,
+                    pkTypeNames);
             where.append(upperInclusive.size() > 1 ? "(" + upper + ")" : upper);
         }
         appendCursorBound(where, dialect, strategy, upperBound, paramsOut);
@@ -414,13 +447,16 @@ public final class KeysetChunker {
     }
 
     private static String placeholder(SqlDialect dialect, int index, List<String> pkTypeNames) {
+        return placeholder(dialect, pkTypeNames == null || index >= pkTypeNames.size()
+                ? null : pkTypeNames.get(index));
+    }
+
+    /** One bind placeholder for a key value; PostgreSQL-family UUID needs an explicit cast. */
+    static String placeholder(SqlDialect dialect, String typeName) {
         if (dialect != null
                 && dialect.family() == com.qqmu.jync.model.DatabaseType.DialectFamily.POSTGRES
-                && pkTypeNames != null && index < pkTypeNames.size()) {
-            String typeName = pkTypeNames.get(index);
-            if (typeName != null && "uuid".equalsIgnoreCase(typeName.trim())) {
-                return "CAST(? AS uuid)";
-            }
+                && typeName != null && "uuid".equalsIgnoreCase(typeName.trim())) {
+            return "CAST(? AS uuid)";
         }
         return "?";
     }

@@ -860,6 +860,19 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void anExplicitEmptySelectionShortCircuitsTheContentsQuery() {
+        LogMinerSession.ContentsFilter filter = new LogMinerSession.ContentsFilter(
+                "app", List.of(), 0, java.util.Set.of());
+
+        String sql = LogMinerSession.contentsQuery(23, false, filter);
+
+        assertThat(sql)
+                .contains("AND UPPER(SEG_OWNER) = ?")
+                .contains("AND 1 = 0")
+                .doesNotContain("UPPER(TABLE_NAME) IN");
+    }
+
+    @Test
     void contentsQueryDropsEngineInternalTablesInsideUserSchemas() {
         String sql = LogMinerSession.contentsQuery(23, false);
 

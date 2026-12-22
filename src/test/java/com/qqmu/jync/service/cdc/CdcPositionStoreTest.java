@@ -734,6 +734,23 @@ class CdcPositionStoreTest {
 
 
     @Test
+    void aDirtyPendingOverlayKeepsTheRecordedPgSlotIdentity() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        CdcPositionStore throttled = new CdcPositionStore(repository, 10_000L, now::get);
+        position.setPgSlotName("jync_slot_1");
+        position.setPgPublicationName("jync_pub_1");
+        position.setPgSourceIdentity("sys=42;db=app");
+
+        throttled.advanceScn(1L, 150L);
+        CdcPosition view = throttled.find(1L).orElseThrow();
+
+        assertThat(view.getScn()).isEqualTo(150L);
+        assertThat(view.getPgSlotName()).isEqualTo("jync_slot_1");
+        assertThat(view.getPgPublicationName()).isEqualTo("jync_pub_1");
+        assertThat(view.getPgSourceIdentity()).isEqualTo("sys=42;db=app");
+    }
+
+    @Test
     void recordPgSlotIdentityPersistsSlotAndSourceWithoutCreatingMissingRows() {
         assertThat(store.recordPgSlotIdentity(1L, "jync_1", "sys=42;db=app",
                 "jync_pub_1")).isTrue();

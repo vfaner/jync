@@ -705,6 +705,11 @@ public class LogMinerSession implements AutoCloseable {
                     sql.append(')');
                 }
             }
+            if (filter.rowTablesUpper != null && filter.rowTablesUpper.isEmpty()) {
+                // Explicit "sync none": no table can match; short-circuit server-side
+                // instead of shipping every owner row's SQL_REDO only to drop it in Java.
+                sql.append(" AND 1 = 0");
+            }
             if (databaseMajorVersion >= 12 && filter.containerId > 0) {
                 // Mirror the Java-side CDB gate: keep rows from this container plus
                 // NULL/0 (non-CDB/legacy shapes), drop other PDBs' same-owner tables.

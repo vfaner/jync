@@ -21,6 +21,8 @@
                 th:text="#{systemConfig.tab.package}">Configuration package</button>
         <button type="button" class="seg-btn" data-sc-tab="workflow"
                 th:text="#{systemConfig.tab.workflow}">ETL workflow</button>
+        <button type="button" class="seg-btn" data-sc-tab="tuning"
+                th:text="#{systemConfig.tab.tuning}">性能参数</button>
         <button type="button" class="seg-btn" data-sc-tab="ops"
                 th:text="#{systemConfig.tab.ops}">Diagnostics &amp; switches</button>
     </div>
@@ -770,69 +772,74 @@
                 </div>
             </div>
 
-            <!-- 运行时性能参数：保存进元数据库并立即写入当前实例，无需重启；清空输入框恢复 yml 默认。 -->
-            <div class="card" data-sc-group="ops" th:if="${tuningItems != null}">
+            <!-- 性能参数：独立页签。保存进元数据库并立即写入当前实例，无需重启；
+                 修改通过弹窗完成，弹窗内给出参数说明与允许范围。 -->
+            <div class="card" data-sc-group="tuning" th:if="${tuningItems != null}">
                 <div class="card-head">
                     <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
-                        <span th:text="#{systemConfig.tuning.title}">Runtime performance parameters</span></h2>
+                        <span th:text="#{systemConfig.tuning.title}">性能参数</span></h2>
                 </div>
                 <div class="card-body">
                     <p class="help" style="margin:0 0 14px"
-                       th:text="#{systemConfig.tuning.help}">Changes apply immediately without a restart. Clear a value to restore the configuration-file default.</p>
+                       th:text="#{systemConfig.tuning.help}">保存后立即作用于当前实例，无需重启，并写入审计日志。点击「修改」调整参数；留空保存可恢复配置文件默认值。</p>
                     <div class="tbl-wrap">
                         <table class="tbl">
                             <thead>
                             <tr>
-                                <th th:text="#{systemConfig.tuning.parameter}">Parameter</th>
-                                <th th:text="#{systemConfig.tuning.effective}">Effective value</th>
-                                <th th:text="#{systemConfig.tuning.source}">Source</th>
-                                <th th:text="#{systemConfig.tuning.range}">Range</th>
+                                <th th:text="#{systemConfig.tuning.parameter}">参数</th>
+                                <th th:text="#{systemConfig.tuning.effective}">当前生效值</th>
+                                <th th:text="#{systemConfig.tuning.description}">描述</th>
+                                <th class="num" th:text="#{common.actions}">操作</th>
                             </tr>
                             </thead>
                             <tbody th:each="group : ${tuningGroups}">
                             <tr>
                                 <td colspan="4" class="small"
                                     style="background:var(--surface-2);font-weight:600"
-                                    th:text="#{'systemConfig.tuning.group.' + group.key}">Group</td>
+                                    th:text="${#messages.msgOrNull('systemConfig.tuning.group.' + group.key) ?: group.key}">Group</td>
                             </tr>
                             <tr th:each="item : ${group.value}">
                                 <td class="mono small" th:text="${item.key()}">sync.batch-size</td>
                                 <td>
-                                    <form method="post" th:action="@{/system-config/tuning}"
-                                          style="display:inline-flex;gap:6px;align-items:center">
-                                        <input type="hidden" name="key" th:value="${item.key()}">
-                                        <input class="input mono" name="value" style="width:140px"
-                                               th:value="${item.value()}"
-                                               th:attr="aria-label=${item.key()}">
-                                        <button type="submit" class="btn btn-primary btn-sm"
-                                                th:text="#{common.save}">Save</button>
-                                    </form>
+                                    <span class="mono" style="font-weight:600" th:text="${item.value()}">500</span>
+                                    <div class="small muted" style="margin-top:2px">
+                                        <span class="chip chip-ok" th:if="${item.overridden()}"
+                                              th:text="#{systemConfig.tuning.overridden}">运行时覆盖</span>
+                                        <span class="chip" th:unless="${item.overridden()}"
+                                              th:text="#{systemConfig.tuning.default}">配置文件默认</span>
+                                        <span class="mono" th:text="${item.base()}">500</span>
+                                    </div>
                                 </td>
-                                <td>
-                                    <span class="chip chip-ok" th:if="${item.overridden()}"
-                                          th:text="#{systemConfig.tuning.overridden}">Override</span>
-                                    <span class="chip" th:unless="${item.overridden()}"
-                                          th:text="#{systemConfig.tuning.default}">Default</span>
-                                    <span class="small muted mono" th:text="${item.base()}">500</span>
+                                <td class="small"
+                                    th:text="${#messages.msgOrNull('systemConfig.tuning.desc.' + item.key()) ?: item.key()}">描述</td>
+                                <td class="num">
+                                    <button type="button" class="btn-icon" th:title="#{common.edit}"
+                                            th:attr="aria-label=#{common.edit},
+                                                     data-tuning-edit=${item.key()},
+                                                     data-tuning-value=${item.value()},
+                                                     data-tuning-default=${item.base()},
+                                                     data-tuning-type=${item.type()},
+                                                     data-tuning-min=${item.min() != null ? item.min() : ''},
+                                                     data-tuning-max=${item.max() != null ? item.max() : ''},
+                                                     data-tuning-description=${#messages.msgOrNull('systemConfig.tuning.desc.' + item.key()) ?: item.key()}">
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
+                                    </button>
                                 </td>
-                                <td class="small muted"
-                                    th:text="${item.min() != null
-                                             ? item.min() + ' .. ' + item.max() : 'true / false'}">1 .. 8</td>
                             </tr>
                             </tbody>
                         </table>
                     </div>
                     <h3 style="margin:18px 0 8px"
-                        th:text="#{systemConfig.tuning.targetTitle}">Per-target incremental thresholds</h3>
+                        th:text="#{systemConfig.tuning.targetTitle}">按目标库的增量阈值</h3>
                     <p class="help" style="margin:0 0 10px"
-                       th:text="#{systemConfig.tuning.targetHelp}">A per-target value overrides the global threshold for that target product. A project-level value, when set, takes precedence.</p>
+                       th:text="#{systemConfig.tuning.targetHelp}">按目标库配置的值覆盖该目标产品的全局阈值；项目级阈值优先级更高。</p>
                     <div class="tbl-wrap" th:if="${tuningTargetOverrides != null and !#lists.isEmpty(tuningTargetOverrides)}">
                         <table class="tbl">
                             <thead>
                             <tr>
-                                <th th:text="#{systemConfig.tuning.parameter}">Parameter</th>
-                                <th th:text="#{systemConfig.tuning.effective}">Effective value</th>
-                                <th th:text="#{systemConfig.tuning.range}">Default</th>
+                                <th th:text="#{systemConfig.tuning.parameter}">参数</th>
+                                <th th:text="#{systemConfig.tuning.effective}">当前生效值</th>
+                                <th th:text="#{systemConfig.tuning.default}">配置文件默认</th>
                                 <th></th>
                             </tr>
                             </thead>
@@ -841,14 +848,14 @@
                                 <td class="mono small" th:text="${target.key()}">key</td>
                                 <td class="mono" th:text="${target.value()}">1000</td>
                                 <td class="mono small muted" th:text="${target.base()}">0</td>
-                                <td>
+                                <td class="num">
                                     <form method="post" th:action="@{/system-config/tuning-target}"
                                           style="display:inline">
                                         <input type="hidden" name="kind" th:value="${target.kind()}">
                                         <input type="hidden" name="databaseType" th:value="${target.databaseType()}">
                                         <input type="hidden" name="value" value="">
                                         <button type="submit" class="btn btn-ghost btn-sm"
-                                                th:text="#{systemConfig.tuning.reset}">Reset</button>
+                                                th:text="#{systemConfig.tuning.reset}">恢复默认</button>
                                     </form>
                                 </td>
                             </tr>
@@ -858,8 +865,8 @@
                     <form method="post" th:action="@{/system-config/tuning-target}"
                           style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
                         <select class="select" name="kind">
-                            <option value="parallel" th:text="#{systemConfig.tuning.kindParallel}">Incremental parallel</option>
-                            <option value="bulk" th:text="#{systemConfig.tuning.kindBulk}">Incremental bulk</option>
+                            <option value="parallel" th:text="#{systemConfig.tuning.kindParallel}">增量并行阈值</option>
+                            <option value="bulk" th:text="#{systemConfig.tuning.kindBulk}">增量批量阈值</option>
                         </select>
                         <select class="select" name="databaseType">
                             <option th:each="type : ${tuningTargetTypes}" th:value="${type}" th:text="${type}">POSTGRESQL</option>
@@ -867,7 +874,7 @@
                         <input class="input mono" name="value" type="number" min="0" max="10000000"
                                style="width:140px" th:placeholder="#{systemConfig.tuning.valuePlaceholder}">
                         <button type="submit" class="btn btn-primary btn-sm"
-                                th:text="#{common.save}">Save</button>
+                                th:text="#{common.save}">保存</button>
                     </form>
                 </div>
             </div>
@@ -1097,16 +1104,64 @@
                     </form>
                 </div>
             </div>
+
+    <!--/* 修改运行时参数弹窗：打开时由页面脚本填入当前参数、描述与允许范围。 */-->
+    <div class="modal" id="tuning-edit-modal" aria-hidden="true" role="dialog" aria-modal="true">
+        <div class="modal-mask" data-close-modal="tuning-edit-modal"></div>
+        <form method="post" th:action="@{/system-config/tuning}" class="modal-dialog"
+              style="max-width:480px;text-align:left">
+            <button type="button" class="modal-close" data-close-modal="tuning-edit-modal"
+                    th:aria-label="#{common.cancel}">×</button>
+            <div class="modal-head">
+                <h3 th:text="#{systemConfig.tuning.editTitle}">修改参数</h3>
+                <p class="mono small" data-role="tuning-key">sync.batch-size</p>
+            </div>
+            <input type="hidden" name="key" data-role="tuning-key-input">
+            <div class="field">
+                <label for="tuning-edit-value" th:text="#{systemConfig.tuning.effective}">当前生效值</label>
+                <input class="input mono" id="tuning-edit-value" name="value"
+                       data-role="tuning-value" autocomplete="off">
+                <div class="help" th:text="#{systemConfig.tuning.editHint}">输入新值后保存，立即生效；留空保存可恢复配置文件默认值。</div>
+            </div>
+            <div class="field">
+                <label th:text="#{systemConfig.tuning.description}">描述</label>
+                <div class="small" data-role="tuning-description">description</div>
+            </div>
+            <dl class="dl pairs" style="margin-top:14px">
+                <div class="kv">
+                    <dt th:text="#{systemConfig.tuning.range}">允许范围</dt>
+                    <dd class="mono" data-role="tuning-range"></dd>
+                </div>
+                <div class="kv">
+                    <dt th:text="#{systemConfig.tuning.default}">配置文件默认</dt>
+                    <dd class="mono" data-role="tuning-default"></dd>
+                </div>
+            </dl>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-close-modal="tuning-edit-modal"
+                        th:text="#{common.cancel}">取消</button>
+                <button type="submit" class="btn btn-primary btn-sm"
+                        th:text="#{common.save}">保存</button>
+            </div>
+        </form>
+    </div>
 </div>
 </th:block>
 
-<!--/* 页内分组标签页：只做显示切换，表单仍是普通提交；禁用 JS 时三个分组会全部展开。 */-->
+<!--/* 页内分组标签页：只做显示切换，表单仍是普通提交；禁用 JS 时各分组会全部展开。 */-->
 <th:block th:fragment="scripts" th:remove="tag">
 <script>
 (function () {
   var bar = document.getElementById('sc-tabs');
   if (!bar) return;
   var btns = Array.prototype.slice.call(bar.querySelectorAll('[data-sc-tab]'));
+  var active = 'security';
+  try {
+    var stored = sessionStorage.getItem('jync-sc-tab');
+    if (stored && btns.some(function (b) { return b.getAttribute('data-sc-tab') === stored; })) {
+      active = stored;
+    }
+  } catch (e) { /* private mode */ }
   function apply(group) {
     btns.forEach(function (b) {
       b.classList.toggle('is-active', b.getAttribute('data-sc-tab') === group);
@@ -1127,11 +1182,54 @@
     });
   }
   btns.forEach(function (b) {
-    b.addEventListener('click', function () { apply(b.getAttribute('data-sc-tab')); });
+    b.addEventListener('click', function () {
+      var group = b.getAttribute('data-sc-tab');
+      try { sessionStorage.setItem('jync-sc-tab', group); } catch (e) { /* private mode */ }
+      apply(group);
+    });
   });
-  apply('security');
+  apply(active);
+
+  var editModal = document.getElementById('tuning-edit-modal');
+  if (editModal) {
+    document.querySelectorAll('[data-tuning-edit]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.getAttribute('data-tuning-edit') || '';
+        var type = btn.getAttribute('data-tuning-type') || '';
+        var min = btn.getAttribute('data-tuning-min') || '';
+        var max = btn.getAttribute('data-tuning-max') || '';
+        var range = type === 'BOOLEAN' ? 'true / false' : (min + ' .. ' + max);
+        editModal.querySelector('[data-role="tuning-key"]').textContent = key;
+        editModal.querySelector('[data-role="tuning-key-input"]').value = key;
+        editModal.querySelector('[data-role="tuning-description"]').textContent =
+            btn.getAttribute('data-tuning-description') || '';
+        editModal.querySelector('[data-role="tuning-range"]').textContent = range;
+        editModal.querySelector('[data-role="tuning-default"]').textContent =
+            btn.getAttribute('data-tuning-default') || '';
+        var input = editModal.querySelector('[data-role="tuning-value"]');
+        input.value = btn.getAttribute('data-tuning-value') || '';
+        if (type === 'BOOLEAN') {
+          input.type = 'text';
+          input.removeAttribute('min');
+          input.removeAttribute('max');
+          input.removeAttribute('step');
+          input.placeholder = range;
+        } else {
+          input.type = 'number';
+          input.min = min;
+          input.max = max;
+          input.step = '1';
+          input.placeholder = range;
+        }
+        if (window.Jync && window.Jync.setModalOpen) {
+          window.Jync.setModalOpen('tuning-edit-modal', true);
+        }
+      });
+    });
+  }
 })();
 </script>
+</th:block>
 </th:block>
 </body>
 </html>

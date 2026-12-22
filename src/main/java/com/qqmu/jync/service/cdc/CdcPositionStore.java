@@ -1434,6 +1434,9 @@ public class CdcPositionStore {
             copy.setGtidSet(gtidSet != null ? gtidSet : stored.getGtidSet());
             copy.setScn(scn != null ? scn : stored.getScn());
             copy.setLsn(lsn != null ? lsn : stored.getLsn());
+            copy.setPgSlotName(stored.getPgSlotName());
+            copy.setPgPublicationName(stored.getPgPublicationName());
+            copy.setPgSourceIdentity(stored.getPgSourceIdentity());
             if (replaceLayouts || !layouts.isEmpty()) {
                 Map<String, String> merged = replaceLayouts
                         ? new LinkedHashMap<>()

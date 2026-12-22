@@ -3360,6 +3360,7 @@ public class DataSyncService {
         Object bound = auditedBound(targetConn, ctx, table, strategy, cursor);
         int pageSize = Math.max(1, properties.getChunkSize());
 
+        List<String> pkTypeNames = pkTypeNames(table, pkColumns);
         List<List<Object>> missingKeys = new ArrayList<>();
         for (KeyRange range : repairCandidateRanges(sourceConn, table, strategy, bound, ctx,
                 audit.getSourceRows(), pageSize)) {
@@ -3367,13 +3368,13 @@ public class DataSyncService {
                 return RowDriftRepair.unhandled("stop requested mid-walk");
             }
             long sourceRows = countKeyRange(sourceConn, sourceDialect, ctx.getSourceSchema(),
-                    table.getName(), pkColumns, range, strategy, bound);
+                    table.getName(), pkColumns, pkTypeNames, range, strategy, bound);
             if (sourceRows == 0) {
                 continue;
             }
             long targetRows = countKeyRange(targetConn, targetDialect, ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), pkColumns, range, strategy,
-                    bound);
+                    ctx.getConfig().targetTableName(table.getName()), pkColumns, pkTypeNames,
+                    range, strategy, bound);
             if (sourceRows <= targetRows) {
                 // Surplus rows on the target are expected (deletes not synced); only a range
                 // that is short can hold a missing key.
@@ -3381,8 +3382,8 @@ public class DataSyncService {
             }
             collectMissingKeys(sourceConn, targetConn, sourceDialect, targetDialect,
                     ctx.getSourceSchema(), table.getName(), ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), pkColumns, strategy, bound,
-                    range, pageSize, missingKeys,
+                    ctx.getConfig().targetTableName(table.getName()), pkColumns, pkTypeNames,
+                    strategy, bound, range, pageSize, missingKeys,
                     ctx.effectiveSourceType(), ctx.effectiveTargetType());
             if (missingKeys.size() > ceiling) {
                 return RowDriftRepair.unhandled(missingKeys.size() + " missing row(s) found"
@@ -3403,7 +3404,8 @@ public class DataSyncService {
                     Math.min(from + keyBatch, missingKeys.size()));
             List<Object> params = new ArrayList<>();
             String sql = KeysetChunker.keysSelectSql(sourceDialect, ctx.getSourceSchema(),
-                    table.getName(), pkColumns, slice, strategy, bound, params);
+                    table.getName(), pkColumns, null, slice, strategy, bound, params,
+                    pkTypeNames);
             repaired += copyRows(sourceConn, targetConn, sql, params, table,
                     ctx.getConfig().targetTableName(table.getName()), ctx).read;
         }
@@ -3442,11 +3444,11 @@ public class DataSyncService {
 
     /** {@code COUNT(*)} of one key range at or below the watermark, on either side. */
     private long countKeyRange(Connection conn, SqlDialect dialect, String schema, String table,
-                               List<String> pkColumns, KeyRange range, CursorStrategy strategy,
-                               Object bound) throws SQLException {
+                               List<String> pkColumns, List<String> pkTypeNames, KeyRange range,
+                               CursorStrategy strategy, Object bound) throws SQLException {
         List<Object> params = new ArrayList<>();
         String sql = KeysetChunker.rangeCountSql(dialect, schema, table, pkColumns, range.lower,
-                range.upper, strategy, bound, params);
+                range.upper, strategy, bound, params, pkTypeNames);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
             for (int i = 0; i < params.size(); i++) {
@@ -3468,6 +3470,7 @@ public class DataSyncService {
                                     SqlDialect sourceDialect, SqlDialect targetDialect,
                                     String sourceSchema, String sourceTable, String targetSchema,
                                     String targetTable, List<String> pkColumns,
+                                    List<String> pkTypeNames,
                                     CursorStrategy strategy, Object bound, KeyRange range,
                                     int pageSize, List<List<Object>> missingKeys,
                                     DatabaseType sourceType, DatabaseType targetType)
@@ -3477,7 +3480,8 @@ public class DataSyncService {
         while (true) {
             List<Object> params = new ArrayList<>();
             String sql = KeysetChunker.keyPageSql(sourceDialect, sourceSchema, sourceTable,
-                    pkColumns, lastPk, range.upper, strategy, bound, pageSize, params);
+                    pkColumns, lastPk, range.upper, strategy, bound, pageSize, params,
+                    pkTypeNames);
             List<List<Object>> sourceKeys = readKeys(sourceConn, sourceDialect, sql, params,
                     pkColumns.size(), sourceType);
             if (sourceKeys.isEmpty()) {
@@ -3486,7 +3490,8 @@ public class DataSyncService {
             List<Object> pageEnd = sourceKeys.get(sourceKeys.size() - 1);
             List<Object> targetParams = new ArrayList<>();
             String targetSql = KeysetChunker.keyPageSql(targetDialect, targetSchema, targetTable,
-                    pkColumns, lastPk, pageEnd, strategy, bound, pageSize, targetParams);
+                    pkColumns, lastPk, pageEnd, strategy, bound, pageSize, targetParams,
+                    pkTypeNames);
             Set<String> present = new HashSet<>();
             for (List<Object> key : readKeys(targetConn, targetDialect, targetSql, targetParams,
                     pkColumns.size(), targetType)) {
@@ -11521,7 +11526,7 @@ public class DataSyncService {
         result.rowsWritten = totalRead;
         result.rowsCopied = alreadyCopied + totalRead;
         result.newCursorValue = fullLoadCursorTail(table, strategy,
-                resumeWatermark(saved, watermark), totalRead);
+                resumeWatermark(saved, watermark), alreadyCopied + totalRead);
         return true;
     }
 
@@ -11881,9 +11886,10 @@ public class DataSyncService {
                                      CursorStrategy strategy, Object upperBound,
                                      SyncContext ctx) throws SQLException {
         List<Object> params = new ArrayList<>();
+        List<String> pkColumns = table.getPrimaryKeys();
         String sql = KeysetChunker.rangeCountSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
-                table.getName(), table.getPrimaryKeys(), lowerExclusive, upperInclusive,
-                strategy, upperBound, params);
+                table.getName(), pkColumns, lowerExclusive, upperInclusive,
+                strategy, upperBound, params, pkTypeNames(table, pkColumns));
         try (PreparedStatement ps = sourceConn.prepareStatement(sql)) {
             JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
             SqlDialect dialect = ctx.getSourceDialect();
@@ -11908,12 +11914,14 @@ public class DataSyncService {
             return true;                // unexpected shape: do not invalidate on a guess
         }
         SqlDialect dialect = ctx.getSourceDialect();
+        List<String> pkTypeNames = pkTypeNames(table, pk);
         StringBuilder where = new StringBuilder();
         for (int i = 0; i < pk.size(); i++) {
             if (i > 0) {
                 where.append(" AND ");
             }
-            where.append(dialect.quoteIdentifier(pk.get(i))).append(" = ?");
+            where.append(dialect.quoteIdentifier(pk.get(i))).append(" = ")
+                    .append(KeysetChunker.placeholder(dialect, pkTypeNames.get(i)));
         }
         String sql = "SELECT 1 FROM "
                 + dialect.qualify(ctx.getSourceSchema(), table.getName())
@@ -12256,7 +12264,7 @@ public class DataSyncService {
         // Same rewind as the sequential path: only the ranges kept from an earlier attempt
         // describe rows copied under that attempt's watermark.
         result.newCursorValue = fullLoadCursorTail(table, strategy,
-                resumeWatermark(usable, watermark), total.read);
+                resumeWatermark(usable, watermark), alreadyCopied + total.read);
         return true;
     }
 
@@ -12449,7 +12457,7 @@ public class DataSyncService {
         checkpoints.deleteByProjectIdAndTableName(ctx.projectId(), table.getName());
         result.rowsWritten = 0;
         result.rowsCopied = alreadyCopied;
-        result.newCursorValue = fullLoadCursorTail(table, strategy, watermark, 0);
+        result.newCursorValue = fullLoadCursorTail(table, strategy, watermark, alreadyCopied);
         return true;
     }
 
