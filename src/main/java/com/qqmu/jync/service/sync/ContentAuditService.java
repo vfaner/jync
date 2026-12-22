@@ -358,10 +358,22 @@ public class ContentAuditService {
                 ctx.getSourceDialect(), ctx.getSourceSchema(), tableName,
                 pkColumns, pkTypeNames, sourceSelect, keys, strategy, bound, timeout,
                 ctx.effectiveSourceType());
+        List<String> targetPkColumns = new ArrayList<>(pkColumns.size());
+        for (String pk : pkColumns) {
+            targetPkColumns.add(targetNames.getOrDefault(pk.toUpperCase(Locale.ROOT),
+                    ctx.getConfig().targetColumnName(pk)));
+        }
+        CursorStrategy targetStrategy = strategy;
+        if (strategy != null && strategy.getColumn() != null) {
+            String targetCursor = targetNames.getOrDefault(
+                    strategy.getColumn().toUpperCase(Locale.ROOT),
+                    ctx.getConfig().targetColumnName(strategy.getColumn()));
+            targetStrategy = strategy.withColumn(targetCursor);
+        }
         Map<String, Map<String, Object>> targetRows = fetchRows(targetConn,
                 ctx.getTargetDialect(), ctx.getTargetSchema(), targetTable,
-                pkColumns, pkTypeNames, targetSelect, keys, strategy, bound, timeout,
-                ctx.effectiveTargetType());
+                targetPkColumns, pkTypeNames, targetSelect, keys, targetStrategy, bound,
+                timeout, ctx.effectiveTargetType());
 
         int matched = 0;
         int mismatched = 0;

@@ -123,7 +123,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `sync.poll-interval` | `2000` | 全局轮询间隔（毫秒） |
-| `sync.batch-size` | `500` | 增量轮询的 JDBC 批次行数；CDC 回放在 `sync.cdc.apply-batch-size=0` 时回落到此值 |
+| `sync.batch-size` | `500` | 增量轮询的 JDBC 批次行数；新启动的 CDC 消费者在 `sync.cdc.apply-batch-size=0` 时回落到此值（运行中的 CDC 消费者保持启动时上下文） |
 | `sync.fetch-size` | `1000` | 增量读取的结果集批量 |
 | `sync.full-load-batch-size` | `2000` | 首次全量每批行数 |
 | `sync.full-load-parallelism` | `4` | 单表全量并行 worker 数，受连接池约束 |
@@ -207,7 +207,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
 | `sync.cdc.mysql-group-commit-max-rows` | `20000` | 一组最多行数，达到即提交；`0` 关闭行数上限 |
 | `sync.cdc.mysql-group-commit-flush-ms` | `200` | 低流量时定时提交的最大等待时间；消费者停止时也会先提交当前组 |
-| `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size`。可在性能参数页或 AI 助手热调，对运行中 CDC 的下一批生效 |
+| `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size`（仅新启动的 CDC 消费者）。可在性能参数页或 AI 助手热调，对运行中 CDC 的下一批生效 |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
 | `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：按观测行数/字节包络提升触发维度，并只在另一维度会成为瓶颈时联动；每笔事务最多两次，不超过 min(配置×4, 堆占比上限)，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
 | `sync.cdc.auto-escalate-max-heap-percent` | `25` | 自动抬升后的单事务缓冲最多占 JVM 最大堆的百分比，范围 10–50；默认 25 为其他 CDC 消费者和应用保留余量，调高前确认堆内存充足 |

@@ -591,6 +591,17 @@ public class EtlWorkflowNodeActions {
     public QueryResult runQuery(EtlWorkflowNode node, Long nodeRunId,
                                 com.qqmu.jync.model.EtlWorkflow workflow,
                                 EtlConnectionProvider sharedConnections) throws SQLException {
+        return runQuery(node, nodeRunId, workflow, sharedConnections, 0);
+    }
+
+    /**
+     * @param maxTimeoutSeconds optional upper bound from a WAIT_UNTIL node's own deadline;
+     *                          0 keeps the global script timeout only
+     */
+    public QueryResult runQuery(EtlWorkflowNode node, Long nodeRunId,
+                                com.qqmu.jync.model.EtlWorkflow workflow,
+                                EtlConnectionProvider sharedConnections,
+                                int maxTimeoutSeconds) throws SQLException {
         if (featureSwitches != null && !featureSwitches.scriptEnabled()) {
             throw new IllegalStateException("error.etl.workflow.script.disabled");
         }
@@ -607,8 +618,13 @@ public class EtlWorkflowNodeActions {
                 ? sharedConnections : owned;
         try (Connection connection = provider.open(config);
              Statement statement = connection.createStatement()) {
-            if (scriptTimeoutSeconds > 0) {
-                statement.setQueryTimeout(scriptTimeoutSeconds);
+            int queryTimeout = scriptTimeoutSeconds;
+            if (maxTimeoutSeconds > 0) {
+                queryTimeout = queryTimeout > 0
+                        ? Math.min(queryTimeout, maxTimeoutSeconds) : maxTimeoutSeconds;
+            }
+            if (queryTimeout > 0) {
+                statement.setQueryTimeout(queryTimeout);
             }
             boolean autoCommit = connection.getAutoCommit();
             boolean readOnlyChanged = false;

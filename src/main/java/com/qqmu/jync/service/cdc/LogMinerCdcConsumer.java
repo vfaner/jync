@@ -855,11 +855,15 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // log and invalidated caches.
                     String sql = row.sqlRedo == null ? "" : row.sqlRedo;
                     if (sql.isBlank()) {
-                        parseFailures.incrementAndGet();
+                        int failures = parseFailures.incrementAndGet();
                         stats.addSkippedUnsupported(1);
                         log.warn("Skipping DDL row on {}.{} with NULL SQL_REDO at SCN {};"
                                 + " the redo could not be reconstructed",
                                 row.segOwner, row.tableName, row.csn);
+                        if (failures > MAX_PARSE_FAILURES) {
+                            throw new IllegalStateException("LogMiner parse failed for more"
+                                    + " than " + MAX_PARSE_FAILURES + " consecutive rows");
+                        }
                         continue;
                     }
                     if (CdcDdlStatements.isTruncateTable(sql)) {
@@ -1017,11 +1021,15 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         skipMissingColumns(row, parsed);
                         continue;
                     }
-                    parseFailures.incrementAndGet();
+                    int failures = parseFailures.incrementAndGet();
                     stats.addSkippedUnsupported(1);
                     log.warn("Skipping {} row on {}.{}: {} (sample: {})", row.operation,
                             row.segOwner, row.tableName, parsed.unsupportedReason,
                             truncate(row.sqlRedo, 120));
+                    if (failures > MAX_PARSE_FAILURES) {
+                        throw new IllegalStateException("LogMiner parse failed for more than "
+                                + MAX_PARSE_FAILURES + " consecutive rows");
+                    }
                     continue;
                 }
                 if (!parsed.missingColumns.isEmpty()) {

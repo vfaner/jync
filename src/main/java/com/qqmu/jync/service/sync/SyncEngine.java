@@ -1514,8 +1514,17 @@ public class SyncEngine {
                 // reason of its own.
                 source = reopenIfClosed(source, ctx.getSourceConfig(), "source", ctx,
                         replacements);
+                Connection previousTarget = target;
                 target = reopenIfClosed(target, ctx.getTargetConfig(), "target", ctx,
                         replacements);
+                if (target != previousTarget && constraintsDisabled && !persistentToggle) {
+                    // Session-scoped toggles (MySQL FOREIGN_KEY_CHECKS=0) belong to the old
+                    // handle; the replacement must re-disable before the next table, or it
+                    // silently runs with constraints enforced.
+                    for (String sql : disableStatements) {
+                        new DdlExecutor(target).executeQuietly(sql);
+                    }
+                }
                 // Backstop for tables that write nothing (empty result) yet still take time:
                 // deep write paths renew at every commit, but a table with no commits reaches
                 // none, so renew once per table as well. A failed renewal throws and aborts the

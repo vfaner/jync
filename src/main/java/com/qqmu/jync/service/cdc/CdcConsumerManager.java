@@ -424,6 +424,7 @@ public class CdcConsumerManager {
             // build their first budget in the constructor.
             budgetEscalation.clear(projectId);
         }
+        boolean registered = false;
         try {
             // Building the context connects to both endpoints to resolve their default
             // schemas and can wait out a connect timeout. It must NOT run under the
@@ -463,6 +464,7 @@ public class CdcConsumerManager {
                 Thread thread = starter.start(consumer, "jync-cdc-" + projectId);
                 registry.put(projectId, new Registration(consumer, thread, stats, lock,
                         targetTransactions));
+                registered = true;
                 // The drift watcher re-probes exactly the consumers this node runs; a
                 // subject registered elsewhere would double-probe the same source.
                 driftSubjects.put(projectId, new DriftSubject(projectId, project.getName(),
@@ -471,6 +473,11 @@ public class CdcConsumerManager {
             log.info("CDC consumer ({}) for project {} started on this node as {}",
                     strategy, projectId, lock.owner());
         } catch (RuntimeException e) {
+            if (registered) {
+                log.warn("CDC project {} started but post-registration setup failed ({});"
+                        + " leaving the registered consumer running", projectId, e.toString());
+                return;
+            }
             lock.close();                                        // 先放租约:他节点可接管
             // A stop that landed during the build already answered "should this run?";
             // it must not be overridden by an ERROR hat the failure would otherwise earn
@@ -493,6 +500,13 @@ public class CdcConsumerManager {
             } else {
                 log.warn("CDC project {} could not start (transient, the next supervise tick"
                         + " will retry): {}", projectId, CdcFailureClassifier.describe(e));
+            }
+            throw e;
+        } catch (Error e) {
+            // Errors bypass the RuntimeException handling above; an unclosed lease would
+            // hold the JVM semaphore at zero and keep renewing the DB lease forever.
+            if (!registered) {
+                lock.close();
             }
             throw e;
         }

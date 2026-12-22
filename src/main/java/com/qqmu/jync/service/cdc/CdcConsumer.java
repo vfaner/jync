@@ -876,7 +876,12 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                             if (groupPoisoned) {
                                 // The open group was already rolled back; advancing past
                                 // this DDL would skip the transactions it still has to
-                                // replay. Drop the stream so the reconnect re-reads them.
+                                // replay. Suppress the handler's autonomous advance too:
+                                // the run loop may clear the poison as it closes the stream
+                                // before the event thread reaches the empty-transaction sink.
+                                if (h != null) {
+                                    h.suppressNextPositionAdvance();
+                                }
                                 disconnectQuietly(client);
                                 return;
                             }
@@ -885,6 +890,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                                     flushGroupLocked();
                                 } catch (SQLException | RuntimeException e) {
                                     poisonGroup(e);
+                                    if (h != null) {
+                                        h.suppressNextPositionAdvance();
+                                    }
                                     log.warn("CDC project {}: new table {}.{} arrived before"
                                             + " the folded transactions could be committed"
                                             + " ({}); keeping the stored position so they are"

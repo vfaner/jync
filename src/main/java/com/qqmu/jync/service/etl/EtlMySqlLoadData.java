@@ -184,13 +184,16 @@ final class EtlMySqlLoadData {
     /** Render and execute one LOAD DATA segment; the temp file is always removed. */
     static void loadSegment(Connection target, SqlDialect dialect, String table,
                             List<String> columns, List<Object[]> rows, List<Integer> types,
-                            SyncProperties properties) throws Exception {
+                            SyncProperties properties, int timeoutSeconds) throws Exception {
         Path file = null;
         try {
             file = createTempFile(properties);
             writeTsv(file, rows, types);
             String sql = loadDataSql(dialect, table, columns, file, binaryColumns(types));
             try (Statement st = target.createStatement()) {
+                if (timeoutSeconds > 0) {
+                    st.setQueryTimeout(timeoutSeconds);
+                }
                 st.execute(sql);
             }
         } finally {

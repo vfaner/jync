@@ -1041,7 +1041,8 @@ class EtlWorkflowRunnerTest {
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query),
                 anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(new EtlWorkflowNodeActions.QueryResult("42",
                         Map.of("status", "OK", "total", "3", "MODE", "READY"), 7));
         java.util.concurrent.atomic.AtomicReference<Map<String, String>> ctx =
@@ -1084,7 +1085,8 @@ class EtlWorkflowRunnerTest {
         graph(List.of(query), List.of());
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query), anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(new EtlWorkflowNodeActions.QueryResult("x",
                         Map.of("value", "\u0001".repeat(800)), 1));
         org.springframework.test.util.ReflectionTestUtils.setField(
@@ -1226,7 +1228,8 @@ class EtlWorkflowRunnerTest {
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         AtomicInteger polls = new AtomicInteger();
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenAnswer(invocation -> {
                     polls.incrementAndGet();
                     return new EtlWorkflowNodeActions.QueryResult("WAIT",
@@ -1255,7 +1258,8 @@ class EtlWorkflowRunnerTest {
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         AtomicInteger polls = new AtomicInteger();
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenAnswer(invocation -> polls.incrementAndGet() == 1
                         ? new EtlWorkflowNodeActions.QueryResult("WAIT",
                                 Map.of("status", "WAIT"), 4)
@@ -1296,12 +1300,14 @@ class EtlWorkflowRunnerTest {
         when(etlRuns.findAllById(any())).thenReturn(List.of(taskRun));
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query), anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(new EtlWorkflowNodeActions.QueryResult("READY",
                         Map.of("target", "READY"), 2));
         AtomicInteger polls = new AtomicInteger();
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
-                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class)))
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenAnswer(invocation -> polls.incrementAndGet() == 1
                         ? new EtlWorkflowNodeActions.QueryResult("WAIT",
                                 Map.of("status", "WAIT"), 4)

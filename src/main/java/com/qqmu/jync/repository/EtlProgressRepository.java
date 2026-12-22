@@ -16,6 +16,8 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
 
     List<EtlProgress> findByHeartbeatAtAfterOrderByStartedAtAsc(Instant since);
 
+    List<EtlProgress> findByHeartbeatAtBefore(Instant cutoff);
+
     @Transactional
     long deleteByHeartbeatAtBefore(Instant cutoff);
 

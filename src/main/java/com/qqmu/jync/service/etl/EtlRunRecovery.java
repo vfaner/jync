@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import com.qqmu.jync.model.EtlProgress;
@@ -28,22 +29,25 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class EtlRunRecovery {
 
-    /** 心跳超过这个时长才视为“上一个进程留下的”；运行中的节点每几秒刷新一次。 */
-    static final Duration STALE_AFTER = Duration.ofMinutes(2);
+    /** 心跳超过这个时长才视为“上一个进程留下的”；运行中的节点每 30 秒刷新一次。 */
+    static final Duration STALE_AFTER = EtlProgressStore.STALE_AFTER;
 
     private static final String DETAIL = "error.etl.run.interruptedByRestart";
 
     private final EtlProgressRepository progressRepository;
     private final EtlTaskService taskService;
     private final EtlBatchService batchService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlExecutionGuard guard;
 
     @EventListener(ApplicationReadyEvent.class)
     public void onReady() {
         recover();
     }
 
-    /** 启动时调用一次；幂等（补记后删除进度行）。 */
-    public void recover() {
+    /** 启动时补扫一次，并在进程常驻期间周期补记其他节点崩溃留下的陈旧进度。 */
+    @Scheduled(initialDelay = 60_000L, fixedDelay = 60_000L)
+    public synchronized void recover() {
         Instant cutoff = Instant.now().minus(STALE_AFTER);
         List<EtlProgress> rows;
         try {
@@ -69,6 +73,13 @@ public class EtlRunRecovery {
         EtlRunTrigger trigger = parseTrigger(progress.getTriggerType());
         String key = progress.getProgressKey() == null ? "" : progress.getProgressKey();
         if (key.isBlank()) {
+            return;
+        }
+        if (guard != null && guard.isLeasedOrUnknown(key)) {
+            // A live lease wins over a stale heartbeat: the metadata might have been briefly
+            // unavailable while the run continued.
+            log.debug("Keeping stale-heartbeat ETL progress {} because its execution lease is live",
+                    key);
             return;
         }
         // Claim the stale row before recording anything: another node may have started a new

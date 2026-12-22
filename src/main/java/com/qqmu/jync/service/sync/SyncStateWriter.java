@@ -88,7 +88,8 @@ public class SyncStateWriter {
     /** One queued advance: re-applied against a fresh row if the batch hits a version clash. */
     private record PendingAdvance(SyncProgress progress,
                                   DataSyncService.TableSyncResult result,
-                                  CursorStrategy strategy) {
+                                  CursorStrategy strategy,
+                                  Long expectedVersion) {
     }
 
     /**
@@ -103,8 +104,10 @@ public class SyncStateWriter {
     /** Queues the advance for the cycle's batch; no-op when nothing changed (idle tables). */
     public void queueAdvance(SyncProgress progress, DataSyncService.TableSyncResult result,
                              CursorStrategy strategy) {
+        Long expectedVersion = progress.getOptVersion();
         if (applyCursor(progress, result, strategy)) {
-            pendingAdvances.get().add(new PendingAdvance(progress, result, strategy));
+            pendingAdvances.get().add(new PendingAdvance(progress, result, strategy,
+                    expectedVersion));
         }
     }
 
@@ -146,6 +149,20 @@ public class SyncStateWriter {
                 try {
                     SyncProgress fresh = progressRepository
                             .findById(advance.progress().getId()).orElse(null);
+                    Long expected = advance.expectedVersion();
+                    if (fresh != null && expected != null && fresh.getOptVersion() != null
+                            && !expected.equals(fresh.getOptVersion())) {
+                        // A concurrent reset/import/clearCursor rewrote this row while the
+                        // cycle ran; its newer cursor state owns the row. Applying our stale
+                        // advance would skip the reload that reset requested.
+                        log.info("Progress row {} changed concurrently (version {} -> {});"
+                                + " dropping the stale cursor advance",
+                                advance.progress().getObjectName(), expected,
+                                fresh.getOptVersion());
+                        FullLoadActivity.removeLive(advance.progress().getProjectId(),
+                                advance.progress().getObjectName());
+                        continue;
+                    }
                     if (fresh != null && applyCursor(fresh, advance.result(), advance.strategy())) {
                         progressRepository.save(fresh);
                     }

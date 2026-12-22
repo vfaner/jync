@@ -224,7 +224,7 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 增量轮询与 CDC 批次参数
 
-- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），已在系统设置/AI 可热调的 26 项系统性能参数内，修改后对运行中 CDC 消费者的下一批生效。
+- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时新启动的 CDC 消费者回退到 sync.batch-size），二者都在系统设置/AI 可热调的 26 项系统性能参数内；其中 `sync.cdc.apply-batch-size` 修改后对运行中 CDC 消费者的下一批生效，`sync.batch-size` 只影响后续轮询/全量相关批量以及新启动 CDC 消费者的回退值，不要用它调运行中的 CDC。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
 - Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 7200 张，每 900 张一块）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，并在 SQL 层排除引擎内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##` 临时表），超过 7200 张时由会话在读取 `SQL_REDO`/合并续片前跳过未选表，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
@@ -1092,8 +1092,8 @@ config/sync-settings.json；系统日志滚动保留 30 天
   变更」与「最近一次成功写入」的时间，用来区分没看到变更（读侧）与看到却写失败（写侧）。
   CDC 还会返回 `performance.diagnosis`：PURGED、CONSUMER_ELSEWHERE、BASELINE_RUNNING、
   POSITION_STALLED、TARGET_WRITE_SLOW、CATCHING_UP、HEALTHY；TARGET_WRITE_SLOW 且带
-  suggestedBatchSize 时，可建议用 update_system_params 调大 sync.batch-size 并生成确认卡，
-  确认后本节点运行中的 CDC 下一批生效。
+  suggestedBatchSize 时，可建议用 update_system_params 调大 `sync.cdc.apply-batch-size` 并生成确认卡，
+  确认后本节点运行中的 CDC 下一批生效；`sync.batch-size` 只影响轮询/全量。
 - 回答按「结论 → 依据 → 建议 → 可执行项」组织：可执行项对应运行态操作，以确认卡呈现，
   每张卡是一个可选方案，用户点「确认执行」才会生效；改任务配置、删目标表、重跑外部报表
   作业这类助手不能执行的动作会写成人工步骤，不会伪装成确认卡。
@@ -1145,9 +1145,10 @@ config/sync-settings.json；系统日志滚动保留 30 天
   staging bulk 阈值和 ETL 批次并行度（`sync.incremental-parallel-min-rows`、
   `sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、
   `sync.etl.batch-parallelism`，均带 sync. 前缀，值为字符串；set 设置、reset 恢复
-  application.yml 基准）。`sync.batch-size` 在本节点保存后对运行中 CDC 消费者的下一批立即
-  生效，其他节点约 30 秒收敛，轮询任务下一轮生效；CDC 并行参数对之后启动/重启的 CDC 任务
-  生效；其余参数对后续同步轮次生效。只管理员可用。恢复默认回到各节点自己的 application.yml，
+  application.yml 基准）。`sync.cdc.apply-batch-size` 在本节点保存后对运行中 CDC 消费者的
+  下一批立即生效，其他节点约 30 秒收敛；`sync.batch-size` 只影响轮询/全量相关批量以及
+  `cdc.apply-batch-size=0` 时新启动 CDC 消费者的回退值，不要用它调运行中的 CDC；轮询任务
+  下一轮生效。CDC 并行参数对之后启动/重启的 CDC 任务生效；其余参数对后续同步轮次生效。只管理员可用。恢复默认回到各节点自己的 application.yml，
   多节点部署应保持基准一致。超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 /
   密钥等仍不开放。
 - 操作范围有边界：删除、上述字段以外的改配置、连接身份字段、系统设置、外部认证、告警、

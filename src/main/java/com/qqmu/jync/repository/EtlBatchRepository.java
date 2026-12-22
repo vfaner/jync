@@ -13,6 +13,14 @@ import com.qqmu.jync.model.EtlBatch;
 @Transactional(readOnly = true)
 public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
 
+    /** Flip only the schedule flag; never overwrite last-run columns or bump @Version. */
+    @Transactional
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true,
+            flushAutomatically = true)
+    @Query("update EtlBatch b set b.enabled = :enabled, b.updatedAt = :now where b.id = :id")
+    int updateEnabled(@Param("id") Long id, @Param("enabled") boolean enabled,
+                      @Param("now") java.time.Instant now);
+
     boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
                                             Long targetDbId);
 

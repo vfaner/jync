@@ -397,8 +397,8 @@ public class EtlTaskService {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
         }
+        taskRepository.updateEnabled(id, enabled, java.time.Instant.now());
         task.setEnabled(enabled);
-        taskRepository.save(task);
         events.publishEvent(new EtlTaskChangedEvent(id, false));
     }
 
@@ -820,6 +820,9 @@ public class EtlTaskService {
         }
         if (task.getName().trim().length() > 128) {
             throw new IllegalArgumentException("error.etl.name.tooLong");
+        }
+        if (task.getDescription() != null && task.getDescription().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.description.tooLong");
         }
         if (task.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
             EtlTaskValidation.validateKafkaExtraction(task, databaseConfigService);

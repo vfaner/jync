@@ -357,10 +357,25 @@ final class EtlTaskValidation {
         if (task.getTargetTable() == null || task.getTargetTable().isBlank()) {
             throw new IllegalArgumentException("error.etl.targetTable.required");
         }
+        if (task.getTargetTable().trim().length() > 256) {
+            throw new IllegalArgumentException("error.etl.targetTable.tooLong");
+        }
         for (String part : task.getTargetTable().trim().split("\\.")) {
             if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
                 throw new IllegalArgumentException("error.etl.targetTable.invalid");
             }
+        }
+        if (task.getRangeCondition() != null
+                && task.getRangeCondition().trim().length() > 1000) {
+            throw new IllegalArgumentException("error.etl.range.tooLong");
+        }
+        if (task.getUpsertKeyColumns() != null
+                && task.getUpsertKeyColumns().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.upsertKey.tooLong");
+        }
+        if (task.getResumeKeyColumn() != null
+                && task.getResumeKeyColumn().trim().length() > 128) {
+            throw new IllegalArgumentException("error.etl.resumeKeyColumn.tooLong");
         }
         if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE
                 && (task.getRangeCondition() == null || task.getRangeCondition().isBlank())) {
@@ -436,10 +451,17 @@ final class EtlTaskValidation {
         if (task.getTargetTable() == null || task.getTargetTable().isBlank()) {
             throw new IllegalArgumentException("error.etl.kafka.tableRequired");
         }
+        if (task.getTargetTable().trim().length() > 256) {
+            throw new IllegalArgumentException("error.etl.targetTable.tooLong");
+        }
         for (String part : task.getTargetTable().trim().split("\\.")) {
             if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
                 throw new IllegalArgumentException("error.etl.kafka.tableInvalid");
             }
+        }
+        if (task.getUpsertKeyColumns() != null
+                && task.getUpsertKeyColumns().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.upsertKey.tooLong");
         }
         EtlWriteMode mode = task.getWriteMode() == null
                 ? EtlWriteMode.OVERWRITE : task.getWriteMode();

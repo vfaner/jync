@@ -57,7 +57,7 @@ SHOW BINARY LOGS;
 
 ### 2. 调 CDC 回放批量 `sync.cdc.apply-batch-size`
 
-CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回落到 `sync.batch-size`）。它已在系统配置页「性能参数」与 AI 助手 `update_system_params` 的 26 项热调白名单内，保存后对运行中 CDC 消费者的下一批生效；`sync.batch-size`（默认 500）只影响增量轮询，以及 `apply-batch-size=0` 时的回退值。项目级 `batchSize` 只影响全量/轮询，不影响 CDC。
+CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`（默认 2000；设为 0 时新启动的 CDC 消费者回落到 `sync.batch-size`）。它已在系统配置页「性能参数」与 AI 助手 `update_system_params` 的 26 项热调白名单内，保存后对运行中 CDC 消费者的下一批生效；`sync.batch-size`（默认 500）只影响增量轮询，以及新启动 CDC 消费者在 `apply-batch-size=0` 时的回退值。项目级 `batchSize` 只影响全量/轮询，不影响 CDC。
 
 建议从 500 → 1000 → 2000 小步调整（压测或低峰期），每次观察：
 
@@ -68,7 +68,7 @@ CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`�
 
 不要一次调到 20000。批量越大，目标单笔事务越大，失败重放和锁持有时间也越长；CDC 仍按源事务分批提交，事务缓冲和每批字节预算继续限制内存。目标已经接近 IO/CPU 上限时，调大 batch 可能更慢。
 
-如果在性能参数里调 `sync.batch-size`（系统管理 → 系统配置或 AI 助手 `update_system_params`），只会改变轮询/全量相关批量与 `apply-batch-size=0` 时的回退；CDC 回放批量请直接调 `sync.cdc.apply-batch-size`。
+如果在性能参数里调 `sync.batch-size`（系统管理 → 系统配置或 AI 助手 `update_system_params`），只会改变轮询/全量相关批量以及 `apply-batch-size=0` 时新启动 CDC 消费者的回退值；CDC 回放批量请直接调 `sync.cdc.apply-batch-size`。
 
 ### 3. 目标端检查
 

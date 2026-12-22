@@ -136,7 +136,7 @@ public class CdcTargetRepairService {
         List<String> repairTables;
         try {
             repairTables = collectMissingTables(ctx, missing);
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             String detail = "could not enumerate the target tables: " + e.getMessage();
             log.error("Project {}: {}", ctx.projectId(), detail);
             return Outcome.of(Status.FAILED, List.of(), detail);
@@ -149,7 +149,13 @@ public class CdcTargetRepairService {
                     ? "no selected source table is missing its target right now"
                     : "the source no longer has the table named by the fault");
         }
-        return executeRepair(ctx, repairTables);
+        try {
+            return executeRepair(ctx, repairTables);
+        } catch (RuntimeException e) {
+            String detail = "the repair cycle failed unexpectedly: " + e;
+            log.error("Project {}: {}", ctx.projectId(), detail, e);
+            return Outcome.of(Status.FAILED, repairTables, detail);
+        }
     }
 
     /**
@@ -167,7 +173,7 @@ public class CdcTargetRepairService {
         List<String> repairTables;
         try {
             repairTables = collectMissingTables(ctx, null);
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             String detail = "could not enumerate the target tables: " + e.getMessage();
             log.error("Project {}: {}", ctx.projectId(), detail);
             return Outcome.of(Status.FAILED, List.of(), detail);
@@ -176,7 +182,13 @@ public class CdcTargetRepairService {
             return Outcome.of(Status.NOT_APPLICABLE, List.of(),
                     "no selected source table is missing its target right now");
         }
-        return executeRepair(ctx, repairTables);
+        try {
+            return executeRepair(ctx, repairTables);
+        } catch (RuntimeException e) {
+            String detail = "the repair cycle failed unexpectedly: " + e;
+            log.error("Project {}: {}", ctx.projectId(), detail, e);
+            return Outcome.of(Status.FAILED, repairTables, detail);
+        }
     }
 
     /** Outcome of one idle probe; {@code completed} is false when a dependency was unavailable. */
@@ -527,8 +539,14 @@ public class CdcTargetRepairService {
                     + " and reloaded it from the source (" + rows
                     + " row(s) written); the CDC position was left untouched, so replay"
                     + " continues from the same point" + closed;
-            stateWriter.recordLog(ctx.projectId(), ObjectType.TABLE, sourceTable,
-                    ChangeType.INFO, detail, true, 0L, (int) Math.min(Integer.MAX_VALUE, rows));
+            try {
+                stateWriter.recordLog(ctx.projectId(), ObjectType.TABLE, sourceTable,
+                        ChangeType.INFO, detail, true, 0L,
+                        (int) Math.min(Integer.MAX_VALUE, rows));
+            } catch (RuntimeException e) {
+                log.warn("Project {}: repaired target table {} but could not record the repair"
+                        + " entry: {}", ctx.projectId(), sourceTable, e.toString());
+            }
         }
     }
 

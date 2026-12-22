@@ -239,20 +239,19 @@ public class EtlPrecheckService {
         // the precheck cannot report green for a task the run will refuse.
         // Mongo's source-side rules (collection, filter shape) are reported by the probe as
         // localized checks; the runner's Mongo branch would throw before it, hiding them.
+        boolean targetValidationFailed = false;
+        try {
+            EtlRunner.validateTargetAndWrite(task, targetConfig);
+        } catch (EtlProgramException e) {
+            targetValidationFailed = true;
+            String message = e.getMessage();
+            String key = message != null && message.startsWith("error.")
+                    ? message : "etl.precheck.program";
+            checks.add(error(key, key.equals(message) ? null : message));
+        }
         if (!EtlTaskValidation.isNativeMongo(sourceConfig)) {
             try {
-                EtlRunner.validate(task, sourceConfig, targetConfig);
-            } catch (EtlProgramException e) {
-                String message = e.getMessage();
-                String key = message != null && message.startsWith("error.")
-                        ? message : "etl.precheck.program";
-                checks.add(error(key, key.equals(message) ? null : message));
-            }
-        } else {
-            // The Mongo probe reports collection/filter issues as localized checks, but the
-            // resolved target/write-mode fields still need the runner's target validation.
-            try {
-                EtlRunner.validateTargetAndWrite(task, targetConfig);
+                EtlRunner.validateSource(task, sourceConfig, targetConfig);
             } catch (EtlProgramException e) {
                 String message = e.getMessage();
                 String key = message != null && message.startsWith("error.")
@@ -315,15 +314,21 @@ public class EtlPrecheckService {
             }
         }
 
-        Connection target = null;
-        try {
-            target = connections.open(targetConfig);
-            probeTarget(target, task, targetConfig, timeout, checks, resultColumns,
-                    resultTypes);
-        } catch (SQLException e) {
-            checks.add(error("etl.precheck.connection.error", message(e)));
-        } finally {
-            closeQuietly(target);
+        // Do not send an unvalidated target table name or range predicate to the target:
+        // validation has already named the error, and probing could execute side effects on
+        // drivers that allow multi-statements.
+        if (!targetValidationFailed && targetConfig != null
+                && task.getTargetTable() != null) {
+            Connection target = null;
+            try {
+                target = connections.open(targetConfig);
+                probeTarget(target, task, targetConfig, timeout, checks, resultColumns,
+                        resultTypes);
+            } catch (SQLException e) {
+                checks.add(error("etl.precheck.connection.error", message(e)));
+            } finally {
+                closeQuietly(target);
+            }
         }
 
         return new EtlPrecheckResult(checks, columns);
@@ -539,7 +544,9 @@ public class EtlPrecheckService {
         // first row will be rejected unless they are nullable or defaulted.
         List<String> notNull = new ArrayList<>();
         for (Map.Entry<String, TargetColumn> entry : targetColumns.entrySet()) {
-            if (!resultColumns.containsKey(entry.getKey()) && !entry.getValue().nullable()) {
+            if (!resultColumns.containsKey(entry.getKey())
+                    && !entry.getValue().nullable()
+                    && !entry.getValue().generated()) {
                 notNull.add(entry.getValue().label());
             }
         }

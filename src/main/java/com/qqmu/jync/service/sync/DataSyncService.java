@@ -1103,7 +1103,8 @@ public class DataSyncService {
     private final Map<Connection, ServerDatabase> serverDatabaseCache =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    private record SameProductCopyPlan(String projection, List<String> targetNames,
+    private record SameProductCopyPlan(String projection, List<String> sourceNames,
+                                       List<String> targetNames,
                                        List<String> pkTargetNames, List<Integer> pkTypes,
                                        List<String> pkTypeNames) {
     }
@@ -6605,7 +6606,7 @@ public class DataSyncService {
             return null;
         }
         String projected = projectSelectStar(windowSql,
-                projectionWithTargetAliases(table, ctx, plan.targetNames()));
+                projectionWithTargetAliases(ctx, plan));
         if (projected == null) {
             return null;
         }
@@ -7347,7 +7348,7 @@ public class DataSyncService {
             return null;
         }
         String projected = projectSelectStar(selectSql,
-                projectionWithTargetAliases(table, ctx, plan.targetNames()));
+                projectionWithTargetAliases(ctx, plan));
         if (projected == null) {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
             return null;
@@ -7611,20 +7612,22 @@ public class DataSyncService {
         return table.append(')').toString();
     }
 
-    private static String projectionWithTargetAliases(TableMeta table, SyncContext ctx,
-                                                      List<String> targetNames) {
-        if (table == null || table.getColumns() == null || targetNames == null
-                || table.getColumns().size() != targetNames.size()) {
+    private static String projectionWithTargetAliases(SyncContext ctx,
+                                                      SameProductCopyPlan plan) {
+        if (ctx == null || plan == null || plan.sourceNames() == null
+                || plan.targetNames() == null
+                || plan.sourceNames().size() != plan.targetNames().size()) {
             return null;
         }
-        List<String> parts = new ArrayList<>(targetNames.size());
-        for (int i = 0; i < targetNames.size(); i++) {
-            ColumnMeta source = table.getColumns().get(i);
-            if (source == null || source.getName() == null || targetNames.get(i) == null) {
+        List<String> parts = new ArrayList<>(plan.targetNames().size());
+        for (int i = 0; i < plan.targetNames().size(); i++) {
+            String source = plan.sourceNames().get(i);
+            String target = plan.targetNames().get(i);
+            if (source == null || source.isEmpty() || target == null || target.isEmpty()) {
                 return null;
             }
-            parts.add(ctx.getSourceDialect().quoteIdentifier(source.getName()) + " AS "
-                    + ctx.getSourceDialect().quoteIdentifier(targetNames.get(i)));
+            parts.add(ctx.getSourceDialect().quoteIdentifier(source) + " AS "
+                    + ctx.getTargetDialect().quoteIdentifier(target));
         }
         return String.join(", ", parts);
     }
@@ -8206,6 +8209,7 @@ public class DataSyncService {
             }
         }
         StringBuilder projection = new StringBuilder();
+        List<String> sourceNames = new ArrayList<>(sourceColumns.size());
         List<String> targetNames = new ArrayList<>(sourceColumns.size());
         Map<String, String> targetNameBySource = new HashMap<>();
         for (ColumnMeta column : sourceColumns) {
@@ -8223,6 +8227,7 @@ public class DataSyncService {
                 projection.append(", ");
             }
             projection.append(ctx.getSourceDialect().quoteIdentifier(column.getName()));
+            sourceNames.add(column.getName());
             String actualTargetName = targetColumn.name() == null
                     ? targetName : targetColumn.name();
             targetNames.add(actualTargetName);
@@ -8251,7 +8256,7 @@ public class DataSyncService {
             pkTypes.add(column.getJdbcType());
             pkTypeNames.add(column.getTypeName());
         }
-        return new SameProductCopyPlan(projection.toString(),
+        return new SameProductCopyPlan(projection.toString(), List.copyOf(sourceNames),
                 List.copyOf(targetNames), List.copyOf(pkTargetNames),
                 List.copyOf(pkTypes), List.copyOf(pkTypeNames));
     }
@@ -8421,6 +8426,7 @@ public class DataSyncService {
         }
         List<ColumnMeta> ordered = new ArrayList<>(sourceColumns.size());
         Set<String> placed = new HashSet<>();
+        List<String> sourceNames = new ArrayList<>(sourceColumns.size());
         List<String> targetNames = new ArrayList<>(sourceColumns.size());
         Map<String, String> targetNameBySource = new HashMap<>();
         List<Integer> pkTypes = new ArrayList<>(pkColumns.size());
@@ -8465,6 +8471,7 @@ public class DataSyncService {
                 projection.append(", ");
             }
             projection.append(ctx.getSourceDialect().quoteIdentifier(column.getName()));
+            sourceNames.add(column.getName());
             String actualTargetName = targetColumn.name() == null
                     ? targetName : targetColumn.name();
             targetNames.add(actualTargetName);
@@ -8479,7 +8486,7 @@ public class DataSyncService {
             }
             pkTargetNames.add(mapped);
         }
-        return new SameProductCopyPlan(projection.toString(),
+        return new SameProductCopyPlan(projection.toString(), List.copyOf(sourceNames),
                 List.copyOf(targetNames), List.copyOf(pkTargetNames),
                 List.copyOf(pkTypes), List.copyOf(pkTypeNames));
     }
@@ -12013,9 +12020,8 @@ public class DataSyncService {
             }
             List<ChunkCheckpoint> rangeCheckpoints = entry.getValue();
             KeyRange range = ranges.get(rangeIndex);
-            ChunkCheckpoint latest = null;
             boolean done = false;
-            long expected = 0L;
+            List<ChunkCheckpoint> chunks = new ArrayList<>();
             for (ChunkCheckpoint checkpoint : rangeCheckpoints) {
                 if (ChunkCheckpoint.STATUS_RANGE_DONE.equals(checkpoint.getStatus())) {
                     done = true;
@@ -12025,53 +12031,87 @@ public class DataSyncService {
                         || !ChunkCheckpoint.STATUS_CHUNK.equals(checkpoint.getStatus())) {
                     continue;
                 }
-                expected += checkpoint.getRowsCopied() == null ? 0 : checkpoint.getRowsCopied();
-                if (latest == null || checkpoint.getChunkIndex() > latest.getChunkIndex()) {
-                    latest = checkpoint;
+                chunks.add(checkpoint);
+            }
+            if (chunks.isEmpty()) {
+                // Old/synthetic RANGE_DONE rows carry rowsCopied=0 and no chunk rows;
+                // there is no recorded row count to compare against the source.
+                continue;
+            }
+            chunks.sort(java.util.Comparator.comparingInt(ChunkCheckpoint::getChunkIndex));
+            ChunkCheckpoint latest = chunks.get(chunks.size() - 1);
+            if (latest.getLastPkJson() == null) {
+                if (!done) {
+                    continue;
                 }
             }
-            List<Object> lower = range.lower;
-            List<Object> upper;
-            if (done) {
-                if (latest == null) {
-                    // Old/synthetic RANGE_DONE rows carry rowsCopied=0 and no chunk rows;
-                    // there is no recorded row count to compare against the source.
-                    continue;
-                }
-                upper = range.upper;
-            } else {
-                if (latest == null || latest.getLastPkJson() == null) {
-                    continue;
-                }
-                upper = KeysetChunker.decodePk(latest.getLastPkJson(), pkJdbcTypes(table));
-                if (upper == null || upper.isEmpty()) {
-                    invalid.add(rangeIndex);
-                    log.warn("Parallel full load of {} range {} has an unreadable resume"
-                            + " boundary; reloading the range", table.getName(), rangeIndex);
-                    continue;
-                }
+            List<Object> latestBoundary = latest.getLastPkJson() == null ? null
+                    : KeysetChunker.decodePk(latest.getLastPkJson(), pkJdbcTypes(table));
+            if (latestBoundary == null || latestBoundary.isEmpty()) {
+                invalid.add(rangeIndex);
+                log.warn("Parallel full load of {} range {} has an unreadable resume boundary;"
+                        + " reloading the range", table.getName(), rangeIndex);
+                continue;
+            }
+            if (!done && !boundaryStillExists(sourceConn, table, latestBoundary, ctx)) {
                 // A surviving boundary is cheap, but the range count below is the real
-                // check; keep this probe only for the diagnostic when the count query fails.
-                if (!boundaryStillExists(sourceConn, table, upper, ctx)) {
-                    invalid.add(rangeIndex);
-                    log.warn("Parallel full load of {} resumes range {} at a key the source no"
-                                    + " longer has; reloading the range from its start",
-                            table.getName(), rangeIndex);
-                    continue;
-                }
+                // check; keep this probe for the diagnostic when the count query fails.
+                invalid.add(rangeIndex);
+                log.warn("Parallel full load of {} resumes range {} at a key the source no"
+                                + " longer has; reloading the range from its start",
+                        table.getName(), rangeIndex);
+                continue;
             }
-            try {
-                long actual = countSourceKeyRange(sourceConn, table, lower, upper, null, null,
-                        ctx);
-                if (actual != expected) {
+            List<Object> segLower = range.lower;
+            List<Object> segPrevUpper = null;
+            long segExpected = 0L;
+            boolean segActive = false;
+            CursorStrategy segStrategy = null;
+            Object segBound = null;
+            boolean countFailed = false;
+            for (int i = 0; i < chunks.size(); i++) {
+                ChunkCheckpoint checkpoint = chunks.get(i);
+                List<Object> chunkUpper = checkpoint.getLastPkJson() == null
+                        || checkpoint.getLastPkJson().isEmpty() ? null
+                        : KeysetChunker.decodePk(checkpoint.getLastPkJson(), pkJdbcTypes(table));
+                if (chunkUpper == null || chunkUpper.isEmpty()) {
                     invalid.add(rangeIndex);
-                    log.warn("Parallel full load of {} range {} range count changed"
-                                    + " (source {} vs checkpointed {}); reloading the range",
-                            table.getName(), rangeIndex, actual, expected);
+                    log.warn("Parallel full load of {} range {} has an unreadable chunk"
+                                    + " boundary; reloading the range", table.getName(),
+                            rangeIndex);
+                    countFailed = true;
+                    break;
                 }
-            } catch (SQLException e) {
-                log.warn("Could not validate the resume range {} of {} ({}); keeping the"
-                        + " checkpoint", rangeIndex, table.getName(), e.getMessage());
+                // A completed range claims the whole slice up to its original upper edge;
+                // a partial range only claims rows up to its newest copied boundary.
+                List<Object> effectiveUpper = done && i == chunks.size() - 1
+                        ? range.upper : chunkUpper;
+                Object bound = checkpoint.getWatermark() == null || strategy == null ? null
+                        : parseCursor(checkpoint.getWatermark(), strategy);
+                CursorStrategy boundStrategy = bound == null ? null : strategy;
+                if (segActive && (!java.util.Objects.equals(segBound, bound)
+                        || segStrategy != boundStrategy)) {
+                    if (!validateResumeSegment(sourceConn, table, rangeIndex, segLower,
+                            segPrevUpper, segStrategy, segBound, segExpected, invalid, ctx)) {
+                        countFailed = true;
+                        break;
+                    }
+                    segLower = segPrevUpper;
+                    segExpected = 0L;
+                    segActive = false;
+                }
+                if (!segActive) {
+                    segActive = true;
+                    segStrategy = boundStrategy;
+                    segBound = bound;
+                }
+                segExpected += checkpoint.getRowsCopied() == null
+                        ? 0 : checkpoint.getRowsCopied();
+                segPrevUpper = effectiveUpper;
+            }
+            if (!countFailed && segActive) {
+                validateResumeSegment(sourceConn, table, rangeIndex, segLower, segPrevUpper,
+                        segStrategy, segBound, segExpected, invalid, ctx);
             }
         }
         if (invalid.isEmpty()) {
@@ -12102,6 +12142,31 @@ public class DataSyncService {
         return usable.stream()
                 .filter(c -> c.getRangeIndex() == null || !invalid.contains(c.getRangeIndex()))
                 .toList();
+    }
+
+    /**
+     * Counts one resume-validation segment at the checkpoint's own watermark. Returns false
+     * when the count statement failed (best effort: keep the checkpoint).
+     */
+    private boolean validateResumeSegment(Connection sourceConn, TableMeta table, int rangeIndex,
+                                          List<Object> lower, List<Object> upper,
+                                          CursorStrategy strategy, Object bound, long expected,
+                                          Set<Integer> invalid, SyncContext ctx) {
+        try {
+            long actual = countSourceKeyRange(sourceConn, table, lower, upper, strategy, bound,
+                    ctx);
+            if (actual != expected) {
+                invalid.add(rangeIndex);
+                log.warn("Parallel full load of {} range {} range count changed"
+                                + " (source {} vs checkpointed {}); reloading the range",
+                        table.getName(), rangeIndex, actual, expected);
+            }
+            return true;
+        } catch (SQLException e) {
+            log.warn("Could not validate the resume range {} of {} ({}); keeping the"
+                            + " checkpoint", rangeIndex, table.getName(), e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -14786,15 +14851,16 @@ public class DataSyncService {
         }
         SqlDialect dialect = ctx.getTargetDialect();
         String targetTable = ctx.getConfig().targetTableName(table.getName());
+        String targetColumn = targetColumn(targetConn, ctx, targetTable,
+                identityColumn.getName());
 
         long maxId;
         try {
             maxId = queryMaxValue(targetConn,
-                    dialect.getMaxValueSql(ctx.getTargetSchema(), targetTable,
-                            identityColumn.getName()));
+                    dialect.getMaxValueSql(ctx.getTargetSchema(), targetTable, targetColumn));
         } catch (SQLException e) {
             log.warn("Could not read MAX({}) from {} to advance its identity generator: {}",
-                    identityColumn.getName(), targetTable, e.getMessage());
+                    targetColumn, targetTable, e.getMessage());
             return;
         }
         // MAX never returns a row without a value, but an empty table yields SQL NULL: nothing
@@ -14820,9 +14886,6 @@ public class DataSyncService {
                     && !sqlServerIdentityBelow(targetConn, qualified, maxId)) {
                 return;
             }
-            String targetColumn = ctx.getConfig() == null
-                    ? identityColumn.getName()
-                    : ctx.getConfig().targetColumnName(identityColumn.getName());
             String sql = family == DatabaseType.DialectFamily.POSTGRES
                     ? postgresIdentityReseedSql(qualified, targetColumn, maxId)
                     : sqlServerIdentityReseedSql(qualified, maxId);
@@ -14861,8 +14924,13 @@ public class DataSyncService {
             }
         }
 
+        ColumnMeta mappedIdentity = identityColumn;
+        if (!targetColumn.equals(identityColumn.getName())) {
+            mappedIdentity = new ColumnMeta();
+            mappedIdentity.setName(targetColumn);
+        }
         List<String> statements = dialect.getIdentityReseedDdl(
-                ctx.getTargetSchema(), targetTable, identityColumn, maxId + 1);
+                ctx.getTargetSchema(), targetTable, mappedIdentity, maxId + 1);
         DdlExecutor executor = new DdlExecutor(targetConn);
         for (String ddl : statements) {
             try {

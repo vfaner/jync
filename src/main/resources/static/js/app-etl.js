@@ -46,6 +46,7 @@
     var activeJobUrl = null;
     var activeJobRow = null;
     var rowCountConfirmPending = false;
+    var batchScope = null;
     var filterName = modal.querySelector('[data-role="row-count-filter-name"]');
     var filterStatus = modal.querySelector('[data-role="row-count-filter-status"]');
     var filterCount = modal.querySelector('[data-role="row-count-filter-count"]');
@@ -468,6 +469,18 @@
         activeJobUrl = null;
         activeJobRow = null;
       }
+      // In-flight estimate checks and exact jobs whose start request has not returned yet
+      // have no activeJobUrl to mark above; clear any row still showing Checking….
+      var clearedChecking = false;
+      body.querySelectorAll('tr[data-result="checking"]').forEach(function (row) {
+        row.dataset.result = 'cancelled';
+        setCount(row, 'source-count', null);
+        setCount(row, 'target-count', null);
+        setCount(row, 'diff', null);
+        setStatus(row, 'rowcount.cancelled', 'badge-mute');
+        clearedChecking = true;
+      });
+      if (clearedChecking) { applyFilter(); }
       // Single-row recheck has no visible stop button, but closing the modal must still
       // release the local busy lock and re-enable its trigger.
       perRowSeq++;
@@ -477,9 +490,14 @@
         oneButtons().forEach(function (one) { one.disabled = false; });
       }
       // 没在跑时关弹窗不该把摘要改成「已停止」。
-      if (stopBtn && stopBtn.classList.contains('is-hidden')) { return; }
+      if (stopBtn && stopBtn.classList.contains('is-hidden')) {
+        if (clearedChecking) { summarize(rows()); }
+        return;
+      }
       setRunning(false);
       hideProgress();
+      summarize(batchScope || rows());
+      batchScope = null;
       if (summary) { summary.textContent = modal.dataset.stopped || ''; }
     }
 
@@ -566,6 +584,7 @@
           if (badge) { badge.className = 'badge is-hidden'; }
           if (summary) { summary.textContent = t('rowcount.notChecked'); }
           setRunning(true);
+          batchScope = all;
           runId++;
           updateProgress(0, all.length);
           runQueue(all, 0, runId);
@@ -594,6 +613,7 @@
           perRowBusy = false;
           if (startBtn) { startBtn.disabled = false; }
           oneButtons().forEach(function (b) { b.disabled = false; });
+          summarize(rows());
         });
       });
     });
@@ -917,7 +937,7 @@
       if (detail === detailKey) {
         detail = t(check.detail);
       }
-      addRow('previewCheck.detail', detail === check.detail ? check.detail : detail);
+      addRow('previewCheck.detail', detail);
     }
     table.appendChild(tbody);
     wrap.appendChild(table);
@@ -1128,7 +1148,10 @@
 
     function resetRows(scope) {
       (scope || rows).forEach(function (row) {
-        setStatus(row, 'SKIPPED', '—', '—', 'badge-mute');
+        var columnsCell = row.querySelector('[data-role="batch-columns"]');
+        if (columnsCell) { columnsCell.textContent = '—'; }
+        var detailCell = row.querySelector('[data-role="batch-detail"]');
+        if (detailCell) { detailCell.textContent = '—'; }
         var statusCell = row.querySelector('[data-role="batch-status"]');
         if (statusCell) {
           statusCell.innerHTML = '<span class="badge badge-mute">'

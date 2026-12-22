@@ -77,7 +77,8 @@ public class DiagnoseProjectTool implements ReadOnlyTool {
                 + "For CDC it also returns performance.diagnosis (PURGED, CONSUMER_ELSEWHERE, "
                 + "BASELINE_RUNNING, POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY, "
                 + "UNKNOWN) and a suggested sync.cdc.apply-batch-size when target batches are "
-                + "the bottleneck (a config change with restart, not hot-tunable). Prefer this over "
+                + "the bottleneck (hot-tunable via update_system_params; applies to the next "
+                + "CDC batch on this node, or edit application.yml and restart). Prefer this over "
                 + "calling project_status, cdc_status, alerts and recent_failures one by one. "
                 + "projectId comes from list_projects. Cheap.";
     }
@@ -195,8 +196,9 @@ public class DiagnoseProjectTool implements ReadOnlyTool {
         } else if (lag != null && lag > 60 && averageBatch != null && averageBatch > 200) {
             diagnosis = "TARGET_WRITE_SLOW";
             advice = "Events are behind and target batches are slow. Consider a larger"
-                    + " sync.cdc.apply-batch-size (config change + restart), then check"
-                    + " target IO/indexes/triggers.";
+                    + " sync.cdc.apply-batch-size via update_system_params (hot-tunable;"
+                    + " applies to the next CDC batch on this node) or application.yml,"
+                    + " then check target IO/indexes/triggers.";
         } else if (lag != null && lag > 60) {
             diagnosis = "CATCHING_UP";
             advice = "The stream is behind but target batches are fast; inspect source"

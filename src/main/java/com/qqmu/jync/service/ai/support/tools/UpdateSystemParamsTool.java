@@ -47,29 +47,32 @@ public class UpdateSystemParamsTool implements SupportTool {
     }
 
     public String description() {
+        SystemTuningService.Tunable[] tunables = SystemTuningService.Tunable.values();
+        StringBuilder allowed = new StringBuilder();
+        for (SystemTuningService.Tunable tunable : tunables) {
+            if (allowed.length() > 0) {
+                allowed.append(", ");
+            }
+            allowed.append(tunable.property()).append(" (");
+            if (tunable.kind() == SystemTuningService.Kind.BOOLEAN) {
+                allowed.append("true/false");
+            } else {
+                allowed.append(tunable.min()).append('-').append(tunable.max());
+            }
+            allowed.append(')');
+        }
         return "Administrator-only: prepare a confirmation card that overrides a closed set of "
                 + "hot system performance parameters in the system_setting table. set maps "
                 + "property name to its new value as a string; reset is a list of property "
-                + "names whose application.yml value should be restored. Allowed keys only: "
-                + "sync.batch-size (1-20000), sync.full-load-batch-size (1-20000), "
-                + "sync.fetch-size (1-100000), sync.full-load-fetch-size (1-100000), "
-                + "sync.chunk-size (1000-1000000), sync.chunk-target-bytes "
-                + "(1048576-1073741824), sync.adaptive-chunk-size (true/false), "
-                + "sync.min-adaptive-chunk-size (100-100000), sync.max-retries (0-10), "
-                + "sync.full-load-parallelism (1-8, intra-table chunk workers), "
-                + "sync.max-concurrent-tables (1-8, tables the data phase processes at once), "
-                + "sync.max-pool-size (1-100, per-database connection pool; raise it together "
-                + "with the two above: pool >= 1 + tables x parallelism + spare), "
-                + "sync.fanout.max-targets (2-100, total targets per one-source-many-targets "
-                + "project, primary included), sync.cdc.jdbc-parallel-apply (true/false, JDBC "
-                + "target per-table parallel CDC replay on one source slot), "
-                + "sync.cdc.jdbc-parallel-apply-workers (1-8, worker connections; keep target "
-                + "pool >= 1 + workers + spare). "
-                + "Most keys apply to the next sync round (sync.batch-size affects polling "
-                + "batches and some metadata reads, not the CDC apply batch size, which is "
-                + "sync.cdc.apply-batch-size in application.yml); CDC parallel apply takes "
-                + "effect for CDC consumers started or restarted after the change, and values "
-                + "saved on one node converge across nodes within about 30 seconds. "
+                + "names whose application.yml value should be restored. Allowed keys only ("
+                + tunables.length + "): " + allowed + ". Effect: sync.cdc.apply-batch-size "
+                + "applies to the next batch of a running CDC consumer on this node; "
+                + "sync.batch-size affects polling/full-load batches and is only the fallback "
+                + "for newly started CDC consumers when sync.cdc.apply-batch-size=0 (do not "
+                + "use it to tune a running CDC consumer); sync.cdc.jdbc-parallel-apply and "
+                + "sync.cdc.jdbc-parallel-apply-workers take effect for CDC consumers started "
+                + "or restarted afterwards; other keys apply to subsequent sync rounds; "
+                + "values saved on one node converge across nodes within about 30 seconds. "
                 + "Security, TLS, credentials, retention and comparison/delete semantics are "
                 + "not editable. Nothing is written until Confirm.";
     }

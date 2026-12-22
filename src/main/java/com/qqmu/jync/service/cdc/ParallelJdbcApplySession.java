@@ -464,6 +464,14 @@ final class ParallelJdbcApplySession implements AutoCloseable {
             List<Map<String, Object>> safeRows = rows == null ? List.of() : rows;
             Op op = new Op(kind, binding, safeRows, restartIdentity);
             try {
+                if (kind == Kind.TRUNCATE && (parallelMode || parallelApplied)) {
+                    // TRUNCATE implicitly commits on MySQL/some targets; after parallel work
+                    // has started on multiple connections it cannot be made atomic. Fail before
+                    // touching the target so the caller rolls back and replays sequentially.
+                    throw new SQLException("TRUNCATE cannot be applied after parallel work in"
+                            + " the same CDC transaction; the transaction will be replayed on"
+                            + " one connection");
+                }
                 if (kind != Kind.TRUNCATE && requiresImmediateExecution(safeRows)) {
                     executePending();
                     executeSync(op);

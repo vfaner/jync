@@ -834,7 +834,30 @@
     select.hidden = true;
     select.setAttribute('aria-hidden', 'true');
     paint();
-    return { refresh: paint };
+    return {
+      refresh: paint,
+      ensureValue: function (value, text) {
+        if (!value) return;
+        for (var i = 0; i < entries.length; i++) {
+          if (entries[i].option.value === value) return;
+        }
+        var option = document.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        option.setAttribute('data-unavailable', 'true');
+        select.appendChild(option);
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'type-picker-option';
+        button.setAttribute('role', 'option');
+        button.textContent = text;
+        var entry = { button: button, option: option, text: text, group: clearGroup };
+        button.addEventListener('click', function () { choose(entry); });
+        clearGroup.entries.push(entry);
+        entries.push(entry);
+        list.appendChild(button);
+      }
+    };
   }
 
   /** True when the selected script connection is used as a source by any ETL node. */
@@ -885,7 +908,27 @@
     if (pollExprStatus) pollExprStatus.hidden = true;
     if (node.kind === 'CONDITION' && exprValue.trim()) validateConditionLive(exprValue.trim());
     if (node.kind === 'WAIT_UNTIL' && exprValue.trim()) validatePollLive(exprValue.trim());
-    scriptConn.value = node.scriptConnectionId || '';
+    var scriptConnectionValue = node.scriptConnectionId == null
+      ? '' : String(node.scriptConnectionId);
+    if (scriptConnectionValue) {
+      var hasConnectionOption = false;
+      Array.prototype.forEach.call(scriptConn.options, function (option) {
+        if (option.value === scriptConnectionValue) hasConnectionOption = true;
+      });
+      if (!hasConnectionOption) {
+        var unavailableLabel = label('connectionUnavailable')
+          .replace('{0}', scriptConnectionValue);
+        if (scriptConnPicker && scriptConnPicker.ensureValue) {
+          scriptConnPicker.ensureValue(scriptConnectionValue, unavailableLabel);
+        } else {
+          var fallbackOption = document.createElement('option');
+          fallbackOption.value = scriptConnectionValue;
+          fallbackOption.textContent = unavailableLabel;
+          scriptConn.appendChild(fallbackOption);
+        }
+      }
+    }
+    scriptConn.value = scriptConnectionValue;
     if (scriptConnPicker) scriptConnPicker.refresh();
     scriptSql.value = node.scriptSql || '';
     if (queryOutputInput) queryOutputInput.value = node.queryOutputName || 'value';
@@ -1185,7 +1228,7 @@
     });
     inPort.addEventListener('mouseup', function (event) {
       event.stopPropagation();
-      if (!pendingFrom) return;
+      if (event.button !== 0 || !pendingFrom) return;
       if (pendingFrom === node.key) {
         // Dropping on the source's own input: a self-edge is invalid; cancel the link.
         disarm();
@@ -1236,6 +1279,10 @@
 
   /** Starts a link from one output port: a dashed line follows the pointer immediately. */
   function startLink(node, port, event) {
+    if (event.button !== 0) {
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     disarm();
@@ -2782,8 +2829,10 @@
         return;
       }
     }
+    var onControl = tag === 'BUTTON' || tag === 'A'
+      || (target.closest && !!target.closest('button, a, [role="menuitem"], [role="menu"]'));
     if ((event.key === 'Delete' || event.key === 'Backspace')
-        && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        && !event.ctrlKey && !event.metaKey && !event.altKey && !onControl) {
       deleteSelected();
     }
   });

@@ -27,6 +27,22 @@ class SystemTuningToolsTest {
     private final ToolContext ops = new ToolContext(AccessGuard.of("ops1", UserRole.OPS));
 
     @Test
+    void toolDescriptionsListTheCompleteTuningWhitelist() {
+        var read = new SystemParamsTool(tuning);
+        var update = new UpdateSystemParamsTool(tuning, actions);
+        int count = SystemTuningService.Tunable.values().length;
+        assertThat(read.description()).contains(count + " keys");
+        assertThat(update.description()).contains("Allowed keys only (" + count + ")");
+        for (SystemTuningService.Tunable tunable : SystemTuningService.Tunable.values()) {
+            assertThat(read.description()).contains(tunable.property());
+            assertThat(update.description()).contains(tunable.property());
+        }
+        assertThat(update.description())
+                .contains("sync.cdc.apply-batch-size applies to the next batch")
+                .contains("sync.batch-size affects polling");
+    }
+
+    @Test
     void theReadToolIsAdminOnlyAndReturnsTheTuningItems() {
         when(tuning.items()).thenReturn(List.of(new SystemTuningService.Item(
                 "sync.batch-size", "1000", "500", true, "INT", 1L, 20_000L)));

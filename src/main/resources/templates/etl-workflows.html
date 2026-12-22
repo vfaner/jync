@@ -10,7 +10,8 @@
             <h1 th:text="#{wf.title}">ETL workflows</h1>
             <p class="sub" th:text="#{wf.listHint}">Order existing ETL tasks into a DAG.</p>
         </div>
-        <div class="page-actions" th:if="${canWrite}">
+        <div class="page-actions">
+            <th:block th:if="${canWrite}">
             <form method="post" enctype="multipart/form-data"
                   th:action="@{/etl/workflows/import}" style="display:inline">
                 <button type="button" class="btn btn-ghost btn-sm"
@@ -21,11 +22,12 @@
                 <input type="file" id="wfImportFile" name="file" accept=".json,application/json" hidden
                        onchange="this.form.submit()">
             </form>
-            <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
-                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
-            </a>
             <a class="btn btn-primary btn-sm" th:href="@{/etl/workflows/new}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg><span th:text="#{wf.new}">New workflow</span>
+            </a>
+            </th:block>
+            <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
         </div>
     </div>

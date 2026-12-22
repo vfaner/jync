@@ -36,13 +36,15 @@ public class SystemParamsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        return "Administrator-only read of the editable system performance parameters "
-                + "(15 keys): sync.batch-size, sync.full-load-batch-size, sync.fetch-size, "
-                + "sync.full-load-fetch-size, sync.chunk-size, sync.chunk-target-bytes, "
-                + "sync.adaptive-chunk-size, sync.min-adaptive-chunk-size, sync.max-retries, "
-                + "sync.full-load-parallelism, sync.max-concurrent-tables, "
-                + "sync.max-pool-size, sync.fanout.max-targets, "
-                + "sync.cdc.jdbc-parallel-apply, sync.cdc.jdbc-parallel-apply-workers. "
+        StringBuilder keys = new StringBuilder();
+        for (SystemTuningService.Tunable tunable : SystemTuningService.Tunable.values()) {
+            if (keys.length() > 0) {
+                keys.append(", ");
+            }
+            keys.append(tunable.property());
+        }
+        return "Administrator-only read of the editable system performance parameters ("
+                + SystemTuningService.Tunable.values().length + " keys): " + keys + ". "
                 + "Returns each key, effective value, application.yml base value, whether an "
                 + "override is active, and the allowed range. Call it before proposing a "
                 + "change. No write. Cheap.";

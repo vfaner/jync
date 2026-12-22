@@ -1,7 +1,10 @@
 package com.qqmu.jync.service.etl;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -24,9 +27,11 @@ import com.qqmu.jync.repository.EtlProgressRepository;
 public class EtlProgressStore {
 
     private static final Logger log = LoggerFactory.getLogger(EtlProgressStore.class);
-    public static final java.time.Duration STALE_AFTER = java.time.Duration.ofMinutes(30);
+    public static final java.time.Duration STALE_AFTER = java.time.Duration.ofMinutes(2);
 
     private final EtlProgressRepository repository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlExecutionGuard guard;
 
     public EtlProgressStore(EtlProgressRepository repository) {
         this.repository = repository;
@@ -326,7 +331,8 @@ public class EtlProgressStore {
     public Optional<EtlProgress> task(Long taskId) {
         try {
             return repository.findById("task:" + taskId)
-                    .filter(progress -> !stale(progress));
+                    .filter(progress -> !stale(progress)
+                            || (guard != null && guard.isLeasedOrUnknown("task:" + taskId)));
         } catch (RuntimeException e) {
             warn("read task " + taskId, e);
             return Optional.empty();
@@ -336,7 +342,8 @@ public class EtlProgressStore {
     public Optional<EtlProgress> batch(Long batchId) {
         try {
             return repository.findById("batch:" + batchId)
-                    .filter(progress -> !stale(progress));
+                    .filter(progress -> !stale(progress)
+                            || (guard != null && guard.isLeasedOrUnknown("batch:" + batchId)));
         } catch (RuntimeException e) {
             warn("read batch " + batchId, e);
             return Optional.empty();
@@ -351,7 +358,29 @@ public class EtlProgressStore {
 
     public List<EtlProgress> activeSince(Instant since) {
         try {
-            return repository.findByHeartbeatAtAfterOrderByStartedAtAsc(since);
+            List<EtlProgress> fresh = repository.findByHeartbeatAtAfterOrderByStartedAtAsc(since);
+            if (guard == null) {
+                return fresh;
+            }
+            Map<String, EtlProgress> byKey = new LinkedHashMap<>();
+            for (EtlProgress progress : fresh) {
+                if (progress != null && progress.getProgressKey() != null) {
+                    byKey.put(progress.getProgressKey(), progress);
+                }
+            }
+            for (EtlProgress progress : repository.findByHeartbeatAtBefore(since)) {
+                if (progress == null || progress.getProgressKey() == null
+                        || byKey.containsKey(progress.getProgressKey())) {
+                    continue;
+                }
+                if (guard.isLeasedOrUnknown(progress.getProgressKey())) {
+                    byKey.put(progress.getProgressKey(), progress);
+                }
+            }
+            List<EtlProgress> merged = new ArrayList<>(byKey.values());
+            merged.sort(java.util.Comparator.comparing(EtlProgress::getStartedAt,
+                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+            return merged;
         } catch (RuntimeException e) {
             warn("read active progress", e);
             return List.of();
@@ -364,7 +393,21 @@ public class EtlProgressStore {
 
     private void cleanupStale() {
         try {
-            repository.deleteByHeartbeatAtBefore(Instant.now().minus(STALE_AFTER));
+            Instant cutoff = Instant.now().minus(STALE_AFTER);
+            for (EtlProgress progress : repository.findByHeartbeatAtBefore(cutoff)) {
+                if (progress == null || progress.getProgressKey() == null) {
+                    continue;
+                }
+                if (guard != null && guard.isLeasedOrUnknown(progress.getProgressKey())) {
+                    continue;
+                }
+                String token = progress.getRunToken();
+                if (token != null && !token.isBlank()) {
+                    repository.deleteByKeyAndToken(progress.getProgressKey(), token);
+                } else {
+                    repository.deleteById(progress.getProgressKey());
+                }
+            }
         } catch (RuntimeException e) {
             warn("clean stale", e);
         }

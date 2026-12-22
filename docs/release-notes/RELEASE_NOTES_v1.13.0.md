@@ -30,7 +30,7 @@
 - 基线只写「当前存在的行」：源端在基线之前已删除的行会在 Redis 留下孤儿键，用 `ttlSeconds` 或带清扫的重建消除。
 - HASH 形态删列/改名不会自动删除旧字段，检测到布局漂移会停车并提示重建；JSON 是整行镜像，不在此列。
 - 不支持 Sentinel；集群模式不做 hash tag，同表键不保证同槽。无主键表不投影。
-- 详见 [已知限制](known-limitations.md) 第 12 节与 [配置](configuration.md) 的 Redis 缓存目标一节。
+- 详见 [已知限制](../known-limitations.md) 第 12 节与 [配置](../configuration.md) 的 Redis 缓存目标一节。
 
 ---
 

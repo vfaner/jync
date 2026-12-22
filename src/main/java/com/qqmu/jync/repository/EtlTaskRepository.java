@@ -13,6 +13,14 @@ import com.qqmu.jync.model.EtlTask;
 @Transactional(readOnly = true)
 public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
 
+    /** Flip only the schedule flag; never overwrite last-run columns or bump @Version. */
+    @Transactional
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true,
+            flushAutomatically = true)
+    @Query("update EtlTask t set t.enabled = :enabled, t.updatedAt = :now where t.id = :id")
+    int updateEnabled(@Param("id") Long id, @Param("enabled") boolean enabled,
+                      @Param("now") java.time.Instant now);
+
     boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
                                             Long targetDbId);
 

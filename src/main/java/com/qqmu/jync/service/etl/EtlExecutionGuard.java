@@ -344,6 +344,26 @@ public class EtlExecutionGuard {
     }
 
     /**
+     * Recovery/cleanup variant of {@link #isLeased(String)}: an unreachable lease store is
+     * treated as still leased, so a metadata hiccup never deletes a live run's progress row.
+     */
+    public boolean isLeasedOrUnknown(String key) {
+        if (running.containsKey(key)) {
+            return true;
+        }
+        if (leaseStore == null) {
+            return false;
+        }
+        try {
+            return leaseStore.isLive(key);
+        } catch (RuntimeException e) {
+            log.warn("Could not read the ETL lease for {}; treating it as held: {}",
+                    key, e.getMessage());
+            return true;
+        }
+    }
+
+    /**
      * Whether the watchdog observed another owner taking this key over. Long-running work
      * (a whole workflow DAG) must stop rather than keep writing beside the new owner.
      */

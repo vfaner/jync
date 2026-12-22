@@ -296,9 +296,13 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Incremental and CDC batching
 
-- sync.batch-size: default 500, JDBC batch rows for incremental polling. CDC apply uses `sync.cdc.apply-batch-size` (default 2000; 0 falls back to sync.batch-size), one of the 26 hot-tunable system/AI parameters. A
-  running CDC consumer on the node where the setting is saved reads the new value for its next
-  batch; other nodes converge within about 30 seconds, and polling uses it on the next round.
+- sync.batch-size: default 500, JDBC batch rows for incremental polling. CDC apply uses
+  `sync.cdc.apply-batch-size` (default 2000; 0 falls back to sync.batch-size for newly started
+  CDC consumers), and both are among the 26 hot-tunable system/AI parameters. A running CDC
+  consumer on the node where `sync.cdc.apply-batch-size` is saved reads the new value for its
+  next batch; `sync.batch-size` affects polling/full-load batches on the next round and does
+  not change an already-running CDC consumer's context. Other nodes converge within about 30
+  seconds.
 - sync.fetch-size: default 1000, result-set batch for incremental reads.
 - sync.cdc.logminer.batch-size: default 10000, rows per LogMiner batch.
 - Slow Oracle/Dameng LogMiner: the V$LOGMNR_CONTENTS query now pushes the project schema
@@ -1646,8 +1650,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   separating "never saw a change" (read side) from "saw it and the write failed" (write side). For
   CDC it also returns performance.diagnosis (PURGED, CONSUMER_ELSEWHERE, BASELINE_RUNNING,
   POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY); when TARGET_WRITE_SLOW carries a
-  suggestedBatchSize, offer update_system_params to raise sync.batch-size (polling) as a confirmation card; CDC apply batch is sync.cdc.apply-batch-size (hot-tunable; applies to the next CDC batch);
-  it applies to the next CDC batch on this node after confirmation.
+  suggestedBatchSize, offer update_system_params to raise sync.cdc.apply-batch-size as a
+  confirmation card (hot-tunable; applies to the next CDC batch on this node; sync.batch-size
+  only affects polling/full-load and does not tune a running CDC consumer).
 - It searches this installation's own application log (`search_logs`) by keyword, level and
   rolled file — use it to explain an error stack or a failure.
 - It searches the deployed artifact (`search_instance_code`) for configuration and code
@@ -1745,9 +1750,12 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   `sync.same-instance-chunk-*`, `sync.bulk-merge-min-rows`, `sync.structure-interval-ms`,
   `sync.cdc.apply-batch-size`, `sync.cdc.jdbc-parallel-apply`,
   `sync.cdc.jdbc-parallel-apply-workers`), all with the sync. prefix, as strings; set
-  overrides, reset restores the application.yml base. The change applies to subsequent sync
-  rounds (CDC parallel apply applies to consumers started or restarted afterwards) and
-  converges across nodes in about 30 seconds; administrator only. Reset restores each node's
+  overrides, reset restores the application.yml base. `sync.cdc.apply-batch-size` applies to
+  the next batch of a running CDC consumer on this node; `sync.batch-size` only affects
+  polling/full-load batches (and the fallback for newly started CDC consumers when
+  apply-batch-size=0); CDC parallel apply applies to consumers started or restarted
+  afterwards; other changes apply to subsequent sync rounds and converge across nodes in
+  about 30 seconds; administrator only. Reset restores each node's
   own application.yml value, so keep those bases consistent across a cluster. Timeouts,
   threads, retention, comparison/delete semantics, CDC transaction limits and
   TLS/authentication/keys remain closed.

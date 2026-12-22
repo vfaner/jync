@@ -1653,8 +1653,8 @@ public class EtlBatchService {
                 throw new IllegalArgumentException("error.etl.batch.empty");
             }
         }
+        batchRepository.updateEnabled(id, enabled, Instant.now());
         batch.setEnabled(enabled);
-        batchRepository.save(batch);
         events.publishEvent(new EtlBatchChangedEvent(id, false));
     }
 
@@ -1714,6 +1714,10 @@ public class EtlBatchService {
         }
         if (form.getName().trim().length() > 128) {
             throw new IllegalArgumentException("error.etl.batch.name.tooLong");
+        }
+        if (form.getDescription() != null
+                && form.getDescription().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.batch.description.tooLong");
         }
         if (form.getCronExpression() != null && !form.getCronExpression().isBlank()) {
             String cron = form.getCronExpression().trim();

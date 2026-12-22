@@ -10,7 +10,8 @@
             <h1 th:text="${workflow.name}">workflow</h1>
             <p class="sub" th:if="${workflow.description}" th:text="${workflow.description}">desc</p>
         </div>
-        <div class="page-actions" th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
+        <div class="page-actions">
+            <th:block th:if="${canWrite and access.canEdit(workflow.ownerUsername)}">
             <!--/* 普通表单 POST：/run 回答 302 + flash 并跳到本次运行；api-btn 的 fetch
                    期望 JSON，跟随 redirect 拿到 HTML 后会误报错误。与取消按钮同一模式。 */-->
             <form method="post" style="display:inline"
@@ -49,6 +50,7 @@
                     <span th:text="${workflow.enabled} ? #{wf.disable} : #{wf.enable}">Toggle</span>
                 </button>
             </form>
+            </th:block>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl/workflows}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>
             </a>
@@ -159,6 +161,14 @@
 </script>
 <script th:if="${trendRefresh}">
     (function () {
+        var card = document.getElementById('wf-trend-card');
+        if (card) {
+            // Even when a historical run is pinned (?run=1), the workflow itself may finish
+            // in the background; reload once so the header buttons and run list catch up.
+            card.addEventListener('jync:card-stopped', function () {
+                window.location.reload();
+            });
+        }
         if (window.JyncUI && window.JyncUI.bindCardRefresh) {
             window.JyncUI.bindCardRefresh('wf-trend-card', null);
         }

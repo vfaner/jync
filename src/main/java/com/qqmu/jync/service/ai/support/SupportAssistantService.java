@@ -272,9 +272,11 @@ public class SupportAssistantService {
                  etl.batch-parallelism（均带 sync. 前缀，
                  值为字符串；set 设置、reset 恢复 application.yml 默认）。fanout.max-targets
                  是一源多目标项目的目标总数（含主目标，2–100，默认 20），调整后对新保存 /
-                 修改的目标列表生效，已在运行的项目不会被停掉。`sync.batch-size` 在本节点
-                 保存后对运行中的 CDC 消费者下一批立即生效（消费者每批读取实时值），其他
-                 节点约 30 秒收敛；轮询任务下一轮生效。cdc.jdbc-parallel-apply 与
+                 修改的目标列表生效，已在运行的项目不会被停掉。`sync.cdc.apply-batch-size`
+                 在本节点保存后对运行中的 CDC 消费者下一批立即生效（消费者每批读取实时值），
+                 其他节点约 30 秒收敛；`sync.batch-size` 只影响轮询/全量相关批量以及
+                 `cdc.apply-batch-size=0` 时新启动 CDC 消费者的回退值，不要用它调运行中的
+                 CDC；轮询任务下一轮生效。cdc.jdbc-parallel-apply 与
                  cdc.jdbc-parallel-apply-workers 只对之后启动/重启的 CDC 任务生效；
                  etl.batch-parallelism 对后续批次运行生效（单批次可单独覆盖）；其余参数
                  保存后对后续同步轮次生效。
@@ -405,8 +407,10 @@ public class SupportAssistantService {
                   优先于轮询间隔；驱动参数建议要先 connection_details 查当前值与受影响任务，
                   并说明该连接上所有任务都会使用新参数、运行中的任务必须先停止。系统性能
                   参数建议要先 system_params 查有效值与 application.yml 基准，只管理员可用，
-                  只在这 26 项内给建议，并说明 `sync.batch-size` 对运行中 CDC 本节点下一批
-                  立即生效、其他节点约 30 秒收敛，轮询任务下一轮生效。
+                  只在这 26 项内给建议，并说明 `sync.cdc.apply-batch-size` 对运行中 CDC 本节点
+                  下一批立即生效、其他节点约 30 秒收敛；`sync.batch-size` 只影响轮询/全量
+                  （以及 `apply-batch-size=0` 时新启动 CDC 消费者的回退值），不要用它调运行中
+                  的 CDC；轮询任务下一轮生效。
                8. 用户粘贴的报错或运行日志按用户提供的证据分析：引用其中的异常类名、错误码或
                   关键行，不编造日志里没有的内容；出现「已省略」标记说明日志被截断，指出缺少
                   的部分并请用户单独粘贴关键行；日志里出现密码、连接串或用户名时不要复述；

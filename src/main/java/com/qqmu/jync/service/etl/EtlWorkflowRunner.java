@@ -1441,9 +1441,9 @@ public class EtlWorkflowRunner {
                         EtlWorkflow queryWorkflow = workflows.findById(workflowId).orElse(null);
                         EtlWorkflowNodeActions.QueryResult result = connections == null
                                 ? requireActions().runQuery(definition, nodeRun.getId(),
-                                        queryWorkflow, null)
+                                        queryWorkflow, null, 0)
                                 : requireActions().runQuery(definition, nodeRun.getId(),
-                                        queryWorkflow, connections);
+                                        queryWorkflow, connections, 0);
                         String outputName = definition.getQueryOutputName() == null
                                 || definition.getQueryOutputName().isBlank()
                                 ? "value" : definition.getQueryOutputName().trim();
@@ -2032,19 +2032,26 @@ public class EtlWorkflowRunner {
             // issuing one more poll query after the configured timeout has already expired.
             // Read the clock again after the shared-cancel check, which may have gone to the
             // metadata store and crossed the deadline.
-            if (attempts > 0 && System.currentTimeMillis() >= deadlineMs) {
+            long remainingForQuery = deadlineMs - System.currentTimeMillis();
+            if (remainingForQuery <= 0L) {
                 saveTerminal(nodeRun, false, "error.etl.workflow.poll.timeout");
                 return;
             }
             attempts++;
             Map<String, String> vars;
             try {
+                int queryTimeoutSeconds = (int) Math.max(1L,
+                        Math.min(86_400L, (remainingForQuery + 999L) / 1000L));
                 EtlWorkflow queryWorkflow = workflows.findById(workflowId).orElse(null);
                 EtlWorkflowNodeActions.QueryResult result = connections == null
                         ? requireActions().runQuery(definition, nodeRun.getId(),
-                                queryWorkflow, null)
+                                queryWorkflow, null, queryTimeoutSeconds)
                         : requireActions().runQuery(definition, nodeRun.getId(),
-                                queryWorkflow, connections);
+                                queryWorkflow, connections, queryTimeoutSeconds);
+                if (System.currentTimeMillis() > deadlineMs) {
+                    saveTerminal(nodeRun, false, "error.etl.workflow.poll.timeout");
+                    return;
+                }
                 vars = new LinkedHashMap<>();
                 Map<String, String> columns = result.outputVars();
                 if (columns == null || !columns.containsKey("value")) {
