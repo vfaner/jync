@@ -326,6 +326,7 @@ public class EtlBatchService {
         batch.setDescription(trimToNull(form.getDescription()));
         batch.setCronExpression(trimToNull(form.getCronExpression()));
         batch.setTimeoutSeconds(form.getTimeoutSeconds());
+        batch.setParallelism(form.getParallelism());
         batch.setEnabled(false);
         batch.setSourceDbId(form.getSourceDbId());
         batch.setTargetDbId(form.getTargetDbId());
@@ -893,6 +894,7 @@ public class EtlBatchService {
         copy.setDescription(original.getDescription());
         copy.setCronExpression(original.getCronExpression());
         copy.setTimeoutSeconds(original.getTimeoutSeconds());
+        copy.setParallelism(original.getParallelism());
         copy.setEnabled(false);
         copy.setSourceDbId(sourceId);
         copy.setTargetDbId(targetId);
@@ -1016,11 +1018,26 @@ public class EtlBatchService {
             }
         }
         Set<Long> failedIds = new LinkedHashSet<>();
+        Set<Long> succeededIds = new LinkedHashSet<>();
         for (EtlRun memberRun : taskService.runsForBatchRun(sourceRunId)) {
             Long taskId = memberRun.getEtlTaskId();
-            if (taskId != null && currentIds.contains(taskId)
-                    && !Boolean.TRUE.equals(memberRun.getSuccess())) {
+            if (taskId == null || !currentIds.contains(taskId)) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(memberRun.getSuccess())) {
+                succeededIds.add(taskId);
+            } else {
                 failedIds.add(taskId);
+            }
+        }
+        // A canceled batch stops before queued members start; those members have no EtlRun
+        // row at all. Include every current member that did not succeed when retrying a
+        // canceled run, otherwise the retry would silently skip the queued tables.
+        if (Boolean.TRUE.equals(source.getCanceled())) {
+            for (Long taskId : currentIds) {
+                if (!succeededIds.contains(taskId)) {
+                    failedIds.add(taskId);
+                }
             }
         }
         if (failedIds.isEmpty()) {
@@ -1193,8 +1210,9 @@ public class EtlBatchService {
             if (!control.isCancelled()) {
                 progressStore.startBatch(batchId, trigger, members.size(), startedAt,
                         control.runToken(), batchRunId);
-                int configuredParallelism = properties == null ? 1
-                        : properties.getEtl().getBatchParallelism();
+                int configuredParallelism = batch.getParallelism() != null
+                        ? batch.getParallelism()
+                        : properties == null ? 1 : properties.getEtl().getBatchParallelism();
                 int parallelism = Math.min(8, Math.max(1, configuredParallelism));
                 if (parallelism <= 1 || members.size() <= 1) {
                     usedParallelism = 1;
@@ -1263,7 +1281,7 @@ public class EtlBatchService {
                     AtomicBoolean leaseLostFlag = new AtomicBoolean();
                     AtomicBoolean canceledFlag = new AtomicBoolean();
                     int poolSize = Math.max(2, parallelism + 1);
-                    EtlBatchParallelStats.recordRun(batchId);
+                    EtlBatchParallelStats.recordRun(batchId, parallelism);
                     // A bounded in-flight window (2x workers) plus the adaptive gate gives the
                     // batch backpressure: large batches do not queue every member at once, and
                     // failures shrink the number of active members until successes restore it.
@@ -1485,6 +1503,7 @@ public class EtlBatchService {
         entity.setDescription(trimToNull(form.getDescription()));
         entity.setCronExpression(trimToNull(form.getCronExpression()));
         entity.setTimeoutSeconds(form.getTimeoutSeconds());
+        entity.setParallelism(form.getParallelism());
 
         EtlBatch saved = batchRepository.save(entity);
         events.publishEvent(new EtlBatchChangedEvent(saved.getId(), false));
@@ -1576,6 +1595,10 @@ public class EtlBatchService {
         }
         if (form.getTimeoutSeconds() != null && form.getTimeoutSeconds() < 0) {
             throw new IllegalArgumentException("error.etl.timeout.invalid");
+        }
+        if (form.getParallelism() != null
+                && (form.getParallelism() < 1 || form.getParallelism() > 8)) {
+            throw new IllegalArgumentException("error.etl.batch.parallelism.invalid");
         }
     }
 

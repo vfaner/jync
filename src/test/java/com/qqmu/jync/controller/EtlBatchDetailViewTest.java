@@ -62,6 +62,7 @@ class EtlBatchDetailViewTest {
         batch.setLastRunTime(Instant.parse("2026-12-03T14:40:13Z"));
         batch.setLastRunSuccess(false);
         batch.setLastRunResult("PARTIAL members=2 ok=1 failed=1 skipped=0 read=5 written=5");
+        batch.setParallelism(3);
         EtlTask member = new EtlTask();
         member.setId(7L);
         member.setName("orders");
@@ -83,6 +84,7 @@ class EtlBatchDetailViewTest {
         run.setSkippedCount(0);
         run.setRowsRead(10L);
         run.setRowsWritten(5L);
+        run.setParallelism(2);
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.members(5L)).thenReturn(List.of(member));
@@ -124,6 +126,8 @@ class EtlBatchDetailViewTest {
                 .contains("etl-result-badge")
                 .contains("查看全部历史")
                 .contains("etlBatchId=5")
+                .contains("批次覆盖：3 个并行成员")
+                .contains("最近运行实际使用 2")
                 .doesNotContain("PARTIAL members=2");
     }
 

@@ -20,12 +20,21 @@ say() {
     printf '%s\n' "$*"
 }
 
-say "== [1/2] unit suite"
+say "== [1/3] unit suite"
 "${MVN}" -q test "-Dapi.version=${DOCKER_API_VERSION}"
 
 say ""
-say "== [2/2] real-database matrix"
+say "== [2/3] real-database matrix"
 ./scripts/run-verification-matrix.sh
+
+if [[ "${JYNC_RUN_BENCH:-0}" == "1" ]]; then
+    say ""
+    say "== [3/3] performance regression"
+    ./scripts/performance-regression.sh
+else
+    say ""
+    say "SKIP performance regression — set JYNC_RUN_BENCH=1 to compare against docs/performance-baseline.json"
+fi
 
 say ""
 say "Release gate passed."

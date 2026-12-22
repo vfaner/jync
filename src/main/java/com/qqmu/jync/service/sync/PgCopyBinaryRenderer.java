@@ -282,12 +282,20 @@ public final class PgCopyBinaryRenderer {
                 }
                 case Types.NUMERIC:
                 case Types.DECIMAL: {
-                    byte[] encoded = encodeNumeric(toBigDecimal(value));
+                    byte[] special = specialNumeric(value);
+                    byte[] encoded = special != null ? special
+                            : encodeNumeric(toBigDecimal(value));
                     writeInt(out, encoded.length);
                     out.write(encoded, 0, encoded.length);
                     return;
                 }
                 case Types.DATE: {
+                    Integer infinityDays = infinityDays(value);
+                    if (infinityDays != null) {
+                        writeInt(out, 4);
+                        writeInt(out, infinityDays);
+                        return;
+                    }
                     LocalDate date;
                     if (value instanceof java.sql.Date d) {
                         date = d.toLocalDate();
@@ -309,6 +317,12 @@ public final class PgCopyBinaryRenderer {
                     return;
                 }
                 case Types.TIMESTAMP: {
+                    Long infinityMicros = infinityMicros(value);
+                    if (infinityMicros != null) {
+                        writeInt(out, 8);
+                        writeLong(out, infinityMicros);
+                        return;
+                    }
                     LocalDateTime timestamp;
                     if (value instanceof java.sql.Timestamp ts) {
                         timestamp = ts.toLocalDateTime();
@@ -351,6 +365,12 @@ public final class PgCopyBinaryRenderer {
                     return;
                 }
                 case Types.TIMESTAMP_WITH_TIMEZONE: {
+                    Long infinityMicros = infinityMicros(value);
+                    if (infinityMicros != null) {
+                        writeInt(out, 8);
+                        writeLong(out, infinityMicros);
+                        return;
+                    }
                     Instant instant = instantValue(value);
                     long micros = ChronoUnit.MICROS.between(PG_EPOCH_INSTANT, instant);
                     writeInt(out, 8);
@@ -578,7 +598,9 @@ public final class PgCopyBinaryRenderer {
             case "float4" -> writeInt(out, Float.floatToIntBits(toFloat(value)));
             case "float8" -> writeLong(out, Double.doubleToLongBits(toDouble(value)));
             case "numeric" -> {
-                byte[] bytes = encodeNumeric(toBigDecimal(value));
+                byte[] special = specialNumeric(value);
+                byte[] bytes = special != null ? special
+                        : encodeNumeric(toBigDecimal(value));
                 out.write(bytes, 0, bytes.length);
             }
             case "text" -> {
@@ -590,16 +612,33 @@ public final class PgCopyBinaryRenderer {
                 out.write(bytes, 0, bytes.length);
             }
             case "date" -> {
-                LocalDate date = dateValue(value);
-                writeInt(out, (int) ChronoUnit.DAYS.between(PG_EPOCH_DATE, date));
+                Integer infinityDays = infinityDays(value);
+                if (infinityDays != null) {
+                    writeInt(out, infinityDays);
+                } else {
+                    LocalDate date = dateValue(value);
+                    writeInt(out, (int) ChronoUnit.DAYS.between(PG_EPOCH_DATE, date));
+                }
             }
             case "time" -> writeLong(out, localTimeMicros(value));
             case "timestamp" -> {
-                LocalDateTime ts = localDateTimeValue(value);
-                writeLong(out, ChronoUnit.MICROS.between(PG_EPOCH_TIMESTAMP, ts));
+                Long infinityMicros = infinityMicros(value);
+                if (infinityMicros != null) {
+                    writeLong(out, infinityMicros);
+                } else {
+                    LocalDateTime ts = localDateTimeValue(value);
+                    writeLong(out, ChronoUnit.MICROS.between(PG_EPOCH_TIMESTAMP, ts));
+                }
             }
-            case "timestamptz" -> writeLong(out,
-                    ChronoUnit.MICROS.between(PG_EPOCH_INSTANT, instantValue(value)));
+            case "timestamptz" -> {
+                Long infinityMicros = infinityMicros(value);
+                if (infinityMicros != null) {
+                    writeLong(out, infinityMicros);
+                } else {
+                    writeLong(out, ChronoUnit.MICROS.between(PG_EPOCH_INSTANT,
+                            instantValue(value)));
+                }
+            }
             default -> throw new SQLException("unsupported binary COPY array element " + kind);
         }
         return out.toByteArray();
@@ -813,6 +852,69 @@ public final class PgCopyBinaryRenderer {
             return n.longValue();
         }
         return Long.parseLong(value.toString().trim());
+    }
+
+    /**
+     * PostgreSQL numeric wire encoding for its three special values. They have no
+     * BigDecimal representation, so the ordinary encoder cannot carry them.
+     */
+    static byte[] specialNumeric(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text;
+        if (value instanceof Double d) {
+            if (Double.isNaN(d)) {
+                text = "NaN";
+            } else if (Double.isInfinite(d)) {
+                text = d > 0 ? "Infinity" : "-Infinity";
+            } else {
+                return null;
+            }
+        } else if (value instanceof Float f) {
+            if (Float.isNaN(f)) {
+                text = "NaN";
+            } else if (Float.isInfinite(f)) {
+                text = f > 0 ? "Infinity" : "-Infinity";
+            } else {
+                return null;
+            }
+        } else {
+            text = value.toString().trim();
+        }
+        if ("NaN".equalsIgnoreCase(text)) {
+            return new byte[]{0, 0, 0, 0, (byte) 0xC0, 0, 0, 0};
+        }
+        if ("Infinity".equalsIgnoreCase(text) || "+Infinity".equalsIgnoreCase(text)
+                || "Inf".equalsIgnoreCase(text) || "+Inf".equalsIgnoreCase(text)) {
+            return new byte[]{0, 0, 0, 0, (byte) 0xD0, 0, 0, 0x20};
+        }
+        if ("-Infinity".equalsIgnoreCase(text) || "-Inf".equalsIgnoreCase(text)) {
+            return new byte[]{0, 0, 0, 0, (byte) 0xF0, 0, 0, 0x20};
+        }
+        return null;
+    }
+
+    private static Integer infinityDays(Object value) {
+        String text = value == null ? "" : value.toString().trim();
+        if ("infinity".equalsIgnoreCase(text) || "+infinity".equalsIgnoreCase(text)) {
+            return Integer.MAX_VALUE;
+        }
+        if ("-infinity".equalsIgnoreCase(text)) {
+            return Integer.MIN_VALUE;
+        }
+        return null;
+    }
+
+    private static Long infinityMicros(Object value) {
+        String text = value == null ? "" : value.toString().trim();
+        if ("infinity".equalsIgnoreCase(text) || "+infinity".equalsIgnoreCase(text)) {
+            return Long.MAX_VALUE;
+        }
+        if ("-infinity".equalsIgnoreCase(text)) {
+            return Long.MIN_VALUE;
+        }
+        return null;
     }
 
     private static BigDecimal toBigDecimal(Object value) {

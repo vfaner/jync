@@ -28,6 +28,18 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
 
+    /** Id, name and sync_config only, for the Prometheus per-project tuning gauge. */
+    interface IdNameConfig {
+        Long getId();
+
+        String getName();
+
+        String getSyncConfig();
+    }
+
+    @Query("select p.id as id, p.name as name, p.syncConfig as syncConfig from Project p")
+    List<IdNameConfig> findAllIdNameConfig();
+
     /** ownerUsername -> resource count, for the user list's grouped ownership totals. */
     interface OwnerCount {
         String getOwnerUsername();

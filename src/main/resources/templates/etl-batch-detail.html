@@ -103,6 +103,17 @@
                         </td>
                     </tr>
                     <tr>
+                        <td class="muted" th:text="#{etl.batch.parallelism.title}">Parallel members</td>
+                        <td class="small">
+                            <span th:if="${batch.parallelism != null}"
+                                  th:text="#{etl.batch.parallelism.override(${batch.parallelism})}">Batch override</span>
+                            <span th:unless="${batch.parallelism != null}"
+                                  th:text="#{etl.batch.parallelism.inherit(${globalBatchParallelism})}">Global default</span>
+                            <span th:if="${lastRun != null and lastRun.parallelism != null}"
+                                  th:text="#{etl.batch.parallelism.lastRun(${lastRun.parallelism})}">Last run</span>
+                        </td>
+                    </tr>
+                    <tr>
                         <td class="muted" th:text="#{common.status}">Status</td>
                         <td>
                             <span class="badge badge-ok" th:if="${running}"

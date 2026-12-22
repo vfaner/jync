@@ -114,6 +114,28 @@ if require_env ElasticsearchSqlSourceIT JYNC_ES_IT_URL JYNC_ES_IT_DRIVER_JAR; th
     run_test ElasticsearchSqlSourceIT
 fi
 
+# --- Parallel/ETL fault injection and cross-product BINARY COPY matrix ---
+if require_env "Parallel/ETL fault injection suite" JYNC_PG_INC_SRC_URL JYNC_PG_INC_PASSWORD; then
+    run_test IncrementalParallelPgCopyFallbackIT
+    run_test ParallelCopyFaultInjectionIT
+    run_test IncrementalParallelDirectBatchFaultIT
+    run_test EtlBatchParallelRealFaultIT
+    run_test EtlBatchParallelFaultMatrixIT
+fi
+
+if require_env PgSameInstanceDirectFallbackIT JYNC_PG_FALLBACK_IT_URL JYNC_PG_FALLBACK_IT_PASSWORD; then
+    run_test PgSameInstanceDirectFallbackIT
+fi
+
+if require_env "GaussDB COPY/CDC suite" JYNC_GAUSSDB_IT_URL JYNC_GAUSSDB_IT_JAR JYNC_GAUSSDB_IT_PASSWORD; then
+    run_test GaussDbCopyIT
+    run_test GaussDbCdcSourceIT
+fi
+
+if require_env PgBinaryCopyExtendedMatrixIT JYNC_PGBIN_IT_SRC_URL JYNC_PGBIN_IT_DST_URL JYNC_PGBIN_IT_SRC_PASSWORD JYNC_PGBIN_IT_DST_PASSWORD; then
+    run_test PgBinaryCopyExtendedMatrixIT
+fi
+
 say ""
 say "Done: ${RUN} test class(es) run, ${SKIP} skipped."
 say ""

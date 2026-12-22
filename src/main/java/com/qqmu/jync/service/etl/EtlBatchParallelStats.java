@@ -1,5 +1,8 @@
 package com.qqmu.jync.service.etl;
 
+import java.util.Collections;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -17,6 +20,8 @@ public final class EtlBatchParallelStats {
     private static final LongAdder MEMBERS = new LongAdder();
     private static final LongAdder QUEUE_WAIT_NANOS = new LongAdder();
     private static final ConcurrentHashMap<Long, BatchCounter> BY_BATCH =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, LongAdder> PARALLELISM_RUNS =
             new ConcurrentHashMap<>();
 
     private EtlBatchParallelStats() {
@@ -43,7 +48,16 @@ public final class EtlBatchParallelStats {
     }
 
     public static void recordRun(Long batchId) {
+        recordRun(batchId, 0);
+    }
+
+    /** Records a parallel run and the configured member worker count it used. */
+    public static void recordRun(Long batchId, int parallelism) {
         RUNS.increment();
+        if (parallelism > 1) {
+            PARALLELISM_RUNS.computeIfAbsent(parallelism,
+                    ignored -> new LongAdder()).increment();
+        }
         if (batchId != null) {
             BY_BATCH.computeIfAbsent(batchId, ignored -> new BatchCounter()).runs.increment();
         }
@@ -77,6 +91,13 @@ public final class EtlBatchParallelStats {
         return counter == null ? new Totals(0L, 0L, 0L) : counter.totals();
     }
 
+    /** Parallel runs by configured worker count, sorted ascending. */
+    public static Map<Integer, Long> parallelismRunCounts() {
+        Map<Integer, Long> out = new TreeMap<>();
+        PARALLELISM_RUNS.forEach((workers, count) -> out.put(workers, count.sum()));
+        return Collections.unmodifiableMap(out);
+    }
+
     public static void evictBatch(Long batchId) {
         if (batchId != null) {
             BY_BATCH.remove(batchId);
@@ -88,5 +109,6 @@ public final class EtlBatchParallelStats {
         MEMBERS.reset();
         QUEUE_WAIT_NANOS.reset();
         BY_BATCH.clear();
+        PARALLELISM_RUNS.clear();
     }
 }

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "updated": "2026-12-22",
+  "environment": "macOS arm64, PostgreSQL 16 @127.0.0.1:5432, openGauss 5.0 @127.0.0.1:15436",
+  "maxRegressionPercent": 30,
+  "metrics": {
+    "binary-copy.POSTGRESQL->OPENGAUSS.ms": {
+      "ms": 640,
+      "rows": 10000,
+      "path": "JDBC_COPY"
+    },
+    "binary-copy.POSTGRESQL->POSTGRESQL.ms": {
+      "ms": 309,
+      "rows": 10000,
+      "path": "COPY_PASSTHROUGH"
+    },
+    "etl-retry.initialMs.ms": {
+      "ms": 199,
+      "rows": 20000
+    },
+    "etl-retry.retryMs.ms": {
+      "ms": 93,
+      "rows": 20000
+    },
+    "etl.par1.ms": {
+      "ms": 350,
+      "rows": 20000,
+      "tasks": 4
+    },
+    "etl.par2.ms": {
+      "ms": 198,
+      "rows": 20000,
+      "tasks": 4
+    },
+    "etl.par4.ms": {
+      "ms": 164,
+      "rows": 20000,
+      "tasks": 4
+    },
+    "incremental.COPY.copy_par2.ms": {
+      "ms": 78,
+      "rows": 20000,
+      "path": "PARALLEL_COPY"
+    },
+    "incremental.COPY.copy_par4.ms": {
+      "ms": 78,
+      "rows": 20000,
+      "path": "PARALLEL_COPY"
+    },
+    "incremental.COPY.copy_single.ms": {
+      "ms": 80,
+      "rows": 20000,
+      "path": "COPY_PASSTHROUGH"
+    },
+    "incremental.DIRECT_BATCH.batch_par2.ms": {
+      "ms": 96,
+      "rows": 20000,
+      "path": "PARALLEL_BATCH"
+    },
+    "incremental.DIRECT_BATCH.batch_par4.ms": {
+      "ms": 100,
+      "rows": 20000,
+      "path": "PARALLEL_BATCH"
+    },
+    "incremental.DIRECT_BATCH.batch_single.ms": {
+      "ms": 148,
+      "rows": 20000,
+      "path": "DIRECT_BATCH"
+    }
+  }
+}

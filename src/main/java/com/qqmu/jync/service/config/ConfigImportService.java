@@ -94,6 +94,9 @@ public class ConfigImportService {
 
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(ConfigImportService.class);
+    /** Optional for hand-built service tests; refreshes runtime tuning after an import. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.settings.SystemTuningService systemTuning;
 
     /** Both singleton configuration rows are created with this id; there is no sequence. */
     private static final long SINGLETON_ID = 1L;
@@ -223,6 +226,14 @@ public class ConfigImportService {
         // cache revision that the HTTPS resolver checks on every request must be bumped here —
         // after the commit, and only when the import did not roll back.
         settingService.markChanged();
+        if (systemTuning != null) {
+            try {
+                systemTuning.refresh();
+            } catch (RuntimeException e) {
+                log.warn("Could not refresh runtime tuning after config import: {}",
+                        e.toString());
+            }
+        }
         // Only after the commit: the schedulers read the imported rows, and a rollback must
         // leave the running process untouched.
         runtime.rearm();

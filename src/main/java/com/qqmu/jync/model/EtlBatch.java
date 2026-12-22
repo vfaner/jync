@@ -78,6 +78,14 @@ public class EtlBatch {
     @Column(name = "timeout_seconds")
     private Integer timeoutSeconds;
 
+    /**
+     * Per-batch member worker override: null follows the global
+     * {@code sync.etl.batch-parallelism}, 1 keeps sequential order, 2..8 runs members in
+     * parallel. Clamped to 1..8 at execution and validated on save.
+     */
+    @Column(name = "parallelism")
+    private Integer parallelism;
+
     @Column(name = "last_run_time")
     private Instant lastRunTime;
 

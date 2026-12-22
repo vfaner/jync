@@ -122,9 +122,36 @@ class EtlBatchRunTest {
             EtlBatchParallelStats.Totals perBatch = EtlBatchParallelStats.snapshot(5L);
             assertThat(perBatch.runs()).isEqualTo(1L);
             assertThat(perBatch.members()).isEqualTo(2L);
+            assertThat(EtlBatchParallelStats.parallelismRunCounts())
+                    .containsEntry(2, 1L);
         } finally {
             EtlBatchParallelStats.clear();
         }
+    }
+
+    @Test
+    void batchParallelismOverrideWinsOverTheGlobalDefault() {
+        SyncProperties properties = new SyncProperties();
+        properties.getEtl().setBatchParallelism(1);
+        ReflectionTestUtils.setField(service, "properties", properties);
+        EtlBatch concurrent = batch(5L);
+        concurrent.setParallelism(2);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(concurrent));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L))
+                .thenReturn(List.of(member(1L), member(2L)));
+        java.util.concurrent.CountDownLatch bothStarted = new java.util.concurrent.CountDownLatch(2);
+        when(taskService.executeWithin(anyLong(), any(), any(), any())).thenAnswer(inv -> {
+            bothStarted.countDown();
+            return bothStarted.await(5, TimeUnit.SECONDS)
+                    ? EtlRunResult.success(1, 1) : EtlRunResult.success(1, 1);
+        });
+
+        service.execute(5L);
+
+        verify(taskService, times(2)).executeWithin(anyLong(), any(), any(), any());
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().getParallelism()).isEqualTo(2);
     }
 
     @Test
@@ -511,6 +538,35 @@ class EtlBatchRunTest {
         assertThat(saved.getMembers()).isEqualTo(2);
         assertThat(saved.getOkCount()).isEqualTo(2);
         assertThat(batch).isNotNull();
+    }
+
+    @Test
+    void retryOfACanceledRunIncludesQueuedMembersThatHaveNoRunRow() throws Exception {
+        stubSubmitBatch(List.of(member(1L), member(2L), member(3L)));
+        EtlBatchRun source = new EtlBatchRun();
+        source.setRunId("run-canceled");
+        source.setBatchId(5L);
+        source.setCanceled(true);
+        source.setSuccess(false);
+        when(batchRunRepository.findById("run-canceled")).thenReturn(Optional.of(source));
+        when(taskService.runsForBatchRun("run-canceled")).thenReturn(List.of(
+                run(1L, true, false, false),
+                run(2L, false, true, false)));
+        when(taskService.executeWithin(anyLong(), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+
+        assertThat(service.submitRetryFailed(5L, "run-canceled")).isTrue();
+
+        ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).execute(queued.capture());
+        queued.getValue().run();
+        verify(taskService, never()).executeWithin(eq(1L), any(), any(), any());
+        verify(taskService).executeWithin(eq(2L), any(), any(), any());
+        verify(taskService).executeWithin(eq(3L), any(), any(), any());
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().getMembers()).isEqualTo(2);
+        assertThat(history.getValue().getOkCount()).isEqualTo(2);
     }
 
     @Test

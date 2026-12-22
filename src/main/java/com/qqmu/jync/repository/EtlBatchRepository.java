@@ -16,6 +16,17 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     boolean existsByTargetKindAndTargetDbId(com.qqmu.jync.model.EtlTargetKind targetKind,
                                             Long targetDbId);
 
+    /** Configured per-batch parallelism overrides grouped by worker count. */
+    interface ParallelismCount {
+        Integer getParallelism();
+
+        long getTotal();
+    }
+
+    @Query("select b.parallelism as parallelism, count(b) as total from EtlBatch b"
+            + " where b.parallelism is not null group by b.parallelism order by b.parallelism")
+    List<ParallelismCount> countParallelismOverrides();
+
     /** Label-only projection; see {@link EtlTaskRepository.NameOption}. */
     interface NameOption {
         Long getId();

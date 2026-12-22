@@ -170,6 +170,28 @@ class EtlBatchServiceTest {
     }
 
     @Test
+    void parallelismIsValidatedAndSaved() {
+        EtlBatch form = form();
+        form.setParallelism(9);
+        assertThatThrownBy(() -> service.saveSettings(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.parallelism.invalid");
+        form.setParallelism(0);
+        assertThatThrownBy(() -> service.saveSettings(form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.parallelism.invalid");
+
+        EtlBatch stored = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(stored));
+        when(batchRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        EtlBatch edit = form();
+        edit.setId(5L);
+        edit.setParallelism(4);
+        EtlBatch saved = service.saveSettings(edit, AccessGuard.system());
+        assertThat(saved.getParallelism()).isEqualTo(4);
+    }
+
+    @Test
     void editingSettingsNeverMovesTheBatchToOtherConnections() {
         EtlBatch stored = batch(5L);
         when(batchRepository.findById(5L)).thenReturn(Optional.of(stored));
@@ -418,6 +440,7 @@ class EtlBatchServiceTest {
     void cloningCopiesSettingsAndMembersIntoADisabledBatch() {
         EtlBatch original = batch(5L);
         original.setDescription("prod load");
+        original.setParallelism(3);
         EtlTask first = member(7L, 5L);
         first.setName("t1");
         first.setTargetTable("t1");
@@ -445,6 +468,7 @@ class EtlBatchServiceTest {
         assertThat(savedBatch.getValue().getDescription()).isEqualTo("prod load");
         assertThat(savedBatch.getValue().getEnabled()).isFalse();
         assertThat(savedBatch.getValue().getSourceDbId()).isEqualTo(1L);
+        assertThat(savedBatch.getValue().getParallelism()).isEqualTo(3);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<EtlTask>> savedTasks = ArgumentCaptor.forClass(List.class);

@@ -136,6 +136,12 @@
                                        min="0" th:value="${batch.timeoutSeconds}">
                                 <div class="help" th:text="#{etl.batch.timeout.hint}">Applied to new members; each table can be adjusted later.</div>
                             </div>
+                            <div class="field">
+                                <label for="parallelism" th:text="#{etl.batch.parallelism}">Parallel members</label>
+                                <input type="number" class="input" id="parallelism" name="parallelism"
+                                       min="1" max="8" th:value="${batch.parallelism}">
+                                <div class="help" th:text="#{etl.batch.parallelism.hint}">Blank follows the global setting; 1 keeps sequential order, 2..8 runs members in parallel.</div>
+                            </div>
                         </div>
 
                         <div class="grid-2">
@@ -235,6 +241,12 @@
                                 <input type="number" class="input" id="timeoutSeconds" name="timeoutSeconds"
                                        min="0" th:value="${batch.timeoutSeconds}">
                                 <div class="help" th:text="#{etl.timeout.hint}">Blank or 0 means no limit.</div>
+                            </div>
+                            <div class="field">
+                                <label for="parallelism" th:text="#{etl.batch.parallelism}">Parallel members</label>
+                                <input type="number" class="input" id="parallelism" name="parallelism"
+                                       min="1" max="8" th:value="${batch.parallelism}">
+                                <div class="help" th:text="#{etl.batch.parallelism.hint}">Blank follows the global setting; 1 keeps sequential order, 2..8 runs members in parallel.</div>
                             </div>
                         </div>
 

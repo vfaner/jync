@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
@@ -130,6 +131,58 @@ class PgCopyBinaryRendererTest {
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_timestamptz")).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "_unknown")).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, null)).isFalse();
+        // H2/multi-dim array spellings must stay on the batched writer, never binary COPY.
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "INTEGER ARRAY")).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.ARRAY, "INTEGER ARRAY ARRAY")).isFalse();
+        assertThatThrownBy(() -> PgCopyBinaryRenderer.renderRow(
+                new Object[]{"{{1,2},{3,NULL}}"},
+                List.of(Types.ARRAY), List.of("_int4")))
+                .hasMessageContaining("multi-dimensional arrays are not supported");
+    }
+
+    @Test
+    void numericSpecialValuesAndTemporalInfinityUsePostgresWireEncoding() throws Exception {
+        assertThat(PgCopyBinaryRenderer.specialNumeric("NaN"))
+                .containsExactly(0, 0, 0, 0, (byte) 0xC0, 0, 0, 0);
+        assertThat(PgCopyBinaryRenderer.specialNumeric("Infinity"))
+                .containsExactly(0, 0, 0, 0, (byte) 0xD0, 0, 0, 0x20);
+        assertThat(PgCopyBinaryRenderer.specialNumeric("-Infinity"))
+                .containsExactly(0, 0, 0, 0, (byte) 0xF0, 0, 0, 0x20);
+        assertThat(PgCopyBinaryRenderer.specialNumeric("+Inf")).isNotNull();
+        assertThat(PgCopyBinaryRenderer.specialNumeric("12.5")).isNull();
+
+        byte[] temporal = PgCopyBinaryRenderer.renderRow(
+                new Object[]{"infinity", "-infinity", "infinity"},
+                List.of(Types.DATE, Types.TIMESTAMP, Types.TIMESTAMP_WITH_TIMEZONE));
+        assertThat(temporal).containsExactly(
+                0, 3,
+                0, 0, 0, 4, 0x7f, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                0, 0, 0, 8, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 8, 0x7f, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff);
+
+        byte[] specials = PgCopyBinaryRenderer.renderRow(
+                new Object[]{"{NaN,Infinity,-Infinity}"},
+                List.of(Types.ARRAY), List.of("_numeric"));
+        assertThat(specials).isNotEmpty();
+    }
+
+    @Test
+    void textArrayDistinguishesEmptyStringFromNullAndQuotedNull() throws Exception {
+        byte[] row = PgCopyBinaryRenderer.renderRow(
+                new Object[]{"{\"\",NULL,\"NULL\"}"},
+                List.of(Types.ARRAY), List.of("_text"));
+        assertThat(row).containsExactly(
+                0, 1,
+                0, 0, 0, 36,
+                0, 0, 0, 1,
+                0, 0, 0, 1,
+                0, 0, 0, 25,
+                0, 0, 0, 3,
+                0, 0, 0, 1,
+                0, 0, 0, 0,
+                (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                0, 0, 0, 4, 'N', 'U', 'L', 'L');
     }
 
     @Test

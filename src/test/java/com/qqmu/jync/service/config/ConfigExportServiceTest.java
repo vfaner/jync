@@ -179,6 +179,37 @@ class ConfigExportServiceTest {
     }
 
     @Test
+    @DisplayName("runtime tuning and per-target threshold overrides are exported")
+    void runtimeTuningOverridesAreExported() throws Exception {
+        com.qqmu.jync.model.SystemSetting scalar = new com.qqmu.jync.model.SystemSetting();
+        scalar.setKey("sync.incremental-parallel-min-rows");
+        scalar.setValue("5000");
+        scalar.setUpdatedAt(Instant.now());
+        systemSettings.save(scalar);
+        com.qqmu.jync.model.SystemSetting target = new com.qqmu.jync.model.SystemSetting();
+        target.setKey("sync.incremental-parallel-min-rows-by-target.OPENGAUSS");
+        target.setValue("7000");
+        target.setUpdatedAt(Instant.now());
+        systemSettings.save(target);
+        com.qqmu.jync.model.SystemSetting etl = new com.qqmu.jync.model.SystemSetting();
+        etl.setKey("sync.etl.batch-parallelism");
+        etl.setValue("4");
+        etl.setUpdatedAt(Instant.now());
+        systemSettings.save(etl);
+
+        String exported = json(entriesOf(export(false)), "config/system-settings.json")
+                .toString();
+
+        assertThat(exported)
+                .contains("sync.incremental-parallel-min-rows")
+                .contains("5000")
+                .contains("sync.incremental-parallel-min-rows-by-target.OPENGAUSS")
+                .contains("7000")
+                .contains("sync.etl.batch-parallelism")
+                .contains("\"4\"");
+    }
+
+    @Test
     @DisplayName("state entries appear only when the export asks for them")
     void stateIsOptional() throws IOException {
         assertThat(entriesOf(export(true)).keySet())

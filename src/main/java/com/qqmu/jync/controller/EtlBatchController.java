@@ -55,6 +55,8 @@ public class EtlBatchController {
     private EtlProgressStore progressStore;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.kafka.KafkaTargetService kafkaTargets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.config.SyncProperties properties;
 
     public EtlBatchController(EtlBatchService etlBatchService, EtlTaskService etlTaskService) {
         this.etlBatchService = etlBatchService;
@@ -182,6 +184,8 @@ public class EtlBatchController {
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
+        model.addAttribute("globalBatchParallelism",
+                properties == null ? 1 : properties.getEtl().getBatchParallelism());
         return "etl-live".equals(fragment) ? "etl-batch-detail :: #etl-live" : "etl-batch-detail";
     }
 

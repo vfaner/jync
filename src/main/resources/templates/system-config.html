@@ -789,8 +789,13 @@
                                 <th th:text="#{systemConfig.tuning.range}">Range</th>
                             </tr>
                             </thead>
-                            <tbody>
-                            <tr th:each="item : ${tuningItems}">
+                            <tbody th:each="group : ${tuningGroups}">
+                            <tr>
+                                <td colspan="4" class="small"
+                                    style="background:var(--surface-2);font-weight:600"
+                                    th:text="#{'systemConfig.tuning.group.' + group.key}">Group</td>
+                            </tr>
+                            <tr th:each="item : ${group.value}">
                                 <td class="mono small" th:text="${item.key()}">sync.batch-size</td>
                                 <td>
                                     <form method="post" th:action="@{/system-config/tuning}"

@@ -166,6 +166,24 @@ class SystemTuningServiceTest {
     }
 
     @Test
+    void externalRuntimeTuningAndTargetOverridesConvergeOnRefresh() {
+        rows.put("sync.incremental-parallel-min-rows", "4000");
+        rows.put("sync.incremental-parallel-min-rows-by-target.OPENGAUSS", "7000");
+        rows.put("sync.etl.batch-parallelism", "3");
+
+        tuning.refresh();
+
+        assertThat(properties.getIncrementalParallelMinRows()).isEqualTo(4000);
+        assertThat(properties.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.POSTGRESQL)).isEqualTo(4000);
+        assertThat(properties.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.OPENGAUSS)).isEqualTo(7000);
+        assertThat(properties.getEtl().getBatchParallelism()).isEqualTo(3);
+        assertThat(tuning.targetOverrides()).singleElement()
+                .satisfies(item -> assertThat(item.value()).isEqualTo("7000"));
+    }
+
+    @Test
     void anotherNodesWriteConvergesOnRefresh() {
         rows.put("sync.full-load-fetch-size", "5000");
 

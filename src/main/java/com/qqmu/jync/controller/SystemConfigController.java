@@ -150,13 +150,40 @@ public class SystemConfigController {
         model.addAttribute("securityPolicy", policy);
         model.addAttribute("baselineChecks", baselineChecks(policy, https, request));
         if (systemTuning != null) {
-            model.addAttribute("tuningItems", systemTuning.items());
+            var tuningItems = systemTuning.items();
+            model.addAttribute("tuningItems", tuningItems);
+            java.util.Map<String, java.util.List<com.qqmu.jync.service.settings.SystemTuningService.Item>>
+                    tuningGroups = new java.util.LinkedHashMap<>();
+            for (var item : tuningItems) {
+                tuningGroups.computeIfAbsent(tuningGroup(item.key()),
+                        ignored -> new java.util.ArrayList<>()).add(item);
+            }
+            model.addAttribute("tuningGroups", tuningGroups);
             model.addAttribute("tuningTargetOverrides", systemTuning.targetOverrides());
         }
         model.addAttribute("tuningTargetTypes",
                 java.util.Arrays.stream(com.qqmu.jync.model.DatabaseType.values())
                         .map(Enum::name).toList());
         return "system-config";
+    }
+
+    private static String tuningGroup(String key) {
+        if (key == null) {
+            return "core";
+        }
+        if (key.contains("incremental")) {
+            return "incremental";
+        }
+        if (key.startsWith("sync.etl.")) {
+            return "etl";
+        }
+        if (key.startsWith("sync.cdc.")) {
+            return "cdc";
+        }
+        if (key.contains("pool") || key.contains("fanout")) {
+            return "pool";
+        }
+        return "core";
     }
 
     /**

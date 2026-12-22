@@ -101,6 +101,8 @@ class ConfigImportServiceTest {
     private SyncProperties syncProperties;
     @Autowired
     private com.qqmu.jync.service.settings.SystemSettingService settingService;
+    @Autowired
+    private com.qqmu.jync.service.settings.SystemTuningService systemTuning;
     // Mocked so an import in this test does not start real schedulers; the re-arm behaviour
     // itself is covered by ConfigImportRuntimeTest.
     @MockitoBean
@@ -877,6 +879,36 @@ class ConfigImportServiceTest {
                     // so it must record when, exactly as a page save does.
                     assertThat(restored.getUpdatedAt()).isNotNull();
                 });
+    }
+
+    @Test
+    @DisplayName("runtime tuning and per-target threshold overrides round-trip through the package")
+    void runtimeTuningOverridesRoundTrip() {
+        seedAdmin();
+        systemSettings.save(setting("sync.incremental-parallel-min-rows", "5000"));
+        systemSettings.save(setting("sync.incremental-parallel-min-rows-by-target.OPENGAUSS",
+                "7000"));
+        systemSettings.save(setting("sync.etl.batch-parallelism", "4"));
+
+        byte[] pkg = export(false).bytes();
+        wipeConfiguration();
+        importService.importPackage(pkg, PASSPHRASE, true);
+
+        assertThat(systemSettings.findById("sync.incremental-parallel-min-rows")).get()
+                .satisfies(row -> assertThat(row.getValue()).isEqualTo("5000"));
+        assertThat(systemSettings.findById(
+                "sync.incremental-parallel-min-rows-by-target.OPENGAUSS")).get()
+                .satisfies(row -> assertThat(row.getValue()).isEqualTo("7000"));
+        assertThat(systemSettings.findById("sync.etl.batch-parallelism")).get()
+                .satisfies(row -> assertThat(row.getValue()).isEqualTo("4"));
+        // The import refreshes runtime tuning immediately instead of waiting for the 30s poll.
+        assertThat(syncProperties.getIncrementalParallelMinRows()).isEqualTo(5000);
+        assertThat(syncProperties.incrementalParallelMinRowsFor(
+                com.qqmu.jync.model.DatabaseType.OPENGAUSS)).isEqualTo(7000);
+        assertThat(syncProperties.getEtl().getBatchParallelism()).isEqualTo(4);
+        // Restore the shared test context's runtime tuning for later tests.
+        wipeConfiguration();
+        systemTuning.refresh();
     }
 
     @Test

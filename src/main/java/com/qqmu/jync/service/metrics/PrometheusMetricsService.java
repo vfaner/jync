@@ -53,6 +53,12 @@ public class PrometheusMetricsService {
     /** Optional for the same reason; exposes the effective runtime tuning whitelist. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.SystemTuningService tuning;
+    /** Optional for the same reason; parses project configs for the override gauge. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.task.SyncContextFactory contextFactory;
+    /** Optional for the same reason; exposes configured ETL batch parallelism overrides. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlBatchRepository etlBatchRepository;
 
     public PrometheusMetricsService(DbMetricSampleRepository dbSamples,
                                     TaskMetricSampleRepository taskSamples,
@@ -352,6 +358,42 @@ public class PrometheusMetricsService {
             sample(out, "jync_etl_batch_parallelism_configured", "",
                     number(properties.getEtl().getBatchParallelism()));
         }
+        if (contextFactory != null && projectRepository != null) {
+            List<ProjectRepository.IdNameConfig> projects;
+            try {
+                projects = projectRepository.findAllIdNameConfig();
+            } catch (RuntimeException e) {
+                projects = List.of();
+            }
+            List<String[]> overridden = new ArrayList<>();
+            for (ProjectRepository.IdNameConfig project : projects) {
+                if (project == null || project.getId() == null
+                        || project.getSyncConfig() == null
+                        || project.getSyncConfig().isBlank()) {
+                    continue;
+                }
+                try {
+                    var config = contextFactory.parseConfigJson(project.getSyncConfig());
+                    Integer value = config == null ? null
+                            : config.getIncrementalParallelMinRows();
+                    if (value != null) {
+                        overridden.add(new String[]{
+                                labels(project.getId(), project.getName()),
+                                number(Math.max(0, value))});
+                    }
+                } catch (RuntimeException ignored) {
+                    // An unreadable project config is skipped; other projects still export.
+                }
+            }
+            if (!overridden.isEmpty()) {
+                heading(out, "jync_project_incremental_parallel_min_rows_override", "gauge",
+                        "Per-project incremental parallel row threshold override (0 disables).");
+                for (String[] row : overridden) {
+                    sample(out, "jync_project_incremental_parallel_min_rows_override",
+                            row[0], row[1]);
+                }
+            }
+        }
     }
 
     private static String durationSeconds(long nanos) {
@@ -418,6 +460,33 @@ public class PrometheusMetricsService {
             sample(out, "jync_etl_batch_parallel_members_total", "", number(parallel.members()));
             sample(out, "jync_etl_batch_parallel_queue_wait_seconds_total", "",
                     durationSeconds(parallel.queueWaitNanos()));
+        }
+        Map<Integer, Long> workers = EtlBatchParallelStats.parallelismRunCounts();
+        if (!workers.isEmpty()) {
+            heading(out, "jync_etl_batch_parallelism_runs_total", "counter",
+                    "ETL batch parallel runs by configured member worker count.");
+            workers.forEach((count, runs) -> sample(out,
+                    "jync_etl_batch_parallelism_runs_total",
+                    label("workers", count), number(runs)));
+        }
+        if (etlBatchRepository != null) {
+            List<com.qqmu.jync.repository.EtlBatchRepository.ParallelismCount> overrides;
+            try {
+                overrides = etlBatchRepository.countParallelismOverrides();
+            } catch (RuntimeException e) {
+                overrides = List.of();
+            }
+            if (!overrides.isEmpty()) {
+                heading(out, "jync_etl_batch_parallelism_override_batches", "gauge",
+                        "ETL batches with an explicit per-batch parallelism override.");
+                for (var override : overrides) {
+                    if (override.getParallelism() != null) {
+                        sample(out, "jync_etl_batch_parallelism_override_batches",
+                                label("parallelism", override.getParallelism()),
+                                number(override.getTotal()));
+                    }
+                }
+            }
         }
     }
 

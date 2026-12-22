@@ -101,8 +101,20 @@ class PrometheusMetricsServiceTest {
                 new com.qqmu.jync.service.settings.SystemTuningService.Item(
                         "sync.adaptive-chunk-size", "true", "true", false, "BOOLEAN",
                         null, null)));
+        com.qqmu.jync.service.task.SyncContextFactory contextFactory =
+                mock(com.qqmu.jync.service.task.SyncContextFactory.class);
+        com.qqmu.jync.repository.ProjectRepository.IdNameConfig project =
+                mock(com.qqmu.jync.repository.ProjectRepository.IdNameConfig.class);
+        when(project.getId()).thenReturn(9L);
+        when(project.getName()).thenReturn("orders");
+        when(project.getSyncConfig()).thenReturn("{}");
+        com.qqmu.jync.dto.SyncConfig projectConfig = new com.qqmu.jync.dto.SyncConfig();
+        projectConfig.setIncrementalParallelMinRows(0);
+        when(contextFactory.parseConfigJson("{}")).thenReturn(projectConfig);
+        when(projectRepository.findAllIdNameConfig()).thenReturn(List.of(project));
         ReflectionTestUtils.setField(service, "properties", properties);
         ReflectionTestUtils.setField(service, "tuning", tuning);
+        ReflectionTestUtils.setField(service, "contextFactory", contextFactory);
 
         String body = service.scrape();
 
@@ -111,7 +123,9 @@ class PrometheusMetricsServiceTest {
                 .contains("jync_system_tuning_value{key=\"sync.adaptive-chunk-size\"} 1")
                 .contains("jync_incremental_parallel_min_rows_effective{target=\"POSTGRESQL\"} 3000")
                 .contains("jync_incremental_parallel_min_rows_effective{target=\"OPENGAUSS\"} 7000")
-                .contains("jync_etl_batch_parallelism_configured 4");
+                .contains("jync_etl_batch_parallelism_configured 4")
+                .contains("jync_project_incremental_parallel_min_rows_override"
+                        + "{project=\"orders\",project_id=\"9\"} 0");
     }
 
     @Test
@@ -181,9 +195,17 @@ class PrometheusMetricsServiceTest {
         try {
             EtlPathStats.record(7L, EtlPathStats.Path.PG_COPY, EtlPathStats.Reason.FALLBACK,
                     40L, 35L, 2_000_000_000L);
-            EtlBatchParallelStats.recordRun();
+            EtlBatchParallelStats.recordRun(null, 2);
             EtlBatchParallelStats.recordMemberQueueWait(500_000_000L);
             EtlBatchParallelStats.recordMemberQueueWait(1_000_000_000L);
+            com.qqmu.jync.repository.EtlBatchRepository batchRepository =
+                    mock(com.qqmu.jync.repository.EtlBatchRepository.class);
+            com.qqmu.jync.repository.EtlBatchRepository.ParallelismCount override =
+                    mock(com.qqmu.jync.repository.EtlBatchRepository.ParallelismCount.class);
+            when(override.getParallelism()).thenReturn(3);
+            when(override.getTotal()).thenReturn(2L);
+            when(batchRepository.countParallelismOverrides()).thenReturn(List.of(override));
+            ReflectionTestUtils.setField(service, "etlBatchRepository", batchRepository);
 
             String body = service.scrape();
 
@@ -197,7 +219,10 @@ class PrometheusMetricsServiceTest {
                     .contains("jync_etl_fallback_total{reason=\"FALLBACK\"} 1")
                     .contains("jync_etl_batch_parallel_runs_total 1")
                     .contains("jync_etl_batch_parallel_members_total 2")
-                    .contains("jync_etl_batch_parallel_queue_wait_seconds_total 1.5");
+                    .contains("jync_etl_batch_parallel_queue_wait_seconds_total 1.5")
+                    .contains("jync_etl_batch_parallelism_runs_total{workers=\"2\"} 1")
+                    .contains("jync_etl_batch_parallelism_override_batches"
+                            + "{parallelism=\"3\"} 2");
         } finally {
             EtlPathStats.clear();
             EtlBatchParallelStats.clear();
