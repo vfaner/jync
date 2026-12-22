@@ -31,7 +31,7 @@ public class EtlRunRecovery {
     /** 心跳超过这个时长才视为“上一个进程留下的”；运行中的节点每几秒刷新一次。 */
     static final Duration STALE_AFTER = Duration.ofMinutes(2);
 
-    private static final String DETAIL = "interrupted by application restart";
+    private static final String DETAIL = "error.etl.run.interruptedByRestart";
 
     private final EtlProgressRepository progressRepository;
     private final EtlTaskService taskService;

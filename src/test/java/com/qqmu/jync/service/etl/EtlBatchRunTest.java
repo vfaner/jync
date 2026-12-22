@@ -262,6 +262,27 @@ class EtlBatchRunTest {
         assertThat(run.getSuccess()).isTrue();
     }
 
+    /**
+     * Canceling one member stops the serial batch, but the batch itself was not canceled
+     * through its own handle. It must still be recorded as CANCELED, never SUCCESS with the
+     * unrun members silently missing.
+     */
+    @Test
+    void aMemberCanceledInSerialModeMarksTheBatchCanceled() {
+        stubBatchAndMembers(List.of(member(1L), member(2L), member(3L)));
+        when(taskService.executeWithin(eq(1L), any(), any(), any()))
+                .thenReturn(EtlRunResult.canceled(2, 1, "error.etl.cancelled"));
+
+        service.execute(5L);
+
+        verify(taskService, never()).executeWithin(eq(2L), any(), any(), any());
+        ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
+        verify(batchRepository).save(saved.capture());
+        assertThat(saved.getValue().getLastRunSuccess()).isFalse();
+        assertThat(saved.getValue().getLastRunResult()).startsWith("CANCELED")
+                .contains("error.etl.cancelled");
+    }
+
     @Test
     void aScheduledBatchRecordsTheScheduleTrigger() {
         stubBatchAndMembers(List.of(member(1L)));

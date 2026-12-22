@@ -8866,7 +8866,9 @@ public class DataSyncService {
                                 sqlColumns, List.of());
                 if (stagingTable != null && properties.isOracleDirectPathBaseline()
                         && !emulated && ctx.getTargetConfig() != null
-                        && ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE) {
+                        && (ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE
+                            || ctx.getTargetConfig().effectiveType()
+                                    == DatabaseType.YASHANDB)) {
                     // The staging table is empty and trigger-free: the direct-path hint is
                     // exactly as safe there as on the empty-target INSERT shortcut.
                     writeUpsertSql = targetDialect.directPathInsertSql(writeUpsertSql);

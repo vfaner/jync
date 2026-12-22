@@ -56,7 +56,8 @@ public final class MongoFilterParser {
         if (value instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (BLOCKED.contains(String.valueOf(entry.getKey()))) {
-                    throw new MongoFilterException("error.etl.mongo.filter.blocked");
+                    throw new MongoFilterException("error.etl.mongo.filter.blocked",
+                            String.valueOf(entry.getKey()));
                 }
                 scan(entry.getValue(), depth + 1);
             }

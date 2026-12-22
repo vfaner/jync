@@ -317,8 +317,9 @@ public class LogMinerSession implements AutoCloseable {
                 continue;
             }
             String accumulated;
-            boolean maybeComplete = endsWithTerminator(sqlRedo);
-            boolean complete = maybeComplete && endsComplete(sqlRedo);
+            int terminatorEnd = terminatorEnd(sqlRedo);
+            boolean maybeComplete = terminatorEnd >= 0;
+            boolean complete = maybeComplete && endsComplete(sqlRedo, terminatorEnd);
             if (pending.isEmpty() && complete) {
                 // Most rows are one complete statement: skip the pending-map lookup/hash.
                 accumulated = sqlRedo;
@@ -369,11 +370,16 @@ public class LogMinerSession implements AutoCloseable {
     }
 
     private static boolean endsWithTerminator(CharSequence text) {
+        return terminatorEnd(text) >= 0;
+    }
+
+    /** Index of the trailing statement terminator after whitespace, or -1. */
+    private static int terminatorEnd(CharSequence text) {
         int end = text.length() - 1;
         while (end >= 0 && Character.isWhitespace(text.charAt(end))) {
             end--;
         }
-        return end >= 0 && text.charAt(end) == ';';
+        return end >= 0 && text.charAt(end) == ';' ? end : -1;
     }
 
     /**
@@ -383,13 +389,12 @@ public class LogMinerSession implements AutoCloseable {
      * 引号不参与计数。
      */
     static boolean endsComplete(CharSequence text) {
-        int end = text.length() - 1;
-        while (end >= 0 && Character.isWhitespace(text.charAt(end))) {
-            end--;
-        }
-        if (end < 0 || text.charAt(end) != ';') {
-            return false;
-        }
+        int end = terminatorEnd(text);
+        return end >= 0 && endsComplete(text, end);
+    }
+
+    /** Quote-aware completion check given the already-located trailing ';' index. */
+    private static boolean endsComplete(CharSequence text, int end) {
         boolean inSingle = false;
         boolean inDouble = false;
         for (int i = 0; i < end; i++) {

@@ -534,3 +534,20 @@ app:
 - 本地账号默认保留为应急入口 `/login/local`。关闭前必须先启用并配置好外部认证；关闭后 `POST /login` 也会被拒绝。
 - **恢复本地登录**：以 `JYN_RESET_LOGIN=true` 启动一次（等价于 `app.login.reset-on-startup: true`），Jync 会重新打开本地登录并保存；登录后修好外部配置，去掉变量并改回 `false` 重启。
 - 嵌入 iframe 需要 HTTPS，并同时设置 `JYN_COOKIE_SECURE=true` 与 `JYN_COOKIE_SAME_SITE=None`。
+
+## 高吞吐与日志追平推荐配置
+
+当 CDC 出现日志积压、全量基线耗时较长，或增量轮询窗口较大时，可按连接池容量按引擎调整以下参数（均支持运行时调优，建议逐项观察源/目标 CPU、连接池等待和延迟）：
+
+| 场景 | 推荐配置 |
+|---|---|
+| 全量/增量大表并行 | `sync.full-load-parallelism: 4`、`sync.max-concurrent-tables: 2`（确保源/目标连接池至少 `1 + 表并发 × 单表并行`）；宽表保持 `adaptive-chunk-size=true`，按 `chunk-target-bytes` 自动缩块 |
+| 轮询增量大窗口 | 按目标库开启 `sync.incremental-parallel-min-rows-by-target.<TYPE>`（先 10000 左右，小窗口已自动收敛到最少 2 worker）；配置需要快速合入的批量目标启用 `sync.incremental-bulk-target-types` 或按目标阈值 |
+| MySQL binlog 追平 | 保持 `sync.cdc.mysql-group-commit=true`，按事务/行数调整 `group-commit-transactions`、`group-commit-max-rows` 和 `apply-batch-size`；目标连接池有余量时开启并行 apply |
+| PostgreSQL/GaussDB 逻辑复制 | 优先 `streaming=true` + `pgoutput`（Kingbase 用 `kingbase-streaming`）；追平大事务时增大 `batch-size`、`max-rows-per-cycle` 和 `apply-batch-size`；小事务多时可设置 `streaming-group-commit-linger-ms` 换取更高提交合并率 |
+| Oracle/DM LogMiner | 保持 `group-commit=true`，按事务批大小调整 `batch-size`、`group-commit-transactions`、`group-commit-max-rows`；DM 开启归档自动切换并保证归档目录可读；Oracle 仅在目标无 INSERT 触发器时使用 `oracle-direct-path-baseline` |
+| SQL Server CDC | 保持 `group-commit=true`，按追平窗口调整 `max-rows-per-cycle`、`apply-batch-size` 和 `jdbc-parallel-apply-workers`；源库 Agent 与 CDC cleanup 保留时间必须覆盖全量/停机窗口 |
+| Yashan YStream | 保持流式服务运行与 `group-commit=true`；大事务追平时按 `group-commit-max-rows` / `group-commit-flush-ms` 平衡延迟与提交合并，连接池需为并行 apply 留余量 |
+| 全量目标专有写入 | PG/Kingbase 保持 COPY（优先 binary）；MySQL 保持 `mysql-load-data-baseline`（需 `local_infile=ON`）；SQL Server 保持 `mssql-bulk-baseline`；Oracle/Yashan 使用直接路径提示（目标带 INSERT 触发器时关闭 `oracle-direct-path-baseline`） |
+
+> 吞吐不是越大越好：所有并行度都受连接池和源库/目标库容量约束，`max-pool-size` 不足时优先增加单连接批量/并行 worker 只会增加等待；调整后观察 CDC 的 `jdbc_parallel_apply_fallback_total`、增量路径 fallback 和连接池饱和指标。

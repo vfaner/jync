@@ -1183,7 +1183,14 @@ public class EtlWorkflowController {
         String head = colon > 0 ? key.substring(0, colon) : key;
         String suffix = colon > 0 ? key.substring(colon + 1) : "";
         String text = messages.getMessage(head, null, head, LocaleContextHolder.getLocale());
-        return suffix.isEmpty() ? text : text + ": " + suffix;
+        if (suffix.isEmpty()) {
+            return text;
+        }
+        if (text.contains("{0}")) {
+            return messages.getMessage(head, new Object[]{suffix}, text,
+                    LocaleContextHolder.getLocale());
+        }
+        return text + ": " + suffix;
     }
 
     /**

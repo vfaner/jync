@@ -193,6 +193,26 @@ class EtlTaskServiceExecuteWithinTest {
         assertThat(captor.getValue()).isInstanceOf(EtlConnections.class);
     }
 
+    /**
+     * A concurrent edit can make the task update fail on @Version. The finished run's history
+     * row must still be saved rather than lost with the task conflict.
+     */
+    @Test
+    void aTaskUpdateConflictStillRecordsTheRunHistory() {
+        EtlTask task = task(7L);
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(task));
+        stubConnections();
+        EtlConnectionProvider connections = mock(EtlConnectionProvider.class);
+        when(runner.run(eq(task), any(), any(), same(connections), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(2, 2));
+        when(taskRepository.save(any())).thenThrow(new RuntimeException("optimistic lock"));
+
+        service.executeWithin(7L, connections);
+
+        verify(runRepository).save(any());
+        verify(taskRepository, org.mockito.Mockito.atLeastOnce()).save(any());
+    }
+
     @Test
     void recordFailureLeavesAFailedRunBehind() {
         EtlTask task = task(7L);

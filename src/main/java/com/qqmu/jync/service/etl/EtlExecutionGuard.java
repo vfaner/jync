@@ -57,7 +57,16 @@ public class EtlExecutionGuard {
         return thread;
     });
 
-    private final Set<String> running = ConcurrentHashMap.newKeySet();
+    /**
+     * Local keys held by this process mapped to the acquisition generation. The generation
+     * lets a renewal that was already in flight when the key was released and re-acquired
+     * avoid marking the new run as having lost its lease.
+     */
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> running =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final java.util.concurrent.atomic.AtomicLong acquisitionSequence =
+            new java.util.concurrent.atomic.AtomicLong();
 
     /** Keys whose lease another node has taken; warned about once, never renewed again. */
     private final Set<String> lostLeases = ConcurrentHashMap.newKeySet();
@@ -121,15 +130,18 @@ public class EtlExecutionGuard {
             // with the node taking over, or worse, be interrupted by the shutdown.
             return false;
         }
-        if (!running.add(key)) {
+        long generation = acquisitionSequence.incrementAndGet();
+        if (running.putIfAbsent(key, generation) != null) {
             return false;
         }
         if (leaseStore == null) {
+            lostLeases.remove(key);
             return true;
         }
         try {
             if (!leaseStore.exists(key)) {
                 leaseStore.insert(key, ownerId, LEASE_TTL_MS);
+                lostLeases.remove(key);
                 startWatchdog();
                 return true;
             }
@@ -138,12 +150,12 @@ public class EtlExecutionGuard {
                 startWatchdog();
                 return true;
             }
-            running.remove(key);
+            running.remove(key, generation);
             log.info("ETL key {} is held by another node; refusing to start a second run", key);
             return false;
         } catch (RuntimeException e) {
             // Includes losing the insert race: the other owner's row is the truth.
-            running.remove(key);
+            running.remove(key, generation);
             log.warn("Could not take the ETL lease for {} (another node may be running it); "
                     + "refusing to start: {}", key, e.getMessage());
             return false;
@@ -279,7 +291,7 @@ public class EtlExecutionGuard {
 
     private java.util.Set<Long> runningIds(String prefix) {
         java.util.Set<Long> ids = new java.util.HashSet<>();
-        for (String key : running) {
+        for (String key : running.keySet()) {
             if (key.startsWith(prefix)) {
                 try {
                     ids.add(Long.parseLong(key.substring(prefix.length())));
@@ -297,7 +309,7 @@ public class EtlExecutionGuard {
     }
 
     public boolean isRunning(String key) {
-        return running.contains(key);
+        return running.containsKey(key);
     }
 
     /**
@@ -314,7 +326,7 @@ public class EtlExecutionGuard {
     }
 
     public boolean isLeased(String key) {
-        if (running.contains(key)) {
+        if (running.containsKey(key)) {
             return true;
         }
         if (leaseStore == null) {
@@ -355,7 +367,7 @@ public class EtlExecutionGuard {
             return live;
         }
         for (String key : keys) {
-            if (running.contains(key)) {
+            if (running.containsKey(key)) {
                 live.add(key);
             }
         }
@@ -383,7 +395,9 @@ public class EtlExecutionGuard {
         if (leaseStore == null) {
             return;
         }
-        for (String key : running) {
+        for (java.util.Map.Entry<String, Long> entry : running.entrySet()) {
+            String key = entry.getKey();
+            long generation = entry.getValue();
             if (lostLeases.contains(key)) {
                 continue;
             }
@@ -395,9 +409,10 @@ public class EtlExecutionGuard {
                 log.warn("Could not renew the ETL lease for {}: {}", key, e.getMessage());
                 continue;
             }
-            // release() may have removed the key while the renewal was in flight; that is a
-            // normal finish, not a lost lease.
-            if (!renewed && running.contains(key) && lostLeases.add(key)) {
+            // release() may have removed the key — or a same-owner run acquired it again —
+            // while the renewal was in flight; that is not a lost lease for the new run.
+            if (!renewed && Long.valueOf(generation).equals(running.get(key))
+                    && lostLeases.add(key)) {
                 log.warn("The ETL lease for {} was taken over by another node; the run here "
                         + "continues but is no longer exclusive", key);
             }

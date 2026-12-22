@@ -6,7 +6,18 @@ package com.qqmu.jync.service.etl.mongo;
  */
 public class MongoFilterException extends IllegalArgumentException {
 
+    private final String detail;
+
     public MongoFilterException(String messageKey) {
+        this(messageKey, null);
+    }
+
+    public MongoFilterException(String messageKey, String detail) {
         super(messageKey);
+        this.detail = detail;
+    }
+
+    public String detail() {
+        return detail;
     }
 }

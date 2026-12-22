@@ -2,6 +2,7 @@
 <html xmlns:th="http://www.thymeleaf.org">
 <body>
 <th:block th:fragment="block" th:remove="tag">
+<div data-role="etl-sql-scripts" th:hidden="${targetKafka}">
 <div class="field">
     <label for="preSql" th:text="#{etl.preSql}">Pre-sql (before load)</label>
     <textarea class="input mono sql-edit" id="preSql" name="preSql" rows="2"
@@ -16,6 +17,7 @@
               wrap="off" spellcheck="false"
               th:text="${task.postSql}"></textarea>
     <div class="help" th:text="#{etl.postSql.hint}">Optional: runs on the target database after the load and commits immediately, e.g. UPDATE target SET total = amount + tax.</div>
+</div>
 </div>
 
 <!--/* 三个写入方式专属字段：首屏由服务端按已保存的模式渲染可见性，切换下拉由 app.js

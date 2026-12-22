@@ -8,7 +8,10 @@
     <textarea class="input mono" id="variables" name="variables" rows="3"
               wrap="off" spellcheck="false"
               th:text="${task.variables}"></textarea>
-    <div class="help" th:text="#{etl.variables.hint}">Optional: one name=value per line, referenced as ${name} in the extraction SQL, pre-sql, post-sql or the range condition.</div>
+    <div class="help" th:text="#{etl.variables.hint}">Optional: one name=value per line; reference ${name} in the extraction SQL, pre-SQL, post-SQL or the range condition. Values are inserted verbatim, without quotes.</div>
+    <div class="help" th:text="#{etl.variables.builtinsHint}">Built-in variables are available without defining them.</div>
+    <div class="help" th:text="#{etl.variables.progressHint}">Run progress variables.</div>
+    <div class="help" th:text="#{etl.variables.notesHint}">Only ASCII-identifier references are replaced.</div>
 </div>
 </body>
 </html>

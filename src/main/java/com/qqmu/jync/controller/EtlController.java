@@ -547,11 +547,33 @@ public class EtlController {
         }
         model.addAttribute("kafkaTargetNames", kafkaNames);
         model.addAttribute("writeModes", EtlWriteMode.values());
-        boolean targetIotdb = task != null && task.getTargetDbId() != null
-                && task.getTargetKindOrDefault() == EtlTargetKind.JDBC
-                && connections.stream().anyMatch(db -> task.getTargetDbId().equals(db.getId())
-                        && db.effectiveType() == DatabaseType.IOTDB);
+        boolean kafkaTarget = task != null
+                && task.getTargetKindOrDefault() == EtlTargetKind.KAFKA;
+        DatabaseType targetType = null;
+        if (!kafkaTarget && task != null && task.getTargetDbId() != null) {
+            for (DatabaseConfig db : connections) {
+                if (task.getTargetDbId().equals(db.getId())) {
+                    targetType = db.effectiveType();
+                    break;
+                }
+            }
+        }
+        boolean targetTdengine = targetType == DatabaseType.TDENGINE;
+        boolean targetIotdb = targetType == DatabaseType.IOTDB;
         model.addAttribute("targetIotdb", targetIotdb);
+        model.addAttribute("targetTdengine", targetTdengine);
+        model.addAttribute("targetKafka", kafkaTarget);
+        model.addAttribute("targetTypeName", kafkaTarget ? "KAFKA"
+                : targetTdengine ? "TDENGINE" : targetIotdb ? "IOTDB" : "JDBC");
+        model.addAttribute("targetNoticeKey", kafkaTarget ? "etl.form.notice.kafka"
+                : targetTdengine ? "etl.form.notice.tdengine"
+                : targetIotdb ? "etl.form.notice.iotdb" : "etl.form.notice");
+        model.addAttribute("targetTableHintKey", kafkaTarget ? "etl.targetTable.kafka.hint"
+                : targetTdengine ? "etl.targetTable.hint.tdengine"
+                : targetIotdb ? "etl.targetTable.hint.iotdb" : "etl.targetTable.hint");
+        model.addAttribute("writeModeHintKey", kafkaTarget ? "etl.writeMode.hint.kafka"
+                : targetTdengine ? "etl.writeMode.hint.tdengine"
+                : targetIotdb ? "etl.writeMode.hint.iotdb" : "etl.writeMode.hint");
         // The form shows the SQL box or the Mongo fields, never both. Render the half the
         // task actually uses on the first paint rather than letting app.js correct it, which
         // would flash an empty extraction box at a Mongo operator.
@@ -566,8 +588,6 @@ public class EtlController {
         model.addAttribute("rangeApplicable", mode == EtlWriteMode.RANGE_OVERWRITE);
         // Kafka events always need a key, even in append mode, and Kafka rejects a resume key
         // or range condition (there is no target table and no persisted consumer position).
-        boolean kafkaTarget = task != null
-                && task.getTargetKindOrDefault() == EtlTargetKind.KAFKA;
         // Same rule the runner and the save use, so a mode cannot show a field it never reads.
         model.addAttribute("resumeApplicable",
                 !kafkaTarget && mode != null && mode.supportsResume());

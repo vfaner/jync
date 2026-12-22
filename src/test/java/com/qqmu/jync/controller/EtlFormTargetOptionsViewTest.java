@@ -163,6 +163,30 @@ class EtlFormTargetOptionsViewTest {
     }
 
     @Test
+    void aTdengineTargetShowsItsOwnNoticeAndWriteModeHint() throws Exception {
+        EtlTask task = new EtlTask();
+        task.setId(8L);
+        task.setName("tdengine-copy");
+        task.setSourceDbId(1L);
+        task.setTargetDbId(2L);
+        task.setSourceSql("SELECT id FROM src");
+        task.setTargetTable("dst");
+        task.setWriteMode(EtlWriteMode.APPEND);
+        when(etlTaskService.findById(8L)).thenReturn(Optional.of(task));
+        when(etlTaskService.connections()).thenReturn(List.of(
+                connection(1L, "mysql-src", DatabaseType.MYSQL, ConnectionRole.SOURCE),
+                connection(2L, "td-dst", DatabaseType.TDENGINE, ConnectionRole.TARGET)));
+
+        String page = html(mvc.perform(get("/etl/8/edit")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk()));
+
+        assertThat(page).contains("TDengine 目标不会自动建表")
+                .contains("TDengine 目标不支持主键更新")
+                .contains("data-tdengine-allowed=\"false\"");
+    }
+
+    @Test
     void theUpsertOptionAndItsKeyColumnsAreRenderedOnTheEditPage() throws Exception {
         EtlTask task = new EtlTask();
         task.setId(7L);

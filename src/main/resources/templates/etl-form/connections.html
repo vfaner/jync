@@ -66,7 +66,7 @@
 
 <!-- 成员：连接由批次锁定，只回传原值（服务端也拒绝改动）。 -->
 <div class="grid-2" th:if="${task.batchId != null}"
-     th:attr="data-locked-target-type=${targetIotdb ? 'IOTDB' : ''}">
+     th:attr="data-locked-target-type=${targetTypeName}">
     <input type="hidden" name="sourceDbId" th:value="${task.sourceDbId}">
     <input type="hidden" name="targetDbId" th:value="${task.targetDbId}">
     <input type="hidden" name="targetKind" th:value="${task.targetKindOrDefault.name()}">
@@ -106,30 +106,34 @@
             return !!checked && checked.value === 'KAFKA';
         }
 
-        function iotdbTarget() {
-            if (kafkaMode()) { return false; }
-            var type = null;
+        function targetType() {
+            if (kafkaMode()) { return 'KAFKA'; }
             if (dbSelect) {
                 var option = dbSelect.options[dbSelect.selectedIndex];
-                type = option ? option.getAttribute('data-type') : null;
-            } else if (locked) {
-                var fixedKind = document.querySelector('input[name="targetKind"]');
-                if (fixedKind && fixedKind.value === 'KAFKA') { return false; }
-                type = locked.getAttribute('data-locked-target-type');
+                return (option && option.getAttribute('data-type')) || '';
             }
-            return type === 'IOTDB';
+            if (locked) {
+                var fixedKind = document.querySelector('input[name="targetKind"]');
+                if (fixedKind && fixedKind.value === 'KAFKA') { return 'KAFKA'; }
+                return locked.getAttribute('data-locked-target-type') || '';
+            }
+            return '';
         }
 
         function applyWriteMode() {
             if (!mode) { return; }
-            var kafkaModeNow = kafkaMode();
-            var iotdb = iotdbTarget();
+            var type = targetType();
+            var kafkaModeNow = type === 'KAFKA';
+            var iotdb = type === 'IOTDB';
+            var tdengine = type === 'TDENGINE';
             for (var i = 0; i < mode.options.length; i++) {
                 var option = mode.options[i];
                 var kafkaAllowed = option.getAttribute('data-kafka-allowed') === 'true';
+                var tdengineAllowed = option.getAttribute('data-tdengine-allowed') === 'true';
                 option.disabled = kafkaModeNow
                         ? !kafkaAllowed
-                        : (iotdb && option.value !== 'APPEND');
+                        : (iotdb ? option.value !== 'APPEND'
+                                : (tdengine && !tdengineAllowed));
             }
             if (kafkaModeNow) {
                 if (mode.value !== 'APPEND' && mode.value !== 'UPSERT') {
@@ -137,9 +141,48 @@
                 }
             } else if (iotdb && mode.value !== 'APPEND') {
                 mode.value = 'APPEND';
+            } else if (tdengine && mode.value === 'UPSERT') {
+                mode.value = 'OVERWRITE';
             }
             // Re-evaluate the mode-dependent fields: target type changes what the mode needs.
             mode.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        function applyTargetCopy() {
+            var type = targetType();
+            var kafkaModeNow = type === 'KAFKA';
+            var tableLabel = document.getElementById('target-table-label');
+            var tableHint = document.getElementById('target-table-hint');
+            var writeHint = document.getElementById('write-mode-hint');
+            var notice = document.querySelector('[data-role="etl-target-notice"] .alert-body');
+            var sqlScripts = document.querySelector('[data-role="etl-sql-scripts"]');
+            if (tableLabel) {
+                tableLabel.textContent = kafkaModeNow
+                        ? tableLabel.getAttribute('data-topic-label')
+                        : tableLabel.getAttribute('data-db-label');
+            }
+            if (tableHint) {
+                var tableKey = type === 'KAFKA' ? 'data-topic-hint'
+                        : type === 'TDENGINE' ? 'data-tdengine-hint'
+                        : type === 'IOTDB' ? 'data-iotdb-hint' : 'data-db-hint';
+                tableHint.textContent = tableHint.getAttribute(tableKey)
+                        || tableHint.getAttribute('data-db-hint');
+            }
+            if (writeHint) {
+                var writeKey = type === 'KAFKA' ? 'data-kafka-hint'
+                        : type === 'TDENGINE' ? 'data-tdengine-hint'
+                        : type === 'IOTDB' ? 'data-iotdb-hint' : 'data-db-hint';
+                writeHint.textContent = writeHint.getAttribute(writeKey)
+                        || writeHint.getAttribute('data-db-hint');
+            }
+            if (notice) {
+                var noticeKey = type === 'KAFKA' ? 'data-kafka-notice'
+                        : type === 'TDENGINE' ? 'data-tdengine-notice'
+                        : type === 'IOTDB' ? 'data-iotdb-notice' : 'data-default-notice';
+                notice.textContent = notice.getAttribute(noticeKey)
+                        || notice.getAttribute('data-default-notice');
+            }
+            if (sqlScripts) { sqlScripts.hidden = kafkaModeNow; }
         }
 
         function applyTargetKind() {
@@ -156,30 +199,25 @@
             var pickerStatus = document.querySelector('[data-role="target-table-status"]');
             if (kafkaModeNow && panel) { panel.hidden = true; }
             if (kafkaModeNow && pickerStatus) { pickerStatus.hidden = true; }
-            var tableLabel = document.getElementById('target-table-label');
-            var tableHint = document.getElementById('target-table-hint');
-            if (tableLabel) {
-                tableLabel.textContent = kafkaModeNow
-                        ? tableLabel.getAttribute('data-topic-label')
-                        : tableLabel.getAttribute('data-db-label');
-            }
-            if (tableHint) {
-                tableHint.textContent = kafkaModeNow
-                        ? tableHint.getAttribute('data-topic-hint')
-                        : tableHint.getAttribute('data-db-hint');
-            }
             applyWriteMode();
+            applyTargetCopy();
+        }
+
+        function applyDatabaseChange() {
+            applyWriteMode();
+            applyTargetCopy();
         }
 
         if (field) {
             field.querySelectorAll('input[name="targetKind"]').forEach(
                     function (radio) { radio.addEventListener('change', applyTargetKind); });
         }
-        if (dbSelect) { dbSelect.addEventListener('change', applyWriteMode); }
+        if (dbSelect) { dbSelect.addEventListener('change', applyDatabaseChange); }
         if (field) {
             applyTargetKind();
         } else {
             applyWriteMode();
+            applyTargetCopy();
         }
     }
     if (document.readyState === 'loading') {

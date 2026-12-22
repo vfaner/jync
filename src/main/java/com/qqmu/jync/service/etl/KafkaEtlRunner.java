@@ -125,6 +125,7 @@ public class KafkaEtlRunner {
                     throw new EtlProgramException("error.etl.upsertKey.required");
                 }
                 CdcTableBinding binding = binding(sourceConfig, resolved, columns, resolvedKeys);
+                stage = EtlRunResult.Side.TARGET;
                 Producer<String, String> producer = kafkaClients.producer(target);
                 // Header payloads are per-task constants; encoding them once keeps the
                 // per-row path allocation-free on the Kafka extract loop.
@@ -138,6 +139,7 @@ public class KafkaEtlRunner {
                 AtomicReference<Exception> failure = new AtomicReference<>();
                 boolean canceledRun = false;
                 String cancelReason = null;
+                Map<String, Object> row = new LinkedHashMap<>();
                 try {
                 while (true) {
                     stage = EtlRunResult.Side.SOURCE;
@@ -146,8 +148,7 @@ public class KafkaEtlRunner {
                     }
                     stage = EtlRunResult.Side.TARGET;
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
-                        throw new EtlProgramException(
-                                "ETL lease lost; another node took this task over");
+                        throw new EtlProgramException("error.etl.leaseLost");
                     }
                     if (control != null && control.isCancelled()) {
                         canceledRun = true;
@@ -155,7 +156,7 @@ public class KafkaEtlRunner {
                         break;
                     }
                     rowsRead++;
-                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.clear();
                     for (int i = 0; i < columns.size(); i++) {
                         row.put(columns.get(i).name(), cursor.getObject(i + 1));
                     }
@@ -189,6 +190,9 @@ public class KafkaEtlRunner {
                     }
                 }
                 } finally {
+                    // The cursor may have ended (break) while stage was still SOURCE; delivery
+                    // flush failures belong to the target, not the extraction.
+                    stage = EtlRunResult.Side.TARGET;
                     // Cancel/failure paths must not leave buffered records to arrive later on
                     // the shared producer without their result being accounted for. A flush
                     // error must not replace the in-flight exception/return.
@@ -264,7 +268,7 @@ public class KafkaEtlRunner {
         EtlRunResult.Side stage = EtlRunResult.Side.PROGRAM;
         if (rocketMqClients == null) {
             return EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
-                    "RocketMQ client is not wired");
+                    "error.etl.kafka.rocketmqUnavailable");
         }
         try {
             EtlTask resolved = EtlSqlVariables.resolve(task,
@@ -275,6 +279,7 @@ public class KafkaEtlRunner {
                     target.getTopicTemplate(),
                     resolved.getBatchId() != null ? resolved.getBatchId() : resolved.getId(),
                     sourceConfig.getSchemaName(), resolved.getTargetTable());
+            stage = EtlRunResult.Side.TARGET;
             DefaultMQProducer producer = rocketMqClients.producer(target);
             stage = EtlRunResult.Side.SOURCE;
             try (EtlSource source = sourceFactory.open(sourceConfig, connections);
@@ -299,6 +304,7 @@ public class KafkaEtlRunner {
                 String tableProperty = nullSafe(resolved.getTargetTable());
                 String schemaProperty = nullSafe(sourceConfig.getSchemaName());
                 String taskProperty = String.valueOf(taskId(resolved));
+                Map<String, Object> row = new LinkedHashMap<>();
                 while (true) {
                     stage = EtlRunResult.Side.SOURCE;
                     if (!cursor.next()) {
@@ -310,7 +316,7 @@ public class KafkaEtlRunner {
                         awaitInFlight(inFlight);
                         return EtlRunResult.failure(rowsRead,
                                 landed(rowsWritten, sendFailures), stage,
-                                "ETL lease lost; another node took this task over");
+                                "error.etl.leaseLost");
                     }
                     if (control != null && control.isCancelled()) {
                         // Settle in-flight deliveries before reporting: callbacks firing
@@ -321,7 +327,7 @@ public class KafkaEtlRunner {
                                 landed(rowsWritten, sendFailures), control.cancelReason());
                     }
                     rowsRead++;
-                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.clear();
                     for (int i = 0; i < columns.size(); i++) {
                         row.put(columns.get(i).name(), cursor.getObject(i + 1));
                     }
@@ -371,6 +377,7 @@ public class KafkaEtlRunner {
                 }
                 // The barrier replaces the synchronous send's implicit wait: every callback
                 // must have settled before the run reports success or a failure result.
+                stage = EtlRunResult.Side.TARGET;
                 barrierDone = true;
                 awaitInFlight(inFlight);
                 Exception error = failure.get();
@@ -427,7 +434,7 @@ public class KafkaEtlRunner {
             while (inFlight.get() > 0) {
                 if (System.nanoTime() > deadline) {
                     throw new IllegalStateException(
-                            "RocketMQ deliveries did not settle within 30 minutes");
+                            "error.etl.kafka.rocketmqTimeout");
                 }
                 inFlight.wait(1000);
             }

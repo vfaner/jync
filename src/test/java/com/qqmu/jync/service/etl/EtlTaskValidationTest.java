@@ -18,7 +18,7 @@ class EtlTaskValidationTest {
 
         assertThatThrownBy(() -> EtlTaskValidation.rejectSameEndpointForBatch(source, target))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("error.etl.same.database");
+                .hasMessage("error.etl.batch.sameEndpoint");
     }
 
     @Test
@@ -75,7 +75,7 @@ class EtlTaskValidationTest {
 
         assertThatThrownBy(() -> EtlTaskValidation.rejectSameEndpointForBatch(source, target))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("error.etl.same.database");
+                .hasMessage("error.etl.batch.sameEndpoint");
     }
 
     /** 同库两个 schema、同表名：清洗 A.orders → B.orders 不应被当成自我覆盖。 */

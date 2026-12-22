@@ -716,7 +716,7 @@ public class EtlWorkflowNodeActions {
         return result;
     }
 
-    /** Index of a semicolon outside quotes and comments, or -1. */
+    /** Index of a semicolon outside quotes, identifiers and comments, or -1. */
     static int statementSeparator(String sql) {
         char quote = 0;
         boolean lineComment = false;
@@ -741,7 +741,7 @@ public class EtlWorkflowNodeActions {
                     } else {
                         quote = 0;
                     }
-                } else if (c == '\\' && i + 1 < sql.length()) {
+                } else if (c == '\\' && quote != '`' && i + 1 < sql.length()) {
                     i++;
                 }
                 continue;
@@ -756,9 +756,41 @@ public class EtlWorkflowNodeActions {
                 i++;
                 continue;
             }
-            if (c == '\'' || c == '"') {
+            if (c == '\'' || c == '"' || c == '`') {
                 quote = c;
                 continue;
+            }
+            if (c == '[') {
+                i++;
+                while (i < sql.length()) {
+                    if (sql.charAt(i) == ']') {
+                        if (i + 1 < sql.length() && sql.charAt(i + 1) == ']') {
+                            i += 2;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            if (c == '$') {
+                // PostgreSQL dollar quote: $$...$$ or $tag$...$tag$.
+                int tagEnd = i + 1;
+                while (tagEnd < sql.length() && (Character.isLetterOrDigit(sql.charAt(tagEnd))
+                        || sql.charAt(tagEnd) == '_')) {
+                    tagEnd++;
+                }
+                if (tagEnd < sql.length() && sql.charAt(tagEnd) == '$'
+                        && (tagEnd == i + 1 || !Character.isDigit(sql.charAt(i + 1)))) {
+                    String tag = sql.substring(i, tagEnd + 1);
+                    int close = sql.indexOf(tag, tagEnd + 1);
+                    if (close >= 0) {
+                        i = close + tag.length() - 1;
+                        continue;
+                    }
+                }
             }
             if (c == ';') {
                 return i;

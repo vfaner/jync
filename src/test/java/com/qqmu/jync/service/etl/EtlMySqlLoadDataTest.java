@@ -47,6 +47,16 @@ class EtlMySqlLoadDataTest {
     }
 
     @Test
+    void multiBitBitValuesKeepTheirNumericValue() throws Exception {
+        Path file = dir.resolve("bits.tsv");
+        List<Object[]> rows = List.<Object[]>of(new Object[]{new byte[]{0x05}});
+
+        EtlMySqlLoadData.writeTsv(file, rows, List.of(Types.BIT));
+
+        assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo("5\n");
+    }
+
+    @Test
     void binaryColumnsGetUnhexSetClauseInLoadDataSql() throws Exception {
         Path file = dir.resolve("it's.tsv");
         String sql = EtlMySqlLoadData.loadDataSql(new MySqlDialect(), "dw.orders",

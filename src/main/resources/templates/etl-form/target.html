@@ -23,8 +23,10 @@
         </div>
         <div class="help" data-role="target-table-status" hidden></div>
         <div class="help" id="target-table-hint"
-             th:attr="data-db-hint=#{etl.targetTable.hint},data-topic-hint=#{etl.targetTable.kafka.hint}"
-             th:text="#{etl.targetTable.hint}">Plain or schema-qualified name — pick from the list or type it. Created once when missing, never altered.</div>
+             th:attr="data-db-hint=#{etl.targetTable.hint},data-topic-hint=#{etl.targetTable.kafka.hint},
+                      data-tdengine-hint=#{etl.targetTable.hint.tdengine},
+                      data-iotdb-hint=#{etl.targetTable.hint.iotdb}"
+             th:text="#{${targetTableHintKey}}">Plain or schema-qualified name — pick from the list or type it. Created once when missing, never altered.</div>
     </div>
     <div class="field">
         <label for="writeMode" th:text="#{etl.writeMode}">Write mode</label>
@@ -32,9 +34,15 @@
             <option th:each="mode : ${writeModes}" th:value="${mode.name()}"
                     th:selected="${task.writeMode != null and mode == task.writeMode}"
                     th:data-kafka-allowed="${mode.name() == 'APPEND' or mode.name() == 'UPSERT'}"
+                    th:data-tdengine-allowed="${mode.name() != 'UPSERT'}"
                     th:text="#{${'etl.mode.' + mode.name()}}">Overwrite</option>
         </select>
-        <div class="help" th:text="#{etl.writeMode.hint}">Overwrite deletes all target rows; append never deletes; range overwrite deletes one range; upsert updates rows whose key already exists and inserts the rest.</div>
+        <div class="help" id="write-mode-hint"
+             th:attr="data-db-hint=#{etl.writeMode.hint},
+                      data-kafka-hint=#{etl.writeMode.hint.kafka},
+                      data-tdengine-hint=#{etl.writeMode.hint.tdengine},
+                      data-iotdb-hint=#{etl.writeMode.hint.iotdb}"
+             th:text="#{${writeModeHintKey}}">Overwrite deletes all target rows; append never deletes; range overwrite deletes one range; upsert updates rows whose key already exists and inserts the rest.</div>
     </div>
 </div>
 </body>

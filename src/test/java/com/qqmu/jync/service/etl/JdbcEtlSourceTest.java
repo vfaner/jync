@@ -422,7 +422,7 @@ class JdbcEtlSourceTest {
 
         assertThatThrownBy(() -> source.query(task(EtlWriteMode.APPEND, "not_there"), null))
                 .isInstanceOf(EtlProgramException.class)
-                .hasMessage("resume key 'not_there' is not a column of the extraction query");
+                .hasMessage("error.etl.resumeKey.missing:not_there");
     }
 
     @Test

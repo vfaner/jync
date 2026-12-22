@@ -1127,7 +1127,9 @@ public class EtlBatchService {
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
-                    recordCrash(batchId, "crashed outside the member loop: " + e, trigger);
+                    recordCrash(batchId, "error.etl.batch.crashed:"
+                            + (e.getMessage() == null ? e.toString() : e.getMessage()),
+                            trigger);
                 } finally {
                     // Covers a crash before execute() reaches its own finally; token-scoped so
                     // a stale worker cannot delete a newer run's live progress row.
@@ -1237,6 +1239,8 @@ public class EtlBatchService {
         long rowsRead = 0;
         long rowsWritten = 0;
         boolean leaseLost = false;
+        boolean memberCanceled = false;
+        boolean interruptedRun = false;
         AtomicReference<String> workerCrash = new AtomicReference<>();
         try {
             // Canceled while queued: do not open the pools just to break out of the loop.
@@ -1288,6 +1292,7 @@ public class EtlBatchService {
                                 rowsRead += result.rowsRead();
                                 rowsWritten += result.rowsWritten();
                                 if (result.canceled()) {
+                                    memberCanceled = true;
                                     break;
                                 } else if (result.success()) {
                                     ok++;
@@ -1315,6 +1320,9 @@ public class EtlBatchService {
                     AtomicLong writtenCount = new AtomicLong();
                     AtomicBoolean leaseLostFlag = new AtomicBoolean();
                     AtomicBoolean canceledFlag = new AtomicBoolean();
+                    AtomicBoolean interruptedFlag = new AtomicBoolean();
+                    java.util.Set<Long> activeMembers = java.util.concurrent.ConcurrentHashMap
+                            .newKeySet();
                     int poolSize = Math.max(2, parallelism + 1);
                     EtlBatchParallelStats.recordRun(batchId, parallelism);
                     // A bounded in-flight window (2x workers) plus the adaptive gate gives the
@@ -1374,6 +1382,7 @@ public class EtlBatchService {
                                         return null;
                                     }
                                     try {
+                                        activeMembers.add(memberId);
                                         if (guard.isTaskLeaseLost(memberId)) {
                                             failedCount.incrementAndGet();
                                             outcome = true;
@@ -1408,6 +1417,7 @@ public class EtlBatchService {
                                         log.warn("ETL task {} failed inside batch {}: {}",
                                                 memberId, batchId, e.getMessage());
                                     } finally {
+                                        activeMembers.remove(memberId);
                                         guard.release(memberId);
                                         completedCount.incrementAndGet();
                                         progressStore.updateBatch(batchId, memberId,
@@ -1432,7 +1442,9 @@ public class EtlBatchService {
                                     done.get();
                                 } catch (ExecutionException e) {
                                     Throwable cause = e.getCause() == null ? e : e.getCause();
-                                    String detail = "member worker crashed: " + cause;
+                                    String detail = "error.etl.batch.workerCrashed:"
+                                            + (cause.getMessage() == null
+                                                    ? cause.toString() : cause.getMessage());
                                     workerCrash.compareAndSet(null, detail);
                                     log.warn("ETL batch {} {}", batchId, detail);
                                 }
@@ -1444,7 +1456,10 @@ public class EtlBatchService {
                             }
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
-                            leaseLostFlag.set(true);
+                            interruptedFlag.set(true);
+                            for (Long active : activeMembers) {
+                                taskService.cancel(active);
+                            }
                         } finally {
                             memberPool.shutdownNow();
                             boolean interrupted = Thread.interrupted();
@@ -1468,17 +1483,21 @@ public class EtlBatchService {
                     rowsRead = readCount.get();
                     rowsWritten = writtenCount.get();
                     leaseLost = leaseLostFlag.get();
+                    memberCanceled = canceledFlag.get();
+                    interruptedRun = interruptedFlag.get();
                 }
             }
 
-            if (leaseLost || workerCrash.get() != null) {
+            if (leaseLost || workerCrash.get() != null || interruptedRun) {
                 failed = Math.max(failed, members.size() - ok - skipped);
             }
             boolean canceled = control.isCancelled()
-                    || progressStore.isBatchCancelRequested(batchId, batchRunId);
+                    || progressStore.isBatchCancelRequested(batchId, batchRunId)
+                    || memberCanceled;
             String failureDetail = leaseLost
-                    ? "ETL lease lost; another node took this batch over"
-                    : workerCrash.get();
+                    ? "error.etl.batch.leaseLost"
+                    : workerCrash.get() != null ? workerCrash.get()
+                    : interruptedRun ? "error.etl.batch.interrupted" : null;
             recordRun(batch, batchRunId, startedAt, trigger, canceled,
                     canceled ? (control.isCancelled() ? control.cancelReason()
                             : "error.etl.cancelled") : null, members.size(), ok, failed,

@@ -89,7 +89,7 @@ final class EtlTaskValidation {
      */
     static void rejectSameEndpointForBatch(DatabaseConfig source, DatabaseConfig target) {
         if (source != null && target != null && sameEndpoint(source, target)) {
-            throw new IllegalArgumentException("error.etl.same.database");
+            throw new IllegalArgumentException("error.etl.batch.sameEndpoint");
         }
     }
 
@@ -392,6 +392,17 @@ final class EtlTaskValidation {
      * business sink: there is no target database, schema, DDL or resume checkpoint.
      */
     static void validateKafkaExtraction(EtlTask task, DatabaseConfigService configs) {
+        validateKafkaExtraction(task, configs, false);
+    }
+
+    /**
+     * @param ignoreDatabaseOnlyFields true for the precheck of an unsaved form: hidden
+     *                                 database-target fields still submit their old values,
+     *                                 and checking them would reject a task that save clears
+     *                                 before storing (without mutating the form being shown)
+     */
+    static void validateKafkaExtraction(EtlTask task, DatabaseConfigService configs,
+                                        boolean ignoreDatabaseOnlyFields) {
         DatabaseConfig source = task.getSourceDbId() == null ? null
                 : configs.findById(task.getSourceDbId()).orElse(null);
         if (source == null) {
@@ -411,7 +422,7 @@ final class EtlTaskValidation {
         }
         for (String part : task.getTargetTable().trim().split("\\.")) {
             if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
-                throw new IllegalArgumentException("error.etl.targetTable.invalid");
+                throw new IllegalArgumentException("error.etl.kafka.tableInvalid");
             }
         }
         EtlWriteMode mode = task.getWriteMode() == null
@@ -419,12 +430,15 @@ final class EtlTaskValidation {
         if (mode != EtlWriteMode.UPSERT && mode != EtlWriteMode.APPEND) {
             throw new IllegalArgumentException("error.etl.kafka.writeMode");
         }
-        if (task.getPreSql() != null && !task.getPreSql().isBlank()
-                || task.getPostSql() != null && !task.getPostSql().isBlank()) {
+        if (!ignoreDatabaseOnlyFields
+                && (task.getPreSql() != null && !task.getPreSql().isBlank()
+                        || task.getPostSql() != null && !task.getPostSql().isBlank())) {
             throw new IllegalArgumentException("error.etl.kafka.customSql");
         }
-        if (task.getResumeKeyColumn() != null && !task.getResumeKeyColumn().isBlank()
-                || task.getRangeCondition() != null && !task.getRangeCondition().isBlank()) {
+        if (!ignoreDatabaseOnlyFields
+                && (task.getResumeKeyColumn() != null && !task.getResumeKeyColumn().isBlank()
+                        || task.getRangeCondition() != null
+                                && !task.getRangeCondition().isBlank())) {
             throw new IllegalArgumentException("error.etl.kafka.resumeUnsupported");
         }
         List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());

@@ -228,7 +228,7 @@ class MongoEtlSourceTest {
 
         assertThatThrownBy(() -> source().query(task(EtlWriteMode.OVERWRITE, null), null))
                 .isInstanceOf(EtlProgramException.class)
-                .hasMessage("error.etl.mongo.field.invalid");
+                .hasMessage("error.etl.mongo.field.invalid:bad-name");
         verify(gateway, never()).find(any(), any(), any(), any(), anyInt(), anyInt());
     }
 
@@ -417,6 +417,20 @@ class MongoEtlSourceTest {
         assertThat(probe.issues()).extracting(EtlSourceIssue::code)
                 .contains("etl.precheck.mongo.resume.mixed")
                 .doesNotContain("etl.precheck.mongo.resume.ok");
+    }
+
+    @Test
+    void probeReportsAResumeKeyTypeTheCodecCannotEncode() {
+        when(gateway.sample(eq(config), eq(COLLECTION), any(Document.class), eq(200), anyInt()))
+                .thenReturn(List.of(new Document("_id", ID).append("payload",
+                        new Document("a", 1))));
+
+        EtlSourceProbe probe = source().probe(task(EtlWriteMode.APPEND, "payload"), 15);
+
+        assertThat(probe.issues()).extracting(EtlSourceIssue::code)
+                .contains("etl.precheck.mongo.resume.type")
+                .doesNotContain("etl.precheck.mongo.resume.ok",
+                        "etl.precheck.mongo.resume.error");
     }
 
     @Test

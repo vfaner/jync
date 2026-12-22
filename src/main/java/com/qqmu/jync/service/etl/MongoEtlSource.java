@@ -80,9 +80,10 @@ public final class MongoEtlSource implements EtlSource {
                     config, collection, query, sort, BATCH_SIZE, timeout);
             return new MongoEtlSourceCursor(handle, columns, keyIndex);
         } catch (MongoSchemaException e) {
-            // The key is what the run history shows; the offending field is told by the
-            // precheck check, which reads messageKey() and detail() directly.
-            throw new EtlProgramException(e.messageKey());
+            // Keep the offending field after ':' so the run history can translate the
+            // sentence and still name the document field that caused it.
+            throw new EtlProgramException(e.detail() == null || e.detail().isBlank()
+                    ? e.messageKey() : e.messageKey() + ":" + e.detail());
         } catch (EtlProgramException | EtlSourceException e) {
             throw e;
         } catch (IllegalArgumentException e) {
@@ -125,7 +126,10 @@ public final class MongoEtlSource implements EtlSource {
         try {
             collection = collection(task);
         } catch (EtlProgramException e) {
-            issues.add(error("error.etl.collection.required", null));
+            String code = e.getMessage() != null && e.getMessage().startsWith("error.")
+                    ? e.getMessage() : "error.etl.collection.required";
+            issues.add(error(code, code.equals("error.etl.collection.required")
+                    ? null : task.getSourceCollection()));
             return new EtlSourceProbe(List.of(), -1, issues);
         }
 
@@ -134,8 +138,10 @@ public final class MongoEtlSource implements EtlSource {
             filter = filter(task);
         } catch (MongoFilterException e) {
             boolean blocked = "error.etl.mongo.filter.blocked".equals(e.getMessage());
+            String detail = e.detail() != null && !e.detail().isBlank()
+                    ? e.detail() : e.getMessage();
             issues.add(error(blocked ? "etl.precheck.mongo.filter.blocked"
-                    : "etl.precheck.mongo.filter.error", e.getMessage()));
+                    : "etl.precheck.mongo.filter.error", detail));
             return new EtlSourceProbe(List.of(), -1, issues);
         }
 
@@ -188,8 +194,10 @@ public final class MongoEtlSource implements EtlSource {
             throw new EtlProgramException("error.etl.collection.required");
         }
         String trimmed = collection.trim();
-        if (trimmed.startsWith("$")) {
-            // Collection names starting with $ are reserved for the server's own metadata.
+        if (trimmed.startsWith("$") || trimmed.indexOf('\0') >= 0
+                || trimmed.length() > 255) {
+            // Collection names starting with $ are reserved for the server's own metadata;
+            // NUL and names over 255 characters are rejected by the server as well.
             throw new EtlProgramException("error.etl.collection.invalid");
         }
         return trimmed;
@@ -257,6 +265,10 @@ public final class MongoEtlSource implements EtlSource {
             issues.add(error("etl.precheck.mongo.resume.mixed", trimmed));
             return index + 1;
         }
+        if (unsupportedResumeType(columns.get(index))) {
+            issues.add(error("etl.precheck.mongo.resume.type", trimmed));
+            return index + 1;
+        }
         // A field may be missing from the first sampled document and present in the rest;
         // reading only sample one would warn about a null resume value that does not exist.
         Object value = null;
@@ -274,9 +286,12 @@ public final class MongoEtlSource implements EtlSource {
             MongoResumeKeyCodec.encode(value);
             issues.add(ok("etl.precheck.mongo.resume.ok", trimmed));
         } catch (IllegalArgumentException e) {
-            boolean tooLong = "error.etl.mongo.resume.tooLong".equals(e.getMessage());
-            issues.add(error(tooLong ? "etl.precheck.mongo.resume.tooLong"
-                    : "etl.precheck.mongo.resume.error", trimmed));
+            String errorKey = e.getMessage();
+            issues.add(error("error.etl.mongo.resume.tooLong".equals(errorKey)
+                    ? "etl.precheck.mongo.resume.tooLong"
+                    : "error.etl.mongo.resume.type".equals(errorKey)
+                            ? "etl.precheck.mongo.resume.type"
+                            : "etl.precheck.mongo.resume.error", trimmed));
         }
         return index + 1;
     }
@@ -292,11 +307,22 @@ public final class MongoEtlSource implements EtlSource {
         if (unresumable(column)) {
             throw new EtlProgramException("error.etl.mongo.resume.mixed");
         }
+        if (unsupportedResumeType(column)) {
+            throw new EtlProgramException("error.etl.mongo.resume.type");
+        }
     }
 
     private static boolean unresumable(EtlSourceColumn column) {
         String typeName = column.typeName();
         return "Mixed".equals(typeName) || "Null".equals(typeName);
+    }
+
+    /** BSON kinds {@link MongoResumeKeyCodec#encode} can store and decode faithfully. */
+    private static final java.util.Set<String> RESUME_KEY_TYPES = java.util.Set.of(
+            "ObjectId", "String", "Int32", "Int64", "Double", "Decimal128", "Boolean", "Date");
+
+    private static boolean unsupportedResumeType(EtlSourceColumn column) {
+        return !RESUME_KEY_TYPES.contains(column.typeName());
     }
 
     private static EtlSourceException sourceFailure(RuntimeException e) {

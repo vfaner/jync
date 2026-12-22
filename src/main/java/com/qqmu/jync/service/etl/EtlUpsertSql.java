@@ -117,7 +117,10 @@ final class EtlUpsertSql {
                 // MySQL-flavoured on the compatibility-A parser (OpenGaussDialect's rule).
                 if (targetType == DatabaseType.OPENGAUSS
                         || targetType == DatabaseType.GAUSSDB) {
-                    return mysqlUpsert(targetName, columns, keyColumns);
+                    // GaussDB rejects key-column assignments (`id = id`) in ON DUPLICATE
+                    // KEY UPDATE; a key-only table falls back to the emulation.
+                    return nonKeyColumns(columns, keyColumns).isEmpty()
+                            ? null : mysqlUpsert(targetName, columns, keyColumns);
                 }
                 // 神通的 DML 走 Oracle 兼容语法，ON CONFLICT 未见于其文档。
                 if (targetType == DatabaseType.OSCAR) {

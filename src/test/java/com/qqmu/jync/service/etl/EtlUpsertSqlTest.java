@@ -75,6 +75,12 @@ class EtlUpsertSqlTest {
         assertThat(EtlUpsertSql.nativeUpsert(DatabaseType.GAUSSDB, "dst",
                 List.of("id", "name"), List.of("id")))
                 .contains("ON DUPLICATE KEY UPDATE");
+        // A key-only table has no non-key column to assign; GaussDB rejects `id = id`,
+        // so it must fall back to the update-then-insert emulation.
+        assertThat(EtlUpsertSql.nativeUpsert(DatabaseType.OPENGAUSS, "dst",
+                List.of("id"), List.of("id"))).isNull();
+        assertThat(EtlUpsertSql.nativeUpsert(DatabaseType.GAUSSDB, "dst",
+                List.of("id"), List.of("id"))).isNull();
     }
 
     /** 神通 (OSCAR) 走 Oracle 兼容 MERGE，不生成 ON CONFLICT。 */

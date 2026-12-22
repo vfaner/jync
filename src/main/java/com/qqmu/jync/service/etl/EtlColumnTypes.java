@@ -441,12 +441,14 @@ final class EtlColumnTypes {
     }
 
     /**
-     * A short reason why a value is unlikely to fit the target column, or null when nothing
-     * obvious is wrong. Used only to make an already-failed target write point at a column; it
-     * never rejects a value before the database sees it.
+     * A localizable diagnostic reason: message key plus up to two optional arguments. Used
+     * only to make an already-failed target write point at a column; it never rejects a value
+     * before the database sees it.
      */
-    /** A localizable diagnostic reason: message key plus an optional single argument. */
-    record Problem(String key, String arg) {
+    record Problem(String key, String arg, String arg2) {
+        Problem(String key, String arg) {
+            this(key, arg, null);
+        }
     }
 
     static Problem problem(Object value, EtlTargetColumn target) {
@@ -494,7 +496,7 @@ final class EtlColumnTypes {
             int maxIntegerDigits = target.precision() - target.scale();
             if (maxIntegerDigits >= 0 && integerDigits > maxIntegerDigits) {
                 return new Problem("etl.diag.integerDigits",
-                        target.precision() + "," + target.scale());
+                        String.valueOf(target.precision()), String.valueOf(target.scale()));
             }
             if (target.scale() >= 0 && significant.scale() > target.scale()) {
                 return new Problem("etl.diag.scale", String.valueOf(target.scale()));
@@ -545,7 +547,8 @@ final class EtlColumnTypes {
         }
         BigInteger integer = normalized.toBigIntegerExact();
         if (integer.compareTo(min) < 0 || integer.compareTo(max) > 0) {
-            return new Problem("etl.diag.integerRange", String.valueOf(target.jdbcType()));
+            return new Problem("etl.diag.integerRange",
+                    label(target.jdbcType(), target.typeName()));
         }
         return null;
     }

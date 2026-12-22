@@ -34,12 +34,6 @@ final class EtlUpsertIndexes {
     private EtlUpsertIndexes() {
     }
 
-    /**
-     * Whether {@code targetName} has a unique index whose columns are exactly the keys.
-     *
-     * <p>Unreadable metadata answers "no": guessing "covered" duplicates rows, while the
-     * emulation is always correct at the cost of one extra statement per row.
-     */
     /** Result of checking whether the target can enforce the configured key. */
     enum KeyCoverage {
         /** A usable immediate unique index covers exactly the configured keys. */
@@ -50,6 +44,12 @@ final class EtlUpsertIndexes {
         DEFERRABLE
     }
 
+    /**
+     * Whether {@code targetName} has a unique index whose columns are exactly the keys.
+     *
+     * <p>Unreadable metadata answers "no": guessing "covered" duplicates rows, while the
+     * emulation is always correct at the cost of one extra statement per row.
+     */
     static boolean coversKeys(Connection target, String targetName, List<String> keyColumns) {
         return coversKeys(target, targetName, keyColumns, null);
     }

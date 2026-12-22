@@ -108,7 +108,7 @@ public final class MongoValueRenderer {
         } else if (number instanceof Double || number instanceof Float) {
             double value = number.doubleValue();
             if (!Double.isFinite(value) || value != Math.rint(value)) {
-                throw rejected(column, number, "not an integer");
+                throw rejected(column, number, "error.etl.mongo.valueNotInteger");
             }
             exact = BigDecimal.valueOf(value);
         } else {
@@ -117,19 +117,20 @@ public final class MongoValueRenderer {
         try {
             long value = exact.longValueExact();
             if (value < min || value > max) {
-                throw rejected(column, number, "out of range");
+                throw rejected(column, number, "error.etl.mongo.valueOutOfRange");
             }
             return value;
         } catch (ArithmeticException e) {
-            throw rejected(column, number, "not an integer");
+            throw rejected(column, number, "error.etl.mongo.valueNotInteger");
         }
     }
 
     private static IllegalArgumentException rejected(EtlSourceColumn column, Number value,
-                                                    String reason) {
-        return new IllegalArgumentException("Mongo field '" + column.name() + "' holds "
-                + value + ", " + reason + " for the inferred " + column.typeName()
-                + " column; select a wider target type or fix the source value");
+                                                    String key) {
+        String type = column.typeName() == null || column.typeName().isBlank()
+                ? String.valueOf(column.jdbcType()) : column.typeName();
+        return new IllegalArgumentException(key + ":" + column.name() + "=" + value
+                + " (" + type + ")");
     }
 
     private static BigDecimal decimal(Object value) {

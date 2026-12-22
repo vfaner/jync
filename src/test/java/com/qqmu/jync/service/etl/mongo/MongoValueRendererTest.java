@@ -1,6 +1,7 @@
 package com.qqmu.jync.service.etl.mongo;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -105,6 +106,18 @@ class MongoValueRendererTest {
                 .isEqualTo(new BigDecimal("1.25"));
         assertThat(MongoValueRenderer.render(column(Types.DECIMAL, "Decimal128"), 3))
                 .isEqualTo(new BigDecimal("3"));
+    }
+
+    @Test
+    void numericValuesThatDoNotFitTheInferredColumnAreLocalizedErrors() {
+        assertThatThrownBy(() -> MongoValueRenderer.render(
+                column(Types.INTEGER, "Int32"), 1.5d))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("error.etl.mongo.valueNotInteger:v=1.5");
+        assertThatThrownBy(() -> MongoValueRenderer.render(
+                column(Types.INTEGER, "Int32"), 5_000_000_000L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("error.etl.mongo.valueOutOfRange:v=5000000000");
     }
 
     @Test

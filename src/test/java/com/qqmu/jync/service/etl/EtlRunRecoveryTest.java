@@ -1,7 +1,6 @@
 package com.qqmu.jync.service.etl;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -35,8 +34,8 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(tasks).recordFailure(eq(1L), contains("restart"), eq(EtlRunTrigger.SCHEDULE),
-                isNull());
+        verify(tasks).recordFailure(eq(1L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), isNull());
         verify(repository).deleteByKeyAndToken("task:1", "token-1");
     }
 
@@ -49,8 +48,8 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
-                isNull());
+        verify(batches).recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), isNull());
         verify(repository).deleteByKeyAndToken("batch:9", "token-1");
     }
 
@@ -71,10 +70,10 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
-                eq("run-9"));
-        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.MANUAL),
-                eq("run-9"));
+        verify(batches).recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-9"));
+        verify(tasks).recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-9"));
     }
 
     @Test
@@ -87,8 +86,8 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.SCHEDULE),
-                eq("run-9"));
+        verify(tasks).recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), eq("run-9"));
     }
 
     /**
@@ -111,10 +110,10 @@ class EtlRunRecoveryTest {
 
         recovery.recover();
 
-        verify(batches).recordCrash(eq(9L), contains("restart"), eq(EtlRunTrigger.MANUAL),
-                eq("run-old"));
-        verify(tasks).recordFailure(eq(2L), contains("restart"), eq(EtlRunTrigger.MANUAL),
-                eq("run-old"));
+        verify(batches).recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-old"));
+        verify(tasks).recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-old"));
         verify(tasks, never()).recordFailure(eq(3L), any(), any(), any());
     }
 

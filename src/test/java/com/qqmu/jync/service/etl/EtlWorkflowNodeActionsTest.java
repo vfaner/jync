@@ -427,6 +427,14 @@ class EtlWorkflowNodeActionsTest {
                 "SELECT \"delete\", `into` FROM [update]")).isTrue();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
                 "SELECT $tag$ INSERT INTO t $tag$ AS body")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT $$a;b$$ FROM t")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT $tag$1;2$tag$ FROM t")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT [a;b] FROM t")).isTrue();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT `a;b` FROM t")).isTrue();
         // MySQL/MariaDB executable comments run their body as SQL; never accept them in a
         // read-only QUERY node, even when the visible statement starts with SELECT.
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(

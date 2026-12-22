@@ -374,6 +374,18 @@ class EtlPrecheckServiceTest {
     }
 
     @Test
+    void anInvalidRangeConditionIsStillReportedWhenTheSourceQueryFails() throws SQLException {
+        execute(TARGET_URL, "CREATE TABLE dst (id INT)");
+        EtlTask form = form("SELECT id FROM missing_source_table", "dst",
+                EtlWriteMode.RANGE_OVERWRITE);
+        form.setRangeCondition("nope > 0");
+
+        EtlPrecheckResult result = service.check(form, source, target, connections);
+
+        assertThat(codes(result)).contains("etl.precheck.range.error");
+    }
+
+    @Test
     void aValidRangeConditionIsReportedAndNothingIsDeleted() throws SQLException {
         execute(SOURCE_URL, "CREATE TABLE src (id INT)");
         execute(TARGET_URL, "CREATE TABLE dst (id INT)",

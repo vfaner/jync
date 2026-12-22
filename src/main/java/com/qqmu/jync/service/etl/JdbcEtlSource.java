@@ -419,12 +419,7 @@ final class JdbcEtlSource implements EtlSource {
                 }
                 case Types.BOOLEAN:
                 case Types.BIT: {
-                    String normalized = value == null ? "" : value.trim();
-                    if (!"true".equalsIgnoreCase(normalized)
-                            && !"false".equalsIgnoreCase(normalized)) {
-                        throw new IllegalArgumentException("not a boolean: " + value);
-                    }
-                    parsed = Boolean.parseBoolean(normalized);
+                    parsed = parseBooleanText(value);
                     break;
                 }
                 case Types.TIMESTAMP_WITH_TIMEZONE:
@@ -438,11 +433,11 @@ final class JdbcEtlSource implements EtlSource {
             }
             return literal;
         } catch (IllegalArgumentException e) {
-            throw new EtlProgramException("stored resume value '" + value
-                    + "' cannot be read back as JDBC type " + checkpoint.jdbcType());
+            throw new EtlProgramException("error.etl.resumeKey.invalidCheckpoint:"
+                    + value + " (" + checkpoint.jdbcType() + ")");
         } catch (SQLException e) {
-            throw new EtlProgramException("stored resume value '" + value
-                    + "' cannot be written as an IoTDB SQL literal: " + e.getMessage());
+            throw new EtlProgramException("error.etl.resumeKey.invalidCheckpoint:"
+                    + value + " (" + e.getMessage() + ")");
         }
     }
 
@@ -526,6 +521,12 @@ final class JdbcEtlSource implements EtlSource {
                     return parseTimeText(text) != null;
                 case Types.TIMESTAMP:
                     return wallClock(text) != null;
+                case Types.TIME_WITH_TIMEZONE:
+                    return offsetTimeText(text) != null;
+                case Types.BOOLEAN:
+                case Types.BIT:
+                    parseBooleanText(text);
+                    return true;
                 case Types.BINARY:
                 case Types.VARBINARY:
                 case Types.LONGVARBINARY:
@@ -652,6 +653,20 @@ final class JdbcEtlSource implements EtlSource {
                                 JdbcRowMapper.bindsZoneLessThroughUtcCalendar(sourceType));
                     }
                     break;
+                case Types.BOOLEAN:
+                case Types.BIT:
+                    statement.setBoolean(1, parseBooleanText(value));
+                    break;
+                case Types.TIME_WITH_TIMEZONE:
+                    if (isPostgres(sourceType)) {
+                        java.time.OffsetTime offsetTime = offsetTimeText(value);
+                        if (offsetTime != null) {
+                            statement.setObject(1, offsetTime);
+                            break;
+                        }
+                    }
+                    statement.setString(1, value);
+                    break;
                 case Types.TIMESTAMP_WITH_TIMEZONE:
                     // PostgreSQL has no timestamptz > varchar operator, so the text the
                     // checkpoint stores (the driver's own rendering, offset included) is
@@ -673,14 +688,44 @@ final class JdbcEtlSource implements EtlSource {
                     break;
             }
         } catch (IllegalArgumentException e) {
-            throw new EtlProgramException("stored resume value '" + value
-                    + "' cannot be read back as JDBC type " + checkpoint.jdbcType());
+            throw new EtlProgramException("error.etl.resumeKey.invalidCheckpoint:"
+                    + value + " (" + checkpoint.jdbcType() + ")");
         }
     }
 
     private static boolean isPostgres(DatabaseType type) {
         return type != null
                 && type.getFamily() == DatabaseType.DialectFamily.POSTGRES;
+    }
+
+    private static boolean parseBooleanText(String text) {
+        String normalized = text == null ? "" : text.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("true".equals(normalized) || "t".equals(normalized) || "1".equals(normalized)
+                || "yes".equals(normalized)) {
+            return true;
+        }
+        if ("false".equals(normalized) || "f".equals(normalized) || "0".equals(normalized)
+                || "no".equals(normalized)) {
+            return false;
+        }
+        throw new IllegalArgumentException("not a boolean: " + text);
+    }
+
+    /** The text as an offset-carrying time, or null when it is not one. */
+    private static java.time.OffsetTime offsetTimeText(String text) {
+        String t = text == null ? "" : text.trim();
+        if (t.isEmpty()) {
+            return null;
+        }
+        // PgJDBC renders "10:00:00+08"; OffsetTime.parse wants the full +HH:mm offset.
+        if (t.matches(".*[+-]\\d{2}$")) {
+            t = t + ":00";
+        }
+        try {
+            return java.time.OffsetTime.parse(t);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     /**

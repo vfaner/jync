@@ -38,9 +38,25 @@ class JdbcEtlSourceResumeKeyTest {
         assertThat(JdbcEtlSource.resumeKeyLiteral(
                 new EtlCheckpointValue(Types.BOOLEAN, "FALSE"), DatabaseType.IOTDB))
                 .isEqualTo("false");
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> JdbcEtlSource.resumeKeyLiteral(
+        assertThat(JdbcEtlSource.resumeKeyLiteral(
                 new EtlCheckpointValue(Types.BOOLEAN, "1"), DatabaseType.IOTDB))
-                .isInstanceOf(EtlProgramException.class);
+                .isEqualTo("true");
+        assertThat(JdbcEtlSource.resumeKeyLiteral(
+                new EtlCheckpointValue(Types.BOOLEAN, "0"), DatabaseType.IOTDB))
+                .isEqualTo("false");
+    }
+
+    @Test
+    void booleansAndPostgresTimesWithZoneBindWithTheirTypedValues() throws Exception {
+        PreparedStatement booleanPs = mock(PreparedStatement.class);
+        JdbcEtlSource.bindResumeKey(booleanPs, new EtlCheckpointValue(
+                Types.BOOLEAN, "t"), DatabaseType.POSTGRESQL);
+        verify(booleanPs).setBoolean(1, true);
+
+        PreparedStatement timePs = mock(PreparedStatement.class);
+        JdbcEtlSource.bindResumeKey(timePs, new EtlCheckpointValue(
+                Types.TIME_WITH_TIMEZONE, "10:00:00+08"), DatabaseType.POSTGRESQL);
+        verify(timePs).setObject(1, java.time.OffsetTime.parse("10:00:00+08:00"));
     }
 
     @Test

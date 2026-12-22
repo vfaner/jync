@@ -563,8 +563,7 @@ public class EtlWorkflowRunner {
     private boolean cancelTask(EtlWorkflowNodeRun nodeRun) {
         if (nodeRun.getTaskId() != null && nodeRun.getTaskId() > 0) {
             if (taskLeaseHolders.contains(nodeRun.getId())) {
-                taskService.cancel(nodeRun.getTaskId());
-                return true;
+                return taskService.cancel(nodeRun.getTaskId());
             }
             // The node flipped to RUNNING but has not acquired its lease yet; the cancel is
             // not lost — the caller retries next round once the lease is on the books.
@@ -1372,6 +1371,10 @@ public class EtlWorkflowRunner {
                             requireOwnerMayUseTask(taskWorkflow, task);
                             EtlRunResult result = taskService.execute(nodeRun.getTaskId(),
                                     EtlRunTrigger.WORKFLOW);
+                            if (result.canceled()) {
+                                skip(nodeRun, CANCEL_REASON);
+                                return;
+                            }
                             success = result.success();
                             error = result.success() ? null
                                     : (result.errorMessage() == null
@@ -1449,8 +1452,11 @@ public class EtlWorkflowRunner {
                     success = false;
                     // A driver-level cancel often arrives as a vendor SQLException; when the
                     // run was cancelled record that rather than a node failure reason.
-                    error = cancelled(nodeRun) ? CANCEL_REASON
-                            : (e.getMessage() == null ? e.toString() : e.getMessage());
+                    if (cancelled(nodeRun)) {
+                        skip(nodeRun, CANCEL_REASON);
+                        return;
+                    }
+                    error = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
                 terminal = success || attempt == attempts;
                 if (terminal) {

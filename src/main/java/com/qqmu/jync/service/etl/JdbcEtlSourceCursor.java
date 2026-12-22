@@ -61,8 +61,7 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
         for (int i = 1; i <= meta.getColumnCount(); i++) {
             String label = meta.getColumnLabel(i);
             if (label == null || !EtlSqlSupport.PLAIN_IDENTIFIER.matcher(label).matches()) {
-                throw new EtlProgramException("result column '" + label
-                        + "' is not a plain identifier; alias it in the extraction SQL");
+                throw new EtlProgramException("error.etl.column.invalid:" + label);
             }
             if (!labels.add(label.toLowerCase(Locale.ROOT))) {
                 throw new EtlProgramException("error.etl.column.duplicate:" + label);
@@ -94,8 +93,8 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
         try {
             return resultSet.findColumn(task.getResumeKeyColumn().trim());
         } catch (SQLException e) {
-            throw new EtlProgramException("resume key '" + task.getResumeKeyColumn()
-                    + "' is not a column of the extraction query");
+            throw new EtlProgramException("error.etl.resumeKey.missing:"
+                    + task.getResumeKeyColumn());
         }
     }
 
@@ -226,12 +225,15 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
     private Object timeValue(int oneBasedIndex) throws SQLException {
         try {
             return resultSet.getObject(oneBasedIndex);
-        } catch (RuntimeException driverFailure) {
+        } catch (SQLException | RuntimeException driverFailure) {
             String literal = resultSet.getString(oneBasedIndex);
             if (literal == null) {
                 // The fallback produced nothing either: surface the driver's own failure
                 // instead of silently turning the cell into NULL.
-                throw driverFailure;
+                if (driverFailure instanceof SQLException sql) {
+                    throw sql;
+                }
+                throw (RuntimeException) driverFailure;
             }
             return literal;
         }

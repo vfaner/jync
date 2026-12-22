@@ -215,16 +215,15 @@ final class EtlMySqlLoadData {
     static String mergeSql(String targetTable, String stagingTable, List<String> columns,
                            List<String> keyColumns) {
         String columnList = String.join(", ", columns);
-        String updatable = columns.stream()
+        List<String> updatable = columns.stream()
                 .filter(c -> keyColumns.stream().noneMatch(k -> k.equalsIgnoreCase(c)))
-                .collect(Collectors.joining(", "));
+                .collect(Collectors.toList());
         String updates;
         if (updatable.isEmpty()) {
             String key = keyColumns.get(0);
             updates = key + " = " + key;
         } else {
-            updates = columns.stream()
-                    .filter(c -> keyColumns.stream().noneMatch(k -> k.equalsIgnoreCase(c)))
+            updates = updatable.stream()
                     .map(c -> c + " = VALUES(" + c + ")")
                     .collect(Collectors.joining(", "));
         }
@@ -255,8 +254,12 @@ final class EtlMySqlLoadData {
                 out.append(new java.math.BigInteger(1, bytes));
                 return;
             }
-            if ((targetType != null && (targetType == Types.BIT
-                    || targetType == Types.BOOLEAN)) && bytes.length == 1) {
+            if (targetType != null && targetType == Types.BIT) {
+                // BIT(n): a multi-bit value such as BIT(8) 0x05 is the number 5, not truthy 1.
+                out.append(new java.math.BigInteger(1, bytes));
+                return;
+            }
+            if (targetType != null && targetType == Types.BOOLEAN && bytes.length == 1) {
                 out.append(bytes[0] != 0 ? "1" : "0");
                 return;
             }
@@ -330,7 +333,7 @@ final class EtlMySqlLoadData {
         }
     }
 
-    /** Unused sequence helper kept package-private for unique staging names. */
+    /** Sequence suffix for unique staging table names. */
     private static final AtomicLong STAGING_SEQ = new AtomicLong();
 
     static String newStagingName(Long taskId) {

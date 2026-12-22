@@ -475,7 +475,9 @@ public class EtlTaskService {
                     log.warn("ETL task {} crashed outside the copy loop: {}", id, e.getMessage());
                     // Logging alone would leave the previous successful run on display, as if
                     // this trigger had never happened.
-                    recordFailure(id, "crashed outside the copy loop: " + e, trigger, null);
+                    recordFailure(id, "error.etl.task.crashed:"
+                            + (e.getMessage() == null ? e.toString() : e.getMessage()),
+                            trigger, null);
                 } finally {
                     // executeWithin already releases; this also covers a failure before it ran.
                     // Token-scoped so a stale worker cannot delete a newer run's progress row.
@@ -640,7 +642,7 @@ public class EtlTaskService {
             if (guard.isTaskLeaseLost(id)) {
                 // Another node owns this task now; running would write the same target twice.
                 result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
-                        "ETL lease lost; another node took this task over");
+                        "error.etl.leaseLost");
             } else if (control.isCancelled()
                     || progressStore.isTaskCancelRequested(id, control.runToken())
                     || batchCanceled(task, batchRunId)) {
@@ -658,7 +660,8 @@ public class EtlTaskService {
                                     new IllegalArgumentException("error.etl.source.missing"));
                     if (task.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
                         if (kafkaEtlRunner == null) {
-                            throw new IllegalStateException("Kafka ETL runner is not wired");
+                            throw new IllegalArgumentException(
+                                    "error.etl.kafka.runnerUnavailable");
                         }
                         result = kafkaEtlRunner.run(task, source, task.getTargetDbId(),
                                 connections,
@@ -686,8 +689,7 @@ public class EtlTaskService {
 
         if (guard.isTaskLeaseLost(id) && result.success()) {
             result = EtlRunResult.failure(result.rowsRead(), result.rowsWritten(),
-                    EtlRunResult.Side.PROGRAM,
-                    "ETL lease lost; another node took this task over");
+                    EtlRunResult.Side.PROGRAM, "error.etl.leaseLost");
         }
         record(id, result, startedAt, trigger, batchRunId);
         return result;
@@ -729,6 +731,60 @@ public class EtlTaskService {
             return;
         }
         Instant finishedAt = Instant.now();
+
+        // The task row only keeps the latest outcome; the dashboard's ETL line needs the
+        // history, so every run leaves one row behind. Save the history first: a concurrent
+        // edit bumping @Version must not drop the run that just finished.
+        EtlRun run = new EtlRun();
+        run.setEtlTaskId(task.getId());
+        run.setSuccess(result.success());
+        run.setCanceled(result.canceled());
+        run.setAffectedRows((int) Math.min(Integer.MAX_VALUE, result.rowsWritten()));
+        run.setRowsRead(Math.min(Integer.MAX_VALUE, result.rowsRead()));
+        run.setStartedAt(startedAt);
+        run.setDurationMs(Math.max(0L, java.time.Duration.between(startedAt, finishedAt).toMillis()));
+        run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+        run.setBatchRunId(batchRunId);
+        run.setOccurredAt(finishedAt);
+        try {
+            runRepository.save(run);
+        } catch (RuntimeException e) {
+            log.warn("Could not record the ETL run history for task {}: {}", task.getId(), e.getMessage());
+        }
+
+        applyOutcome(task, result, startedAt, finishedAt);
+        try {
+            taskRepository.save(task);
+        } catch (RuntimeException first) {
+            // An edit committed between our read and save bumps @Version. Re-read once and
+            // apply the outcome to the new row; never let the task conflict hide the run.
+            log.warn("Could not update ETL task {} after its run; retrying on a fresh row: {}",
+                    taskId, first.getMessage());
+            EtlTask fresh = taskRepository.findById(taskId).orElse(null);
+            if (fresh != null) {
+                applyOutcome(fresh, result, startedAt, finishedAt);
+                try {
+                    taskRepository.save(fresh);
+                } catch (RuntimeException second) {
+                    log.warn("Could not update ETL task {} after its run: {}",
+                            taskId, second.getMessage());
+                }
+            }
+        }
+        if (openApiEvents != null) {
+            openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                    com.qqmu.jync.service.openapi.OpenApiEvent.ETL_RUN_FINISHED,
+                    "etl-task", task.getId(), run.getId(), result.success(),
+                    java.util.Map.of(
+                            "rowsRead", result.rowsRead(),
+                            "rowsWritten", result.rowsWritten(),
+                            "trigger", (trigger == null ? EtlRunTrigger.MANUAL : trigger).name(),
+                            "batchRunId", batchRunId == null ? "" : batchRunId)));
+        }
+    }
+
+    private static void applyOutcome(EtlTask task, EtlRunResult result, Instant startedAt,
+                                     Instant finishedAt) {
         if (result.success()) {
             // Only a successful run consumes a number: the retry of a failed run must read the
             // same value the failed attempt did, or the window it never loaded is skipped.
@@ -751,37 +807,6 @@ public class EtlTaskService {
                 ? "SUCCESS read=" + result.rowsRead() + " written=" + result.rowsWritten() + skipped
                 : "FAILED side=" + result.failureSide() + skipped
                 + " error=" + result.errorMessage());
-        taskRepository.save(task);
-
-        // The task row only keeps the latest outcome; the dashboard's ETL line needs the
-        // history, so every run leaves one row behind. Failure to write it must not turn a
-        // finished run into a failed one.
-        EtlRun run = new EtlRun();
-        run.setEtlTaskId(task.getId());
-        run.setSuccess(result.success());
-        run.setCanceled(result.canceled());
-        run.setAffectedRows((int) Math.min(Integer.MAX_VALUE, result.rowsWritten()));
-        run.setRowsRead(Math.min(Integer.MAX_VALUE, result.rowsRead()));
-        run.setStartedAt(startedAt);
-        run.setDurationMs(Math.max(0L, java.time.Duration.between(startedAt, finishedAt).toMillis()));
-        run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
-        run.setBatchRunId(batchRunId);
-        run.setOccurredAt(finishedAt);
-        try {
-            runRepository.save(run);
-        } catch (RuntimeException e) {
-            log.warn("Could not record the ETL run history for task {}: {}", task.getId(), e.getMessage());
-        }
-        if (openApiEvents != null) {
-            openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
-                    com.qqmu.jync.service.openapi.OpenApiEvent.ETL_RUN_FINISHED,
-                    "etl-task", task.getId(), run.getId(), result.success(),
-                    java.util.Map.of(
-                            "rowsRead", result.rowsRead(),
-                            "rowsWritten", result.rowsWritten(),
-                            "trigger", (trigger == null ? EtlRunTrigger.MANUAL : trigger).name(),
-                            "batchRunId", batchRunId == null ? "" : batchRunId)));
-        }
     }
 
     // --- validation ---------------------------------------------------------------------

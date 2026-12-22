@@ -94,16 +94,14 @@ public class EtlPrecheckService {
     /** Kafka target: no target database or table; probe the source query and the broker. */
     private EtlPrecheckResult checkKafka(EtlTask form, AccessGuard actor) {
         // Hidden database-only fields still submit their old values; a Kafka task does not
-        // read them, and rejecting the precheck over them would be misleading.
-        form.setPreSql(null);
-        form.setPostSql(null);
-        form.setResumeKeyColumn(null);
-        form.setRangeCondition(null);
-        EtlTaskValidation.validateKafkaExtraction(form, databaseConfigService);
-        DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
+        // read them, so validate a detached copy with those fields cleared instead of
+        // mutating the form the controller renders back on a failure.
+        EtlTask probeForm = kafkaProbeForm(form);
+        EtlTaskValidation.validateKafkaExtraction(probeForm, databaseConfigService, true);
+        DatabaseConfig source = databaseConfigService.findById(probeForm.getSourceDbId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
-        KafkaTarget target = kafkaTargets == null || form.getTargetDbId() == null
-                ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
+        KafkaTarget target = kafkaTargets == null || probeForm.getTargetDbId() == null
+                ? null : kafkaTargets.find(probeForm.getTargetDbId()).orElse(null);
         if (target == null) {
             throw new IllegalArgumentException("error.etl.kafka.target.missing");
         }
@@ -112,11 +110,11 @@ public class EtlPrecheckService {
         List<EtlPrecheckResult.Check> checks = new ArrayList<>();
         List<EtlPrecheckResult.ColumnInfo> columns = new ArrayList<>();
         boolean sqlSource = !EtlTaskValidation.isNativeMongo(source);
-        if (EtlSqlVariables.references(form, sqlSource, "lastSuccessStart")
-                && form.getWriteModeOrDefault() == EtlWriteMode.APPEND) {
+        if (EtlSqlVariables.references(probeForm, sqlSource, "lastSuccessStart")
+                && probeForm.getWriteModeOrDefault() == EtlWriteMode.APPEND) {
             checks.add(warn("etl.precheck.lastSuccessStart.append", null));
         }
-        EtlTask task = EtlSqlVariables.resolve(form, sqlSource, clock, null);
+        EtlTask task = EtlSqlVariables.resolve(probeForm, sqlSource, clock, null);
         try {
             Long topicProjectId = task.getBatchId() != null ? task.getBatchId() : task.getId();
             String topicTemplate = target.getTopicTemplate();
@@ -166,6 +164,13 @@ public class EtlPrecheckService {
                 checks.add(error(e.messageKey(), e.detail()));
             } catch (SQLException e) {
                 checks.add(error("etl.precheck.source.error", message(e)));
+            } catch (IllegalArgumentException e) {
+                String msg = e.getMessage();
+                String code = msg != null && msg.startsWith("error.")
+                        ? msg : "etl.precheck.source.error";
+                if (checks.stream().noneMatch(check -> code.equals(check.code()))) {
+                    checks.add(error(code, code.equals(msg) ? null : message(e)));
+                }
             }
             if (resultColumns != null) {
                 List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());
@@ -185,6 +190,28 @@ public class EtlPrecheckService {
             checks.add(error("precheck.kafka.clusterFailed", message(e)));
         }
         return new EtlPrecheckResult(checks, columns);
+    }
+
+    /** Detached Kafka probe input: database-target fields cleared, nothing else mutated. */
+    private static EtlTask kafkaProbeForm(EtlTask form) {
+        EtlTask copy = new EtlTask();
+        copy.setId(form.getId());
+        copy.setName(form.getName());
+        copy.setBatchId(form.getBatchId());
+        copy.setSourceDbId(form.getSourceDbId());
+        copy.setTargetDbId(form.getTargetDbId());
+        copy.setTargetKind(form.getTargetKindOrDefault());
+        copy.setSourceSql(form.getSourceSql());
+        copy.setSourceCollection(form.getSourceCollection());
+        copy.setSourceFilter(form.getSourceFilter());
+        copy.setVariables(form.getVariables());
+        copy.setTargetTable(form.getTargetTable());
+        copy.setWriteMode(form.getWriteMode());
+        copy.setUpsertKeyColumns(form.getUpsertKeyColumns());
+        copy.setTimeoutSeconds(form.getTimeoutSeconds());
+        copy.setRunIndex(form.getRunIndex());
+        copy.setLastSuccessStart(form.getLastSuccessStart());
+        return copy;
     }
 
     EtlPrecheckResult check(EtlTask task, DatabaseConfig sourceConfig,
@@ -213,6 +240,17 @@ public class EtlPrecheckService {
         if (!EtlTaskValidation.isNativeMongo(sourceConfig)) {
             try {
                 EtlRunner.validate(task, sourceConfig, targetConfig);
+            } catch (EtlProgramException e) {
+                String message = e.getMessage();
+                String key = message != null && message.startsWith("error.")
+                        ? message : "etl.precheck.program";
+                checks.add(error(key, key.equals(message) ? null : message));
+            }
+        } else {
+            // The Mongo probe reports collection/filter issues as localized checks, but the
+            // resolved target/write-mode fields still need the runner's target validation.
+            try {
+                EtlRunner.validateTargetAndWrite(task, targetConfig);
             } catch (EtlProgramException e) {
                 String message = e.getMessage();
                 String key = message != null && message.startsWith("error.")
@@ -249,6 +287,15 @@ public class EtlPrecheckService {
             // an operator fixes "the database is unreachable" differently from "the SQL is bad".
             checks.add(error(opened ? "etl.precheck.source.error"
                     : "etl.precheck.connection.error", message(e)));
+        } catch (IllegalArgumentException e) {
+            // E.g. the SQL splitter refuses an unterminated quote before JDBC runs; the
+            // validation check may already name the same key, so do not duplicate it.
+            String msg = e.getMessage();
+            String code = msg != null && msg.startsWith("error.")
+                    ? msg : "etl.precheck.source.error";
+            if (checks.stream().noneMatch(check -> code.equals(check.code()))) {
+                checks.add(error(code, code.equals(msg) ? null : message(e)));
+            }
         } finally {
             if (source != null) {
                 source.close();
@@ -351,17 +398,17 @@ public class EtlPrecheckService {
             return;
         }
 
-        if (resultColumns == null) {
-            return;
+        if (resultColumns != null) {
+            Map<String, TargetColumn> targetColumns = targetColumns(target, name, timeout, checks,
+                    targetConfig.effectiveType());
+            if (targetColumns != null) {
+                compareColumns(resultColumns, resultTypes, targetColumns, checks);
+                checkUpsertKeysAgainstTarget(target, name, targetConfig.effectiveType(), task,
+                        targetColumns, checks);
+            }
         }
-        Map<String, TargetColumn> targetColumns = targetColumns(target, name, timeout, checks,
-                targetConfig.effectiveType());
-        if (targetColumns == null) {
-            return;
-        }
-        compareColumns(resultColumns, resultTypes, targetColumns, checks);
-        checkUpsertKeysAgainstTarget(target, name, targetConfig.effectiveType(), task,
-                targetColumns, checks);
+        // The range condition only needs an existing target table; a broken source query
+        // must not hide an invalid range condition in the same precheck.
         checkRangeCondition(target, name, task, timeout, checks);
     }
 

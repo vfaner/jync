@@ -43,10 +43,23 @@ public final class JdbcErrorAdvice {
      * {@link #hintFor(String, DatabaseType)}.
      */
     public static String etlHintFor(String message, DatabaseType targetType) {
-        return hintFor(message, targetType, true);
+        return etlHintFor(message, targetType, true);
+    }
+
+    /**
+     * Mode-aware variant: the upsert-key remedy only fits UPSERT; APPEND/OVERWRITE tasks
+     * colliding with a target unique constraint get the write-conflict wording instead.
+     */
+    public static String etlHintFor(String message, DatabaseType targetType, boolean upsert) {
+        return hintFor(message, targetType, true, upsert);
     }
 
     private static String hintFor(String message, DatabaseType targetType, boolean etl) {
+        return hintFor(message, targetType, etl, true);
+    }
+
+    private static String hintFor(String message, DatabaseType targetType, boolean etl,
+                                  boolean upsert) {
         if (message == null) {
             return "";
         }
@@ -66,9 +79,15 @@ public final class JdbcErrorAdvice {
         }
         if (mentionsUniqueViolation(lower)) {
             if (etl) {
-                return lower.contains("etl upsert key conflict")
+                boolean already = lower.contains("etl upsert key conflict")
                         || message.contains("ETL「主键更新」键冲突")
-                        ? "" : ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX;
+                        || lower.contains("etl write unique-key conflict")
+                        || message.contains("ETL 写入唯一键冲突");
+                if (already) {
+                    return "";
+                }
+                return upsert ? ErrorAdviceSuffixes.ETL_UNIQUE_CONFLICT_SUFFIX
+                        : ErrorAdviceSuffixes.ETL_WRITE_CONFLICT_SUFFIX;
             }
             if (lower.contains("unique-constraint conflict")
                     || message.contains("目标唯一约束冲突")) {

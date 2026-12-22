@@ -229,12 +229,6 @@ public final class EtlSqlSupport {
         }
     }
 
-    /**
-     * The "no such table/view" spelling of every target family.
-     *
-     * <p>SQLSTATE alone is not enough: Oracle and DM keep SQLSTATE 42000 for everything and
-     * distinguish by vendor code, while DB2 and SQL Server use their own states.
-     */
     /** True when the exception or any linked exception carries this vendor code. */
     static boolean hasErrorCode(SQLException failure, int code) {
         for (SQLException e = failure; e != null;
@@ -246,6 +240,12 @@ public final class EtlSqlSupport {
         return false;
     }
 
+    /**
+     * The "no such table/view" spelling of every target family.
+     *
+     * <p>SQLSTATE alone is not enough: Oracle and DM keep SQLSTATE 42000 for everything and
+     * distinguish by vendor code, while DB2 and SQL Server use their own states.
+     */
     public static boolean isMissingTable(SQLException failure) {
         for (SQLException e = failure; e != null;
                 e = e.getNextException() == e ? null : e.getNextException()) {

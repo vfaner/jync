@@ -34,8 +34,12 @@
     </div>
 </div>
 
-<div class="alert alert-warn">
-    <div class="alert-body" th:text="#{etl.form.notice}">
+<div class="alert alert-warn" data-role="etl-target-notice"
+     th:attr="data-default-notice=#{etl.form.notice},
+              data-kafka-notice=#{etl.form.notice.kafka},
+              data-tdengine-notice=#{etl.form.notice.tdengine},
+              data-iotdb-notice=#{etl.form.notice.iotdb}">
+    <div class="alert-body" th:text="#{${targetNoticeKey}}">
         Jync creates the target table once from the query result if it is missing, and never
         alters it afterwards. It does not guarantee that the target matches the source.
     </div>

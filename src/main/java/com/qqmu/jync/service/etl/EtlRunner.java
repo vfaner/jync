@@ -163,7 +163,7 @@ public class EtlRunner {
 
         try {
             if (task == null) {
-                throw new EtlProgramException("task is missing");
+                throw new EtlProgramException("error.etl.task.missing");
             }
             String previousRunResult = task.getLastRunResult();
             // One resolution for the whole run: pre-sql, the extraction, the range condition
@@ -200,7 +200,14 @@ public class EtlRunner {
                 }
             }
             if (task.getWriteMode() == EtlWriteMode.OVERWRITE) {
-                checkpointStore.clear(task.getId());
+                try {
+                    checkpointStore.clear(task.getId());
+                } catch (RuntimeException e) {
+                    // OVERWRITE never reads a checkpoint; a metadata blip must not fail a
+                    // copy that will replace the target anyway.
+                    log.debug("ETL task {} could not clear a stale checkpoint before overwrite: {}",
+                            task.getId(), e.toString());
+                }
             }
 
             // Attribute each open to its own side: an unreachable source or target is a
@@ -374,7 +381,6 @@ public class EtlRunner {
                 int[] convertJdbcArray = convertJdbcTypes.stream()
                         .mapToInt(Integer::intValue).toArray();
                 String[] convertNamesArray = convertTypeNames.toArray(new String[0]);
-                deleteForWriteMode(target, task, targetName, checkpoint);
 
                 String insertSql = insertSql(targetName, writeColumns);
                 String nativeUpsertSql = task.getWriteMode() == EtlWriteMode.UPSERT
@@ -644,6 +650,12 @@ public class EtlRunner {
                     }
                 }
                 pathSelection.select(selectedPath, selectedReason);
+                // Every target metadata probe (column plan, pre-SQL re-read, blob/unique-index
+                // checks, binary COPY layout) has now run. Only delete after all of them: a
+                // metadata query that fails on PostgreSQL aborts the transaction and
+                // safeRollback() would silently undo an already-issued DELETE, letting the run
+                // commit new rows beside the old ones.
+                deleteForWriteMode(target, task, targetName, checkpoint);
                 // Bulk paths use the larger segment budget; the historical batch size otherwise.
                 int flushLimit = iotdbMultiRow
                         ? IotdbTargetAdapter.segmentRowLimit(bulkBatchLimit(),
@@ -729,8 +741,7 @@ public class EtlRunner {
                             safeRollback(target);
                             return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
                                     rowsWritten, EtlRunResult.failure(rowsRead, rowsWritten,
-                                            Side.PROGRAM,
-                                            "ETL lease lost; another node took this task over"));
+                                            Side.PROGRAM, "error.etl.leaseLost"));
                         }
                         if (control != null && control.isCancelled()) {
                             safeRollback(target);
@@ -1062,7 +1073,7 @@ public class EtlRunner {
             // Only a failed run keeps the checkpoint, which is what lets it continue.
             // APPEND keeps its checkpoint on purpose; OVERWRITE already cleared its own
             // before the copy.
-            if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE) {
+            if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE && resumable) {
                 clearCompletedRangeCheckpoint(task);
             }
 
@@ -1079,6 +1090,7 @@ public class EtlRunner {
                             skippedColumns));
         } catch (EtlSourceException e) {
             if (control != null && control.isCancelled()) {
+                safeRollback(target);
                 return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
                         EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
@@ -1093,6 +1105,7 @@ public class EtlRunner {
                             skippedColumns));
         } catch (SQLException e) {
             if (control != null && control.isCancelled()) {
+                safeRollback(target);
                 return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
                         EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
@@ -1102,14 +1115,18 @@ public class EtlRunner {
             // who hits "incorrect binary data format in bind parameter N" here needs the URL
             // change, and the raw driver message does not imply it.
             String raw = e.getMessage();
+            boolean upsert = task != null
+                    && task.getWriteModeOrDefault() == EtlWriteMode.UPSERT;
             String message = stage != Side.TARGET || raw == null ? raw
                     : raw + com.qqmu.jync.util.JdbcErrorAdvice.etlHintFor(
-                            raw, targetConfig.effectiveType());
+                            raw, targetConfig == null ? null : targetConfig.effectiveType(),
+                            upsert);
             return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
                     EtlRunResult.failure(rowsRead, rowsWritten, stage, message,
                             skippedColumns));
         } catch (RuntimeException e) {
             if (control != null && control.isCancelled()) {
+                safeRollback(target);
                 return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead, rowsWritten,
                         EtlRunResult.canceled(rowsRead, rowsWritten, control.cancelReason()));
             }
@@ -1144,8 +1161,40 @@ public class EtlRunner {
     /** Shared with the precheck: both must judge the same resolved SQL the run will use. */
     static void validate(EtlTask task, DatabaseConfig sourceConfig,
                          DatabaseConfig targetConfig) {
+        validateTargetAndWrite(task, targetConfig);
+        try {
+            // Connection rows can be edited after save or installed by a config import, so
+            // re-check identity on every run. OVERWRITE would otherwise delete the rows the
+            // extraction is about to read.
+            EtlTaskValidation.rejectSelfRead(task, sourceConfig, targetConfig);
+        } catch (IllegalArgumentException e) {
+            throw new EtlProgramException(e.getMessage());
+        }
+        if (sourceConfig != null
+                && sourceConfig.effectiveType() == DatabaseType.MONGODB_NATIVE) {
+            validateMongoSource(task);
+        } else if (!notBlank(task.getSourceSql())) {
+            throw new EtlProgramException("error.etl.sql.required");
+        } else {
+            // Refuse a script that cannot run before any connection opens; the refusal is a
+            // program error whose message is the i18n key.
+            try {
+                EtlSqlScript.validate(task.getSourceSql(), scriptFamily(sourceConfig));
+                EtlTaskValidation.validateResumableWrapper(task, sourceConfig);
+            } catch (IllegalArgumentException e) {
+                throw new EtlProgramException(e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Everything the runner requires of the target and write mode, without touching the
+     * source. Native MongoDB precheck calls this after resolving variables while its probe
+     * reports source-side issues, so a resolved target/range/upsert-key error is still caught.
+     */
+    static void validateTargetAndWrite(EtlTask task, DatabaseConfig targetConfig) {
         if (task == null) {
-            throw new EtlProgramException("task is missing");
+            throw new EtlProgramException("error.etl.task.missing");
         }
         // Only a resumable mode reads the key, so only it judges the value: the form hides
         // the field for the others but still submits what was typed there, and a run must
@@ -1154,15 +1203,15 @@ public class EtlRunner {
                 && notBlank(task.getResumeKeyColumn())
                 && !EtlSqlSupport.RESUME_KEY.matcher(task.getResumeKeyColumn().trim()).matches()) {
             throw new EtlProgramException(
-                    "resume key must be a plain column name: " + task.getResumeKeyColumn());
+                    "error.etl.resumeKey.invalidDetail:" + task.getResumeKeyColumn());
         }
         String table = task.getTargetTable();
         if (!notBlank(table)) {
-            throw new EtlProgramException("target table is empty");
+            throw new EtlProgramException("error.etl.targetTable.required");
         }
         for (String part : table.trim().split("\\.")) {
             if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
-                throw new EtlProgramException("invalid target table name: " + table);
+                throw new EtlProgramException("error.etl.targetTable.invalidDetail:" + table);
             }
         }
         if (task.getWriteMode() == EtlWriteMode.RANGE_OVERWRITE
@@ -1173,6 +1222,10 @@ public class EtlRunner {
                 && !IotdbTargetAdapter.supportsWriteMode(task.getWriteModeOrDefault())) {
             // Refuse UPSERT before asking for the keys it would never use.
             throw new EtlProgramException("error.etl.iotdb.writeMode");
+        }
+        if (targetConfig != null && targetConfig.effectiveType() == DatabaseType.TDENGINE
+                && task.getWriteMode() == EtlWriteMode.UPSERT) {
+            throw new EtlProgramException("error.etl.tdengine.upsert");
         }
         if (task.getWriteMode() == EtlWriteMode.UPSERT) {
             List<String> keys = EtlUpsertSql.parse(task.getUpsertKeyColumns());
@@ -1196,29 +1249,6 @@ public class EtlRunner {
             EtlTaskValidation.validateTargetSchema(targetConfig);
         } catch (IllegalArgumentException e) {
             throw new EtlProgramException(e.getMessage());
-        }
-        try {
-            // Connection rows can be edited after save or installed by a config import, so
-            // re-check identity on every run. OVERWRITE would otherwise delete the rows the
-            // extraction is about to read.
-            EtlTaskValidation.rejectSelfRead(task, sourceConfig, targetConfig);
-        } catch (IllegalArgumentException e) {
-            throw new EtlProgramException(e.getMessage());
-        }
-        if (sourceConfig != null
-                && sourceConfig.effectiveType() == DatabaseType.MONGODB_NATIVE) {
-            validateMongoSource(task);
-        } else if (!notBlank(task.getSourceSql())) {
-            throw new EtlProgramException("error.etl.sql.required");
-        } else {
-            // Refuse a script that cannot run before any connection opens; the refusal is a
-            // program error whose message is the i18n key.
-            try {
-                EtlSqlScript.validate(task.getSourceSql(), scriptFamily(sourceConfig));
-                EtlTaskValidation.validateResumableWrapper(task, sourceConfig);
-            } catch (IllegalArgumentException e) {
-                throw new EtlProgramException(e.getMessage());
-            }
         }
     }
 
@@ -1603,7 +1633,7 @@ public class EtlRunner {
             if (count == Statement.EXECUTE_FAILED) {
                 // Never reported without an exception by the drivers used here, but a
                 // failed UPDATE must not fall through to a silent insert.
-                throw new SQLException("the batched upsert UPDATE failed for row " + (i + 1));
+                throw new SQLException("error.etl.upsert.batchUpdateFailed:" + (i + 1));
             }
             if (count > 0) {
                 continue;
@@ -2252,9 +2282,9 @@ public class EtlRunner {
                 Map.entry("etl.diag.notNumber", "不是有效数字"),
                 Map.entry("etl.diag.notFinite", "不是有限数字"),
                 Map.entry("etl.diag.notNumericValue", "值类型无法写入数值列"),
-                Map.entry("etl.diag.integerDigits", "整数位超过目标列精度 {0}"),
+                Map.entry("etl.diag.integerDigits", "整数位超过目标列精度（精度 {0}，标度 {1}）"),
                 Map.entry("etl.diag.scale", "小数位超过目标列标度 {0}"),
-                Map.entry("etl.diag.integerRange", "超出目标整数列范围 {0}"),
+                Map.entry("etl.diag.integerRange", "超出目标整数列范围：{0}"),
                 Map.entry("etl.diag.dateFormat", "不是标准日期/时间格式"),
                 Map.entry("etl.diag.notTemporalValue", "值类型无法写入日期时间列"),
                 Map.entry("etl.diag.booleanOnly01", "布尔列只接受 0/1"),
@@ -2266,8 +2296,6 @@ public class EtlRunner {
                         "表 {0}，第 {1} 行，疑似 {2}；原始错误：{3}"),
                 Map.entry("etl.diag.write.rowBatch",
                         "表 {0}，第 {1} 行（本批 {2} 行），疑似 {3}；原始错误：{4}"),
-                Map.entry("etl.diag.write.rowNoProblems",
-                        "表 {0}，第 {1} 行；{2}；原始错误：{3}"),
                 Map.entry("etl.diag.write.batchRange",
                         "表 {0}，本批 {1} 行（第 {2}-{3} 行）；{4}；原始错误：{5}"),
                 Map.entry("etl.diag.write.noBatch", "表 {0}；{1}；原始错误：{2}"),
@@ -2277,6 +2305,7 @@ public class EtlRunner {
                 Map.entry("etl.diag.write.columns", "列映射：{0}"),
                 Map.entry("etl.diag.write.column", "{0}({1} -> {2})"),
                 Map.entry("etl.diag.write.columnSep", ", "),
+                Map.entry("etl.diag.write.unknownError", "未知"),
                 Map.entry("etl.diag.write.none", "无"));
 
         private final MessageSource source;
@@ -2337,9 +2366,14 @@ public class EtlRunner {
                         : text.text("etl.diag.write.problemMapping",
                                 EtlColumnTypes.label(source.jdbcType(), source.typeName()),
                                 EtlColumnTypes.label(target.jdbcType(), target.typeName()));
-                String reason = problem.arg() == null
-                        ? text.text(problem.key())
-                        : text.text(problem.key(), problem.arg());
+                String reason;
+                if (problem.arg() == null) {
+                    reason = text.text(problem.key());
+                } else if (problem.arg2() == null) {
+                    reason = text.text(problem.key(), problem.arg());
+                } else {
+                    reason = text.text(problem.key(), problem.arg(), problem.arg2());
+                }
                 problems.add(text.text("etl.diag.write.problem", columns.get(i), mapping,
                         preview(value), reason));
                 if (problems.size() >= 4) {
@@ -2352,7 +2386,8 @@ public class EtlRunner {
         String describe(int failedIndex, long startRow, int batchSize, Object[] row,
                         SQLException error) {
             String raw = error == null ? null : error.getMessage();
-            String rawError = raw == null || raw.isBlank() ? "unknown" : raw;
+            String rawError = raw == null || raw.isBlank()
+                    ? text.text("etl.diag.write.unknownError") : raw;
             String summary = columnSummary();
             if (failedIndex >= 0 && row != null) {
                 List<String> problems = columnProblems(row);
@@ -2394,7 +2429,8 @@ public class EtlRunner {
             }
             List<String> shown = mismatched.isEmpty() ? all : mismatched;
             String joined = shown.isEmpty()
-                    ? text.text("etl.diag.write.none") : String.join(", ", shown);
+                    ? text.text("etl.diag.write.none")
+                    : String.join(text.text("etl.diag.write.columnSep"), shown);
             if (mismatched.isEmpty() && columns.size() > all.size()) {
                 joined += " ...";
             }

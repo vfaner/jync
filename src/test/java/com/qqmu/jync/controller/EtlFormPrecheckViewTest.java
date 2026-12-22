@@ -82,7 +82,7 @@ class EtlFormPrecheckViewTest {
 
         assertThat(page)
                 .contains("Source query validated (found 12 columns)")
-                .contains("Missing target columns: id");
+                .contains("Could not read the target table columns: id");
         int from = page.indexOf(">Check results<");
         int to = page.indexOf(">Result columns<");
         assertThat(from).as("the checks column is rendered").isNotNegative();

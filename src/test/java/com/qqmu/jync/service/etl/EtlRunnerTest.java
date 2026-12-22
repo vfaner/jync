@@ -488,7 +488,7 @@ class EtlRunnerTest {
 
         assertThat(refused.success()).isFalse();
         assertThat(refused.failureSide()).isEqualTo(EtlRunResult.Side.PROGRAM);
-        assertThat(refused.errorMessage()).contains("resume key must be a plain column name");
+        assertThat(refused.errorMessage()).contains("error.etl.resumeKey.invalidDetail");
     }
 
     /**
