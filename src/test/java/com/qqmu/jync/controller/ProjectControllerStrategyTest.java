@@ -744,7 +744,7 @@ class ProjectControllerStrategyTest {
         String expected = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault())
                 .format(stats.getLastEventAt());
-        assertThat(fragment).contains("class=\"dl auto\"");
+        assertThat(fragment).contains("class=\"cdc-kpi-grid\"");
         assertThat(fragment).contains("id=\"cdc-last-event\"");
         assertThat(fragment).contains(expected);
     }
@@ -767,8 +767,32 @@ class ProjectControllerStrategyTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(fragment).contains("Target batch");
-        assertThat(fragment).contains("last 120ms / average 120ms / peak 120ms");
+        assertThat(fragment).contains(">Last<").contains(">Average<").contains(">Peak<");
+        assertThat(fragment).contains(">120ms<");
         assertThat(fragment).doesNotContain("null");
+    }
+
+    @Test
+    void cdcCardSplitsParallelApplyIntoReadableSubMetrics() throws Exception {
+        stubCdcDetail(true);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        stats.recordParallelApplyWorkers(2);
+        stats.recordParallelApplyBatch();
+        stats.recordParallelApplyFallback("deadlock on orders");
+        when(cdcConsumerManager.statsFor(1L)).thenReturn(stats);
+
+        String fragment = mvc.perform(get("/projects/1/cdc-card").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(fragment).contains("Target parallel apply")
+                .contains(">Workers<")
+                .contains(">Parallel batches<")
+                .contains(">Sequential fallbacks<")
+                .contains("fallback to sequential")
+                .contains("Last fallback reason: deadlock on orders")
+                .doesNotContain("null");
     }
 
     @Test

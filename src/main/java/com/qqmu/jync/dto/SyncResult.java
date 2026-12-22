@@ -1,8 +1,11 @@
 package com.qqmu.jync.dto;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -50,6 +53,10 @@ public class SyncResult {
     // wrapped negative — the task list then showed "rows +-1294967296" and hasChanges() lied.
     private long rowsInserted;
 
+    /** Rows inserted per source table, for per-table reporting such as CDC repair logs. */
+    @Getter(AccessLevel.NONE)
+    private final Map<String, Long> rowsInsertedByTable = new LinkedHashMap<>();
+
     private long rowsUpdated;
 
     private long rowsDeleted;
@@ -79,6 +86,27 @@ public class SyncResult {
         this.errors.add(message);
     }
 
+    /** Records how many rows were inserted for one source table. */
+    public synchronized void addRowsInserted(String table, long rows) {
+        if (table != null && !table.isBlank() && rows > 0) {
+            rowsInsertedByTable.merge(table, rows, Long::sum);
+        }
+    }
+
+    /** Rows inserted for one source table in this result (0 when none/unknown). */
+    public synchronized long rowsInsertedFor(String table) {
+        if (table == null) {
+            return 0L;
+        }
+        long total = 0L;
+        for (Map.Entry<String, Long> entry : rowsInsertedByTable.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(table)) {
+                total += entry.getValue();
+            }
+        }
+        return total;
+    }
+
     public void addSkipped(String table, String reason) {
         this.skippedTables.add(new SkippedTable(table, reason));
     }
@@ -94,6 +122,10 @@ public class SyncResult {
         }
         structureChanges += other.structureChanges;
         rowsInserted += other.rowsInserted;
+        synchronized (other) {
+            other.rowsInsertedByTable.forEach((table, rows) ->
+                    rowsInsertedByTable.merge(table, rows, Long::sum));
+        }
         rowsUpdated += other.rowsUpdated;
         rowsDeleted += other.rowsDeleted;
         rowsCopied += other.rowsCopied;

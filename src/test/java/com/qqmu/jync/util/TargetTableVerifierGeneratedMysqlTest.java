@@ -8,8 +8,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Types;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -48,5 +51,39 @@ class TargetTableVerifierGeneratedMysqlTest {
 
         assertThat(TargetTableVerifier.generatedColumnsByUpperName(conn, "db", "t",
                 DatabaseType.MYSQL, false)).isEmpty();
+    }
+
+    @Test
+    void columnsSnapshotDoesNotTreatMysqlDefaultGeneratedAsGenerated() throws Exception {
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(conn.getMetaData()).thenReturn(metaData);
+        when(metaData.getColumns(org.mockito.ArgumentMatchers.eq("db"),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq("t"),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(columns);
+        when(columns.next()).thenReturn(true, true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn("t", "t");
+        when(columns.getString("COLUMN_NAME")).thenReturn("id", "created_at");
+        when(columns.getInt("DATA_TYPE")).thenReturn(Types.BIGINT, Types.TIMESTAMP);
+        when(columns.getInt("COLUMN_SIZE")).thenReturn(19, 19);
+        when(columns.getString("TYPE_NAME")).thenReturn("BIGINT", "DATETIME");
+        when(columns.getString("IS_NULLABLE")).thenReturn("NO", "YES");
+        when(columns.getString("COLUMN_DEF")).thenReturn(null, "CURRENT_TIMESTAMP");
+        when(columns.getString("IS_AUTOINCREMENT")).thenReturn("NO", "NO");
+        // Connector/J's flag for a column with DEFAULT CURRENT_TIMESTAMP.
+        when(columns.getString("IS_GENERATEDCOLUMN")).thenReturn("NO", "YES");
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet generated = mock(ResultSet.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(generated);
+        when(generated.next()).thenReturn(false);
+
+        Map<String, TargetTableVerifier.TargetColumnSnapshot> snapshot =
+                TargetTableVerifier.columnsSnapshot(conn, "db", "t", DatabaseType.MYSQL, false);
+
+        assertThat(snapshot.get("ID").generated()).isFalse();
+        assertThat(snapshot.get("CREATED_AT").generated()).isFalse();
     }
 }

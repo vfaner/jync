@@ -1587,6 +1587,56 @@ form[aria-busy="true"] button[type="submit"] { cursor: progress; opacity: .7; }
 .cdc-section .dl.auto .kv > dd.cdc-empty { color: var(--ink-mute); font-weight: 500; }
 .cdc-section .dl.auto .kv > dd.cdc-warn { color: #b45309; }
 [data-theme="dark"] .cdc-section .dl.auto .kv > dd.cdc-warn { color: #fbbf24; }
+/* 运行指标：4 个短 KPI 固定栅格；目标写入的复合指标另起一组宽卡片，
+   5 秒刷新时列数/换行不随内容长度跳动。 */
+.cdc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.cdc-metric { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.cdc-metric-label { color: var(--ink-mute); font-size: 13px; font-weight: 600; min-width: 0; }
+.cdc-metric-value {
+  font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cdc-metric-value.cdc-empty { color: var(--ink-mute); font-weight: 500; }
+.cdc-subsection-title { margin-top: 18px; }
+.cdc-apply-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.cdc-apply-card {
+  min-width: 0; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-soft);
+}
+.cdc-apply-card .cdc-metric-label {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.cdc-substats { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.cdc-substat { display: grid; gap: 2px; min-width: 70px; align-content: start; }
+.cdc-substat-label { color: var(--ink-mute); font-size: 12px; }
+.cdc-substat-value {
+  font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.cdc-apply-note { margin-top: 6px; overflow-wrap: anywhere; }
+.cdc-top-tables { margin-top: 18px; }
+.cdc-top-table-list { display: grid; gap: 5px; }
+.cdc-top-table-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 6px 18px; flex-wrap: wrap;
+}
+.cdc-top-table-name { font-weight: 600; overflow-wrap: anywhere; }
+.cdc-top-table-metrics { color: var(--ink-soft); overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .cdc-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .cdc-kpi-grid, .cdc-apply-grid { grid-template-columns: 1fr; }
+}
 /* 跳过与异常平时正常值为 0 时整块隐藏，只展示非零项；网格沿用 .dl.auto 的
    auto-fit，只有一两个问题时也会自然铺满整行，不留固定列空位。 */
 /* 复制槽与 WAL 固定三等分，避免只有少数几项时被 auto-fit 挤在左侧一小块。 */

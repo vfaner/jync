@@ -388,7 +388,7 @@ public class CdcTargetRepairService {
             closedTasks = 0;
         }
 
-        recordRepair(ctx, repairTables, result.getRowsInserted(), closedTasks);
+        recordRepair(ctx, repairTables, result, closedTasks);
         return Outcome.of(Status.REPAIRED, repairTables,
                 "recreated and reloaded " + repairTables);
     }
@@ -514,13 +514,14 @@ public class CdcTargetRepairService {
         return name;
     }
 
-    private void recordRepair(SyncContext ctx, List<String> sourceTables, long rows,
+    private void recordRepair(SyncContext ctx, List<String> sourceTables, SyncResult result,
                               int closedTasks) {
         String closed = closedTasks == 0 ? ""
                 : "; closed " + closedTasks + " open skipped-DDL task(s) as completed by"
                         + " the rebuild";
         for (String sourceTable : sourceTables) {
             String targetTable = ctx.getConfig().targetTableName(sourceTable);
+            long rows = result == null ? 0L : result.rowsInsertedFor(sourceTable);
             String detail = REPAIR_LOG_MARKER + "recreated target table "
                     + (targetTable == null ? sourceTable : targetTable)
                     + " and reloaded it from the source (" + rows

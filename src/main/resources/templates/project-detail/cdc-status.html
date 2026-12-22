@@ -249,63 +249,115 @@
         <th:block th:if="${stats != null}">
         <div class="cdc-section cdc-section-runtime">
             <div class="cdc-section-title" th:text="#{cdc.status.section.runtime}">Runtime metrics</div>
-            <dl class="dl auto">
+            <div class="cdc-kpi-grid">
                 <!--/* 「上次事件」而不是「落后 N 秒」:源库空闲时后者会一直涨,读起来像永远
                        追不上;这里给的是处理时刻,没有事件就是 —。 */-->
-                <div class="kv">
-                    <dt th:text="#{cdc.status.lastEvent}">Last event</dt>
-                    <dd id="cdc-last-event" th:classappend="${stats.lastEventAt == null} ? 'cdc-empty'"
-                        th:text="${stats.lastEventAt != null}
-                                 ? ${#temporals.format(stats.lastEventAt, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</dd>
+                <div class="cdc-metric">
+                    <div class="cdc-metric-label" th:text="#{cdc.status.lastEvent}">Last event</div>
+                    <div class="cdc-metric-value" id="cdc-last-event"
+                         th:classappend="${stats.lastEventAt == null} ? 'cdc-empty'"
+                         th:text="${stats.lastEventAt != null}
+                                  ? ${#temporals.format(stats.lastEventAt, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</div>
                 </div>
-                <div class="kv">
-                    <dt th:text="#{cdc.status.throughput}">Throughput</dt>
-                    <dd th:text="#{cdc.status.throughput.value(${stats.eventsPerSecond})}">0 rows/s</dd>
+                <div class="cdc-metric">
+                    <div class="cdc-metric-label" th:text="#{cdc.status.throughput}">Throughput</div>
+                    <div class="cdc-metric-value"
+                         th:text="#{cdc.status.throughput.value(${stats.eventsPerSecond})}">0 rows/s</div>
                 </div>
-                <div class="kv">
-                    <dt th:text="#{cdc.status.rows}">Rows applied</dt>
-                    <dd th:text="${stats.rowsApplied}">0</dd>
+                <div class="cdc-metric">
+                    <div class="cdc-metric-label" th:text="#{cdc.status.rows}">Rows applied</div>
+                    <div class="cdc-metric-value" th:text="${stats.rowsApplied}">0</div>
                 </div>
-                <div class="kv" th:if="${stats.lagSeconds != null and stats.lagSeconds >= 0}">
-                    <dt th:text="#{cdc.status.lag}">Event lag</dt>
-                    <dd th:text="#{cdc.status.lag.value(${stats.lagSeconds})}">0 s</dd>
+                <div class="cdc-metric">
+                    <div class="cdc-metric-label" th:text="#{cdc.status.lag}">Event lag</div>
+                    <div class="cdc-metric-value"
+                         th:classappend="${stats.lagSeconds == null or stats.lagSeconds < 0} ? 'cdc-empty'"
+                         th:text="${stats.lagSeconds != null and stats.lagSeconds >= 0}
+                                  ? #{cdc.status.lag.value(${stats.lagSeconds})} : '—'">0 s</div>
                 </div>
-                <div class="kv" th:if="${stats.batchCount != null and stats.batchCount > 0}">
-                    <dt th:text="#{cdc.status.batch}">Target batch</dt>
-                    <dd th:text="#{cdc.status.batch.value(${stats.lastBatchLabel},
-                              ${stats.averageBatchLabel}, ${stats.maxBatchLabel})}">0ms</dd>
-                </div>
-                <!--/* JDBC 目标按表并行回放：只显示实际启用的布局与计数；回退>0 时提示检查连接池/约束。 */-->
-                <div class="kv" th:if="${stats.parallelApplyWorkers != null and stats.parallelApplyWorkers > 1}">
-                    <dt th:text="#{cdc.status.parallel}">Target parallel apply</dt>
-                    <dd>
-                        <span class="mono" th:text="#{cdc.status.parallel.value(${stats.parallelApplyWorkers},
-                                  ${stats.parallelApplyBatches}, ${stats.parallelApplyFallbacks})}">2 workers</span>
-                        <span class="badge badge-warn"
-                              th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
-                              th:text="#{cdc.status.parallel.fallback}">fallback</span>
-                        <div class="small muted"
+            </div>
+            <!--/* 目标写入细节单独成组：批量耗时与并行回放各自拆成小指标，避免长句在等宽
+                   网格里换行；没有数据时整组不渲染。 */-->
+            <th:block th:if="${(stats.batchCount != null and stats.batchCount > 0)
+                               or (stats.parallelApplyWorkers != null and stats.parallelApplyWorkers > 1)}">
+                <div class="cdc-section-title cdc-subsection-title"
+                     th:text="#{cdc.status.section.targetWrite}">Target write</div>
+                <div class="cdc-apply-grid">
+                    <div class="cdc-apply-card" th:if="${stats.batchCount != null and stats.batchCount > 0}">
+                        <div class="cdc-metric-label" th:text="#{cdc.status.batch}">Target batch</div>
+                        <div class="cdc-substats">
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.batch.last}">Last</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.lastBatchLabel}">0ms</span>
+                            </div>
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.batch.average}">Average</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.averageBatchLabel}">0ms</span>
+                            </div>
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.batch.peak}">Peak</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.maxBatchLabel}">0ms</span>
+                            </div>
+                        </div>
+                    </div>
+                    <!--/* JDBC 目标按表并行回放：只显示实际启用的布局与计数；回退>0 时提示检查连接池/约束。 */-->
+                    <div class="cdc-apply-card"
+                         th:if="${stats.parallelApplyWorkers != null and stats.parallelApplyWorkers > 1}">
+                        <div class="cdc-metric-label">
+                            <span th:text="#{cdc.status.parallel}">Target parallel apply</span>
+                            <span class="badge badge-warn"
+                                  th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
+                                  th:text="#{cdc.status.parallel.fallback}">fallback</span>
+                        </div>
+                        <div class="cdc-substats">
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.parallel.workers}">Workers</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.parallelApplyWorkers}">2</span>
+                            </div>
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.parallel.batches}">Parallel batches</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.parallelApplyBatches}">0</span>
+                            </div>
+                            <div class="cdc-substat">
+                                <span class="cdc-substat-label"
+                                      th:text="#{cdc.status.parallel.fallbacks}">Sequential fallbacks</span>
+                                <span class="cdc-substat-value mono"
+                                      th:text="${stats.parallelApplyFallbacks}">0</span>
+                            </div>
+                        </div>
+                        <div class="small muted cdc-apply-note"
                              th:if="${stats.parallelApplyFallbacks != null and stats.parallelApplyFallbacks > 0}"
                              th:text="#{cdc.status.parallel.hint}">hint</div>
-                        <div class="small muted mono"
+                        <div class="small muted mono cdc-apply-note"
                              th:if="${stats.parallelApplyLastFallbackReason != null}"
                              th:attr="title=${stats.parallelApplyLastFallbackReason}"
                              th:text="#{cdc.status.parallel.lastFallback(${stats.parallelApplyLastFallbackReason})}">reason</div>
-                    </dd>
+                    </div>
                 </div>
-                <!--/* 目标写入耗时 Top 5：定位热点表，区分目标索引/触发器慢还是源库解码慢。 */-->
-                <div class="kv wide"
-                     th:if="${stats.topTableApply != null and !#lists.isEmpty(stats.topTableApply)}">
-                    <dt th:text="#{cdc.status.topTables}">Slowest target tables</dt>
-                    <dd style="display:block">
-                        <div class="small mono" style="margin-bottom:2px"
-                             th:each="t : ${stats.topTableApply}">
-                            <span th:text="${t.table}">table</span>
-                            <span th:text="#{cdc.status.topTables.entry(${t.rows}, ${t.totalLabel}, ${t.avgLabel}, ${t.maxLabel})}">rows/time</span>
-                        </div>
-                    </dd>
+            </th:block>
+            <!--/* 目标写入耗时 Top 5：定位热点表，区分目标索引/触发器慢还是源库解码慢。 */-->
+            <div class="cdc-top-tables"
+                 th:if="${stats.topTableApply != null and !#lists.isEmpty(stats.topTableApply)}">
+                <div class="cdc-section-title cdc-subsection-title"
+                     th:text="#{cdc.status.topTables}">Slowest target tables</div>
+                <div class="cdc-top-table-list">
+                    <div class="cdc-top-table-row" th:each="t : ${stats.topTableApply}">
+                        <span class="cdc-top-table-name mono" th:text="${t.table}">table</span>
+                        <span class="cdc-top-table-metrics small mono"
+                              th:text="#{cdc.status.topTables.entry(${t.rows}, ${t.totalLabel}, ${t.avgLabel}, ${t.maxLabel})}">rows/time</span>
+                    </div>
                 </div>
-            </dl>
+            </div>
         </div>
         <div class="cdc-section cdc-section-skips" th:if="${(stats.skippedDdl != null and stats.skippedDdl > 0) or (stats.prunedColumns != null and stats.prunedColumns > 0) or (stats.schemaMismatches != null and stats.schemaMismatches > 0) or (stats.skippedUnsupported != null and stats.skippedUnsupported > 0) or (stats.unmappable != null and stats.unmappable > 0) or (stats.zeroDateCoerced != null and stats.zeroDateCoerced > 0) or (stats.skippedMissingLob != null and stats.skippedMissingLob > 0) or (stats.beforeEmitted != null and stats.beforeEmitted > 0) or (stats.beforeOmitted != null and stats.beforeOmitted > 0) or (stats.beforeOversize != null and stats.beforeOversize > 0) or (stats.uncapturedGaps != null and stats.uncapturedGaps > 0)}">
             <div class="cdc-section-title" th:text="#{cdc.status.section.skips}">Skips &amp; warnings</div>

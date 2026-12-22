@@ -148,7 +148,7 @@ class SameInstanceFamilyCopyIT {
         String schema = env("JYNC_MYSQL_IT_SCHEMA", "test");
         runEmptyDirect("mysql-empty", DatabaseType.MYSQL, url, url, schema, schema,
                 user, pass, user, pass, "jync_oe_src", "jync_oe_dst",
-                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)");
+                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME DEFAULT CURRENT_TIMESTAMP)");
     }
 
     @Test
@@ -240,7 +240,7 @@ class SameInstanceFamilyCopyIT {
         String schema = env("JYNC_MYSQL_IT_SCHEMA", "test");
         runBasic("mysql8", DatabaseType.MYSQL, url, url, schema, schema, user, pass, user, pass,
                 "jync_fam_src", "jync_fam_dst",
-                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)");
+                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME DEFAULT CURRENT_TIMESTAMP)");
         runTextUuid("mysql8-uuid", DatabaseType.MYSQL, url, url, schema, schema, user, pass,
                 user, pass, "jync_tu_src", "jync_tu_dst");
     }
@@ -254,7 +254,7 @@ class SameInstanceFamilyCopyIT {
         String schema = env("JYNC_MYSQL_IT_SCHEMA", "test");
         runBasic("mysql57", DatabaseType.MYSQL, url, url, schema, schema, user, pass, user, pass,
                 "jync_fam_src57", "jync_fam_dst57",
-                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)");
+                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME DEFAULT CURRENT_TIMESTAMP)");
         runTextUuid("mysql57-uuid", DatabaseType.MYSQL, url, url, schema, schema, user, pass,
                 user, pass, "jync_tu_src57", "jync_tu_dst57");
     }
@@ -268,7 +268,7 @@ class SameInstanceFamilyCopyIT {
         String schema = env("JYNC_MARIADB_IT_SCHEMA", "test");
         runBasic("mariadb", DatabaseType.MARIADB, url, url, schema, schema, user, pass,
                 user, pass, "jync_fam_srcma", "jync_fam_dstma",
-                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)");
+                " (ID BIGINT PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME DEFAULT CURRENT_TIMESTAMP)");
         runTextUuid("mariadb-uuid", DatabaseType.MARIADB, url, url, schema, schema, user, pass,
                 user, pass, "jync_tu_srcma", "jync_tu_dstma");
     }
@@ -385,7 +385,7 @@ class SameInstanceFamilyCopyIT {
             throws Exception {
         String ddl = type == DatabaseType.SQLSERVER
                 ? " (ID VARCHAR(36) PRIMARY KEY, NAME NVARCHAR(50), CREATED_AT DATETIME2)"
-                : " (ID VARCHAR(36) PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME)";
+                : " (ID VARCHAR(36) PRIMARY KEY, NAME VARCHAR(50), CREATED_AT DATETIME DEFAULT CURRENT_TIMESTAMP)";
         String[] ids = new String[5];
         for (int i = 0; i < ids.length; i++) {
             ids[i] = UUID.randomUUID().toString();

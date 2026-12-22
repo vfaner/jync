@@ -313,9 +313,10 @@ public final class TargetTableVerifier {
 
     /**
      * One dictionary snapshot of the target table, keyed by upper-cased column name.
-     * Generated flags come from the driver's {@code IS_GENERATEDCOLUMN}; MySQL callers must
-     * keep using {@link #generatedColumnsByUpperName} there (Connector/J reports
-     * {@code DEFAULT_GENERATED} as generated).
+     * Generated flags come from the driver's {@code IS_GENERATEDCOLUMN}; for MySQL-family
+     * targets Connector/J also reports {@code DEFAULT_GENERATED} there (a column as ordinary
+     * as {@code created_at DATETIME DEFAULT CURRENT_TIMESTAMP}), so the authoritative
+     * {@code information_schema} lookup is used for that family instead.
      */
     public static Map<String, TargetColumnSnapshot> columnsSnapshot(Connection conn,
                                                                     String schema,
@@ -327,13 +328,20 @@ public final class TargetTableVerifier {
         Map<String, TargetColumn> columns = readTargetColumns(conn,
                 lookupName(oracleFamily, false, normalizeSchema(schema)),
                 lookupName(oracleFamily, preserveCase, tableName), targetType, preserveCase);
+        Set<String> mysqlGenerated = targetType != null
+                && targetType.getFamily() == DatabaseType.DialectFamily.MYSQL
+                ? mysqlGeneratedColumns(conn, schema, tableName)
+                : null;
         Map<String, TargetColumnSnapshot> snapshot = new LinkedHashMap<>();
         for (Map.Entry<String, TargetColumn> entry : columns.entrySet()) {
             TargetColumn column = entry.getValue();
+            boolean generated = mysqlGenerated != null
+                    ? mysqlGenerated.contains(entry.getKey())
+                    : isYesFlag(column.generated());
             snapshot.put(entry.getKey(), new TargetColumnSnapshot(column.name(),
                     column.jdbcType(), column.columnSize(), column.typeName(),
                     column.nullable(), column.columnDef(), isYesFlag(column.autoIncrement()),
-                    isYesFlag(column.generated())));
+                    generated));
         }
         return snapshot;
     }

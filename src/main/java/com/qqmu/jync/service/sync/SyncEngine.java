@@ -2119,6 +2119,7 @@ public class SyncEngine {
             long durationMs = System.currentTimeMillis() - tableStart;
             if (inserted > 0) {
                 result.setRowsInserted(result.getRowsInserted() + inserted);
+                result.addRowsInserted(table.getName(), inserted);
                 recordDataLog(ctx, table, strategy, tableResult, ChangeType.INSERT, inserted,
                         durationMs, causeOf(repair));
                 repair = null;

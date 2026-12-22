@@ -288,7 +288,9 @@ class CdcTargetRepairServiceTest {
             createTable(targetConn, "ORDERS");
             createTable(targetConn, "CUSTOMERS");
             SyncResult repaired = new SyncResult();
-            repaired.setRowsInserted(12);
+            repaired.setRowsInserted(19);
+            repaired.addRowsInserted("ORDERS", 12);
+            repaired.addRowsInserted("CUSTOMERS", 7);
             return repaired;
         });
 
@@ -301,6 +303,9 @@ class CdcTargetRepairServiceTest {
                 .startsWith(CdcTargetRepairService.REPAIR_LOG_MARKER)
                 .contains("ORDERS")
                 .contains("12");
+        verify(stateWriter).recordLog(eq(PROJECT_ID), eq(ObjectType.TABLE), eq("CUSTOMERS"),
+                eq(ChangeType.INFO), argThat(text -> text.contains("CUSTOMERS")
+                        && text.contains("7 row(s) written")), eq(true), anyLong(), eq(7));
     }
 
     @Test
