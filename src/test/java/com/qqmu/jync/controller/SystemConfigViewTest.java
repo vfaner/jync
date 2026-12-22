@@ -619,7 +619,11 @@ class SystemConfigViewTest {
                 .contains("data-tuning-min=\"0\"")
                 .contains("data-tuning-max=\"10000000\"")
                 .contains("data-role=\"tuning-range\"")
+                .contains("data-role=\"tuning-conversion\"")
+                .contains("action=\"/system-config/tuning/reset\"")
+                .contains("一键重置")
                 .contains("#pencil");
+        assertThat(page.split("data-sc-group=\"tuning\"", -1)).hasSize(3);
 
         mvc.perform(post("/system-config/tuning")
                         .param("key", "sync.incremental-parallel-min-rows")
@@ -648,6 +652,24 @@ class SystemConfigViewTest {
                 org.mockito.ArgumentMatchers.eq("POSTGRESQL"),
                 org.mockito.ArgumentMatchers.eq("12000"),
                 org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void resettingAllPerformanceParametersAuditsEveryClearedOverride() throws Exception {
+        when(systemTuning.resetAll(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(
+                new SystemTuningService.Change(SystemTuningService.Tunable.BATCH_SIZE,
+                        "1000", "500", false, true)));
+
+        mvc.perform(post("/system-config/tuning/reset")
+                        .with(as(UserRole.ADMIN)).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .redirectedUrl("/system-config"))
+                .andExpect(flash().attribute("message",
+                        "msg.systemConfig.tuning.resetAllDone"));
+        verify(systemTuning).resetAll(org.mockito.ArgumentMatchers.any());
+        verify(adminAuditService).record(org.mockito.ArgumentMatchers.eq(
+                AuditAction.SYSTEM_SETTING_SAVE), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test

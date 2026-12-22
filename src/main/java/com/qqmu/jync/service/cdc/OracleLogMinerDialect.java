@@ -105,6 +105,8 @@ public final class OracleLogMinerDialect implements MiningDialect {
                 + " AND FIRST_CHANGE# <= " + scn + " AND NEXT_CHANGE# > " + scn
                 + " UNION ALL "
                 + "SELECT 1 FROM V$LOG WHERE STATUS = 'CURRENT' AND FIRST_CHANGE# <= " + scn
+                + " AND NVL((SELECT RESETLOGS_CHANGE# FROM V$DATABASE), 0) <= " + scn
+                + " AND (SELECT CURRENT_SCN FROM V$DATABASE) >= " + scn
                 + ")";
         try (Statement st = source.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
@@ -309,6 +311,13 @@ public final class OracleLogMinerDialect implements MiningDialect {
         for (Map.Entry<Integer, List<ArchiveSpan>> entry : byThread.entrySet()) {
             int thread = entry.getKey();
             List<ArchiveSpan> spans = entry.getValue();
+            boolean hasCurrentRedo = false;
+            for (ArchiveSpan span : spans) {
+                if (span.nextChange() == Long.MAX_VALUE) {
+                    hasCurrentRedo = true;
+                    break;
+                }
+            }
             long cursor = startScn;
             while (cursor < highWaterScn) {
                 ArchiveSpan covered = null;
@@ -325,6 +334,14 @@ public final class OracleLogMinerDialect implements MiningDialect {
                                 && (next == null || span.firstChange() < next.firstChange())) {
                             next = span;
                         }
+                    }
+                    if (!hasCurrentRedo && next == null) {
+                        // RAC/threaded redo: a thread disabled or removed after its last
+                        // archived log has no CURRENT online group and legitimately stops
+                        // producing redo before current high-water. Its chain is complete
+                        // through the last archived span; requiring it to reach high-water
+                        // would falsely park the whole project as PURGED.
+                        break;
                     }
                     String gap = next == null
                             ? "no further archived or online redo log in the requested range"

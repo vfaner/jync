@@ -472,6 +472,33 @@ public class SystemTuningService {
         return changes;
     }
 
+    /**
+     * Clears every runtime override in the whitelist, restoring all parameters to the
+     * {@code application.yml} base captured at startup. Returns one Change per override that
+     * was actually cleared (empty when nothing was overridden), so the caller can audit them.
+     */
+    @Transactional
+    public synchronized List<Change> resetAll(AccessGuard actor) {
+        if (actor == null || !actor.isAdmin()) {
+            throw new AccessDeniedException(AccessGuard.DENIED_KEY);
+        }
+        Map<String, String> overrides = readOverrides();
+        List<Change> changes = new ArrayList<>();
+        if (overrides.isEmpty()) {
+            return changes;
+        }
+        for (Tunable tunable : Tunable.values()) {
+            String before = overrides.get(tunable.property);
+            if (before == null) {
+                continue;
+            }
+            settings.removeValue(tunable.property);
+            changes.add(new Change(tunable, before, base.get(tunable.property), false, true));
+        }
+        applyOverrides(readOverrides(), readTargetOverrides());
+        return changes;
+    }
+
     /** Applies the card's changes; admin-only, re-validated against the current values. */
     @Transactional
     public synchronized void apply(Map<String, String> set, List<String> reset,

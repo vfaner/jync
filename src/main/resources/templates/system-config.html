@@ -778,6 +778,15 @@
                 <div class="card-head">
                     <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                         <span th:text="#{systemConfig.tuning.title}">性能参数</span></h2>
+                    <div class="card-head-tools">
+                        <form method="post" th:action="@{/system-config/tuning/reset}"
+                              style="display:inline">
+                            <button type="submit" class="btn btn-ghost btn-sm"
+                                    th:disabled="${tuningOverriddenCount == null or tuningOverriddenCount == 0}"
+                                    th:title="#{systemConfig.tuning.resetAllHint}"
+                                    th:text="#{systemConfig.tuning.resetAll}">一键重置</button>
+                        </form>
+                    </div>
                 </div>
                 <div class="card-body">
                     <p class="help" style="margin:0 0 14px"
@@ -801,13 +810,12 @@
                             <tr th:each="item : ${group.value}">
                                 <td class="mono small" th:text="${item.key()}">sync.batch-size</td>
                                 <td>
-                                    <span class="mono" style="font-weight:600" th:text="${item.value()}">500</span>
-                                    <div class="small muted" style="margin-top:2px">
+                                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                                        <span class="mono" style="font-weight:600" th:text="${item.value()}">500</span>
                                         <span class="chip chip-ok" th:if="${item.overridden()}"
                                               th:text="#{systemConfig.tuning.overridden}">运行时覆盖</span>
                                         <span class="chip" th:unless="${item.overridden()}"
                                               th:text="#{systemConfig.tuning.default}">配置文件默认</span>
-                                        <span class="mono" th:text="${item.base()}">500</span>
                                     </div>
                                 </td>
                                 <td class="small"
@@ -829,9 +837,17 @@
                             </tbody>
                         </table>
                     </div>
-                    <h3 style="margin:18px 0 8px"
-                        th:text="#{systemConfig.tuning.targetTitle}">按目标库的增量阈值</h3>
-                    <p class="help" style="margin:0 0 10px"
+                </div>
+            </div>
+
+            <!-- 按目标库的增量阈值：单独卡片，三个控件与保存按钮同一行，窄屏自动折行。 -->
+            <div class="card" data-sc-group="tuning" th:if="${tuningItems != null}">
+                <div class="card-head">
+                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#diagram-3'"/></svg>
+                        <span th:text="#{systemConfig.tuning.targetTitle}">按目标库的增量阈值</span></h2>
+                </div>
+                <div class="card-body">
+                    <p class="help" style="margin:0 0 12px"
                        th:text="#{systemConfig.tuning.targetHelp}">按目标库配置的值覆盖该目标产品的全局阈值；项目级阈值优先级更高。</p>
                     <div class="tbl-wrap" th:if="${tuningTargetOverrides != null and !#lists.isEmpty(tuningTargetOverrides)}">
                         <table class="tbl">
@@ -863,17 +879,21 @@
                         </table>
                     </div>
                     <form method="post" th:action="@{/system-config/tuning-target}"
-                          style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
-                        <select class="select" name="kind">
+                          style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
+                        <select class="select" name="kind"
+                                style="flex:1 1 170px;width:auto;min-width:150px">
                             <option value="parallel" th:text="#{systemConfig.tuning.kindParallel}">增量并行阈值</option>
                             <option value="bulk" th:text="#{systemConfig.tuning.kindBulk}">增量批量阈值</option>
                         </select>
-                        <select class="select" name="databaseType">
+                        <select class="select" name="databaseType"
+                                style="flex:1 1 170px;width:auto;min-width:150px">
                             <option th:each="type : ${tuningTargetTypes}" th:value="${type}" th:text="${type}">POSTGRESQL</option>
                         </select>
                         <input class="input mono" name="value" type="number" min="0" max="10000000"
-                               style="width:140px" th:placeholder="#{systemConfig.tuning.valuePlaceholder}">
+                               style="flex:1 1 170px;width:auto;min-width:150px"
+                               th:placeholder="#{systemConfig.tuning.valuePlaceholder}">
                         <button type="submit" class="btn btn-primary btn-sm"
+                                style="flex:0 0 auto"
                                 th:text="#{common.save}">保存</button>
                     </form>
                 </div>
@@ -1121,6 +1141,10 @@
                 <label for="tuning-edit-value" th:text="#{systemConfig.tuning.effective}">当前生效值</label>
                 <input class="input mono" id="tuning-edit-value" name="value"
                        data-role="tuning-value" autocomplete="off">
+                <div class="help" data-role="tuning-conversion" hidden>
+                    <span th:text="#{systemConfig.tuning.byteConversion}">字节换算：</span>
+                    <span class="mono" data-role="tuning-conversion-value"></span>
+                </div>
                 <div class="help" th:text="#{systemConfig.tuning.editHint}">输入新值后保存，立即生效；留空保存可恢复配置文件默认值。</div>
             </div>
             <div class="field">
@@ -1190,24 +1214,67 @@
   });
   apply(active);
 
+  function formatBytes(value) {
+    var n = Number(value);
+    if (!isFinite(n) || n < 0 || value === '') {
+      return '';
+    }
+    if (n < 1024) {
+      return n + ' B';
+    }
+    if (n < 1024 * 1024) {
+      return (n / 1024).toFixed(2) + ' KB';
+    }
+    if (n < 1024 * 1024 * 1024) {
+      return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
   var editModal = document.getElementById('tuning-edit-modal');
   if (editModal) {
+    var tuningInput = editModal.querySelector('[data-role="tuning-value"]');
+    var tuningConversion = editModal.querySelector('[data-role="tuning-conversion"]');
+    var tuningConversionValue = editModal.querySelector('[data-role="tuning-conversion-value"]');
+    function updateByteConversion(value) {
+      if (editModal.getAttribute('data-tuning-bytes') !== '1') {
+        return;
+      }
+      tuningConversionValue.textContent = formatBytes(value) || '—';
+    }
+    tuningInput.addEventListener('input', function () {
+      updateByteConversion(tuningInput.value);
+    });
     document.querySelectorAll('[data-tuning-edit]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var key = btn.getAttribute('data-tuning-edit') || '';
         var type = btn.getAttribute('data-tuning-type') || '';
         var min = btn.getAttribute('data-tuning-min') || '';
         var max = btn.getAttribute('data-tuning-max') || '';
+        var isBytes = /-bytes$/.test(key);
         var range = type === 'BOOLEAN' ? 'true / false' : (min + ' .. ' + max);
+        if (isBytes) {
+          range += '（' + formatBytes(min) + ' .. ' + formatBytes(max) + '）';
+        }
+        editModal.setAttribute('data-tuning-bytes', isBytes ? '1' : '0');
         editModal.querySelector('[data-role="tuning-key"]').textContent = key;
         editModal.querySelector('[data-role="tuning-key-input"]').value = key;
         editModal.querySelector('[data-role="tuning-description"]').textContent =
             btn.getAttribute('data-tuning-description') || '';
         editModal.querySelector('[data-role="tuning-range"]').textContent = range;
-        editModal.querySelector('[data-role="tuning-default"]').textContent =
-            btn.getAttribute('data-tuning-default') || '';
+        var defaultText = btn.getAttribute('data-tuning-default') || '';
+        if (isBytes) {
+          defaultText += '（' + formatBytes(defaultText) + '）';
+        }
+        editModal.querySelector('[data-role="tuning-default"]').textContent = defaultText;
         var input = editModal.querySelector('[data-role="tuning-value"]');
         input.value = btn.getAttribute('data-tuning-value') || '';
+        tuningConversion.hidden = !isBytes;
+        if (isBytes) {
+          tuningConversionValue.textContent = formatBytes(input.value) || '—';
+        } else {
+          tuningConversionValue.textContent = '';
+        }
         if (type === 'BOOLEAN') {
           input.type = 'text';
           input.removeAttribute('min');

@@ -17,7 +17,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -442,12 +444,20 @@ public final class PgCopyBinaryRenderer {
     private record ArrayElement(int oid, String kind) {
     }
 
+    private static final Map<String, Optional<ArrayElement>> ARRAY_ELEMENT_CACHE =
+            new ConcurrentHashMap<>();
+
     private static ArrayElement arrayElement(String typeName) {
         if (typeName == null) {
             return null;
         }
-        String name = typeName.trim().toLowerCase(java.util.Locale.ROOT)
-                .replaceAll("\\s+", " ");
+        String raw = typeName.trim().toLowerCase(java.util.Locale.ROOT);
+        return ARRAY_ELEMENT_CACHE.computeIfAbsent(raw,
+                key -> Optional.ofNullable(resolveArrayElement(key))).orElse(null);
+    }
+
+    private static ArrayElement resolveArrayElement(String raw) {
+        String name = raw.replaceAll("\\s+", " ");
         if (name.startsWith("_")) {
             name = name.substring(1);
         } else if (name.endsWith("[]")) {

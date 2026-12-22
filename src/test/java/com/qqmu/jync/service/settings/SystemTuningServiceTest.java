@@ -166,6 +166,25 @@ class SystemTuningServiceTest {
     }
 
     @Test
+    void resetAllClearsEveryScalarOverrideAndRestoresTheYmlBase() {
+        tuning.apply(Map.of("sync.batch-size", "1000", "sync.max-retries", "1"),
+                List.of(), admin());
+        assertThat(properties.getBatchSize()).isEqualTo(1000);
+        assertThat(properties.getMaxRetries()).isEqualTo(1);
+
+        List<SystemTuningService.Change> changes = tuning.resetAll(admin());
+
+        assertThat(changes).hasSize(2);
+        assertThat(properties.getBatchSize()).isEqualTo(500);
+        assertThat(properties.getMaxRetries()).isEqualTo(3);
+        assertThat(rows).doesNotContainKeys("sync.batch-size", "sync.max-retries");
+        assertThat(tuning.items()).noneMatch(SystemTuningService.Item::overridden);
+        assertThat(tuning.resetAll(admin())).isEmpty();
+        assertThatThrownBy(() -> tuning.resetAll(AccessGuard.of("ops1", UserRole.OPS)))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
     void externalRuntimeTuningAndTargetOverridesConvergeOnRefresh() {
         rows.put("sync.incremental-parallel-min-rows", "4000");
         rows.put("sync.incremental-parallel-min-rows-by-target.OPENGAUSS", "7000");

@@ -160,6 +160,10 @@ public class SystemConfigController {
             }
             model.addAttribute("tuningGroups", tuningGroups);
             model.addAttribute("tuningTargetOverrides", systemTuning.targetOverrides());
+            model.addAttribute("tuningOverriddenCount",
+                    tuningItems.stream().filter(
+                            com.qqmu.jync.service.settings.SystemTuningService.Item::overridden)
+                            .count());
         }
         model.addAttribute("tuningTargetTypes",
                 java.util.Arrays.stream(com.qqmu.jync.model.DatabaseType.values())
@@ -216,6 +220,30 @@ public class SystemConfigController {
                                 change.key(), change.before(), change.after()));
             }
             flash.addFlashAttribute("message", "msg.systemConfig.tuning.saved");
+        } catch (IllegalArgumentException | IllegalStateException
+                 | org.springframework.security.access.AccessDeniedException e) {
+            flash.addFlashAttribute("error", e.getMessage() == null
+                    ? "error.systemConfig.setting.invalid" : e.getMessage());
+        }
+        return "redirect:/system-config";
+    }
+
+    /** Clears every runtime performance override in one action and audits each reset. */
+    @PostMapping("/system-config/tuning/reset")
+    public String resetTuning(HttpServletRequest request, RedirectAttributes flash) {
+        if (systemTuning == null) {
+            flash.addFlashAttribute("error", "error.systemConfig.setting.invalid");
+            return "redirect:/system-config";
+        }
+        try {
+            var changes = systemTuning.resetAll(AccessGuard.current());
+            for (var change : changes) {
+                audit.record(AuditAction.SYSTEM_SETTING_SAVE,
+                        AuditDetail.of("audit.detail.systemSettingSave", AuditOrigin.of(request),
+                                change.key(), change.before(), change.after()));
+            }
+            flash.addFlashAttribute("message", changes.isEmpty()
+                    ? "msg.systemConfig.tuning.resetNone" : "msg.systemConfig.tuning.resetAllDone");
         } catch (IllegalArgumentException | IllegalStateException
                  | org.springframework.security.access.AccessDeniedException e) {
             flash.addFlashAttribute("error", e.getMessage() == null

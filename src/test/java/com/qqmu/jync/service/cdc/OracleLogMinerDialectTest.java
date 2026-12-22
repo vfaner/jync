@@ -170,6 +170,8 @@ class OracleLogMinerDialectTest {
                 .executeQuery(contains("STANDBY_DEST"));
         verify(conn.createStatement(), org.mockito.Mockito.atLeastOnce())
                 .executeQuery(contains("RESETLOGS_CHANGE#"));
+        verify(conn.createStatement(), org.mockito.Mockito.atLeastOnce())
+                .executeQuery(contains("CURRENT_SCN FROM V$DATABASE) >= 1000"));
     }
 
     @Test
@@ -184,6 +186,20 @@ class OracleLogMinerDialectTest {
 
         assertThat(selection.logfiles()).containsExactly("/arch/1.log", "/arch/2.log",
                 "/redo/current.log");
+    }
+
+    @Test
+    void anInactiveRacThreadMayEndBeforeCurrentHighWater() throws SQLException {
+        ConnFixture fx = fixture(new Archive[]{
+                new Archive("/arch/t1-1.log", 1, 10L, 100L, 300L),
+                new Archive("/arch/t2-1.log", 2, 20L, 120L, 450L)
+        }, new Redo[]{new Redo(1, "/redo/t1-current.log", 1, 11L, 300L)});
+
+        MiningDialect.ArchiveSelection selection =
+                OracleLogMinerDialect.INSTANCE.selectArchiveLogs(fx.conn(), 150L, 500L);
+
+        assertThat(selection.logfiles()).contains("/arch/t1-1.log", "/arch/t2-1.log",
+                "/redo/t1-current.log");
     }
 
     @Test

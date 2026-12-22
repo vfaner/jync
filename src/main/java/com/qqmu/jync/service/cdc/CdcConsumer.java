@@ -1172,7 +1172,15 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             classifyFailure(projectId, e);
             throw e;
         }
-        commitSuccess(projectId, layoutSignatures(changes), mark);
+        try {
+            commitSuccess(projectId, layoutSignatures(changes), mark);
+        } catch (RuntimeException e) {
+            // The target commit already landed; a position/bookkeeping failure is not a
+            // binlog deserialization failure. Keep it out of the deserialization strike
+            // budget so a metadata-store hiccup cannot park the project under the wrong verdict.
+            targetFailure.set(true);
+            throw e;
+        }
     }
 
     /** Applies a transaction into the open group transaction (no commit yet). */
@@ -1256,7 +1264,9 @@ public final class CdcConsumer implements ManagedCdcConsumer {
             commitSuccess(project.getId(), groupLayouts, groupMark, ddlSeen);
         } catch (RuntimeException e) {
             // The target committed but the position/bookkeeping did not: the group state is
-            // stale either way. Force a reconnect/replay instead of accumulating on top.
+            // stale either way. Force a reconnect/replay instead of accumulating on top, and
+            // do not let the run loop count this as a binlog deserialization failure.
+            targetFailure.set(true);
             poisonGroup(e);
             throw e;
         } finally {
