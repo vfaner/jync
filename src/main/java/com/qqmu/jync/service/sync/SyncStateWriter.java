@@ -113,6 +113,11 @@ public class SyncStateWriter {
         pendingAdvances.get().clear();
     }
 
+    /** Drops queued advances of a table/cycle that failed before its flush. */
+    public void discardPendingAdvances() {
+        pendingAdvances.get().clear();
+    }
+
     /**
      * Commits the cycle's queued advances in one transaction. A version clash (a concurrent
      * reset/import rewrote a row) rolls the whole batch back; each row is then retried on

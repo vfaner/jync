@@ -144,7 +144,13 @@
                               ? #{cdc.rebaseline.inProgressHint} : ''"
                     data-role="api-btn" data-reload="true" data-cdc-visibility="cdc"
                     th:attr="data-action=@{/api/projects/{id}/cdc-rebaseline(id=${project.id})},
-                             data-confirm=${project.enabled} ? #{cdc.rebaseline.confirm} : #{cdc.rebaseline.confirm.pending},
+                             data-confirm=${project.enabled
+                                 ? (config.truncateBeforeInitialLoad
+                                     ? #messages.msg('cdc.rebaseline.confirm.truncate')
+                                     : #messages.msg('cdc.rebaseline.confirm'))
+                                 : (config.truncateBeforeInitialLoad
+                                     ? #messages.msg('cdc.rebaseline.confirm.pending.truncate')
+                                     : #messages.msg('cdc.rebaseline.confirm.pending'))},
                              data-busy-text=#{common.loading}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg>
                 <span th:text="#{cdc.rebaseline.button}">Rebuild baseline</span>

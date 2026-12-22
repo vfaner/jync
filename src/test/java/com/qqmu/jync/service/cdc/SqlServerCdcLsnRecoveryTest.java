@@ -249,6 +249,32 @@ class SqlServerCdcLsnRecoveryTest {
     }
 
     @Test
+    void staleEmptyObservationBeyondRetentionParksInsteadOfClamping() throws Exception {
+        ciStartLsn.set("0x00000000000000000001");
+        ciMinLsn.set(null);
+        ResultSet firstEmpty = emptyChangesRs();
+        when(normalChangesPs.executeQuery()).thenReturn(firstEmpty);
+        consumer.drain(conn, FROM_LSN);            // records known-empty for the CI
+        // Pretend the consumer was down longer than SQL Server's CDC retention (4320 min).
+        java.lang.reflect.Field field = SqlServerCdcConsumer.class
+                .getDeclaredField("knownEmptyCaptureInstances");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Long> empty =
+                (java.util.Map<String, Long>) field.get(consumer);
+        empty.put("dbo_orders", System.currentTimeMillis() - 5L * 24 * 60 * 60_000L);
+        ciMinLsn.set("0x00000000000000000050");
+        when(normalChangesPs.executeQuery())
+                .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
+
+        assertThatThrownBy(() -> consumer.drain(conn, FROM_LSN))
+                .isInstanceOf(SQLException.class)
+                .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
+                        .isEqualTo(CdcFailureClassifier.Kind.PURGED));
+        verify(clampedChangesPs, never()).executeQuery();
+    }
+
+    @Test
     void newlyEnabledInstanceIsClampedToMinLsnAndRecovers() throws Exception {
         // #2①: CI enabled/recreated mid-flight (start_lsn > watermark). 22054 on the
         // normal (increment) query → clamp @from_lsn to min_lsn and rescan inclusively.

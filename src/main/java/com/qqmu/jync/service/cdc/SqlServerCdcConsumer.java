@@ -1142,8 +1142,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             knownEmptyCaptureInstances.remove(ci.captureInstance);
             return;
         }
-        if (observedCaptureInstances.contains(ci.captureInstance)
-                || knownEmptyCaptureInstances.containsKey(ci.captureInstance)) {
+        if (observedCaptureInstances.contains(ci.captureInstance)) {
             return;
         }
         String minLsn;
@@ -1157,7 +1156,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         if (minCanonical != null && fromCanonical != null
                 && minCanonical.compareTo(fromCanonical) <= 0) {
             observedCaptureInstances.add(ci.captureInstance);
+            knownEmptyCaptureInstances.remove(ci.captureInstance);
         } else {
+            // Refresh the empty-observation timestamp on every healthy empty scan: a long
+            // empty period followed by its first change must still fall inside retention.
             knownEmptyCaptureInstances.put(ci.captureInstance, System.currentTimeMillis());
         }
     }

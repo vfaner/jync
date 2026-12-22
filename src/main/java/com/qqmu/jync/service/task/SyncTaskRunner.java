@@ -408,7 +408,8 @@ public class SyncTaskRunner {
      * click resets it and runs immediately.
      */
     private void recordIdleBackoff(Long projectId, SyncResult result, boolean manual) {
-        if (manual || result == null || !result.isSuccess() || result.hasChanges()) {
+        if (manual || result == null || !result.isSuccess() || result.isDeferred()
+                || result.hasChanges()) {
             idleBackoff.remove(projectId);
             return;
         }

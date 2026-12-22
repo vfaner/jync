@@ -530,8 +530,9 @@ public class SyncEngine {
                     && nowMs - cached.at() < structureInterval) {
                 // The full structural read is the expensive part of a poll (hundreds of
                 // catalog round trips on a wide schema). Column/PK data is in the snapshot
-                // and row estimates are refreshed below, every cycle.
-                meta = cached.meta();
+                // and row estimates are refreshed below, every cycle. Hand out a private
+                // copy: runCycle filters tables and marks unreadables on the returned meta.
+                meta = cached.meta().copy();
             }
         }
         if (meta == null) {
@@ -549,7 +550,7 @@ public class SyncEngine {
                         ctx.getConfig().isSyncViews(), ctx.getConfig().isSyncProcedures());
             }
             if (!repairRun && reconcileAutoSync && structureInterval > 0 && cacheKey != null) {
-                sourceMetaCache.put(cacheKey, new CachedSourceMeta(meta, fingerprint,
+                sourceMetaCache.put(cacheKey, new CachedSourceMeta(meta.copy(), fingerprint,
                         System.currentTimeMillis()));
             }
         }
@@ -1492,8 +1493,11 @@ public class SyncEngine {
                 rowAuditThisCycle.remove(ctx.projectId());
             }
             int concurrentTables = effectiveTableConcurrency(ctx);
-            if (concurrentTables > 1 && !hasUnresolvedForeignKeys(sourceMeta.getTables())
-                    && syncTablesConcurrently(sourceMeta.getTables(), ctx, result, blockedTables,
+            List<TableMeta> selectedForConcurrency = sourceMeta.getTables().stream()
+                    .filter(t -> ctx.getConfig().includesTable(t.getName()))
+                    .toList();
+            if (concurrentTables > 1 && !hasUnresolvedForeignKeys(selectedForConcurrency)
+                    && syncTablesConcurrently(selectedForConcurrency, ctx, result, blockedTables,
                             knownTargetTables, auditBudget, concurrentTables, progressByTable)) {
                 return;
             }
@@ -1764,9 +1768,11 @@ public class SyncEngine {
                 }
             }
         } catch (StopRequestedException | LockLostException | PoolContentionException e) {
+            stateWriter.discardPendingAdvances();
             FullLoadActivity.removeLive(ctx.projectId(), table.getName());
             return new TableOutcome(local, e);
         } catch (SQLException | RuntimeException e) {
+            stateWriter.discardPendingAdvances();
             String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.error("Data sync failed for table '{}' in project '{}': {}",
                     table.getName(), ctx.projectName(), msg, e);

@@ -166,6 +166,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
     private volatile boolean pluginResolved;
     /** True only when an MQ target explicitly requested UPDATE before-images. */
     private boolean includeBefore;
+    /** Cached per-run before-image byte limit; -1 means not computed yet. */
+    private volatile int beforeImageMaxBytes = -1;
     private volatile String publicationName;
     /** Table-selection signature the publication currently reflects; null = not ensured. */
     private volatile String publishedSignature;
@@ -617,6 +619,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             taskStore.markCdcRunning(projectId);
             this.includeBefore = targetTransactions != null
                     && targetTransactions.wantsBefore(project);
+            this.beforeImageMaxBytes = targetTransactions == null
+                    ? 0 : targetTransactions.beforeImageMaxBytes(project);
             if (targetRepair != null) {
                 targetRepair.clearAttempts(projectId);
             }
@@ -1677,6 +1681,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         : "同类日志每 " + (UNSUPPORTED_WARN_INTERVAL_MS / 1000) + " 秒最多输出一次。");
     }
 
+    private int beforeImageMaxBytes() {
+        int cached = beforeImageMaxBytes;
+        if (cached >= 0) {
+            return cached;
+        }
+        int computed = targetTransactions == null ? 0
+                : targetTransactions.beforeImageMaxBytes(project);
+        beforeImageMaxBytes = computed;
+        return computed;
+    }
+
     /**
      * Handles one decoded change row. Shared by the polling and streaming transports, so the
      * skip rules, binding refresh, partial TOAST update and key-move delete cannot diverge
@@ -1927,8 +1942,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             budget.add(change.row);
         } else {
             if (includeBefore && change.op == PgTestDecodingParser.Op.UPDATE) {
-                int beforeLimit = targetTransactions == null ? 0
-                        : targetTransactions.beforeImageMaxBytes(project);
+                int beforeLimit = beforeImageMaxBytes();
                 if (beforeImage != null && beforeLimit > 0
                         && CdcBeforeImages.anyValueExceeds(beforeImage, beforeLimit)) {
                     beforeImage = null;
@@ -2961,6 +2975,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             streamingIdleMs = 30_000L;
         }
         long idleNanos = Math.max(10, streamingIdleMs) * 1_000_000L;
+        // Never let a source transaction stall a connection forever: a half-open socket or
+        // a server that stops sending after BEGIN otherwise renews the lease and spins at
+        // 50 ms forever, never reconnecting or running maintenance.
+        long transactionStallNanos = Math.max(300_000_000_000L, idleNanos * 10L);
         // Periodic maintenance (auto-add columns / auto-sync new tables) now runs inside
         // the streaming loop, so a busy stream no longer needs a one-minute reconnect;
         // keep a generous cap only as a backstop.
@@ -3121,6 +3139,11 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         messagesSinceFlush = 0;
                     }
                     now = System.nanoTime();
+                    if (insideTransaction && now - lastData >= transactionStallNanos) {
+                        throw new SQLException("PG replication stream stalled inside a source"
+                                + " transaction for " + (now - lastData) / 1_000_000_000L
+                                + "s; reconnecting from the last confirmed LSN");
+                    }
                     // Never cut a transaction that is already buffered: there is no resume
                     // point inside it, so breaking here discards and replays the same prefix
                     // forever on a slowly-delivered large transaction.

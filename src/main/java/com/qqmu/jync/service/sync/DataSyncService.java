@@ -2338,15 +2338,16 @@ public class DataSyncService {
             }
         }
         SqlDialect sourceDialect = ctx.getSourceDialect();
-        String cursorCol = KeysetChunker.sqlRef(sourceDialect, strategy);
-        String orderBy = " ORDER BY " + cursorCol;
         List<IncrementalRangeSql> out = new ArrayList<>(ranges.size());
         for (KeyRange range : ranges) {
             List<Object> rangeParams = new ArrayList<>(params);
             String predicate = KeysetChunker.rangePredicate(sourceDialect, pkColumns,
                     range.lower, range.upper, rangeParams, pkTypeNames);
+            // Ranges are disjoint PK slices applied as idempotent upserts/COPY staging;
+            // the per-range ORDER BY cursor added a sort on every worker without changing
+            // the result, and often fought the PK-range index scan during catch-up.
             String rangeSql = windowSql + (predicate.isEmpty() ? "" : " AND (" + predicate
-                    + ")") + orderBy;
+                    + ")");
             out.add(new IncrementalRangeSql(rangeSql, rangeParams));
         }
         return out;
@@ -2612,10 +2613,12 @@ public class DataSyncService {
         } finally {
             pool.shutdownNow();
             boolean interrupted = Thread.interrupted();
+            boolean terminated = false;
             try {
-                if (!pool.awaitTermination(30, TimeUnit.SECONDS)) {
-                    log.warn("Parallel incremental workers for {} did not stop within 30s",
-                            table.getName());
+                terminated = pool.awaitTermination(30, TimeUnit.SECONDS);
+                if (!terminated) {
+                    log.warn("Parallel incremental workers for {} did not stop within 30s;"
+                            + " refusing a concurrent sequential fallback", table.getName());
                 }
             } catch (InterruptedException e) {
                 interrupted = true;
@@ -2623,6 +2626,14 @@ public class DataSyncService {
                 if (interrupted) {
                     Thread.currentThread().interrupt();
                 }
+            }
+            if (!terminated) {
+                // The caller catches SQLException and would replay the whole window
+                // sequentially while a blocked worker is still writing the same rows.
+                // Surface as an unchecked failure so no concurrent fallback can start.
+                throw new IllegalStateException("Parallel incremental workers for "
+                        + table.getName() + " did not stop within 30s; the window will be"
+                        + " retried on the next cycle");
             }
         }
     }

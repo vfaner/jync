@@ -94,10 +94,15 @@ class ProjectControllerStrategyTest {
 
     /** Turns the stubbed detail project into a BINLOG_CDC project (enabled per parameter). */
     private Project stubCdcDetail(boolean enabled) {
+        return stubCdcDetail(enabled, false);
+    }
+
+    private Project stubCdcDetail(boolean enabled, boolean truncate) {
         Project project = stubDetail(DatabaseType.MYSQL);
         project.setEnabled(enabled);
         SyncConfig config = new SyncConfig();
         config.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        config.setTruncateBeforeInitialLoad(truncate);
         when(projectService.loadConfig(project)).thenReturn(config);
         return project;
     }
@@ -843,20 +848,30 @@ class ProjectControllerStrategyTest {
     }
 
     /**
-     * 确认框必须按状态分两套文案:停用任务上再写「停止消费、重新全量加载」,
-     * 就把「重建基线会立刻全量」的误会留在了最显眼的位置。
+     * 确认框必须按状态和「首次加载前清空目标表」开关分别给出准确文案：
+     * 启用前不能宣称会立刻全量，也不能把未清空时的加载简化成只有主键 upsert。
      */
     @Test
-    void rebaselineConfirmMatchesTaskState() throws Exception {
+    void rebaselineConfirmMatchesTaskStateAndTruncateOption() throws Exception {
         stubCdcDetail(false);
         String disabledPage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         assertThat(disabledPage).contains(
-                "data-confirm=\"Rebuilding the baseline clears the current progress and the"
-                        + " error state and does not start sync; the next start runs a fresh"
-                        + " full load. Unless the project option Empty target table before the first load is enabled,"
-                        + " the target table is NOT cleared. Continue?\"");
+                "data-confirm=\"Rebuilding the baseline clears the current progress and error"
+                        + " state and does not start sync. Once started, the full load will not"
+                        + " clear target tables first (keyed tables write or merge by primary"
+                        + " key; keyless tables with existing target rows are refused)."
+                        + " Continue?\"");
+
+        stubCdcDetail(false, true);
+        String disabledTruncatePage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(disabledTruncatePage).contains(
+                "data-confirm=\"Rebuilding the baseline clears the current progress and error"
+                        + " state and does not start sync. Once started, each target table will"
+                        + " be emptied before the full load. Continue?\"");
 
         stubCdcDetail(true);
         String enabledPage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
@@ -864,12 +879,19 @@ class ProjectControllerStrategyTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(enabledPage).contains(
                 "data-confirm=\"Rebuilding the baseline stops the consumer, clears the"
-                        + " position and table progress, and reloads the target in full."
-                        + " Unless the project option Empty target table before the first load is"
-                        + " enabled, the target table is NOT cleared (rows are upserted), so rows"
-                        + " deleted at the source during the gap remain; enable Empty target"
-                        + " table before the first load or run a full comparison to reconcile. Target"
-                        + " data may briefly lag. Continue?\"");
+                        + " position and table progress, and reloads the target in full. Target"
+                        + " tables are not cleared first: keyed tables write or merge by primary"
+                        + " key, rows deleted at the source during the gap remain, and keyless"
+                        + " tables with existing target rows are refused. Continue?\"");
+
+        stubCdcDetail(true, true);
+        String enabledTruncatePage = mvc.perform(get("/projects/1").locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(enabledTruncatePage).contains(
+                "data-confirm=\"Rebuilding the baseline stops the consumer, clears the"
+                        + " position and table progress, empties each target table, and reloads"
+                        + " it in full. Target data may briefly lag. Continue?\"");
     }
 
     /** The markup strictly inside the baseline group body (up to its own closing div). */

@@ -69,6 +69,26 @@ public class DatabaseMeta {
         }
     }
 
+    /**
+     * Cycle-private copy: the engine annotates unreadable/absent sets and filters the table
+     * list in place, so a cached metadata pass must never hand out its own mutable instance.
+     */
+    public DatabaseMeta copy() {
+        DatabaseMeta copy = new DatabaseMeta();
+        copy.setSchema(schema);
+        copy.setTables(tables == null ? new ArrayList<>() : new ArrayList<>(tables));
+        copy.setViews(views == null ? new ArrayList<>() : new ArrayList<>(views));
+        copy.setProcedures(procedures == null ? new ArrayList<>() : new ArrayList<>(procedures));
+        copy.setUnreadableTables(unreadableTables == null
+                ? new HashSet<>() : new HashSet<>(unreadableTables));
+        copy.setUnreadableViews(unreadableViews == null
+                ? new HashSet<>() : new HashSet<>(unreadableViews));
+        copy.setUnreadableProcedures(unreadableProcedures == null
+                ? new HashSet<>() : new HashSet<>(unreadableProcedures));
+        copy.setAbsentTables(absentTables == null ? new HashSet<>() : new HashSet<>(absentTables));
+        return copy;
+    }
+
     public TableMeta table(String name) {
         return tables.stream()
                 .filter(t -> t.getName().equalsIgnoreCase(name))

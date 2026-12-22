@@ -1230,10 +1230,12 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     + " from {}", project.getId(),
                     attachFrom == null ? "the baseline anchor" : attachFrom.text());
         }
-        budget.reset();
         if (tx.isEmpty()) {
+            // An open source transaction's rows are still referenced by tx and still
+            // charged in this budget; resetting here would drop their row/byte charges.
             // A spilled file must survive while an open source transaction still references
             // it; the group's own rows are consumed here, hence the tx.isEmpty() guard.
+            budget.reset();
             resetSpiller();
         }
         // A transaction genuinely landed: earlier failed cycles are old news.
