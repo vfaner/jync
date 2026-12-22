@@ -141,10 +141,10 @@
 
     function onKeydown(e) {
       var key = e.key !== undefined ? e.key : e.keyCode;
-      if (key === 'Escape' || key === 'Esc' || key === 27) { close(); }
+      if (key === 'Escape' || key === 'Esc' || key === 27) { close('dismiss'); }
     }
 
-    function close() {
+    function close(reason) {
       if (!current) { return; }
       var el = current.el;
       var onClose = current.onClose;
@@ -161,7 +161,7 @@
       if (queue.length) { show(queue.shift()); }
       // 关闭后动作（如「页面已过期，刷新一次」）：任何关闭路径都算数 ——
       // 点确定、点背景、ESC 都是用户已经看到了这条信息。
-      if (onClose) { onClose(); }
+      if (onClose) { onClose(reason || 'dismiss'); }
     }
 
     function show(opts) {
@@ -236,7 +236,7 @@
         b.className = spec.cls;
         b.textContent = spec.label;
         b.addEventListener('click', function () {
-          close();
+          close(spec.primary ? 'ok' : 'cancel');
           if (spec.onClick) { spec.onClick(); }
         });
         if (spec.primary) { primary = b; }
@@ -248,9 +248,9 @@
 
       // 点背景关闭；对所有形态都等价于「取消/知道了」，不会误触发确认回调
       ov.addEventListener('click', function (e) {
-        if (e.target === ov) { close(); }
+        if (e.target === ov) { close('dismiss'); }
       });
-      if (opts.auto) { card.addEventListener('click', close); }
+      if (opts.auto) { card.addEventListener('click', function () { close('dismiss'); }); }
 
       lastFocus = document.activeElement;
       document.addEventListener('keydown', onKeydown);
@@ -266,6 +266,12 @@
         show({
           kind: 'warn',
           message: message,
+          // ESC / clicking the backdrop is a cancel too, not only the Cancel button.
+          onClose: function (reason) {
+            if (reason !== 'ok' && reason !== 'cancel' && onCancel) {
+              onCancel();
+            }
+          },
           buttons: [
             { label: t('common.cancel'), cls: 'btn btn-ghost btn-sm', onClick: onCancel },
             { label: t('common.ok'), cls: 'btn btn-primary btn-sm', onClick: onOk, primary: true }

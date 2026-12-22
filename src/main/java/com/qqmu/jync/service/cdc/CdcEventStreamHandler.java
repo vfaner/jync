@@ -496,6 +496,8 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     private String currentFile;
     private long lastNextPosition;
+    /** The position before the current event, used to flush buffered rows before DDL. */
+    private long previousNextPosition;
     /**
      * Per-table replay floors for targeted baselines: table -> {@code file:pos}. A TABLE_MAP
      * or DDL event at or before the table's floor belongs to the history the targeted
@@ -744,6 +746,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
             stats.touchEvent(header.getTimestamp());
         }
         if (header.getNextPosition() > 0) {
+            if (lastNextPosition > 0) {
+                previousNextPosition = lastNextPosition;
+            }
             lastNextPosition = header.getNextPosition();
         }
         if (filteredRows) {
@@ -1363,6 +1368,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     + " another schema); apply the statement for {} manually on the target:"
                     + " {}", sourceSchema, owningSchema, sourceSchema, normalized);
             stats.addSkippedDdl(1);
+            flushBufferedBeforeAutonomousDdl();
             supplier.invalidate(null, null);
             clearBuffer();
             advancePastAutonomousDdl(header);
@@ -1436,6 +1442,7 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         // target. DDL cannot be attributed to a table from the Query event, so this is
         // fatal rather than a guess.
         rejectXaBranchDuringDdl("DDL", "clearing the buffer would discard its rows");
+        flushBufferedBeforeAutonomousDdl();
         stats.addSkippedDdl(1);
         // ERROR, not WARN: the target is now one or more columns behind and the next row
         // carrying a new column will fail the whole stream. Log the whole statement — a
@@ -1501,8 +1508,9 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     bindingDatabase, table);
             return;
         }
-        // TRUNCATE commits any preceding transaction on the source; drop stale buffer state
-        // just like the structural-DDL path does.
+        // TRUNCATE commits any preceding transaction on the source; apply rows still
+        // buffered from that transaction before clearing, then replay the truncate.
+        flushBufferedBeforeAutonomousDdl();
         clearBuffer();
         CdcPositionMark mark = new CdcPositionMark(currentFile, position, gtidSetSupplier.get());
         TableChange change = TableChange.truncation(binding, true);
@@ -1527,6 +1535,24 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
      * buffered and no XA branch is pending — a guard against unusual binlog shapes where
      * a query appears inside a still-open transaction.
      */
+    /**
+     * Commits tracked rows still buffered when an autonomous DDL/TRUNCATE arrives. They
+     * belong to a transaction that committed before the DDL; advancing past the DDL without
+     * applying them would lose them. The flush mark is the previous event position, never
+     * the DDL's own end position, so a crash before the DDL still replays it.
+     */
+    private void flushBufferedBeforeAutonomousDdl() {
+        if (!hasBufferedChanges()) {
+            return;
+        }
+        long flushPosition = previousNextPosition > 0 ? previousNextPosition : lastNextPosition;
+        if (flushPosition <= 0) {
+            throw new IllegalStateException("CDC autonomous DDL with buffered rows has no"
+                    + " previous binlog position to flush at");
+        }
+        flushTransaction(flushPosition);
+    }
+
     private void advancePastAutonomousDdl(EventHeaderV4 header) {
         // Empty TableChange shells can linger in the map after an unmappable row or a
         // skipped partial key move; they hold nothing to apply, so they must not pin the

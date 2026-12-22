@@ -1761,13 +1761,18 @@ public class EtlWorkflowRunner {
         metrics.put("httpstatus", httpStatus);
         metrics.put("httpelapsedms", httpElapsedMs);
         metrics.put("scriptrows", scriptRows);
+        refreshClockMetrics(metrics);
+        return metrics;
+    }
+
+    /** Refreshes the wall-clock keys read by CONDITION / WAIT_UNTIL expressions. */
+    private static void refreshClockMetrics(Map<String, Long> metrics) {
         java.time.ZonedDateTime now = java.time.ZonedDateTime.now();
         metrics.put("hour", (long) now.getHour());
         metrics.put("minute", (long) now.getMinute());
         metrics.put("dayofweek", (long) now.getDayOfWeek().getValue());
         metrics.put("dayofmonth", (long) now.getDayOfMonth());
         metrics.put("month", (long) now.getMonthValue());
-        return metrics;
     }
 
     /** Output variables of direct predecessors, exposed to conditions as var.NAME. */
@@ -2061,6 +2066,11 @@ public class EtlWorkflowRunner {
                 evalVars.putAll(queryVars);
                 if (metrics == null) {
                     metrics = predecessorMetrics(nodeRun, byNode, predecessorIds);
+                } else {
+                    // Predecessor outcomes are stable, but the clock metrics are not: a
+                    // WAIT_UNTIL condition like hour >= 2 or minute >= 30 must observe the
+                    // advancing wall clock on every poll instead of the first-poll snapshot.
+                    refreshClockMetrics(metrics);
                 }
                 boolean matched = WorkflowCondition.evaluate(definition.getConditionExpr(),
                         metrics, evalVars);

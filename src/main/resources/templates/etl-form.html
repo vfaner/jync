@@ -19,6 +19,7 @@
                 <span th:text="#{common.save}">Save</span>
             </button>
             <button type="submit" form="etl-task-form" class="btn btn-ghost"
+                    formnovalidate
                     data-role="etl-precheck" th:formaction="@{/etl/precheck}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                 <span th:text="#{etl.precheck.run}">Precheck</span>

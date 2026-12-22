@@ -89,7 +89,6 @@ public final class CdcFailureClassifier {
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
             String message = c.getMessage() == null
                     ? "" : c.getMessage().toLowerCase(Locale.ROOT);
-            String typeName = c.getClass().getName().toLowerCase(Locale.ROOT);
             // Checked first: the sentinel is unambiguous, and a "missing table" wording must
             // never be mistaken for a transient disconnect. Matched on the message so a
             // driver wrapping the exception still classifies.
@@ -206,9 +205,6 @@ public final class CdcFailureClassifier {
                     || message.contains("a slave with the same server")) {
                 return Kind.SERVER_ID_CONFLICT;
             }
-            if (typeName.contains("authenticationexception") || message.contains("access denied")) {
-                return Kind.AUTH_FAILURE;
-            }
             // Oracle LogMiner ORA codes (v1.6.0). Scanned after the binlog checks so the
             // MySQL path is byte-for-byte unchanged; an ORA- prefix is unambiguous to Oracle.
             if (message.contains("ora-01291")          // missing logfile
@@ -231,22 +227,6 @@ public final class CdcFailureClassifier {
                     || message.contains("the archive stream was purged while the baseline ran")
                     || message.contains("logminer purge")) {
                 return Kind.PURGED;
-            }
-            if (message.contains("ora-01031")        // insufficient privileges
-                    // ORA-01017 (invalid username/password), ORA-28000 (account locked) and
-                    // ORA-28001 (password expired): the driver reports these with SQLState
-                    // 72000, so the 28* check below never sees them. Left unmatched they
-                    // classify as TRANSIENT and the consumer reconnect-backoffs forever
-                    // without parking — the same hot loop as MySQL "access denied".
-                    || message.contains("ora-01017")
-                    || message.contains("ora-28000")
-                    || message.contains("ora-28001")
-                    // ORA-65040: wrong container — mining session started in CDB$ROOT but
-                    // executing against a PDB, or vice versa. Retrying with the same
-                    // connection will never succeed; park it for the user to fix the
-                    // connection config.
-                    || message.contains("ora-65040")) {
-                return Kind.AUTH_FAILURE;
             }
             // P2-13: ORA-01466 "unable to read data — table definition has changed" —
             // a DDL is mid-flight against the dictionary the mining session reads, and
@@ -304,21 +284,11 @@ public final class CdcFailureClassifier {
             // DESIGN: backoff-retry is the correct remedy for both. Deliberately not
             // matched anywhere here, so nobody "helps" by parking them later.
 
-            // —— PG / SQL Server (P1-2). SQLSTATE first: class 28 is the standard
-            // invalid_authorization on BOTH vendors (PG 28P01 password / 28000, SQL
-            // Server 18456 login failed); 42501 is PG insufficient_privilege.
+            // —— PG / SQL Server wording (18456 / 229 / 230). SQLSTATE class 28 and
+            // 42501 were already handled by hasAuthenticationCause above.
             // Deliberately NOT matched: 53300 too_many_connections, 57P03
             // cannot_connect_now — those are resource exhaustion where backoff-retry
             // is exactly right, so they fall through to TRANSIENT.
-            if (c instanceof java.sql.SQLException) {
-                String state = ((java.sql.SQLException) c).getSQLState();
-                if (state != null) {
-                    String upperState = state.toUpperCase(Locale.ROOT);
-                    if (upperState.startsWith("28") || upperState.equals("42501")) {
-                        return Kind.AUTH_FAILURE;
-                    }
-                }
-            }
             if (message.contains("password authentication failed")
                     || message.contains("no pg_hba.conf entry")
                     // SQL Server wording (18456 / 229 / 230) — SQLState survives most

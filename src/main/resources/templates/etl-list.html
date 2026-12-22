@@ -24,12 +24,13 @@
             <form method="post" enctype="multipart/form-data" th:action="@{/etl/import}"
                   style="display:inline">
                 <input type="hidden" name="returnTo" th:value="${returnTo}">
-                <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        onclick="document.getElementById('csvImportFile').click()">
                     <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{csv.import.any}">Import CSV</span>
-                    <input type="file" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
-                           onchange="this.form.submit()">
-                </label>
+                </button>
+                <input type="file" id="csvImportFile" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
+                       onchange="this.form.submit()">
             </form>
             <a class="btn btn-ghost btn-sm"
                th:href="@{/etl/batches/new(returnTo=${returnTo})}">
@@ -533,6 +534,7 @@
     var live = document.getElementById('etl-live');
     if (!live) { return; }
     var timer = null;
+    var pollSeq = 0;
     function schedule(ms) {
         clearTimeout(timer);
         timer = setTimeout(refresh, ms);
@@ -544,7 +546,7 @@
         var editing = active && live.contains(active)
                 && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
         // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
-        var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
+        var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg):not(.jd-out)');
         if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
             live.innerHTML = next.innerHTML;
             // 分页条是片段的一部分，替换后它的“每页条数/跳页”监听要重新挂上。
@@ -562,13 +564,15 @@
         return url.toString();
     }
     function refresh() {
-        if (document.hidden) { schedule(5000); return; }
+        if (document.hidden || window.JyncEtlSubmitInFlight) { schedule(5000); return; }
+        var mySeq = ++pollSeq;
         fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }
                 return response.text();
             })
             .then(function (html) {
+                if (mySeq !== pollSeq || window.JyncEtlSubmitInFlight) { return; }
                 var fresh = new DOMParser().parseFromString(html, 'text/html');
                 if (!applyFresh(fresh)) { window.location.reload(); return; }
                 var next = fresh.getElementById('etl-live');
@@ -583,6 +587,8 @@
      * 位置不变；成功/失败提示从响应页里取出来照常弹。
      */
     function submitForm(form) {
+        window.JyncEtlSubmitInFlight = true;
+        pollSeq++;
         var buttons = form.querySelectorAll('button');
         for (var i = 0; i < buttons.length; i++) { buttons[i].disabled = true; }
         fetch(form.action, {
@@ -599,6 +605,7 @@
             .then(function (page) {
                 var fresh = new DOMParser().parseFromString(page.html, 'text/html');
                 if (!applyFresh(fresh)) {
+                    window.JyncEtlSubmitInFlight = false;
                     window.location.href = page.url || window.location.href;
                     return;
                 }
@@ -610,10 +617,12 @@
                 }
                 for (var j = 0; j < buttons.length; j++) { buttons[j].disabled = false; }
                 form.dataset.submitted = '';
+                window.JyncEtlSubmitInFlight = false;
                 var next = fresh.getElementById('etl-live');
                 schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
             })
             .catch(function () {
+                window.JyncEtlSubmitInFlight = false;
                 // 网络失败回退到普通提交，至少让用户看到服务端的错误页/提示。
                 form.submit();
             });

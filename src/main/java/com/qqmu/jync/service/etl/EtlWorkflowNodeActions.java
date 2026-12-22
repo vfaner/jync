@@ -196,15 +196,17 @@ public class EtlWorkflowNodeActions {
                 running.put(nodeRunId, statement);
             }
             try {
-                if (sqlCancelRequested.contains(nodeRunId)) {
+                boolean cancelRequested = nodeRunId != null
+                        && sqlCancelRequested.contains(nodeRunId);
+                if (cancelRequested) {
                     throw new IllegalStateException("error.etl.workflow.canceled");
                 }
                 statement.execute(node.getScriptSql());
-                if (sqlCancelRequested.contains(nodeRunId)) {
+                if (nodeRunId != null && sqlCancelRequested.contains(nodeRunId)) {
                     throw new IllegalStateException("error.etl.workflow.canceled");
                 }
                 int updateCount = sumUpdateCounts(statement);
-                if (sqlCancelRequested.contains(nodeRunId)) {
+                if (nodeRunId != null && sqlCancelRequested.contains(nodeRunId)) {
                     throw new IllegalStateException("error.etl.workflow.canceled");
                 }
                 connection.commit();

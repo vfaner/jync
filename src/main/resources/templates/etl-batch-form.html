@@ -88,7 +88,7 @@
                                     <option value="" th:text="#{project.selectDatabase}">-- select --</option>
                                     <option th:each="db : ${connections}" th:value="${db.id}"
                                             th:selected="${batch.sourceDbId != null and db.id == batch.sourceDbId}"
-                                            th:data-type="${db.type.name()}"
+                                            th:data-type="${db.effectiveType().name()}"
                                             th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
                                 </select>
                             </div>
@@ -104,7 +104,7 @@
                                     <option th:each="db : ${targetConnections}" th:value="${db.id}"
                                             th:selected="${batch.targetKindOrDefault.name() == 'JDBC'
                                                           and batch.targetDbId != null and db.id == batch.targetDbId}"
-                                            th:data-type="${db.type.name()}"
+                                            th:data-type="${db.effectiveType().name()}"
                                             th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
                                 </select>
                                 <div class="help" th:text="#{etl.batch.lockedHint}">Source and target cannot change after the batch is created.</div>

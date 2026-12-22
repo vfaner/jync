@@ -505,34 +505,39 @@ public class EtlBatchService {
         return new AddedTables(created.size(), List.of());
     }
 
-    private int setKafkaMembersWriteMode(EtlBatch batch, EtlWriteMode mode,
-                                        String upsertKeyColumns) {
+    private int setKafkaMembersWriteMode(Long batchId, EtlWriteMode mode,
+                                        String upsertKeyColumns, AccessGuard actor) {
         if (mode != EtlWriteMode.UPSERT) {
             throw new IllegalArgumentException("error.etl.kafka.batchMode");
         }
-        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batch.getId());
-        if (members.isEmpty()) {
-            throw new IllegalStateException("error.etl.batch.empty");
-        }
-        List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
-        requireValidUpsertKeys(sharedKeys);
-        List<String> tables = new ArrayList<>(members.size());
-        Map<String, String> fallbackNames = new LinkedHashMap<>();
-        for (EtlTask member : members) {
-            String table = sourceTableOf(member);
-            tables.add(table);
-            String label = trimToNull(member.getName());
-            if (label != null && !label.equals(table)) {
-                fallbackNames.put(table, label);
-            }
-        }
-        Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
-                batch.getSourceDbId(), tables, fallbackNames, sharedKeys);
-        int changed = 0;
-        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batch.getId()))) {
+        try (EtlExecutionGuard.MutationLease batchLease =
+                     guard.lockForMutation(batchKey(batchId))) {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
+            EtlBatch batch = batchRepository.findById(batchId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.etl.batch.not.found"));
+            actor.requireEditable(batch.getOwnerUsername());
+            List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            if (members.isEmpty()) {
+                throw new IllegalStateException("error.etl.batch.empty");
+            }
+            List<String> sharedKeys = EtlUpsertSql.parse(upsertKeyColumns);
+            requireValidUpsertKeys(sharedKeys);
+            List<String> tables = new ArrayList<>(members.size());
+            Map<String, String> fallbackNames = new LinkedHashMap<>();
+            for (EtlTask member : members) {
+                String table = sourceTableOf(member);
+                tables.add(table);
+                String label = trimToNull(member.getName());
+                if (label != null && !label.equals(table)) {
+                    fallbackNames.put(table, label);
+                }
+            }
+            Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
+                    batch.getSourceDbId(), tables, fallbackNames, sharedKeys);
+            int changed = 0;
             for (EtlTask member : members) {
                 String keys = upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys);
                 if (member.getWriteMode() == EtlWriteMode.UPSERT
@@ -557,8 +562,8 @@ public class EtlBatchService {
                     lease.close();
                 }
             }
+            return changed;
         }
-        return changed;
     }
 
     /**
@@ -640,7 +645,7 @@ public class EtlBatchService {
             throw new IllegalArgumentException("error.etl.batch.rangeMode");
         }
         if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
-            return setKafkaMembersWriteMode(batch, mode, upsertKeyColumns);
+            return setKafkaMembersWriteMode(batchId, mode, upsertKeyColumns, actor);
         }
         DatabaseConfig target = targetConfig(batch.getTargetDbId());
         if (target.effectiveType() == DatabaseType.IOTDB) {
@@ -649,36 +654,42 @@ public class EtlBatchService {
         if (mode == EtlWriteMode.UPSERT && target.effectiveType() == DatabaseType.TDENGINE) {
             throw new IllegalArgumentException("error.etl.tdengine.upsert");
         }
-        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
-        if (members.isEmpty()) {
-            throw new IllegalStateException("error.etl.batch.empty");
-        }
-        // Same rule as the single-task form: keys are only read in upsert mode, so a stale
-        // value left behind after switching to overwrite/append must not block the change.
-        List<String> sharedKeys = mode == EtlWriteMode.UPSERT
-                ? EtlUpsertSql.parse(upsertKeyColumns) : List.of();
-        requireValidUpsertKeys(sharedKeys);
-        Map<String, List<String>> derivedKeys = Map.of();
-        if (mode == EtlWriteMode.UPSERT) {
-            List<String> tables = new ArrayList<>(members.size());
-            Map<String, String> fallbackNames = new LinkedHashMap<>();
-            for (EtlTask member : members) {
-                String table = sourceTableOf(member);
-                tables.add(table);
-                String label = trimToNull(member.getName());
-                if (label != null && !label.equals(table)) {
-                    fallbackNames.put(table, label);
-                }
-            }
-            derivedKeys = requireDerivedUpsertKeys(batch.getSourceDbId(), tables,
-                    fallbackNames, sharedKeys);
-        }
-
-        int changed = 0;
-        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batchId))) {
+        try (EtlExecutionGuard.MutationLease batchLease =
+                     guard.lockForMutation(batchKey(batchId))) {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
+            // Reload under the batch lease: a concurrent removeMember/delete may have
+            // changed the member list after the first read.
+            batch = batchRepository.findById(batchId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.etl.batch.not.found"));
+            actor.requireEditable(batch.getOwnerUsername());
+            List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            if (members.isEmpty()) {
+                throw new IllegalStateException("error.etl.batch.empty");
+            }
+            // Same rule as the single-task form: keys are only read in upsert mode, so a stale
+            // value left behind after switching to overwrite/append must not block the change.
+            List<String> sharedKeys = mode == EtlWriteMode.UPSERT
+                    ? EtlUpsertSql.parse(upsertKeyColumns) : List.of();
+            requireValidUpsertKeys(sharedKeys);
+            Map<String, List<String>> derivedKeys = Map.of();
+            if (mode == EtlWriteMode.UPSERT) {
+                List<String> tables = new ArrayList<>(members.size());
+                Map<String, String> fallbackNames = new LinkedHashMap<>();
+                for (EtlTask member : members) {
+                    String table = sourceTableOf(member);
+                    tables.add(table);
+                    String label = trimToNull(member.getName());
+                    if (label != null && !label.equals(table)) {
+                        fallbackNames.put(table, label);
+                    }
+                }
+                derivedKeys = requireDerivedUpsertKeys(batch.getSourceDbId(), tables,
+                        fallbackNames, sharedKeys);
+            }
+            int changed = 0;
             // Every member key is held until commit, exactly like delete: a member starting
             // between the check and the update would run the old mode and then checkpoint it.
             List<EtlExecutionGuard.MutationLease> memberLeases = new ArrayList<>();
@@ -721,8 +732,8 @@ public class EtlBatchService {
                     lease.close();
                 }
             }
+            return changed;
         }
-        return changed;
     }
 
     /**
@@ -841,6 +852,14 @@ public class EtlBatchService {
         EtlBatch original = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         actor.requireEditable(original.getOwnerUsername());
+        EtlExecutionGuard.MutationLease cloneLease = guard.lockForMutation(batchKey(batchId));
+        if (!cloneLease.acquired()) {
+            throw new IllegalStateException("error.etl.batch.running");
+        }
+        try {
+        original = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(original.getOwnerUsername());
         String name = trimToNull(newName);
         if (name == null) {
             throw new IllegalArgumentException("error.etl.batch.name.required");
@@ -936,6 +955,9 @@ public class EtlBatchService {
         taskRepository.saveAll(copies);
         events.publishEvent(new EtlBatchChangedEvent(copy.getId(), false));
         return copy.getId();
+        } finally {
+            cloneLease.close();
+        }
     }
 
     @Transactional
@@ -1126,15 +1148,17 @@ public class EtlBatchService {
             progressStore.queueBatch(batchId, trigger, memberCount, Instant.now(),
                     control.runToken());
             EtlRunControl.Handle queued = control;
+            java.util.concurrent.atomic.AtomicReference<String> batchRunIdRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
             executor.execute(() -> {
                 try {
-                    execute(batchId, trigger, queued, selectedIds, retryOfRunId);
+                    execute(batchId, trigger, queued, selectedIds, retryOfRunId, batchRunIdRef);
                 } catch (RuntimeException e) {
                     log.warn("ETL batch {} crashed outside the member loop: {}", batchId, e.getMessage());
                     // Otherwise the page keeps showing the previous run as if nothing ran.
                     recordCrash(batchId, "error.etl.batch.crashed:"
                             + (e.getMessage() == null ? e.toString() : e.getMessage()),
-                            trigger);
+                            trigger, batchRunIdRef.get());
                 } finally {
                     // Covers a crash before execute() reaches its own finally; token-scoped so
                     // a stale worker cannot delete a newer run's live progress row.
@@ -1222,6 +1246,12 @@ public class EtlBatchService {
      */
     void execute(Long batchId, EtlRunTrigger trigger, EtlRunControl.Handle provided,
                  List<Long> onlyTaskIds, String retryOfRunId) {
+        execute(batchId, trigger, provided, onlyTaskIds, retryOfRunId, null);
+    }
+
+    void execute(Long batchId, EtlRunTrigger trigger, EtlRunControl.Handle provided,
+                 List<Long> onlyTaskIds, String retryOfRunId,
+                 java.util.concurrent.atomic.AtomicReference<String> batchRunIdOut) {
         EtlBatch batch = batchRepository.findById(batchId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         List<EtlTask> allMembers = taskRepository.findByBatchIdOrderByIdAsc(batchId);
@@ -1234,6 +1264,9 @@ public class EtlBatchService {
         }
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
+        if (batchRunIdOut != null) {
+            batchRunIdOut.set(batchRunId);
+        }
         EtlRunControl.Handle control = provided != null
                 ? provided : runControl.registerBatch(batchId);
 
@@ -1468,17 +1501,25 @@ public class EtlBatchService {
                         } finally {
                             memberPool.shutdownNow();
                             boolean interrupted = Thread.interrupted();
-                            try {
-                                if (!memberPool.awaitTermination(30, TimeUnit.SECONDS)) {
-                                    log.warn("ETL batch {} member workers did not stop within"
-                                            + " 30s", batchId);
+                            // Never close the target pools or release the batch lease while a
+                            // member worker is still writing: a new run could start on the
+                            // same targets. Query timeouts bound a stuck JDBC call.
+                            boolean terminated = false;
+                            while (!terminated) {
+                                try {
+                                    terminated = memberPool.awaitTermination(
+                                            30, TimeUnit.SECONDS);
+                                    if (!terminated) {
+                                        log.warn("ETL batch {} member workers are still"
+                                                + " running; keeping the batch lease and"
+                                                + " pools open", batchId);
+                                    }
+                                } catch (InterruptedException e) {
+                                    interrupted = true;
                                 }
-                            } catch (InterruptedException e) {
-                                interrupted = true;
-                            } finally {
-                                if (interrupted) {
-                                    Thread.currentThread().interrupt();
-                                }
+                            }
+                            if (interrupted) {
+                                Thread.currentThread().interrupt();
                             }
                         }
                     }
@@ -1517,6 +1558,8 @@ public class EtlBatchService {
     @Transactional
     public EtlBatch saveSettings(EtlBatch form, AccessGuard actor) {
         validateSettings(form);
+        EtlExecutionGuard.MutationLease batchLease = null;
+        try {
         EtlBatch entity;
         if (form.getId() == null) {
             entity = new EtlBatch();
@@ -1555,6 +1598,12 @@ public class EtlBatchService {
                 Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
             }
         } else {
+            // Serialize with member changes and runs, then reload inside the lease so a
+            // concurrent delete/update is not overwritten by a stale entity.
+            batchLease = guard.lockForMutation(batchKey(form.getId()));
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
+            }
             entity = batchRepository.findById(form.getId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
             actor.requireEditable(entity.getOwnerUsername());
@@ -1575,6 +1624,11 @@ public class EtlBatchService {
         EtlBatch saved = batchRepository.save(entity);
         events.publishEvent(new EtlBatchChangedEvent(saved.getId(), false));
         return saved;
+        } finally {
+            if (batchLease != null) {
+                batchLease.close();
+            }
+        }
     }
 
     @Transactional
@@ -1589,6 +1643,9 @@ public class EtlBatchService {
             // A batch saved before save-time validation existed may carry a cron the scheduler
             // cannot parse; enabling it would only log a warning and leave the group marked as
             // scheduled while none of its tables ever runs.
+            if (batch.getCronExpression().trim().length() > 128) {
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
             if (!CronExpression.isValidExpression(batch.getCronExpression().trim())) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
@@ -1658,9 +1715,14 @@ public class EtlBatchService {
         if (form.getName().trim().length() > 128) {
             throw new IllegalArgumentException("error.etl.batch.name.tooLong");
         }
-        if (form.getCronExpression() != null && !form.getCronExpression().isBlank()
-                && !CronExpression.isValidExpression(form.getCronExpression().trim())) {
-            throw new IllegalArgumentException("error.etl.cron.invalid");
+        if (form.getCronExpression() != null && !form.getCronExpression().isBlank()) {
+            String cron = form.getCronExpression().trim();
+            if (cron.length() > 128) {
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
+            if (!CronExpression.isValidExpression(cron)) {
+                throw new IllegalArgumentException("error.etl.cron.invalid");
+            }
         }
         if (form.getTimeoutSeconds() != null && form.getTimeoutSeconds() < 0) {
             throw new IllegalArgumentException("error.etl.timeout.invalid");

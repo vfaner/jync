@@ -1537,6 +1537,9 @@ public class EtlRunner {
             return TargetTableVerifier.aCompatibilityBlobColumns(target, schema, table,
                     targetConfig.effectiveType(), false);
         } catch (SQLException | RuntimeException e) {
+            // A failed catalog query can abort the PostgreSQL target transaction; clear it
+            // before the write path continues with the bytea bind.
+            safeRollback(target);
             log.debug("ETL could not read the target column types of {} ({}); binary values"
                     + " keep the bytea bind", table, e.toString());
             return Set.of();

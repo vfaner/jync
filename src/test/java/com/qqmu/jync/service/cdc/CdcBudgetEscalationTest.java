@@ -44,6 +44,81 @@ class CdcBudgetEscalationTest {
     }
 
     @Test
+    void aByteTripKeepsTheRowLimitWhenTheObservedRowsAreFarBelowIt() {
+        FakeHeap heap = new FakeHeap();
+        heap.max = 8 * GIB;
+        heap.used = 1 * GIB;
+        SyncProperties props = properties(1_000_000, 512 * MIB);
+        CdcBudgetEscalation escalation = new CdcBudgetEscalation(heap);
+
+        String note = escalation.escalate(1L,
+                trip(454_889, 1_017_119_318L, 1_000_000, 512 * MIB), props);
+
+        assertThat(note).isNotNull()
+                .contains("raised to 1073741824 bytes (escalation 1/2");
+        Map<String, Object> status = escalation.statusFor(1L, props);
+        assertThat(status.get("effectiveRows")).isEqualTo(1_000_000L);
+        assertThat(status.get("effectiveBytes")).isEqualTo(1024 * MIB);
+    }
+
+    @Test
+    void aByteTripAlsoRaisesRowsWhenTheByteTargetNeedsMoreRows() {
+        FakeHeap heap = new FakeHeap();
+        heap.max = 8 * GIB;
+        heap.used = 1 * GIB;
+        SyncProperties props = properties(500_000, 1024 * MIB);
+        CdcBudgetEscalation escalation = new CdcBudgetEscalation(heap);
+
+        String note = escalation.escalate(1L,
+                trip(450_000, 1024 * MIB + 1, 500_000, 1024 * MIB), props);
+
+        assertThat(note).isNotNull().contains(" rows").contains(" bytes");
+        Map<String, Object> status = escalation.statusFor(1L, props);
+        assertThat((Long) status.get("effectiveRows")).isGreaterThan(500_000L)
+                .isLessThanOrEqualTo(1_000_000L);
+        assertThat(status.get("effectiveBytes")).isEqualTo(2048 * MIB);
+    }
+
+    @Test
+    void aRowTripAlsoRaisesBytesWhenTheNewRowTargetNeedsMoreBytes() {
+        FakeHeap heap = new FakeHeap();
+        heap.max = 8 * GIB;
+        heap.used = 1 * GIB;
+        SyncProperties props = properties(100_000, 100 * MIB);
+        CdcBudgetEscalation escalation = new CdcBudgetEscalation(heap);
+
+        String note = escalation.escalate(1L,
+                trip(100_001, 80 * MIB, 100_000, 100 * MIB), props);
+
+        assertThat(note).isNotNull().contains("200000 rows").contains(" bytes");
+        Map<String, Object> status = escalation.statusFor(1L, props);
+        assertThat(status.get("effectiveRows")).isEqualTo(200_000L);
+        assertThat((Long) status.get("effectiveBytes")).isGreaterThan(100 * MIB);
+    }
+
+    @Test
+    void theAutoRaiseHeapShareIsConfigurableWithinBounds() {
+        FakeHeap heap = new FakeHeap();
+        heap.max = 1 * GIB;
+        heap.used = 100 * MIB;
+        SyncProperties props = properties(1_000_000, 256 * MIB);
+        CdcBudgetEscalation escalation = new CdcBudgetEscalation(heap);
+
+        // Default 25% = 256 MiB: the configured 256 MiB limit is already at the cap.
+        assertThat(escalation.escalate(1L,
+                trip(10, 300 * MIB, 1_000_000, 256 * MIB), props)).isNull();
+
+        props.getCdc().setAutoEscalateMaxHeapPercent(40);
+        assertThat(escalation.escalate(1L,
+                trip(10, 300 * MIB, 1_000_000, 256 * MIB), props)).isNotNull();
+        Map<String, Object> status = escalation.statusFor(1L, props);
+        assertThat(status.get("autoEscalateMaxHeapPercent")).isEqualTo(40);
+        assertThat(status.get("heapCapBytes")).isEqualTo(1 * GIB * 40 / 100);
+        assertThat(status.get("restartResets")).isEqualTo(true);
+        assertThat((Long) status.get("effectiveBytes")).isGreaterThan(256 * MIB);
+    }
+
+    @Test
     void aRowTripDoublesTheRowsAndReportsTheRaise() {
         SyncProperties props = properties(100_000, 512 * MIB);
         CdcBudgetEscalation escalation = new CdcBudgetEscalation(new FakeHeap());
@@ -56,6 +131,8 @@ class CdcBudgetEscalationTest {
         assertThat(status.get("configuredBytes")).isEqualTo(512 * MIB);
         assertThat(status.get("effectiveBytes")).isEqualTo(512 * MIB);
         assertThat(status.get("raised")).isEqualTo(true);
+        assertThat(status.get("heapCapBytes")).isEqualTo(1 * GIB);
+        assertThat(status.get("restartResets")).isEqualTo(true);
     }
 
     @Test

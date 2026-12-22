@@ -42,6 +42,7 @@
   var taskKinds = {};
   var taskSourceIds = {};
   var dirty = false;
+  var mutationSeq = 0;
   var dirtyBadge = document.getElementById('wf-dirty-badge');
   var undoBtn = document.getElementById('wf-undo');
   var redoBtn = document.getElementById('wf-redo');
@@ -191,6 +192,7 @@
 
   /** Marks the editor as having unsaved changes; the badge and beforeunload use it. */
   function markDirty() {
+    mutationSeq++;
     if (dirty) return;
     dirty = true;
     if (dirtyBadge) dirtyBadge.hidden = false;
@@ -205,6 +207,7 @@
   var history = [];
   var historyPos = -1;
   var historyTimer = null;
+  var savedSnapshot = null;
 
   function snapshotGraph() {
     return JSON.stringify({ nodes: nodes, edges: edges });
@@ -252,8 +255,14 @@
     hideNodeMenu();
     hideEdgeMenu();
     render();
+    syncEdgeToolbar();
     updateHistoryButtons();
-    markDirty();
+    mutationSeq++;
+    if (savedSnapshot !== null && history[index] === savedSnapshot) {
+      clearDirty();
+    } else {
+      markDirty();
+    }
   }
 
   function undo() {
@@ -450,6 +459,7 @@
    * large graphs responsive on low-end machines.
    */
   function refreshEdgeGeometry() {
+    scheduleMinimap();
     if (!edges.length) return;
     var groups = svg.querySelectorAll('.wf-edge-g');
     if (!groups.length) {
@@ -489,7 +499,6 @@
         }
       }
     });
-    scheduleMinimap();
   }
 
   function syncEdgeToolbar() {
@@ -909,6 +918,18 @@
     return !!configCard && configCard.classList.contains('open');
   }
 
+  /** Routes workflow config dialogs through the shared modal/focus manager. */
+  function setWorkflowModal(modal, open) {
+    if (!modal) return;
+    if (window.Jync && window.Jync.setModalOpen) {
+      window.Jync.setModalOpen(modal.id, open);
+    } else {
+      modal.classList.toggle('open', open);
+      modal.setAttribute('aria-hidden', open ? 'false' : 'true');
+    }
+    document.body.classList.toggle('wf-config-open', open);
+  }
+
   /** Settings open in a fixed modal so a tall form never pushes the canvas down. */
   function openNodeConfig(node) {
     if (!node || !configCard) return;
@@ -917,19 +938,15 @@
       select({ type: 'node', key: node.key });
     }
     fillNodeConfig(node);
-    configCard.classList.add('open');
-    configCard.setAttribute('aria-hidden', 'false');
-    document.body.classList.add('wf-config-open');
+    setWorkflowModal(configCard, true);
     if (nodeNameInput) {
       try { nodeNameInput.focus({ preventScroll: true }); } catch (e) { nodeNameInput.focus(); }
     }
   }
 
   function closeNodeConfig() {
-    if (!configCard) return;
-    configCard.classList.remove('open');
-    configCard.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('wf-config-open');
+    if (!configCard || !isConfigOpen()) return;
+    setWorkflowModal(configCard, false);
   }
 
   function hideNodeMenu() {
@@ -965,16 +982,12 @@
     edgeConfigIndex = index;
     select({ type: 'edge', index: index });
     syncEdgeConfig();
-    edgeConfigCard.classList.add('open');
-    edgeConfigCard.setAttribute('aria-hidden', 'false');
-    document.body.classList.add('wf-config-open');
+    setWorkflowModal(edgeConfigCard, true);
   }
 
   function closeEdgeConfig() {
-    if (!edgeConfigCard) return;
-    edgeConfigCard.classList.remove('open');
-    edgeConfigCard.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('wf-config-open');
+    if (!edgeConfigCard || !isEdgeConfigOpen()) return;
+    setWorkflowModal(edgeConfigCard, false);
     edgeConfigIndex = -1;
   }
 
@@ -2903,6 +2916,8 @@
       saveBtn.innerHTML = originalHtml;
     }
 
+    var saveSeq = mutationSeq;
+    var submittedSnapshot = snapshotGraph();
     var payload = {
       id: workflowId ? Number(workflowId) : null,
       name: document.getElementById('wf-name').value.trim(),
@@ -2979,9 +2994,19 @@
           showSaveError(uiText('error.unexpected'));
           return;
         }
-        clearDirty();
-        window.location.href = saveUrl.substring(0, saveUrl.length - '/save'.length)
+        workflowId = String(body.id);
+        savedSnapshot = submittedSnapshot;
+        var editUrl = saveUrl.substring(0, saveUrl.length - '/save'.length)
           + '/' + body.id + '/edit';
+        if (mutationSeq !== saveSeq) {
+          restore();
+          try { window.history.replaceState(null, '', editUrl); } catch (ignored) { /* keep */ }
+          toast(label('savedWhileEditing')
+              || 'Saved an earlier state; newer edits are still unsaved.', 'warn');
+          return;
+        }
+        clearDirty();
+        window.location.href = editUrl;
       });
     }).catch(function (err) {
       restore();
@@ -3106,6 +3131,7 @@
   syncEdgeToolbar();
   render();
   commitHistory();
+  savedSnapshot = history[0] || null;
   updateCycleWarning();
   renderMinimap();
 })();

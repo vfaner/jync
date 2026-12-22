@@ -472,22 +472,40 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
-    void ddlInvalidatesCacheAndDiscardsBuffer() {
-        // Review Focus #1:流中 DDL → 缓存失效 + 当前缓冲丢弃(位点未推进,重连后整事务重放)。
-        // 与 brief 测试稿的偏差:0.41.5 的 QueryEventData 没有 table 访问器(javap 实证,
-        // 只有 sql+database),契约 5 又禁止 SQL 解析 → handler 传 (null, null) =「失效所有」;
-        // Task 13 的 supplier 实现是 db==null → 清空全部缓存,若传 ("app", null) 会去 remove
-        // 无意义的 "app.null" 键、留下陈旧 binding。断言语义不变:DDL → invalidate + 丢缓冲。
+    void ddlFlushesPreDdlBufferThenInvalidatesCache() {
+        // MySQL DDL implicitly commits any preceding transaction: rows buffered before it
+        // must land first, then the cached binding is invalidated for post-DDL rows.
         tableMap(11L, "app", "orders");
         write(11L, row(1L, "a"));
         QueryEventData ddl = new QueryEventData();
         ddl.setSql("ALTER TABLE orders ADD COLUMN note VARCHAR(64)");
         ddl.setDatabase("app");
         handler.onEvent(event(EventType.QUERY, ddl, 330L));
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.marks).hasSize(1);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(200L);
         verify(supplier).invalidate(null, null);
         xid(331L);
-        assertThat(sink.changes).isEmpty();
+        assertThat(sink.changes).hasSize(1);
         assertThat(stats.snapshot().get("skippedDdl")).isEqualTo(1L);
+    }
+
+    @Test
+    void truncateFlushesPreTruncateBufferBeforeReplayingTheTruncate() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        QueryEventData truncate = new QueryEventData();
+        truncate.setSql("TRUNCATE TABLE `app`.`orders`");
+        truncate.setDatabase("app");
+        handler.onEvent(event(EventType.QUERY, truncate, 330L));
+
+        assertThat(sink.changes).hasSize(2);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+        assertThat(sink.changes.get(1).isTruncate()).isTrue();
+        assertThat(sink.marks).hasSize(2);
+        assertThat(sink.marks.get(0).getPos()).isEqualTo(200L);
+        assertThat(sink.marks.get(1).getPos()).isEqualTo(330L);
     }
 
     @Test

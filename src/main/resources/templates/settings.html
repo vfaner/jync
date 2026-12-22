@@ -481,6 +481,13 @@
                         <div class="help" th:text="#{settings.cdcAutoEscalateHelp}">help</div>
                     </dd>
                 </div>
+                <div class="kv wide">
+                    <dt th:text="#{settings.cdcAutoEscalateHeapPercent}">Max heap share for automatic raise</dt>
+                    <dd>
+                        <span class="chip mono" th:text="${properties.cdc.autoEscalateMaxHeapPercent} + '%'">25%</span>
+                        <div class="help" th:text="#{settings.cdcAutoEscalateHeapPercentHelp}">help</div>
+                    </dd>
+                </div>
             </dl>
         </div>
     </div>

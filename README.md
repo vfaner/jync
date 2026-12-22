@@ -26,7 +26,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 ## 核心亮点
 
 - **一个 JAR 就够**：Spring Boot 单体 + Thymeleaf SSR + 内嵌 H2，零外部依赖，内网离线可用。
-- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；大表基线走批量拷贝协议（PG COPY / SQL Server BulkCopy / Oracle APPEND_VALUES，失败自动回落批量）；实测 1000 万行约 24 秒（开启任务并行）；停机、断网、进程被杀都可从检查点续传，写入幂等；单笔源事务超限时按堆余量自动抬升上限并重放（有界），到硬顶才停车并给出建议值。
+- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；大表基线走批量拷贝协议（PG COPY / SQL Server BulkCopy / Oracle APPEND_VALUES，失败自动回落批量）；实测 1000 万行约 24 秒（开启任务并行）；停机、断网、进程被杀都可从检查点续传，写入幂等；单笔源事务超限时按观测行数/字节包络自动抬升上限并重放（仅另一维度会成为瓶颈时联动，有界），到硬顶才停车并给出建议值。
 - **增量很轻**：轮询只读游标之后的变化；六类源库可切换日志 CDC，秒级延迟。
 - **结构与数据一起走**：缺表自动建表、索引、视图与存储过程，内置各方言类型映射与函数转换。
 - **一源多目标**：一份源数据分发到多个目标，各自独立位点与补数。
@@ -231,6 +231,7 @@ com.qqmu.jync
 ## 文档与测试
 
 - **配置与调优**：[docs/configuration.md](docs/configuration.md)
+- **CDC 性能调优与压测**：[docs/cdc-performance-tuning.md](docs/cdc-performance-tuning.md)
 - **ETL 工作流（DAG 编排 + 拖拽画布 + 运行监控）**：[docs/etl-workflow.md](docs/etl-workflow.md)
 - **消息队列事件目标（Kafka / RocketMQ）**：[docs/kafka-target.md](docs/kafka-target.md)
 - **消息队列源（Kafka / RocketMQ）**：[docs/kafka-source.md](docs/kafka-source.md)
@@ -243,7 +244,7 @@ com.qqmu.jync
 - **真库验证矩阵**：[docs/verification-matrix.md](docs/verification-matrix.md)
 - **发布说明**：[docs/release-notes/](docs/release-notes/)
 
-`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka / RocketMQ 事件目标与源、ETL 与工作流、开放集成、专属迁移、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
+`mvn test` 运行全量单元测试（8,900+ 用例），覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka / RocketMQ 事件目标与源、ETL 与工作流、开放集成、专属迁移、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
 
 ## 参与贡献
 

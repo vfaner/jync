@@ -466,7 +466,7 @@
                 var editing = active && live.contains(active)
                         && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
                 // 弹窗/确认框打开期间不替换：否则用户点“确认”时表单已经被摘掉。
-                var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg)');
+                var dialogOpen = document.querySelector('.modal.open, .jd-overlay:not(.jd-overlay-msg):not(.jd-out)');
                 if (!editing && !dialogOpen && next.innerHTML !== live.innerHTML) {
                     live.innerHTML = next.innerHTML;
                 }

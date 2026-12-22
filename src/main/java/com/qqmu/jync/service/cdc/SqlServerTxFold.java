@@ -446,14 +446,15 @@ final class SqlServerTxFold {
         Map<CdcTableBinding, PendingBefore> txPending = pendingBefore.get(txLsn);
         PendingBefore befores = txPending == null ? null : txPending.get(binding);
         for (DeferredUpdate update : queue) {
-            if (update.partial()) {
-                // A partial moved-key update cannot be applied and must not consume a
-                // full-row before-image that a later full op=4 in this sequence needs.
-                continue;
-            }
+            // Deferred before/after images pair in source FIFO order. Consume this row's
+            // before image even when the partial update is skipped, or a later full op=4
+            // would pair with it and delete the wrong old primary key.
             Map<String, Object> before = befores == null ? null : befores.pollFirst();
             if (before != null) {
                 releaseBeforeCharge(txLsn, before);
+            }
+            if (update.partial()) {
+                continue;   // partial moved-key update stays skipped, as before
             }
             applyAfterImage(txLsn, binding, update.row(), false, before,
                     CdcPrimaryKey.of(update.row(), binding));

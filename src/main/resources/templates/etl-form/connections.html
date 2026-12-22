@@ -28,7 +28,7 @@
             <option value="" th:text="#{project.selectDatabase}">-- select --</option>
             <option th:each="db : ${connections}" th:value="${db.id}"
                     th:selected="${task.sourceDbId != null and db.id == task.sourceDbId}"
-                    th:data-type="${db.type.name()}"
+                    th:data-type="${db.effectiveType().name()}"
                     th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
         </select>
         <div class="help" th:text="#{etl.source.readOnlyHint}">Read-only SQL interfaces can only be a source.</div>
@@ -43,7 +43,7 @@
             <option th:each="db : ${targetConnections}" th:value="${db.id}"
                     th:selected="${task.targetKindOrDefault.name() == 'JDBC'
                                   and task.targetDbId != null and db.id == task.targetDbId}"
-                    th:data-type="${db.type.name()}"
+                    th:data-type="${db.effectiveType().name()}"
                     th:text="|${db.name} · #{${'db.type.' + db.type.name()}}|">db</option>
         </select>
     </div>

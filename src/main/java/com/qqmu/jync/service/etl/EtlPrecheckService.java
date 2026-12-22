@@ -110,7 +110,8 @@ public class EtlPrecheckService {
         List<EtlPrecheckResult.Check> checks = new ArrayList<>();
         List<EtlPrecheckResult.ColumnInfo> columns = new ArrayList<>();
         boolean sqlSource = !EtlTaskValidation.isNativeMongo(source);
-        if (EtlSqlVariables.references(probeForm, sqlSource, "lastSuccessStart")
+        if ((EtlSqlVariables.references(probeForm, sqlSource, "lastSuccessStart")
+                || EtlSqlVariables.references(probeForm, sqlSource, "lastSuccessDate"))
                 && probeForm.getWriteModeOrDefault() == EtlWriteMode.APPEND) {
             checks.add(warn("etl.precheck.lastSuccessStart.append", null));
         }
@@ -218,7 +219,8 @@ public class EtlPrecheckService {
                             DatabaseConfig targetConfig, EtlConnectionProvider connections) {
         boolean sqlSource = !EtlTaskValidation.isNativeMongo(sourceConfig);
         boolean usesLastSuccessStart = EtlSqlVariables.references(task, sqlSource,
-                "lastSuccessStart");
+                "lastSuccessStart")
+                || EtlSqlVariables.references(task, sqlSource, "lastSuccessDate");
         // The probe must execute the SQL the run would execute, with the same clock instant
         // the run would see in its own zone. The caller's form keeps its placeholders.
         task = EtlSqlVariables.resolve(task, sqlSource, clock, targetConfig);

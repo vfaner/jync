@@ -331,9 +331,11 @@ final class CdcTransactionBudget {
                 text.append("sync.cdc.max-transaction-bytes >= ")
                         .append(recommended(maxBytes, bytes));
             }
-            text.append(" with a JVM heap that holds them (about 3x the buffered estimate),"
-                    + " apply the source transaction in smaller batches, or switch this"
-                    + " project to polling capture.");
+            text.append(" with a JVM heap that holds them (about 3x the buffered estimate);"
+                    + " if automatic escalation is enabled, it may already be at its ceiling"
+                    + " (min(4x configured, configured share of max heap)), so raise both the"
+                    + " limit and the JVM heap, apply the source transaction in smaller"
+                    + " batches, or switch this project to polling capture.");
             return text.toString();
         }
 

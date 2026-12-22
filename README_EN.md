@@ -354,6 +354,7 @@ com.qqmu.jync
 ## Docs and tests
 
 - **Configuration and tuning**: [docs/configuration.md](docs/configuration.md)
+- **CDC performance tuning and load testing**: [docs/cdc-performance-tuning.md](docs/cdc-performance-tuning.md)
 - **ETL workflows (DAG orchestration, drag canvas, run monitor)**: [docs/etl-workflow.md](docs/etl-workflow.md)
 - **Message-queue event target (Kafka / RocketMQ)**: [docs/kafka-target.md](docs/kafka-target.md)
 - **Message-queue source (Kafka / RocketMQ)**: [docs/kafka-source.md](docs/kafka-source.md)

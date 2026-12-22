@@ -221,6 +221,7 @@ public class EtlTaskService {
             }
         }
 
+        try {
         // Membership is set only by the batch service; a form must never move a task into or out
         // of a batch. A member's connections and schedule belong to the batch.
         boolean member = entity.getBatchId() != null;
@@ -350,22 +351,21 @@ public class EtlTaskService {
             entity.setLastSuccessStart(null);
         }
 
-        EtlTask saved;
-        try {
-            saved = taskRepository.save(entity);
-            if (saved.getId() != null && extractionChanged) {
-                // A resume position only means something for the SQL/table it was produced by.
-                checkpointStore.clear(saved.getId());
-            }
+        EtlTask saved = taskRepository.save(entity);
+        if (saved.getId() != null && extractionChanged) {
+            // A resume position only means something for the SQL/table it was produced by.
+            checkpointStore.clear(saved.getId());
+        }
+        events.publishEvent(new EtlTaskChangedEvent(saved.getId(), false));
+        return saved;
         } finally {
             // No-op inside a transaction (it releases in afterCompletion, after commit);
-            // releases immediately for a hand-built caller without one.
+            // releases immediately for a hand-built caller without one. Wrapping the whole
+            // post-acquisition path also releases on validation/ownership failures.
             if (extractionLease != null) {
                 extractionLease.close();
             }
         }
-        events.publishEvent(new EtlTaskChangedEvent(saved.getId(), false));
-        return saved;
     }
 
     @Transactional
@@ -390,6 +390,9 @@ public class EtlTaskService {
             // still carry one. The scheduler would refuse its trigger and only log a warning,
             // leaving the page showing a task that is "enabled" and never fires — refuse here,
             // where the operator can see why.
+            if (task.getCronExpression().trim().length() > 128) {
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
             if (!CronExpression.isValidExpression(task.getCronExpression().trim())) {
                 throw new IllegalArgumentException("error.etl.cron.invalid");
             }
@@ -823,9 +826,14 @@ public class EtlTaskService {
         } else {
             EtlTaskValidation.validateExtraction(task, databaseConfigService);
         }
-        if (task.getCronExpression() != null && !task.getCronExpression().isBlank()
-                && !CronExpression.isValidExpression(task.getCronExpression().trim())) {
-            throw new IllegalArgumentException("error.etl.cron.invalid");
+        if (task.getCronExpression() != null && !task.getCronExpression().isBlank()) {
+            String cron = task.getCronExpression().trim();
+            if (cron.length() > 128) {
+                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            }
+            if (!CronExpression.isValidExpression(cron)) {
+                throw new IllegalArgumentException("error.etl.cron.invalid");
+            }
         }
         if (task.getTimeoutSeconds() != null && task.getTimeoutSeconds() < 0) {
             throw new IllegalArgumentException("error.etl.timeout.invalid");

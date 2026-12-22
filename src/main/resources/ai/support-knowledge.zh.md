@@ -157,7 +157,7 @@ sync.delete-compare-max-rows 可分页比较（默认 0 关闭，代价是每轮
 - 删除：轮询看不到 DELETE；CDC 能回放，但目标行被手工删掉不会自动补回。
 - DDL：默认不会自动改目标表结构；可在任务详情开启「自动补齐新增可空列」（轮询与 CDC 项目都显示）：CDC 引擎在元数据刷新或 DDL 流里补列；轮询模式约每 10 分钟复核一次目标表形状，源端新增的可空列会自动补上（开启结构同步时每轮复核且不限可空列）；PG 逻辑解码 / SQL Server CDC / YStream 对**空闲表**也约每 10 分钟复核一次源元数据并补列，不再必须等行变更（系统属性 `jync.cdc.column-recheck-ms` 可调，默认 600000）。轮询的形状复核间隔用 `jync.sync.shape-reverify-ms` 调整（默认 600000）。真库验收覆盖 PG CDC（含空闲表）、PG 轮询（结构同步关）、MySQL binlog 仅 DDL 三种场景。仅自动补可空、非主键、非自增列；差异里含强制列时整表不补，留待办或人工。自动执行后仍会保留「补齐缺失数据」待办，等待人工回放，不会把缺口直接标成完成。其他 DDL 仍登记待办。缺列时 CDC 会裁剪该列并登记待办。一源多目标暂不自动执行。
 - 位点或游标过期（binlog、归档、WAL 被清理）只能重建基线，会重新全量。
-- 大事务在内存缓冲，默认上限 100 万行 / 512MiB；超限时默认按堆余量自动提升上限（最多提升到配置值的 4 倍、不超过堆的 25%，同一事务最多 2 次），仍不足或达到硬上限才按非瞬态失败停车。
+- 大事务在内存缓冲，默认上限 100 万行 / 512MiB；超限时默认按观测行数/字节包络自动提升上限并联动另一维度（仅在该维度会成为瓶颈时抬高；最多提升到配置值的 4 倍、不超过堆占比上限，默认 25% 且可通过 auto-escalate-max-heap-percent 调到 10..50，同一事务最多 2 次），仍不足或达到硬上限才按非瞬态失败停车。
 - 任务管理器里 Java 内存长期偏高不一定是泄漏：不写 `-Xmx` 时 JVM 默认堆上限是物理内存的 1/4，任务结束后已提交堆不会马上还给系统；Windows 上展开「Windows 命令处理程序」组确认 `java` 进程和 `-Xmx`，建议 `-Xms512m -Xmx2g`，并用 `jcmd <pid> GC.heap_info` 看 `used`/`committed`。全量 COPY/BulkCopy/LOAD DATA 在堆使用超过上限约 87.5% 时会提前提交当前段释放缓冲，堆充足时切段行为不变。
 - 改同步策略、游标列或表清单会重新初始化对应表，先评估数据量再改。
 
@@ -224,13 +224,13 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 
 ## 增量轮询与 CDC 批次参数
 
-- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），该参数需在 application.yml 配置并重启，不在系统设置/AI 可热调的 19 项参数内。
+- sync.batch-size：默认 500，增量轮询的 JDBC 批次行数。CDC 回放使用 `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回退到 sync.batch-size），已在系统设置/AI 可热调的 26 项系统性能参数内，修改后对运行中 CDC 消费者的下一批生效。
 - sync.fetch-size：默认 1000，增量读取的结果集批量。
 - sync.cdc.logminer.batch-size：默认 10000，LogMiner 单批行数。
 - Oracle/达梦 LogMiner 慢：查询已按项目 schema（及显式选表，最多 7200 张，每 900 张一块）下推 `SEG_OWNER`/`TABLE_NAME` 过滤，并在 SQL 层排除引擎内部表（Oracle `BIN$`/`MLOG$`/`RUPD$`/`MVIEW$_`/`SYS_IOT_`、达梦 `##` 临时表），超过 7200 张时由会话在读取 `SQL_REDO`/合并续片前跳过未选表，不再把整库/整个 CDB 的无关变更拉到 JVM 再丢弃；`CURRENT_SCN` 未超过位点时不启动 LogMiner 会话（只做轻量查询）。仍慢先查：共享库无关表/PDB（显式选表或直连该 PDB 服务）、超长未提交事务把文件发现下界拉回很早、归档文件过多。LogMiner 单线程解析 redo，源库 CPU 高时任务侧无法绕过；可改轮询（需游标列，不捕获 DELETE）或拆任务。Oracle 无免许可原生逻辑复制替代：GoldenGate/XStream 需 License，Debezium/Flink CDC 底层仍是 LogMiner/XStream。
 - 真空闲休眠：LogMiner 与 SQL Server 默认 1000ms，PostgreSQL 500ms，最低 50ms；MySQL binlog 由服务端推送。
 - sync.cdc.change-window-ms：默认 10000，CDC 变更日志按表聚合窗口，0 关闭。
-- 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（上限翻倍，最多两次，不超过 min(配置×4, 堆的 25%)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
+- 单个源事务缓冲上限：100 万行 / 512MiB。超限先自动抬升（按观测包络提升触发维度，并在目标包络需要时联动另一维度；最多两次，不超过 min(配置×4, 堆占比上限，默认 25%、可配 10..50)，且要求空闲堆覆盖新增缓冲）并从同一位点重放——事务未提交、位点未推进，重放安全；抬升到硬顶或堆不足才按非瞬态失败停车。`sync.cdc.auto-escalate-too-large`（默认 true）可关闭；重启项目回到配置值。CDC 状态卡显示当前生效上限与抬升次数，AI 的 `cdc_status` 工具同样返回 transactionBuffer（配置值/生效值/抬升次数/开关状态）。
 - JDBC 目标按表并行回放：`sync.cdc.jdbc-parallel-apply`（默认 true）与 `sync.cdc.jdbc-parallel-apply-workers`（默认 2，范围 1–8）。单个源事务/合并批次涉及多张表且总行数 ≥64 时分给多个目标连接并行写，仍只保留一个源复制槽和一个位点（不会多槽、不会重复解码 WAL）；同一张表固定同一 worker 保序，小事务/单表事务走单连接；并行失败（连接池不足、外键/触发器约束、锁冲突）自动回退为单连接顺序重放，列清洗规则只执行一次。只对之后启动/重启的 CDC 任务生效；worker 数要与目标连接池余量匹配（池 ≥ 1 + worker 数 + 余量），状态卡显示并行批次、顺序回退次数、最近回退原因，以及目标表写入耗时 Top 5（用于定位热点表）；连续 2 次并行回退后会按 `sync.cdc.jdbc-parallel-apply-cooldown-ms`（默认 60000，0 关闭）暂停并行改为顺序执行，冷却到期后重新尝试。反复回退要检查连接池、外键/触发器和锁。
 
 ## 连接池与并行度
@@ -1135,9 +1135,12 @@ config/sync-settings.json；系统日志滚动保留 30 天
   批处理与 keepalive 开关；set 设置、remove 删除，合计最多 20 项），不能改主机、端口、库名、账号、密码、自定义 URL、驱动 jar 或
   连接类型。连接可能被多个任务共用，调用者必须能编辑该连接且所有使用它的任务都已停止；
   若连接还被其他账号的任务使用，只有管理员可以通过助手修改。卡片列出旧值→新值和受影响任务。
-- 管理员可查看 / 调整 19 项系统性能参数（system_params / update_system_params）：批量、
+- 管理员可查看 / 调整 26 项系统性能参数（system_params / update_system_params）：批量、
   fetch、chunk、chunk-target-bytes、自适应 chunk、重试次数、单表全量并行度、多表并发数、
-  连接池上限、一源多目标上限、CDC 目标并行开关/worker 数（`sync.cdc.jdbc-parallel-apply`、
+  连接池上限、一源多目标上限、全量小表快路径阈值、同实例分页阈值、暂存合并阈值、
+  结构元数据缓存间隔、CDC 应用批次/目标并行开关/worker 数（`sync.small-table-fast-path-*`、
+  `sync.same-instance-chunk-*`、`sync.bulk-merge-min-rows`、`sync.structure-interval-ms`、
+  `sync.cdc.apply-batch-size`、`sync.cdc.jdbc-parallel-apply`、
   `sync.cdc.jdbc-parallel-apply-workers`），以及增量并行阈值、增量 PG COPY 阈值、增量
   staging bulk 阈值和 ETL 批次并行度（`sync.incremental-parallel-min-rows`、
   `sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、

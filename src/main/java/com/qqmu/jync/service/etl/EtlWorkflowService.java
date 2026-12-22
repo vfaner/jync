@@ -699,11 +699,11 @@ public class EtlWorkflowService {
             node.setY(integer(nodeMap.get("y")));
             node.setRetry(integer(nodeMap.get("retry")));
             node.setConditionExpr(text(nodeMap.get("conditionExpr")));
-            node.setScriptConnectionId(longValue(nodeMap.get("scriptConnectionId")));
             if (kind == EtlWorkflowNodeKind.SCRIPT || kind == EtlWorkflowNodeKind.QUERY
                     || kind == EtlWorkflowNodeKind.WAIT_UNTIL) {
-                // Prefer the portable name (cross-instance exports); fall back to the raw
-                // id for older exports. Same ownership/ambiguity rules as TASK nodes.
+                // Resolve only the portable name: a raw id belongs to the exporting
+                // deployment and could bind an unrelated local connection. Older exports
+                // without a name require the operator to re-select the connection.
                 String connectionName = text(nodeMap.get("scriptConnection"));
                 if (connectionName != null && !connectionName.isBlank()
                         && databaseConfigs != null) {

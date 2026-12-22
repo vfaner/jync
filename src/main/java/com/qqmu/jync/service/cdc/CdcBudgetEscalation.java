@@ -52,8 +52,10 @@ public class CdcBudgetEscalation {
     /** How many times one transaction may be retried with a raised limit. */
     static final int MAX_ESCALATIONS = 2;
 
-    /** Never let an escalated limit take more than a quarter of the heap. */
-    private static final int HEAP_SHARE_PERCENT = 25;
+    /** Default / limits for the share of max heap one escalated buffer may use. */
+    static final int DEFAULT_HEAP_SHARE_PERCENT = 25;
+    static final int MIN_HEAP_SHARE_PERCENT = 10;
+    static final int MAX_HEAP_SHARE_PERCENT = 50;
 
     /** Keep this much heap free of the transaction buffer for everything else. */
     static final long FREE_HEAP_RESERVE_BYTES = 64L * 1024 * 1024;
@@ -208,12 +210,15 @@ public class CdcBudgetEscalation {
             return null;
         }
 
+        int heapPercent = heapSharePercent(properties);
         long heapCap = Math.max(FREE_HEAP_RESERVE_BYTES,
-                heap.maxMemory() * HEAP_SHARE_PERCENT / 100);
+                heap.maxMemory() * heapPercent / 100);
         long ceilRows = configuredRows > 0 ? saturatingMultiply(configuredRows, 4) : 0;
         long ceilBytes = configuredBytes > 0
                 ? Math.min(saturatingMultiply(configuredBytes, 4), heapCap)
                 : 0;
+        long averageRow = trip.rows() > 0
+                ? Math.max(48L, trip.bytes() / trip.rows()) : 48L;
 
         long newRows = state.rows();
         long newBytes = state.bytes();
@@ -222,13 +227,27 @@ public class CdcBudgetEscalation {
             if (configuredBytes == 0) {
                 // The byte dimension is the memory guard, and the operator disabled it:
                 // rows are the only bound, so cap them by the heap as well.
-                long averageRow = trip.rows() > 0
-                        ? Math.max(48L, trip.bytes() / trip.rows()) : 48L;
                 newRows = Math.min(newRows, Math.max(1L, heapCap / averageRow));
             }
         }
         if (bytesTripped && newBytes > 0) {
             newBytes = Math.min(saturatingMultiply(newBytes, 2), ceilBytes);
+        }
+        // Envelope co-adjustment: use the observed average row size to keep the other
+        // dimension from becoming the next trip in the same replay. Only raise it when the
+        // projected target actually needs more room (never lower it, never blindly double).
+        if (bytesTripped && configuredRows > 0 && newRows > 0 && newBytes > 0) {
+            long rowsForBytes = ceilDiv(newBytes, averageRow);
+            if (rowsForBytes > newRows) {
+                long stepCap = Math.min(saturatingMultiply(state.rows(), 2), ceilRows);
+                newRows = Math.max(newRows, Math.min(rowsForBytes, stepCap));
+            }
+        } else if (rowsTripped && configuredBytes > 0 && newBytes > 0) {
+            long bytesForRows = saturatingMultiply(newRows, averageRow);
+            if (bytesForRows > newBytes) {
+                long stepCap = Math.min(saturatingMultiply(state.bytes(), 2), ceilBytes);
+                newBytes = Math.max(newBytes, Math.min(bytesForRows, stepCap));
+            }
         }
         boolean rowRaised = newRows > state.rows();
         boolean byteRaised = newBytes > state.bytes();
@@ -236,9 +255,10 @@ public class CdcBudgetEscalation {
             // The dimension that tripped already sits at its ceiling: raising the other
             // one cannot help, so replay would only burn an attempt.
             log.warn("CDC transaction buffer for project {} stays at rows {}, bytes {}: the"
-                            + " dimension that tripped is at its ceiling (configured x4 or"
-                            + " 25% of the heap); parking", projectId, state.rows(),
-                    state.bytes());
+                            + " dimension that tripped is at its escalation ceiling"
+                            + " (configured x4 or {}% of max heap = {} byte(s); configured"
+                            + " rows {} / bytes {}); parking", projectId, state.rows(),
+                    state.bytes(), heapPercent, heapCap, configuredRows, configuredBytes);
             return null;
         }
         if ((rowRaised && newRows < trip.rows()) || (byteRaised && newBytes < trip.bytes())) {
@@ -249,37 +269,40 @@ public class CdcBudgetEscalation {
                             + " would allow; parking", projectId, state.rows(), state.bytes());
             return null;
         }
-        // Charge BOTH dimensions when both were raised: a byte-only figure would let a
-        // rows+bytes trip through on half the headroom it actually needs.
-        long additional = 0L;
-        long averageRow = trip.rows() > 0
-                ? Math.max(48L, trip.bytes() / trip.rows()) : 48L;
-        if (byteRaised) {
-            additional = Math.max(0L, newBytes - trip.bytes());
+        // Size the headroom from the envelope the two limits jointly allow. Summing the
+        // two dimensions double-counts one buffer; min(bytes cap, rows cap) is the real
+        // ceiling the replay can reach before one of them trips.
+        long targetCapacity;
+        if (configuredBytes > 0 && newBytes > 0) {
+            targetCapacity = newBytes;
+            if (configuredRows > 0 && newRows > 0) {
+                targetCapacity = Math.min(targetCapacity,
+                        saturatingMultiply(newRows, averageRow));
+            }
+        } else if (configuredRows > 0 && newRows > 0) {
+            targetCapacity = saturatingMultiply(newRows, averageRow);
+        } else {
+            targetCapacity = trip.bytes();
         }
-        if (rowRaised) {
-            additional = saturatingAdd(additional,
-                    saturatingMultiply(Math.max(0L, newRows - trip.rows()), averageRow));
-        }
+        long additional = Math.max(0L, targetCapacity - trip.bytes());
         additional = scaleByObservedGrowth(additional, trip);
-        if (additional <= 0) {
-            return null;
-        }
         long freeHeap = Math.max(0L, heap.maxMemory() - heap.usedMemory());
         if (freeHeap < Math.max(FREE_HEAP_RESERVE_BYTES, saturatingMultiply(additional, 2))) {
             log.warn("CDC transaction buffer for project {} stays at rows {}, bytes {}: the"
                             + " transaction needs about {} more byte(s) but only {} byte(s) of"
-                            + " heap are free", projectId, state.rows(), state.bytes(),
-                    additional, freeHeap);
+                            + " heap are free (heap share {}% = {} byte(s))", projectId,
+                    state.rows(), state.bytes(), additional, freeHeap, heapPercent, heapCap);
             return null;
         }
 
         int attempt = state.escalations() + 1;
         states.put(projectId, new State(newRows, newBytes, attempt));
         log.warn("CDC transaction buffer for project {} raised: rows {} -> {}, bytes {} -> {}"
-                        + " (escalation {}/{}; {} byte(s) free); replaying from the saved"
-                        + " position", projectId, state.rows(), newRows, state.bytes(),
-                newBytes, attempt, MAX_ESCALATIONS, freeHeap);
+                        + " (escalation {}/{}; heap share {}% = {} byte(s); {} byte(s) free;"
+                        + " observed {} row(s) / {} byte(s), avg {} byte(s)/row); replaying"
+                        + " from the saved position", projectId, state.rows(), newRows,
+                state.bytes(), newBytes, attempt, MAX_ESCALATIONS, heapPercent, heapCap,
+                freeHeap, trip.rows(), trip.bytes(), averageRow);
         // Name only the dimensions that actually moved: "unlimited rows" next to a byte
         // raise reads like something changed on the row dimension.
         StringBuilder note = new StringBuilder("CDC transaction buffer raised to ");
@@ -293,8 +316,24 @@ public class CdcBudgetEscalation {
             note.append(newBytes).append(" bytes");
         }
         return note.append(" (escalation ").append(attempt).append("/")
-                .append(MAX_ESCALATIONS).append("); replaying from the saved position")
-                .toString();
+                .append(MAX_ESCALATIONS).append("; observed ").append(trip.rows())
+                .append(" rows / ").append(trip.bytes()).append(" bytes); replaying from"
+                        + " the saved position").toString();
+    }
+
+    private static int heapSharePercent(SyncProperties properties) {
+        int configured = properties == null || properties.getCdc() == null
+                ? DEFAULT_HEAP_SHARE_PERCENT
+                : properties.getCdc().getAutoEscalateMaxHeapPercent();
+        return Math.max(MIN_HEAP_SHARE_PERCENT,
+                Math.min(MAX_HEAP_SHARE_PERCENT, configured));
+    }
+
+    private static long ceilDiv(long value, long divisor) {
+        if (divisor <= 0) {
+            return value;
+        }
+        return value / divisor + (value % divisor == 0 ? 0L : 1L);
     }
 
     /**
@@ -332,6 +371,11 @@ public class CdcBudgetEscalation {
         status.put("escalations", state != null ? state.escalations() : 0);
         status.put("maxEscalations", MAX_ESCALATIONS);
         status.put("autoEscalate", properties.getCdc().isAutoEscalateTooLarge());
+        int heapPercent = heapSharePercent(properties);
+        status.put("autoEscalateMaxHeapPercent", heapPercent);
+        status.put("heapCapBytes", Math.max(FREE_HEAP_RESERVE_BYTES,
+                heap.maxMemory() * heapPercent / 100));
+        status.put("restartResets", true);
         status.put("raised", state != null && (effectiveRows != configuredRows
                 || effectiveBytes != configuredBytes));
         return status;

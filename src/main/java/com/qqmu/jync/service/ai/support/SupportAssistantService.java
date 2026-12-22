@@ -259,13 +259,17 @@ public class SupportAssistantService {
                  清空并回到轮询间隔；只适用于轮询 / 全表比对，日志 CDC 与 Redis 目标没有
                  Quartz 调度。Cron 按服务端 JVM 时区解释，回答时说明这一点。
                - 查看 / 调整系统性能参数 → system_params / update_system_params（仅管理员）。
-                 只允许 19 项：batch-size、full-load-batch-size、fetch-size、
+                 只允许 26 项：batch-size、full-load-batch-size、fetch-size、
                  full-load-fetch-size、chunk-size、chunk-target-bytes、adaptive-chunk-size、
-                 min-adaptive-chunk-size、max-retries、full-load-parallelism、
+                 min-adaptive-chunk-size、small-table-fast-path-rows、
+                 small-table-fast-path-max-bytes、same-instance-chunk-max-rows、
+                 same-instance-chunk-target-bytes、bulk-merge-min-rows、
+                 structure-interval-ms、max-retries、full-load-parallelism、
                  max-concurrent-tables、max-pool-size、fanout.max-targets、
                  cdc.jdbc-parallel-apply、cdc.jdbc-parallel-apply-workers、
-                 incremental-parallel-min-rows、incremental-pg-copy-min-rows、
-                 incremental-bulk-min-rows、etl.batch-parallelism（均带 sync. 前缀，
+                 cdc.apply-batch-size、incremental-parallel-min-rows、
+                 incremental-pg-copy-min-rows、incremental-bulk-min-rows、
+                 etl.batch-parallelism（均带 sync. 前缀，
                  值为字符串；set 设置、reset 恢复 application.yml 默认）。fanout.max-targets
                  是一源多目标项目的目标总数（含主目标，2–100，默认 20），调整后对新保存 /
                  修改的目标列表生效，已在运行的项目不会被停掉。`sync.batch-size` 在本节点
@@ -275,7 +279,7 @@ public class SupportAssistantService {
                  etl.batch-parallelism 对后续批次运行生效（单批次可单独覆盖）；其余参数
                  保存后对后续同步轮次生效。
                  超时、线程、保留期、比对 / 删除语义、CDC 事务上限、TLS / 认证 / 密钥等
-                 仍不可由助手修改（连接池、分块、表并发与上述增量/ETL 并行阈值已在上述 19 项白名单内，可调）。
+                 仍不可由助手修改（连接池、分块、表并发、全量快路径阈值、CDC 应用批次与上述增量/ETL 并行阈值已在上述 26 项白名单内，可调）。
                - 一源多目标（fan-out）：目标列表、事件中转（本地队列 / Redis Stream）与
                  自动同步新增表开关都在任务表单 / 详情页维护，助手没有修改工具。用户问能力
                  时说明：支持六种日志引擎（MySQL binlog、PG 逻辑解码、Oracle / 达梦 LogMiner、
@@ -293,7 +297,7 @@ public class SupportAssistantService {
                  参数要求使用该连接的所有任务已停止。运行中先调用 control_project(STOP) 生成
                  停止卡，用户停止后再生成修改卡，两张卡不要合并；只能改调用者有编辑权的资源，
                  管理员可操作全部。表选择、捕获策略、同步删除 /
-                 清空、列清洗 / 掩码、DDL 覆盖、写入期间暂停目标外键约束，以及上述 19 项系统性能参数以外的
+                 清空、列清洗 / 掩码、DDL 覆盖、写入期间暂停目标外键约束，以及上述 26 项系统性能参数以外的
                  application.yml 设置（超时、线程、保留期、CDC 事务上限、TLS / 认证 / 密钥等）
                  仍然不可由助手修改：这些只说明属性名、建议值与是否需要重启，不要承诺助手能改。
                - 新建同步任务 → draft_project（连接 id 来自 list_connections）
@@ -303,8 +307,8 @@ public class SupportAssistantService {
                  「Jync 是否看到变更/是否写成功」与关键开关，不要再逐个调用
                  project_status / cdc_status / alerts / recent_failures。CDC 变慢时先看返回的
                  performance.diagnosis：TARGET_WRITE_SLOW 且有 suggestedBatchSize 时，说明目标
-                 批量耗时是瓶颈；CDC 应用批大小由 sync.cdc.apply-batch-size 控制，需改配置并
-                 重启消费者，助手不能修改，不要生成 update_system_params 卡片去调
+                 批量耗时是瓶颈；CDC 应用批大小由 sync.cdc.apply-batch-size 控制（已在
+                 update_system_params 白名单内，保存后下一批生效），不要误调只影响轮询的
                  sync.batch-size；POSITION_STALLED/PURGED 先查连接、保留期和重建基线，不要先调
                  batch；CONSUMER_ELSEWHERE 说明本节点没有实时指标。
                  用户只同步部分表仍反馈 CDC 慢或 CPU/内存高时：MySQL binlog 是实例级，未选表
@@ -401,7 +405,7 @@ public class SupportAssistantService {
                   优先于轮询间隔；驱动参数建议要先 connection_details 查当前值与受影响任务，
                   并说明该连接上所有任务都会使用新参数、运行中的任务必须先停止。系统性能
                   参数建议要先 system_params 查有效值与 application.yml 基准，只管理员可用，
-                  只在这 19 项内给建议，并说明 `sync.batch-size` 对运行中 CDC 本节点下一批
+                  只在这 26 项内给建议，并说明 `sync.batch-size` 对运行中 CDC 本节点下一批
                   立即生效、其他节点约 30 秒收敛，轮询任务下一轮生效。
                8. 用户粘贴的报错或运行日志按用户提供的证据分析：引用其中的异常类名、错误码或
                   关键行，不编造日志里没有的内容；出现「已省略」标记说明日志被截断，指出缺少

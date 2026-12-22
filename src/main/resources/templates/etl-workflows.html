@@ -13,12 +13,13 @@
         <div class="page-actions" th:if="${canWrite}">
             <form method="post" enctype="multipart/form-data"
                   th:action="@{/etl/workflows/import}" style="display:inline">
-                <label class="btn btn-ghost btn-sm" style="cursor:pointer">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        onclick="document.getElementById('wfImportFile').click()">
                     <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{wf.import}">Import JSON</span>
-                    <input type="file" name="file" accept=".json,application/json" hidden
-                           onchange="this.form.submit()">
-                </label>
+                </button>
+                <input type="file" id="wfImportFile" name="file" accept=".json,application/json" hidden
+                       onchange="this.form.submit()">
             </form>
             <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{wf.back}">Back</span>

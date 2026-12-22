@@ -314,6 +314,11 @@ public class LogMinerSession implements AutoCloseable {
             String sqlRedo = rows.getString(7);
             Timestamp rowTime = rows.getTimestamp(8);
             if (sqlRedo == null) {
+                // A selected row whose SQL_REDO could not be reconstructed must surface to
+                // the consumer's parse-failure accounting, never vanish silently while the
+                // cursor still drains past its SCN.
+                out.add(new Row(rsId, csn, operation, segOwner, tableName,
+                        null, rowTime, srcConId));
                 continue;
             }
             String accumulated;

@@ -42,8 +42,10 @@
     var runId = 0;
     var batchRunning = false;
     var perRowBusy = false;
+    var perRowSeq = 0;
     var activeJobUrl = null;
     var activeJobRow = null;
+    var rowCountConfirmPending = false;
     var filterName = modal.querySelector('[data-role="row-count-filter-name"]');
     var filterStatus = modal.querySelector('[data-role="row-count-filter-status"]');
     var filterCount = modal.querySelector('[data-role="row-count-filter-count"]');
@@ -332,7 +334,9 @@
       var token = runId;
       return postJson(jobBase + '?table=' + encodeURIComponent(table)).then(function (payload) {
         if (!payload.success || !payload.jobId) {
-          fail(row, payload.message || 'error.unexpected');
+          if (token === runId) {
+            fail(row, payload.message || 'error.unexpected');
+          }
           return;
         }
         var jobUrl = jobBase + '/' + payload.jobId;
@@ -464,6 +468,14 @@
         activeJobUrl = null;
         activeJobRow = null;
       }
+      // Single-row recheck has no visible stop button, but closing the modal must still
+      // release the local busy lock and re-enable its trigger.
+      perRowSeq++;
+      if (perRowBusy) {
+        perRowBusy = false;
+        if (startBtn) { startBtn.disabled = false; }
+        oneButtons().forEach(function (one) { one.disabled = false; });
+      }
       // 没在跑时关弹窗不该把摘要改成「已停止」。
       if (stopBtn && stopBtn.classList.contains('is-hidden')) { return; }
       setRunning(false);
@@ -535,7 +547,7 @@
       startBtn.addEventListener('click', function () {
         // Everything matching the filter, across pages: paging is only a display concern.
         var all = filteredRows();
-        if (!all.length) { return; }
+        if (!all.length || rowCountConfirmPending) { return; }
         var template;
         if (estimateMode()) {
           template = btn.dataset.running === 'true'
@@ -545,7 +557,10 @@
           template = btn.dataset.running === 'true'
               ? (modal.dataset.confirmRunning || '') : (modal.dataset.confirm || '');
         }
+        rowCountConfirmPending = true;
         JyncDialog.confirm(template.replace('{0}', all.length), function () {
+          rowCountConfirmPending = false;
+          if (batchRunning || perRowBusy) { return; }
           all.forEach(reset);
           applyFilter();
           if (badge) { badge.className = 'badge is-hidden'; }
@@ -554,6 +569,8 @@
           runId++;
           updateProgress(0, all.length);
           runQueue(all, 0, runId);
+        }, function () {
+          rowCountConfirmPending = false;
         });
       });
     }
@@ -569,9 +586,11 @@
         var row = one.closest('tr[data-object]');
         if (!row) { return; }
         perRowBusy = true;
+        var seq = ++perRowSeq;
         if (startBtn) { startBtn.disabled = true; }
         oneButtons().forEach(function (b) { b.disabled = true; });
         checkOne(row).then(function () {
+          if (seq !== perRowSeq) { return; }
           perRowBusy = false;
           if (startBtn) { startBtn.disabled = false; }
           oneButtons().forEach(function (b) { b.disabled = false; });
@@ -1034,6 +1053,7 @@
     var filterTemplate = filterCount
         ? (filterCount.getAttribute('data-template') || '') : '';
     var running = false;
+    var confirmPending = false;
     var stopRequested = false;
     var index = 0;
     var runRows = rows;
@@ -1204,11 +1224,14 @@
     }
 
     start.addEventListener('click', function () {
-      if (running) { return; }
+      if (running || confirmPending) { return; }
       var scope = visibleRows();
       if (!scope.length) { return; }
       var message = format(modal.dataset.confirm, scope.length);
+      confirmPending = true;
       JyncDialog.confirm(message, function () {
+        confirmPending = false;
+        if (running) { return; }
         running = true;
         stopRequested = false;
         index = 0;
@@ -1220,6 +1243,8 @@
         stop.classList.remove('is-hidden');
         stop.disabled = false;
         step();
+      }, function () {
+        confirmPending = false;
       });
     });
 
@@ -1233,7 +1258,11 @@
   function bindSourceSqlFile() {
     var input = document.getElementById('sourceSqlFile');
     var textarea = document.getElementById('sourceSql');
+    var openBtn = document.getElementById('sourceSqlFileBtn');
     if (!input || !textarea || !window.FileReader) { return; }
+    if (openBtn) {
+      openBtn.addEventListener('click', function () { input.click(); });
+    }
     input.addEventListener('change', function () {
       var file = input.files && input.files[0];
       if (!file) { return; }
@@ -1436,6 +1465,20 @@
     if (select) {
       select.addEventListener('change', function () { load(select.value); });
     }
+    if (kindField) {
+      kindField.querySelectorAll('input[name="targetKind"]').forEach(function (radio) {
+        radio.addEventListener('change', function () {
+          if (kafkaSelected()) {
+            tables = null;
+            lowered = null;
+            hidePanel();
+            say('');
+          } else if (currentTargetId()) {
+            load(currentTargetId());
+          }
+        });
+      });
+    }
 
     // 编辑页会带上已保存的目标连接：进页面就读一次，省掉一次手动重选。
     if (currentTargetId()) { load(currentTargetId()); }
@@ -1627,6 +1670,17 @@
         list.appendChild(label);
       });
       toolbar.hidden = false;
+      applyFilter();
+    }
+
+    function applyFilter() {
+      if (!filter) { return; }
+      var tokens = String(filter.value || '').toLowerCase().split(/\s+/).filter(Boolean);
+      list.querySelectorAll('.batch-table-option').forEach(function (label) {
+        var name = label.getAttribute('data-name') || '';
+        var match = tokens.every(function (token) { return name.indexOf(token) >= 0; });
+        label.hidden = !match;
+      });
     }
 
     function load(id) {
@@ -1648,14 +1702,7 @@
     }
 
     if (filter) {
-      filter.addEventListener('input', function () {
-        var tokens = String(filter.value || '').toLowerCase().split(/\s+/).filter(Boolean);
-        list.querySelectorAll('.batch-table-option').forEach(function (label) {
-          var name = label.getAttribute('data-name') || '';
-          var match = tokens.every(function (token) { return name.indexOf(token) >= 0; });
-          label.hidden = !match;
-        });
-      });
+      filter.addEventListener('input', applyFilter);
     }
 
     if (selectAll) {

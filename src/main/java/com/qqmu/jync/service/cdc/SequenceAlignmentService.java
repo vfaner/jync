@@ -285,14 +285,14 @@ public class SequenceAlignmentService {
                 Set<String> sourceSeqs = new LinkedHashSet<>();
                 Set<String> targetSeqs = new LinkedHashSet<>();
                 for (TableRef ref : tables) {
-                    TableSequences sourceTable = lookupCatalog(sourceCatalog,
+                    TableSequences sourceTable = lookupCatalog(sourceConn, sourceCatalog,
                             ref.schema(), ref.table());
                     if (sourceTable == null || sourceTable.columns().isEmpty()) {
                         continue;
                     }
                     String mappedTarget = config.targetTableName(sourceTable.tableName());
-                    TableSequences targetTableSequences = lookupCatalog(targetCatalog,
-                            ctx.getTargetSchema(), mappedTarget);
+                    TableSequences targetTableSequences = lookupCatalog(targetConn,
+                            targetCatalog, ctx.getTargetSchema(), mappedTarget);
                     for (SequenceColumn column : sourceTable.columns()) {
                         sourceSeqs.add(column.sequence());
                         if (targetTableSequences != null) {
@@ -326,15 +326,15 @@ public class SequenceAlignmentService {
             tablesChecked++;
             try {
                 if (sourceCatalog != null) {
-                    TableSequences sourceTable = lookupCatalog(sourceCatalog,
+                    TableSequences sourceTable = lookupCatalog(sourceConn, sourceCatalog,
                             ref.schema(), ref.table());
                     if (sourceTable == null || sourceTable.columns().isEmpty()) {
                         skipped++;
                         continue;
                     }
                     String targetTable = config.targetTableName(sourceTable.tableName());
-                    TableSequences targetTableSequences = lookupCatalog(targetCatalog,
-                            ctx.getTargetSchema(), targetTable);
+                    TableSequences targetTableSequences = lookupCatalog(targetConn,
+                            targetCatalog, ctx.getTargetSchema(), targetTable);
                     for (SequenceColumn column : sourceTable.columns()) {
                         String targetSequence = targetTableSequences == null ? null
                                 : targetTableSequences.sequenceFor(column.column());
@@ -456,7 +456,8 @@ public class SequenceAlignmentService {
     }
 
     /** Exact catalog key first; folded lookup only for legacy/hand-typed spellings. */
-    private static TableSequences lookupCatalog(Map<String, TableSequences> catalog,
+    private static TableSequences lookupCatalog(Connection conn,
+                                                Map<String, TableSequences> catalog,
                                                 String schema, String table) {
         if (catalog == null) {
             return null;
@@ -466,12 +467,34 @@ public class SequenceAlignmentService {
         if (exact != null) {
             return exact;
         }
+        // A case-sensitive schema may contain "Orders" (no serial) beside "orders" (serial).
+        // The exact table existing without a sequence must not borrow its sibling's sequence.
+        if (conn != null && schema != null && !schema.isBlank() && table != null
+                && exactTableExists(conn, schema, table)) {
+            return null;
+        }
         for (Map.Entry<String, TableSequences> entry : catalog.entrySet()) {
             if (entry.getKey().equalsIgnoreCase(key)) {
                 return entry.getValue();
             }
         }
         return null;
+    }
+
+    private static boolean exactTableExists(Connection conn, String schema, String table) {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM pg_catalog.pg_class c"
+                        + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+                        + " WHERE n.nspname = ? AND c.relname = ?"
+                        + " AND c.relkind IN ('r', 'p') LIMIT 1")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException | RuntimeException e) {
+            return false;   // metadata unavailable: keep the legacy folded fallback
+        }
     }
 
     /**

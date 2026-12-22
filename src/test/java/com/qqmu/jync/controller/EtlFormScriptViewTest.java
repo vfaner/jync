@@ -100,7 +100,7 @@ class EtlFormScriptViewTest {
 
         assertThat(input(page, "sourceSqlFile"))
                 .contains("type=\"file\"", "accept=");
-        assertThat(page).contains("for=\"sourceSqlFile\"");
+        assertThat(page).contains("id=\"sourceSqlFileBtn\"", "aria-controls=\"sourceSqlFile\"");
     }
 
     @Test

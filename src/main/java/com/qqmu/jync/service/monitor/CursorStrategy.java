@@ -93,6 +93,11 @@ public class CursorStrategy {
         return new CursorStrategy(Kind.NONE, null, Types.NULL, rationale, true);
     }
 
+    /** Same strategy bound to a differently-spelled column (e.g. the target-side name). */
+    public CursorStrategy withColumn(String newColumn) {
+        return new CursorStrategy(kind, newColumn, jdbcType, rationale, missesUpdates);
+    }
+
     public boolean isIncremental() {
         return kind == Kind.TIMESTAMP || kind == Kind.IDENTITY || kind == Kind.ROW_SCN;
     }

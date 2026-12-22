@@ -33,7 +33,14 @@
                 <div class="help" th:text="#{option.pollIntervalHelp}">help</div>
             </div>
             <div class="field">
-                <label for="cronExpression" th:text="#{option.cronExpression}">Cron</label>
+                <div class="label-row">
+                    <label for="cronExpression" th:text="#{option.cronExpression}">Cron</label>
+                    <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                            data-open-modal="project-cron-help-modal">
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                        <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                    </button>
+                </div>
                 <input type="text" class="input mono" id="cronExpression" name="cronExpression"
                        placeholder="0/5 * * * * ?" th:value="${config.cronExpression}">
                 <div class="help" th:text="#{option.cronExpressionHelp}">help</div>

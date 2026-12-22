@@ -65,6 +65,7 @@ public class SyncProperties {
         etl.workflowRetentionDays = Math.max(0, etl.workflowRetentionDays);
         etl.scriptTimeoutSeconds = Math.max(0, Math.min(86_400, etl.scriptTimeoutSeconds));
         etl.httpTimeoutSeconds = Math.max(0, Math.min(86_400, etl.httpTimeoutSeconds));
+        cdc.autoEscalateMaxHeapPercent = clamp(cdc.autoEscalateMaxHeapPercent, 10, 50);
         migration.historyRetentionDays = Math.max(0, migration.historyRetentionDays);
         cryptoSuite = "gm".equalsIgnoreCase(cryptoSuite) ? "gm" : "default";
     }
@@ -1097,12 +1098,17 @@ public class SyncProperties {
         private long maxTransactionBytes = 536_870_912L;
         /**
          * Whether a transaction that crossed a limit above is retried with a raised limit
-         * before the project parks: doubles the limit up to {@code min(4x configured, 25% of
-         * max heap)}, at most twice per transaction, and only when the free heap covers twice
-         * the extra buffer. The raise survives a successful commit (the project proved it
-         * needs the room) while the retry allowance refills. Off: every trip parks as before.
+         * before the project parks: doubles the limit up to {@code min(4x configured,
+         * autoEscalateMaxHeapPercent% of max heap)}, at most twice per transaction, and only
+         * when the free heap covers twice the extra buffer. The raise survives a successful
+         * commit while the retry allowance refills. Off: every trip parks as before.
          */
         private boolean autoEscalateTooLarge = true;
+        /**
+         * Maximum share of max heap one escalated transaction buffer may use. Clamped to
+         * 10..50; the default 25 keeps headroom for other CDC consumers and application work.
+         */
+        private int autoEscalateMaxHeapPercent = 25;
         /**
          * How often a running CDC project's source is re-probed for prerequisite drift
          * (binlog format/row image, wal_level, ARCHIVELOG, supplemental logging, capture

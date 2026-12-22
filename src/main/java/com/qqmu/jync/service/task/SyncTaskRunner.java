@@ -157,16 +157,17 @@ public class SyncTaskRunner {
             return Outcome.noProject();
         }
         Project project = maybeProject.get();
-        taskStore.ensureTask(project);
 
         if (!coalesce) {
             IdleBackoff state = idleBackoff.get(projectId);
             if (state != null && System.currentTimeMillis() < state.nextAllowedAt()) {
                 // Idle project: skip this scheduled fire. The trigger still fires, but the
-                // cycle (metadata reads, MAX per table, lease bookkeeping) does not run.
+                // cycle (metadata reads, MAX per table, task-row lookup, lease bookkeeping)
+                // does not run.
                 return Outcome.idle();
             }
         }
+        taskStore.ensureTask(project);
 
         SyncResult result;
         try (SyncLockService.LockHandle lock = lockService.tryAcquire(projectId)) {

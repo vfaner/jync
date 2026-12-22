@@ -89,6 +89,8 @@
               th:replace="~{project-detail/progress :: block}"/>
     <th:block th:replace="~{project-detail/precheck :: modal}"/>
     <th:block th:replace="~{project-detail/external-baseline :: modal}"/>
+    <th:block th:if="${!cdcActive and !isRedisTarget and !isKafkaTarget}"
+              th:replace="~{fragments/cron-help-modal :: projectModal}"/>
 
 </div>
 </th:block>

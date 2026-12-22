@@ -243,6 +243,9 @@
                     <span class="chip mono" th:if="${cdcTxBudget.raised and cdcTxBudget.escalations == 0}"
                           th:classappend="'badge-warn'"
                           th:text="#{cdc.status.txBudget.raisedPlain(${cdcTxBudget.effectiveRows}, ${cdcTxBudget.effectiveBytesLabel})}">raised</span>
+                    <div class="small muted" style="margin-top:4px"
+                         th:if="${cdcTxBudget.raised}"
+                         th:text="#{cdc.status.txBudget.restartHint}">Reverts to configured limits after restart.</div>
                 </dd>
             </div>
         </dl>

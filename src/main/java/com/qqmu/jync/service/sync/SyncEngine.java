@@ -1478,6 +1478,8 @@ public class SyncEngine {
             stateWriter.beginCycle();
             List<TableMeta> orderedTables =
                     orderedTablesForData(sourceMeta.getTables(), ctx);
+            java.util.Set<String> ambiguousCaseNames =
+                    caseAmbiguousTableNames(sourceMeta.getTables(), ctx);
             int maxAudits = properties.getRowCountAuditMaxTablesPerCycle();
             if (maxAudits > 0 && ctx.projectId() != null && !orderedTables.isEmpty()) {
                 int size = orderedTables.size();
@@ -1498,7 +1500,8 @@ public class SyncEngine {
                     .toList();
             if (concurrentTables > 1 && !hasUnresolvedForeignKeys(selectedForConcurrency)
                     && syncTablesConcurrently(selectedForConcurrency, ctx, result, blockedTables,
-                            knownTargetTables, auditBudget, concurrentTables, progressByTable)) {
+                            knownTargetTables, auditBudget, concurrentTables, progressByTable,
+                            ambiguousCaseNames)) {
                 return;
             }
             // Parent-first order is derived from the source foreign-key dictionary; a data-only
@@ -1521,7 +1524,7 @@ public class SyncEngine {
                 ctx.requireLease();
                 try {
                     syncOneTable(table, source, target, ctx, result, blockedTables,
-                            knownTargetTables, auditBudget, progressByTable);
+                            knownTargetTables, auditBudget, progressByTable, ambiguousCaseNames);
                 } catch (StopRequestedException | LockLostException | PoolContentionException e) {
                     // Not a table failure: the whole cycle must stop here (a pool that ran
                     // dry mid-table defers the run, it does not fail the table).
@@ -1543,62 +1546,78 @@ public class SyncEngine {
                 }
             }
         } finally {
-            // One commit for the whole data phase's cursor advances (workers flush their own
-            // in syncTableTask); safe here exactly as the per-row commits were.
-            stateWriter.flushAdvances();
-            if (constraintsDisabled) {
-                // Restore enforcement, even when a table failed part-way through, and table by
-                // table: a driver abandons the rest of a multi-statement batch on the first
-                // failure, so one bad table must not leave every later table with checks off.
-                // The target may be the very connection that was retired, and the toggles are
-                // persistent table state rather than session state, so a fresh handle can and
-                // must still restore them.
-                try {
-                    target = reopenIfClosed(target, ctx.getTargetConfig(), "target", ctx,
-                            replacements);
-                } catch (SQLException | RuntimeException e) {
-                    log.error("Could not open a target connection to restore constraints for"
-                            + " project '{}': {}", ctx.projectName(), e.getMessage());
-                }
-                // This must not be quiet: a failed re-enable would return the connection to the
-                // pool with checks still off, so the next borrower (this app's next cycle, or
-                // any other client of the pool) would silently skip foreign-key enforcement.
-                DdlExecutor executor = new DdlExecutor(target);
-                String failed = null;
-                for (String sql : ctx.getTargetDialect().getConstraintToggleStatements(
-                        ctx.getTargetSchema(), toggledTables, false)) {
+            // A metadata-DB failure while flushing cursor advances must not skip the
+            // constraint restore and connection cleanup below: leaving foreign-key checks
+            // disabled on a pooled connection is far worse than replaying a window.
+            RuntimeException advanceFailure = null;
+            try {
+                // One commit for the whole data phase's cursor advances (workers flush their
+                // own in syncTableTask); safe here exactly as the per-row commits were.
+                stateWriter.flushAdvances();
+            } catch (RuntimeException e) {
+                advanceFailure = e;
+            }
+            try {
+                if (constraintsDisabled) {
+                    // Restore enforcement, even when a table failed part-way through, and table
+                    // by table: a driver abandons the rest of a multi-statement batch on the
+                    // first failure, so one bad table must not leave every later table with
+                    // checks off. The target may be the very connection that was retired, and
+                    // the toggles are persistent table state rather than session state, so a
+                    // fresh handle can and must still restore them.
                     try {
-                        executor.execute(sql, false);
-                    } catch (SQLException e) {
-                        log.error("Could not re-enable target constraints for project '{}': {}",
-                                ctx.projectName(), e.getMessage());
-                        failed = e.getMessage();
+                        target = reopenIfClosed(target, ctx.getTargetConfig(), "target", ctx,
+                                replacements);
+                    } catch (SQLException | RuntimeException e) {
+                        log.error("Could not open a target connection to restore constraints for"
+                                + " project '{}': {}", ctx.projectName(), e.getMessage());
+                    }
+                    // This must not be quiet: a failed re-enable would return the connection to
+                    // the pool with checks still off, so the next borrower (this app's next
+                    // cycle, or any other client of the pool) would silently skip foreign-key
+                    // enforcement.
+                    DdlExecutor executor = new DdlExecutor(target);
+                    String failed = null;
+                    for (String sql : ctx.getTargetDialect().getConstraintToggleStatements(
+                            ctx.getTargetSchema(), toggledTables, false)) {
+                        try {
+                            executor.execute(sql, false);
+                        } catch (SQLException e) {
+                            log.error("Could not re-enable target constraints for project '{}':"
+                                    + " {}", ctx.projectName(), e.getMessage());
+                            failed = e.getMessage();
+                        }
+                    }
+                    if (failed != null) {
+                        log.error("Aborting the physical connection so it cannot be recycled with"
+                                + " constraint checks still disabled");
+                        abortPhysicalConnection(target);
+                    } else if (persistentToggle && constraintStates != null) {
+                        // Only now is it safe to forget the tables: every restore statement ran.
+                        try {
+                            constraintStates.clear(ctx.projectId());
+                        } catch (RuntimeException e) {
+                            // The healer will re-run an idempotent restore; keeping the marker is
+                            // safer than losing the only record of what was disabled.
+                            log.warn("Could not clear the disabled-constraint marker for project"
+                                    + " '{}': {}", ctx.projectName(), e.toString());
+                        }
                     }
                 }
-                if (failed != null) {
-                    log.error("Aborting the physical connection so it cannot be recycled with"
-                            + " constraint checks still disabled");
-                    abortPhysicalConnection(target);
-                } else if (persistentToggle && constraintStates != null) {
-                    // Only now is it safe to forget the tables: every restore statement ran.
+            } finally {
+                // Only the cycle's own try-with-resources owns the original borrows; these are
+                // ours.
+                for (Connection replacement : replacements) {
                     try {
-                        constraintStates.clear(ctx.projectId());
-                    } catch (RuntimeException e) {
-                        // The healer will re-run an idempotent restore; keeping the marker is
-                        // safer than losing the only record of what was disabled.
-                        log.warn("Could not clear the disabled-constraint marker for project"
-                                + " '{}': {}", ctx.projectName(), e.toString());
+                        replacement.close();
+                    } catch (SQLException | RuntimeException e) {
+                        log.debug("A replacement connection did not close cleanly: {}",
+                                e.getMessage());
                     }
                 }
             }
-            // Only the cycle's own try-with-resources owns the original borrows; these are ours.
-            for (Connection replacement : replacements) {
-                try {
-                    replacement.close();
-                } catch (SQLException | RuntimeException e) {
-                    log.debug("A replacement connection did not close cleanly: {}",
-                            e.getMessage());
-                }
+            if (advanceFailure != null) {
+                throw advanceFailure;
             }
         }
     }
@@ -1690,7 +1709,8 @@ public class SyncEngine {
                                            Set<String> knownTargetTables,
                                            ContentAuditService.CycleBudget auditBudget,
                                            int concurrency,
-                                           java.util.Map<String, SyncProgress> progressByTable)
+                                           java.util.Map<String, SyncProgress> progressByTable,
+                                           Set<String> ambiguousCaseNames)
             throws SQLException {
         List<TableMeta> selected = allTables.stream()
                 .filter(table -> ctx.getConfig().includesTable(table.getName()))
@@ -1716,7 +1736,8 @@ public class SyncEngine {
                 List<Future<TableOutcome>> futures = new ArrayList<>(level.size());
                 for (TableMeta table : level) {
                     futures.add(pool.submit(() -> syncTableTask(table, ctx, blockedTables,
-                            knownTargetTables, auditBudget, progressByTable)));
+                            knownTargetTables, auditBudget, progressByTable,
+                            ambiguousCaseNames)));
                 }
                 for (Future<TableOutcome> future : futures) {
                     TableOutcome outcome;
@@ -1749,7 +1770,8 @@ public class SyncEngine {
     private TableOutcome syncTableTask(TableMeta table, SyncContext ctx,
                                        Set<String> blockedTables, Set<String> knownTargetTables,
                                        ContentAuditService.CycleBudget auditBudget,
-                                       java.util.Map<String, SyncProgress> progressByTable) {
+                                       java.util.Map<String, SyncProgress> progressByTable,
+                                       Set<String> ambiguousCaseNames) {
         SyncResult local = new SyncResult();
         try (Connection source = ctx.getConnectionProvider().openWaiting(ctx.getSourceConfig());
              Connection target = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig())) {
@@ -1759,7 +1781,7 @@ public class SyncEngine {
             try {
                 ctx.requireLease();
                 syncOneTable(table, source, target, ctx, local, blockedTables,
-                        knownTargetTables, auditBudget, progressByTable);
+                        knownTargetTables, auditBudget, progressByTable, ambiguousCaseNames);
                 stateWriter.flushAdvances();
                 return new TableOutcome(local, null);
             } finally {
@@ -1863,18 +1885,45 @@ public class SyncEngine {
                         : !progress.getCursorColumn().equalsIgnoreCase(strategy.getColumn()));
     }
 
+    /** Selected source tables whose names collide ignoring case. */
+    private static Set<String> caseAmbiguousTableNames(List<TableMeta> tables, SyncContext ctx) {
+        if (tables == null || tables.size() < 2) {
+            return Set.of();
+        }
+        List<String> selected = new ArrayList<>();
+        for (TableMeta table : tables) {
+            if (table != null && table.getName() != null
+                    && (ctx.getConfig() == null || ctx.getConfig().includesTable(table.getName()))) {
+                selected.add(table.getName());
+            }
+        }
+        Set<String> ambiguous = new HashSet<>();
+        for (int i = 0; i < selected.size(); i++) {
+            for (int j = i + 1; j < selected.size(); j++) {
+                if (selected.get(i).equalsIgnoreCase(selected.get(j))) {
+                    ambiguous.add(selected.get(i));
+                    ambiguous.add(selected.get(j));
+                }
+            }
+        }
+        return ambiguous;
+    }
+
     private void syncOneTable(TableMeta table, Connection sourceConn, Connection targetConn,
                               SyncContext ctx, SyncResult result, Set<String> blockedTables,
                               Set<String> knownTargetTables,
                               ContentAuditService.CycleBudget auditBudget,
-                              java.util.Map<String, SyncProgress> progressByTable) {
+                              java.util.Map<String, SyncProgress> progressByTable,
+                              Set<String> ambiguousCaseNames) {
         long tableStart = System.currentTimeMillis();
         // The cycle's batched read; only a table first seen mid-cycle hits the repository.
         SyncProgress progress = progressByTable.get(table.getName());
-        if (progress == null) {
+        if (progress == null && !ambiguousCaseNames.contains(table.getName())) {
             // Case-sensitive miss: stored row and source metadata normally agree, but on a
             // case-sensitive store an odd casing must reuse the row, not create a second one.
-            // A unique ignore-case match only; two rows differing solely by case stay apart.
+            // Skip this fallback when the source has two selected tables differing only by
+            // case: aliasing their progress would make one inherit the other's
+            // initialLoadDone flag and cursor.
             SyncProgress ignoreCase = null;
             for (java.util.Map.Entry<String, SyncProgress> entry : progressByTable.entrySet()) {
                 if (entry.getKey().equalsIgnoreCase(table.getName())) {

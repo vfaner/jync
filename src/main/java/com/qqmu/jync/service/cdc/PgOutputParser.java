@@ -233,7 +233,13 @@ public final class PgOutputParser {
                     buf.getLong();                       // LSN
                     cstring(buf);                        // prefix
                     int length = buf.getInt();
-                    buf.position(Math.min(buf.limit(), buf.position() + length));
+                    if (length < 0 || length > buf.remaining()) {
+                        return row(PgTestDecodingParser.ParsedChange.decodeFailure(
+                                "truncated pgoutput logical message: declared "
+                                        + length + " byte(s), " + buf.remaining()
+                                        + " remaining"));
+                    }
+                    buf.position(buf.position() + length);
                     return null;
                 }
                 case 'I': {
@@ -453,8 +459,15 @@ public final class PgOutputParser {
 
     private String cstring(ByteBuffer buf) {
         int start = buf.position();
-        while (buf.hasRemaining() && buf.get() != 0) {
-            // scan
+        boolean terminated = false;
+        while (buf.hasRemaining()) {
+            if (buf.get() == 0) {
+                terminated = true;
+                break;
+            }
+        }
+        if (!terminated) {
+            throw new java.nio.BufferUnderflowException();
         }
         int end = buf.position() - 1;
         int length = Math.max(0, end - start);

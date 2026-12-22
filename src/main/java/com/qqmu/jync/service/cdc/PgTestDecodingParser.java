@@ -920,10 +920,11 @@ public final class PgTestDecodingParser {
                 // exact token can only be test_decoding's TOAST placeholder, never data.
                 value = UNCHANGED_TOAST.equals(token) ? UNCHANGED_TOAST_MARKER : token;
             }
-            // Coerce unquoted scalar values by their declared jdbc type. Quoted strings are
-            // left as-is (they came from a text/varchar column). The target JDBC driver
-            // otherwise rejects String → bigint/numeric assignments on PG ("column is of
-            // type bigint but expression is of type character varying").
+            // Coerce scalar values by their declared jdbc type, including quoted ones:
+            // test_decoding prints temporal/numeric/bytea literals quoted too, and target
+            // drivers reject String → bigint/numeric/timestamp assignments on PostgreSQL
+            // ("column is of type bigint but expression is of type character varying").
+            // Types not recognised by coerceByType keep the raw text unchanged.
             if (value instanceof String s) {
                 value = coerceByType(s, type);
             }

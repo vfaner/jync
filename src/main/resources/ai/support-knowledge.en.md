@@ -189,7 +189,7 @@ above that it is skipped.
 - Source DDL does not alter the target schema; use schema sync. CDC trims missing columns
   and records a TODO instead of stopping.
 - An expired position or cursor (purged binlog, archive or WAL) forces a baseline rebuild.
-- A transaction is buffered up to the default 1,000,000 rows / 512MiB; on a trip the limit is auto-raised by default (up to min(4x configured, 25% of max heap), at most 2 raises with a free-heap check) and the task parks only when the hard cap or heap cannot accommodate it.
+- A transaction is buffered up to the default 1,000,000 rows / 512MiB; on a trip the limit is auto-raised by default from the observed row/byte envelope and co-adjusts the other dimension only when it would become the bottleneck (up to min(4x configured, configurable heap share, default 25% / 10-50), at most 2 raises with a free-heap check) and the task parks only when the hard cap or heap cannot accommodate it.
 - High Java memory in Task Manager is not necessarily a leak: without `-Xmx` the JVM heap
   ceiling defaults to a quarter of physical memory, and committed heap is not returned to
   the OS immediately when a task ends. On Windows expand the "Windows Command Processor"
@@ -296,7 +296,7 @@ multi-instance startups are deduplicated by the execution lease).
 
 ## Incremental and CDC batching
 
-- sync.batch-size: default 500, JDBC batch rows for incremental polling. CDC apply uses `sync.cdc.apply-batch-size` (default 2000; 0 falls back to sync.batch-size), configured in application.yml and requiring a restart (not one of the 15 hot-tunable system/AI parameters). A
+- sync.batch-size: default 500, JDBC batch rows for incremental polling. CDC apply uses `sync.cdc.apply-batch-size` (default 2000; 0 falls back to sync.batch-size), one of the 26 hot-tunable system/AI parameters. A
   running CDC consumer on the node where the setting is saved reads the new value for its next
   batch; other nodes converge within about 30 seconds, and polling uses it on the next round.
 - sync.fetch-size: default 1000, result-set batch for incremental reads.
@@ -318,8 +318,10 @@ multi-instance startups are deduplicated by the execution lease).
   is pushed by the server.
 - sync.cdc.change-window-ms: default 10000, groups CDC change-log rows per table; 0 disables it.
 - One source transaction is capped at 1,000,000 rows or 512MiB. On a trip the limit is first
-  raised automatically (doubled, at most twice, never past min(4x configured, 25% of max
-  heap), and only when the free heap covers the extra buffer) and the same transaction is
+  raised automatically from the observed row/byte envelope (co-adjusting the other
+  dimension only when it would become the bottleneck; at most twice, never past
+  min(4x configured, configurable heap share, default 25%), and only when the free heap
+  covers the extra buffer) and the same transaction is
   replayed from the saved position — the transaction never committed and the position never
   advanced, so the replay is safe. Reaching the ceiling or lacking heap parks the consumer as
   a non-transient failure. `sync.cdc.auto-escalate-too-large` (default true) disables the
@@ -1644,7 +1646,7 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   separating "never saw a change" (read side) from "saw it and the write failed" (write side). For
   CDC it also returns performance.diagnosis (PURGED, CONSUMER_ELSEWHERE, BASELINE_RUNNING,
   POSITION_STALLED, TARGET_WRITE_SLOW, CATCHING_UP, HEALTHY); when TARGET_WRITE_SLOW carries a
-  suggestedBatchSize, offer update_system_params to raise sync.batch-size (polling) as a confirmation card; CDC apply batch is sync.cdc.apply-batch-size (application.yml + restart);
+  suggestedBatchSize, offer update_system_params to raise sync.batch-size (polling) as a confirmation card; CDC apply batch is sync.cdc.apply-batch-size (hot-tunable; applies to the next CDC batch);
   it applies to the next CDC batch on this node after confirmation.
 - It searches this installation's own application log (`search_logs`) by keyword, level and
   rolled file — use it to explain an error stack or a failure.
@@ -1734,10 +1736,14 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   prepared for tasks the caller may edit (administrators may edit anything). Each card lists the
   old and new values; nothing is written until Confirm, the change takes effect on the next start,
   and the audit row carries the field names and new values.
-- Administrators can read and override fifteen system performance parameters
+- Administrators can read and override 26 system performance parameters
   (system_params / update_system_params): batch, fetch, chunk sizing, retry count, per-table
-  full-load parallelism, max concurrent tables, max pool size, fan-out target cap, and CDC
-  target parallel apply / workers (`sync.cdc.jdbc-parallel-apply`,
+  full-load parallelism, max concurrent tables, max pool size, fan-out target cap,
+  small-table fast-path thresholds, same-instance page thresholds, bulk-merge threshold,
+  structure metadata cache interval, CDC apply batch, incremental thresholds, ETL batch
+  parallelism, and CDC target parallel apply / workers (`sync.small-table-fast-path-*`,
+  `sync.same-instance-chunk-*`, `sync.bulk-merge-min-rows`, `sync.structure-interval-ms`,
+  `sync.cdc.apply-batch-size`, `sync.cdc.jdbc-parallel-apply`,
   `sync.cdc.jdbc-parallel-apply-workers`), all with the sync. prefix, as strings; set
   overrides, reset restores the application.yml base. The change applies to subsequent sync
   rounds (CDC parallel apply applies to consumers started or restarted afterwards) and

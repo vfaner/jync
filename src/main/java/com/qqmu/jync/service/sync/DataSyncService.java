@@ -137,6 +137,8 @@ public class DataSyncService {
     private record CursorIndexVerdict(boolean indexed, long checkedAt) { }
     private final Map<String, CursorIndexVerdict> cursorIndexVerdicts =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, CursorIndexVerdict> targetCursorIndexVerdicts =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Tables already told that their cursor column only ever holds the minimum sentinel. */
     private final Set<String> sentinelCursorNotices =
@@ -896,12 +898,16 @@ public class DataSyncService {
         if (!mysql && !oracleCatalog && !sqlserver && !pgFamily) {
             return;
         }
-        String pattern = stagingPrefix(ctx, targetTable) + "%";
+        String prefix = stagingPrefix(ctx, targetTable);
         if (ctx.getTargetDialect() != null) {
             // The staging table is created through quoteIdentifier, so its physical spelling
             // follows the project's target case policy (PostgreSQL catalogs are case-sensitive).
-            pattern = ctx.getTargetDialect().resolveTargetIdentifier(pattern);
+            prefix = ctx.getTargetDialect().resolveTargetIdentifier(prefix);
         }
+        // ESCAPE '!': the prefix contains literal underscores, which LIKE would otherwise
+        // treat as single-character wildcards and match another table's staging table.
+        String pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                + "%";
         List<String> stale = new ArrayList<>();
         if (mysql) {
             String schema = ctx.getTargetSchema();
@@ -909,7 +915,7 @@ public class DataSyncService {
                     ? "table_schema = DATABASE()" : "table_schema = ?";
             try (PreparedStatement ps = targetConn.prepareStatement(
                     "SELECT table_name FROM information_schema.tables WHERE " + where
-                            + " AND table_name LIKE ?")) {
+                            + " AND table_name LIKE ? ESCAPE '!'")) {
                 int index = 1;
                 if (schema != null && !schema.isBlank()) {
                     ps.setString(index++, schema);
@@ -932,7 +938,7 @@ public class DataSyncService {
             try (PreparedStatement ps = targetConn.prepareStatement(
                     "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
                             + " WHERE TABLE_TYPE = 'BASE TABLE' AND " + where
-                            + " AND TABLE_NAME LIKE ?")) {
+                            + " AND TABLE_NAME LIKE ? ESCAPE '!'")) {
                 int index = 1;
                 if (schema != null && !schema.isBlank()) {
                     ps.setString(index++, schema);
@@ -952,9 +958,9 @@ public class DataSyncService {
             String schema = ctx.getTargetSchema();
             String upper = pattern.toUpperCase(java.util.Locale.ROOT);
             String sql = schema == null || schema.isBlank()
-                    ? "SELECT table_name FROM user_tables WHERE UPPER(table_name) LIKE ?"
+                    ? "SELECT table_name FROM user_tables WHERE UPPER(table_name) LIKE ? ESCAPE '!'"
                     : "SELECT table_name FROM all_tables WHERE UPPER(owner) = UPPER(?)"
-                            + " AND UPPER(table_name) LIKE ?";
+                            + " AND UPPER(table_name) LIKE ? ESCAPE '!'";
             try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
                 int index = 1;
                 if (schema != null && !schema.isBlank()) {
@@ -977,7 +983,7 @@ public class DataSyncService {
                     ? "schemaname = current_schema()" : "schemaname = ?";
             try (PreparedStatement ps = targetConn.prepareStatement(
                     "SELECT tablename FROM pg_tables WHERE " + where
-                            + " AND tablename LIKE ?")) {
+                            + " AND tablename LIKE ? ESCAPE '!'")) {
                 int index = 1;
                 if (schema != null && !schema.isBlank()) {
                     ps.setString(index++, schema);
@@ -1129,19 +1135,21 @@ public class DataSyncService {
         sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(prefix));
         FullLoadPathStats.evictProject(projectId);
         IncrementalPathStats.evictProject(projectId);
-        sameInstanceServerCopyBlocked.keySet().removeIf(key -> key.startsWith(prefix));
-        sameInstanceDirectEmptyBlocked.keySet().removeIf(key -> key.startsWith(prefix));
+        String pipePrefix = projectId + "|";
+        sameInstanceServerCopyBlocked.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        sameInstanceDirectEmptyBlocked.keySet().removeIf(key -> key.startsWith(pipePrefix));
         parallelIncrementalBlocked.keySet().removeIf(key -> key.startsWith(projectId + "|"));
         windowFunctionNotices.remove(projectId);
-        String pipePrefix = projectId + "|";
         incrementalPgCopyBlocked.keySet().removeIf(key -> key.startsWith(pipePrefix));
         sameInstanceTextPkCollation.keySet().removeIf(key -> key.startsWith(pipePrefix));
         nullCursorOverCap.keySet().removeIf(key -> key.startsWith(pipePrefix));
         nullCursorStates.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        nullCursorPresence.keySet().removeIf(key -> key.startsWith(pipePrefix));
         targetColumnSpellings.keySet().removeIf(key -> key.startsWith(pipePrefix));
         tableStats.keySet().removeIf(key -> key.startsWith(pipePrefix));
         guardVerdicts.keySet().removeIf(key -> key.startsWith(pipePrefix));
         cursorScales.keySet().removeIf(key -> key.startsWith(pipePrefix));
+        targetCursorIndexVerdicts.keySet().removeIf(key -> key.startsWith(prefix));
         targetColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         identityCastsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
         generatedColumnsByTable.keySet().removeIf(key -> key.startsWith(pipePrefix));
@@ -1215,6 +1223,8 @@ public class DataSyncService {
         private boolean initialLoad;
         /** Statistics-only source estimate captured at the start of a full load. */
         private Long fullLoadTotalRows;
+        /** True when the caller already resolved the stats estimate for this cycle. */
+        private boolean fullLoadEstimateProvided;
         /**
          * Set with {@code skipped} when the skip only suppresses the row reload: the deletion
          * scan still applies this cycle. Used by the "cursor column has no value" idle state,
@@ -1319,6 +1329,13 @@ public class DataSyncService {
                                      SyncProgress progress, SyncContext ctx) {
         TableSyncResult result = new TableSyncResult();
         String targetTable = ctx.getConfig().targetTableName(table.getName());
+        if (progress != null && (progress.getInitialLoadDone() == null
+                || !progress.getInitialLoadDone())) {
+            // SyncEngine already resolved and persisted the statistics estimate before the
+            // data phase; reuse it instead of paying a second catalog estimate query per table.
+            result.fullLoadTotalRows = progress.getFullLoadTotalRows();
+            result.fullLoadEstimateProvided = true;
+        }
 
         if (strategy.getKind() == CursorStrategy.Kind.NONE) {
             boolean loaded = progress.getInitialLoadDone() != null && progress.getInitialLoadDone();
@@ -1542,7 +1559,9 @@ public class DataSyncService {
         // the engine for the progress percentage. A missing statistics row leaves it null;
         // never fall back to COUNT(*) here, because that would put a full scan on the load's
         // critical path just to draw a progress bar.
-        result.fullLoadTotalRows = statisticsRowEstimate(table, sourceConn, ctx);
+        if (!result.fullLoadEstimateProvided) {
+            result.fullLoadTotalRows = statisticsRowEstimate(table, sourceConn, ctx);
+        }
 
         // Capture the watermark BEFORE reading, so rows committed during the load are not
         // silently covered by a watermark taken afterwards.
@@ -2299,7 +2318,7 @@ public class DataSyncService {
             String pk = pkColumns.get(0);
             PkSpan span;
             try {
-                span = readPkSpan(sourceConn, table, pk, strategy, upperBound, ctx);
+                span = readIncrementalPkSpan(sourceConn, table, pk, windowSql, params, ctx);
             } catch (SQLException e) {
                 log.debug("Could not read incremental key span for {} ({}); trying sampled"
                         + " split", table.getName(), e.toString());
@@ -2803,7 +2822,7 @@ public class DataSyncService {
                 IncrementalPathStats.Path.SAME_INSTANCE_SERVER;
         IncrementalPathStats.Reason incrementalReason = null;
         WriteStats stats = trySameInstanceIncrementalServerCopy(sourceConn, targetConn, windowSql,
-                params, table, targetTable, ctx);
+                params, table, targetTable, strategy, ctx);
         if (stats == null && shouldUseIncrementalPgCopyPassthrough(sourceConn, targetConn, table,
                 strategy, ctx, windowSql, params, windowCount)) {
             int copyWorkers = incrementalParallelWorkers(sourceConn, table, strategy, ctx,
@@ -3239,6 +3258,9 @@ public class DataSyncService {
 
         SqlDialect targetDialect = ctx.getTargetDialect();
         String targetTable = ctx.getConfig().targetTableName(table.getName());
+        if (targetCountWouldScan(targetConn, ctx, table, strategy, targetTable)) {
+            return null;
+        }
 
         Object bound = auditedBound(targetConn, ctx, table, strategy, cursor);
 
@@ -3248,11 +3270,11 @@ public class DataSyncService {
                 sourceDialect.quoteIdentifier(strategy.getColumn()), bound,
                 strategy.getJdbcType());
 
+        String targetCursorColumn = targetColumn(targetConn, ctx, targetTable,
+                strategy.getColumn());
         long targetRows = countAtOrBelow(targetConn, targetDialect,
                 targetDialect.qualify(ctx.getTargetSchema(), targetTable),
-                // Column names are copied verbatim from the source, so the cursor column is
-                // spelled the same on both sides; only the quoting differs.
-                targetDialect.quoteIdentifier(strategy.getColumn()), bound,
+                targetDialect.quoteIdentifier(targetCursorColumn), bound,
                 strategy.getJdbcType());
 
         return new RowCountAudit(sourceRows, targetRows);
@@ -3376,6 +3398,11 @@ public class DataSyncService {
         Object bound = auditedBound(targetConn, ctx, table, strategy, cursor);
         int pageSize = Math.max(1, properties.getChunkSize());
 
+        String targetTableName = ctx.getConfig().targetTableName(table.getName());
+        List<String> targetPkColumns = targetSpellings(targetConn, ctx, targetTableName,
+                pkColumns);
+        CursorStrategy targetStrategy = strategy.withColumn(
+                targetColumn(targetConn, ctx, targetTableName, strategy.getColumn()));
         List<String> pkTypeNames = pkTypeNames(table, pkColumns);
         List<List<Object>> missingKeys = new ArrayList<>();
         for (KeyRange range : repairCandidateRanges(sourceConn, table, strategy, bound, ctx,
@@ -3389,8 +3416,7 @@ public class DataSyncService {
                 continue;
             }
             long targetRows = countKeyRange(targetConn, targetDialect, ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), pkColumns, pkTypeNames,
-                    range, strategy, bound);
+                    targetTableName, targetPkColumns, pkTypeNames, range, targetStrategy, bound);
             if (sourceRows <= targetRows) {
                 // Surplus rows on the target are expected (deletes not synced); only a range
                 // that is short can hold a missing key.
@@ -3398,8 +3424,8 @@ public class DataSyncService {
             }
             collectMissingKeys(sourceConn, targetConn, sourceDialect, targetDialect,
                     ctx.getSourceSchema(), table.getName(), ctx.getTargetSchema(),
-                    ctx.getConfig().targetTableName(table.getName()), pkColumns, pkTypeNames,
-                    strategy, bound, range, pageSize, missingKeys,
+                    targetTableName, pkColumns, targetPkColumns, pkTypeNames,
+                    strategy, targetStrategy, bound, range, pageSize, missingKeys,
                     ctx.effectiveSourceType(), ctx.effectiveTargetType());
             if (missingKeys.size() > ceiling) {
                 return RowDriftRepair.unhandled(missingKeys.size() + " missing row(s) found"
@@ -3486,8 +3512,9 @@ public class DataSyncService {
                                     SqlDialect sourceDialect, SqlDialect targetDialect,
                                     String sourceSchema, String sourceTable, String targetSchema,
                                     String targetTable, List<String> pkColumns,
-                                    List<String> pkTypeNames,
-                                    CursorStrategy strategy, Object bound, KeyRange range,
+                                    List<String> targetPkColumns, List<String> pkTypeNames,
+                                    CursorStrategy strategy, CursorStrategy targetStrategy,
+                                    Object bound, KeyRange range,
                                     int pageSize, List<List<Object>> missingKeys,
                                     DatabaseType sourceType, DatabaseType targetType)
             throws SQLException {
@@ -3506,8 +3533,8 @@ public class DataSyncService {
             List<Object> pageEnd = sourceKeys.get(sourceKeys.size() - 1);
             List<Object> targetParams = new ArrayList<>();
             String targetSql = KeysetChunker.keyPageSql(targetDialect, targetSchema, targetTable,
-                    pkColumns, lastPk, pageEnd, strategy, bound, pageSize, targetParams,
-                    pkTypeNames);
+                    targetPkColumns, lastPk, pageEnd, targetStrategy, bound, pageSize,
+                    targetParams, pkTypeNames);
             Set<String> present = new HashSet<>();
             for (List<Object> key : readKeys(targetConn, targetDialect, targetSql, targetParams,
                     pkColumns.size(), targetType)) {
@@ -3897,6 +3924,58 @@ public class DataSyncService {
                 ctx.resolveSourceFamily(), ctx.getSourceSchema(), table.getName(), column);
         if (verdict != null) {
             cursorIndexVerdicts.put(key, new CursorIndexVerdict(verdict, now));
+        }
+        return verdict;
+    }
+
+    /**
+     * Target-side counterpart of {@link #bookkeepingCountWouldScan}: the target cursor column
+     * may lack a leading index even when the source one has it, and the audit's second
+     * COUNT(*) would otherwise full-scan the target table on every audit interval.
+     */
+    private boolean targetCountWouldScan(Connection targetConn, SyncContext ctx,
+                                         TableMeta table, CursorStrategy strategy,
+                                         String targetTable) {
+        long ceiling = properties.getMaxUnindexedScanRows();
+        if (ceiling <= 0 || strategy.getColumn() == null || table == null
+                || targetTable == null) {
+            return false;
+        }
+        Long rows = table.getApproximateRowCount();
+        if (rows == null || rows <= ceiling) {
+            return false;
+        }
+        String targetColumn = ctx.getConfig() == null
+                ? strategy.getColumn()
+                : ctx.getConfig().targetColumnName(strategy.getColumn());
+        if (!Boolean.FALSE.equals(targetCursorColumnIsIndexed(targetConn, ctx, targetTable,
+                targetColumn))) {
+            return false;
+        }
+        String key = projectScope(ctx) + ":target-row-count-audit:" + targetTable;
+        if (guardedScanNotices.add(key)) {
+            log.info("Skipping the row-count audit for {}: target cursor column {} has no"
+                            + " leading index and the table holds about {} row(s), above"
+                            + " sync.max-unindexed-scan-rows ({}). The data sync is unaffected.",
+                    table.getName(), targetColumn, rows, ceiling);
+        }
+        return true;
+    }
+
+    private Boolean targetCursorColumnIsIndexed(Connection targetConn, SyncContext ctx,
+                                                String targetTable, String targetColumn) {
+        String key = projectScope(ctx) + ":target:" + ctx.getTargetSchema() + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT) + "|" + targetColumn;
+        long now = System.currentTimeMillis();
+        CursorIndexVerdict cached = targetCursorIndexVerdicts.get(key);
+        if (cached != null && now - cached.checkedAt() < CURSOR_INDEX_VERDICT_TTL_MS) {
+            return cached.indexed();
+        }
+        Boolean verdict = com.qqmu.jync.service.metadata.CursorIndexProbe.columnLeadsIndex(
+                targetConn, ctx.resolveTargetFamily(), ctx.getTargetSchema(), targetTable,
+                targetColumn);
+        if (verdict != null) {
+            targetCursorIndexVerdicts.put(key, new CursorIndexVerdict(verdict, now));
         }
         return verdict;
     }
@@ -5167,7 +5246,6 @@ public class DataSyncService {
                         pkTargetNames);
             }
             writeNanos += System.nanoTime() - finishStart;
-            throughput.recordWrite(writeNanos);
             if (tracker.rows() != copied) {
                 throw new SQLException("same-family COPY row-count mismatch: source stream "
                         + tracker.rows() + " row(s), target accepted " + copied);
@@ -5181,7 +5259,7 @@ public class DataSyncService {
             }
             ctx.requireLease();
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -5390,12 +5468,12 @@ public class DataSyncService {
                 }
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -5598,12 +5676,12 @@ public class DataSyncService {
                         pkTargetNames);
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -5980,12 +6058,12 @@ public class DataSyncService {
                 };
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (rows > 0 && maxPk != null) {
                 sink.values.add(maxPk);
@@ -6106,12 +6184,12 @@ public class DataSyncService {
                 }
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (rows > 0 && maxPk != null) {
                 sink.values.add(maxPk);
@@ -6288,12 +6366,12 @@ public class DataSyncService {
                 }
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -6429,12 +6507,12 @@ public class DataSyncService {
                 };
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (rows > 0 && maxPk != null) {
                 sink.values.add(maxPk);
@@ -6494,6 +6572,7 @@ public class DataSyncService {
                                                             List<Object> params,
                                                             TableMeta table,
                                                             String targetTable,
+                                                            CursorStrategy strategy,
                                                             SyncContext ctx) throws SQLException {
         if (sourceConn == null || targetConn == null || table == null || ctx == null
                 || ctx.getConfig() == null || ctx.getSourceConfig() == null
@@ -6647,6 +6726,22 @@ public class DataSyncService {
                         targetTable, false);
             }
         }
+        // Read the window row count BEFORE the server-side DML runs. Counting afterwards
+        // can include rows committed between the DML's snapshot and the count: a late row
+        // not written by the DML could push the count over the safety-lag cap and suppress
+        // the cursor rewind, making that row invisible forever.
+        long lagCap = properties.getSafetyLagMaxRows();
+        long preCount = -1L;
+        if (lagCap > 0 && !bookkeepingCountWouldScan(sourceConn, table, strategy, ctx,
+                "incremental window count")) {
+            try {
+                preCount = countIncrementalWindow(sourceConn, windowSql, params,
+                        ctx.getSourceDialect());
+            } catch (SQLException | RuntimeException countFailed) {
+                log.debug("Could not count incremental window of {} for read stats: {}",
+                        table.getName(), countFailed.toString());
+            }
+        }
         boolean originalAutoCommit = targetConn.getAutoCommit();
         Savepoint savepoint = null;
         boolean commitAttempted = false;
@@ -6675,17 +6770,7 @@ public class DataSyncService {
             // decision (bounded window) and do it on the source connection, so a target
             // account without SELECT on the source schema cannot roll back a successful DML.
             long rawChanged = Math.max(0L, affected);
-            long rows = rawChanged;
-            long lagCap = properties.getSafetyLagMaxRows();
-            if (lagCap > 0 && rawChanged <= lagCap) {
-                try {
-                    rows = countIncrementalWindow(sourceConn, windowSql, params,
-                            ctx.getSourceDialect());
-                } catch (SQLException | RuntimeException countFailed) {
-                    log.debug("Could not count incremental window of {} for read stats: {}",
-                            table.getName(), countFailed.toString());
-                }
-            }
+            long rows = preCount >= 0 ? preCount : rawChanged;
             long changed = Math.min(rows, rawChanged);
             long elapsed = System.nanoTime() - start;
             releaseSavepointQuietly(targetConn, savepoint);
@@ -6976,12 +7061,12 @@ public class DataSyncService {
                 throw new SQLException("upserted rows have no source PK boundary in page scope");
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -7179,12 +7264,12 @@ public class DataSyncService {
                         plan.targetNames(), plan.pkTargetNames());
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -7396,12 +7481,12 @@ public class DataSyncService {
                 }
             }
             throughput.recordRead(0L, rows);
-            throughput.recordWrite(System.nanoTime() - start);
+            long writeElapsedNanos = System.nanoTime() - start;
             ctx.requireLease();
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
             commitAttempted = true;
-            commitAndRecord(targetConn, throughput);
+            commitAndRecordAfterTimedWrite(targetConn, throughput, writeElapsedNanos);
             sink.values.clear();
             if (lastPk != null) {
                 sink.values.addAll(lastPk);
@@ -9424,20 +9509,36 @@ public class DataSyncService {
         return false;
     }
 
-    /** Maps source column names to the target catalog's spelling (identity when unknown). */
+    /** Maps source column names to the target's configured and physical spelling. */
     private List<String> targetSpellings(Connection targetConn, SyncContext ctx,
                                          String targetTable, List<String> names) {
+        List<String> configured = new ArrayList<>(names.size());
+        for (String name : names) {
+            String target = ctx.getConfig() == null ? name : ctx.getConfig().targetColumnName(name);
+            configured.add(target == null ? name : target);
+        }
         if (!(ctx.getTargetDialect() instanceof VastbaseDialect) || names.isEmpty()
                 || hasCaseOnlyDuplicates(names)) {
-            return names;
+            return configured;
         }
         Map<String, String> spellings = targetColumnSpellings(targetConn, ctx, targetTable, names);
         if (spellings.isEmpty()) {
-            return names;
+            return configured;
         }
-        return names.stream()
-                .map(c -> spellings.getOrDefault(c.toUpperCase(java.util.Locale.ROOT), c))
-                .toList();
+        List<String> resolved = new ArrayList<>(names.size());
+        for (int i = 0; i < names.size(); i++) {
+            String actual = spellings.get(names.get(i).toUpperCase(java.util.Locale.ROOT));
+            resolved.add(actual == null ? configured.get(i) : actual);
+        }
+        return resolved;
+    }
+
+    /** One source column's target spelling, applying both the case policy and catalog. */
+    private String targetColumn(Connection targetConn, SyncContext ctx,
+                                String targetTable, String sourceColumn) {
+        List<String> mapped = targetSpellings(targetConn, ctx, targetTable,
+                List.of(sourceColumn));
+        return mapped.isEmpty() ? sourceColumn : mapped.get(0);
     }
 
     /**
@@ -12454,6 +12555,10 @@ public class DataSyncService {
                             : new SQLException("Parallel full load failed: "
                                     + cause.getMessage(), cause);
                 }
+                // A terminal range failure means the load is over: stop the sibling workers
+                // now instead of finishing every remaining chunk before surfacing it.
+                stopWorkers(pool);
+                break;
             }
         }
         if (stopped != null) {
@@ -13059,6 +13164,14 @@ public class DataSyncService {
                             + " the parent's block range");
         }
         final long filenode = physicalFilenode(sourceConn, table, ctx);
+        if (filenode <= 0 && saved != null && !saved.isEmpty()) {
+            // "unknown" cannot detect a TRUNCATE/rewrite between attempts; trusting the
+            // recorded block ranges could skip every row now occupying those blocks.
+            log.info("Discarding physical-range checkpoints for {}: relation filenode is"
+                    + " unavailable, so the heap layout cannot be verified", table.getName());
+            discardPhysicalCheckpoints(ctx, table, saved);
+            saved = List.of();
+        }
         final String marker = physicalCheckpointMarker(filenode);
 
         // Completed checkpoints are immutable absolute intervals, not indexes into a freshly
@@ -13204,7 +13317,8 @@ public class DataSyncService {
             result.notice = total.notice;
         }
         result.newCursorValue = fullLoadCursorTail(table, strategy,
-                resumeWatermark(new ArrayList<>(done.values()), watermark), total.read);
+                resumeWatermark(new ArrayList<>(done.values()), watermark),
+                alreadyCopied + total.read);
         return true;
     }
 
@@ -13400,6 +13514,47 @@ public class DataSyncService {
                 } catch (ArithmeticException notExact) {
                     // Fractional (scale > 0 with a non-zero fraction) or outside a long:
                     // boundary sampling handles it without truncating the range.
+                    return null;
+                }
+            }
+        }
+    }
+
+    /**
+     * MIN/MAX of the key over the exact incremental window (including its lower cursor
+     * bound and NULL-cursor branch), by replacing the window's SELECT list with the two
+     * aggregates. Reading MIN/MAX over the whole table would anchor every split at the
+     * historical lowest key, so all new rows would land in the last worker range; a
+     * derived table around SELECT * would materialize the window on some products.
+     */
+    PkSpan readIncrementalPkSpan(Connection sourceConn, TableMeta table, String pkColumn,
+                                 String windowSql, List<Object> windowParams, SyncContext ctx)
+            throws SQLException {
+        if (windowSql == null || windowParams == null || table == null || pkColumn == null
+                || !windowSql.startsWith("SELECT * ")) {
+            return null;
+        }
+        SqlDialect dialect = ctx.getSourceDialect();
+        String quotedPk = dialect.quoteIdentifier(pkColumn);
+        String sql = "SELECT MIN(" + quotedPk + "), MAX(" + quotedPk + ") "
+                + windowSql.substring("SELECT * ".length());
+        try (PreparedStatement st = sourceConn.prepareStatement(sql)) {
+            JdbcUtil.applyQueryTimeout(st, properties.getQueryTimeoutSeconds());
+            for (int i = 0; i < windowParams.size(); i++) {
+                JdbcRowMapper.bindParameter(st, i + 1, windowParams.get(i), dialect);
+            }
+            try (ResultSet rs = st.executeQuery()) {
+                if (!rs.next()) {
+                    return PkSpan.emptySpan();
+                }
+                java.math.BigDecimal min = rs.getBigDecimal(1);
+                java.math.BigDecimal max = rs.getBigDecimal(2);
+                if (min == null || max == null) {
+                    return PkSpan.emptySpan();
+                }
+                try {
+                    return new PkSpan(false, min.longValueExact(), max.longValueExact());
+                } catch (ArithmeticException notExact) {
                     return null;
                 }
             }
@@ -13873,6 +14028,20 @@ public class DataSyncService {
         long start = System.nanoTime();
         conn.commit();
         throughput.recordCommit(System.nanoTime() - start);
+    }
+
+    /**
+     * Same as {@link #commitAndRecord} for paths that record their write duration before the
+     * COMMIT: fold the commit into the write share so ThroughputMeter's measured total and
+     * commit percentage see the whole time instead of only the pre-commit rows.
+     */
+    private void commitAndRecordAfterTimedWrite(Connection conn, ThroughputMeter throughput,
+                                                long writeNanos) throws SQLException {
+        long start = System.nanoTime();
+        conn.commit();
+        long commitNanos = System.nanoTime() - start;
+        throughput.recordCommit(commitNanos);
+        throughput.recordWrite(Math.max(0L, writeNanos) + commitNanos);
     }
 
     /** Sums a batch's update counts, treating SUCCESS_NO_INFO as one affected row. */

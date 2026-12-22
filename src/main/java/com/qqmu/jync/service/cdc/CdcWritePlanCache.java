@@ -58,6 +58,7 @@ final class CdcWritePlanCache {
     /** Keyed by binding identity: a rebuilt binding (DDL, type change) is a new key. */
     private final Map<CdcTableBinding, DeletePlan> deletePlans = new ConcurrentHashMap<>();
     private final Map<String, ColumnCleanser> cleansers = new ConcurrentHashMap<>();
+    private final Object planLock = new Object();
 
     CdcWritePlanCache(SyncContext ctx) {
         this.ctx = ctx;
@@ -79,12 +80,17 @@ final class CdcWritePlanCache {
         if (plan != null) {
             return plan;
         }
-        if (upsertPlans.size() >= MAX_PLANS) {
-            upsertPlans.clear();
+        synchronized (planLock) {
+            plan = upsertPlans.get(key);
+            if (plan == null) {
+                if (upsertPlans.size() >= MAX_PLANS) {
+                    upsertPlans.clear();
+                }
+                plan = buildUpsertPlan(binding, columns, targetConn);
+                upsertPlans.put(key, plan);
+            }
+            return plan;
         }
-        plan = buildUpsertPlan(binding, columns, targetConn);
-        upsertPlans.put(key, plan);
-        return plan;
     }
 
     /**
@@ -93,9 +99,11 @@ final class CdcWritePlanCache {
      * instead of reusing a cached write list that names the new column.
      */
     void invalidateAll() {
-        upsertPlans.clear();
-        updatePlans.clear();
-        deletePlans.clear();
+        synchronized (planLock) {
+            upsertPlans.clear();
+            updatePlans.clear();
+            deletePlans.clear();
+        }
     }
 
     /**
@@ -123,23 +131,29 @@ final class CdcWritePlanCache {
         if (sql == null) {
             return null;
         }
-        if (updatePlans.size() >= MAX_PLANS) {
-            updatePlans.clear();
-        }
-        List<String> order = new ArrayList<>(present.size());
-        for (String column : present) {
-            if (!CollectionUtil.containsIgnoreCase(pkColumns, column)) {
-                order.add(column);
+        synchronized (planLock) {
+            UpdatePlan cached = updatePlans.get(key);
+            if (cached != null) {
+                return cached;
             }
+            if (updatePlans.size() >= MAX_PLANS) {
+                updatePlans.clear();
+            }
+            List<String> order = new ArrayList<>(present.size());
+            for (String column : present) {
+                if (!CollectionUtil.containsIgnoreCase(pkColumns, column)) {
+                    order.add(column);
+                }
+            }
+            order.addAll(pkColumns);
+            List<String> bindOrder = List.copyOf(order);
+            CompactRow.RowSchema rowSchema = binding.rowSchema();
+            UpdatePlan built = new UpdatePlan(sql, bindOrder, rowSchema,
+                    bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder),
+                    blobTargets(bindOrder, blobColumns));
+            updatePlans.put(key, built);
+            return built;
         }
-        order.addAll(pkColumns);
-        List<String> bindOrder = List.copyOf(order);
-        CompactRow.RowSchema rowSchema = binding.rowSchema();
-        plan = new UpdatePlan(sql, bindOrder, rowSchema,
-                bindTypes(bindOrder, types), bindIndexes(rowSchema, bindOrder),
-                blobTargets(bindOrder, blobColumns));
-        updatePlans.put(key, plan);
-        return plan;
     }
 
     /** The delete-by-PK plan for this binding. */
@@ -148,12 +162,18 @@ final class CdcWritePlanCache {
         if (plan != null) {
             return plan;
         }
-        if (deletePlans.size() >= MAX_PLANS) {
-            deletePlans.clear();
+        synchronized (planLock) {
+            plan = deletePlans.get(binding);
+            if (plan != null) {
+                return plan;
+            }
+            if (deletePlans.size() >= MAX_PLANS) {
+                deletePlans.clear();
+            }
+            plan = buildDeletePlan(binding, targetConn);
+            deletePlans.put(binding, plan);
+            return plan;
         }
-        plan = buildDeletePlan(binding, targetConn);
-        deletePlans.put(binding, plan);
-        return plan;
     }
 
     private UpsertPlan buildUpsertPlan(CdcTableBinding binding, List<String> columns,

@@ -42,7 +42,7 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 
 ## 运行时性能参数与并行批次
 
-- **页面运行时调优**：管理员在「系统设置 → 诊断与开关」的「运行时性能参数」卡片中可以修改 19 项白名单参数（批量、fetch、chunk、重试、全量并行度、表并发、连接池、一多目标上限、CDC 并行开关/worker 数、增量并行阈值、增量 PG COPY/staging 阈值、ETL 批次并行度）。修改写入元数据库 `system_setting` 并附带审计记录，当前实例立即生效（连接池/CDC 并行开关等启动期参数按各自边界在后续消费者/连接池生效），其他节点约 30 秒收敛；清空输入恢复 application.yml 默认。参数也会随配置包导出/导入，导入完成后立即刷新当前实例。
+- **页面运行时调优**：管理员在「系统设置 → 性能参数」卡片或 AI 助手中可以修改 26 项白名单参数（批量、fetch、chunk、小表快路径行数/字节、同实例分页行数/字节、暂存合并阈值、结构元数据缓存间隔、重试、全量并行度、表并发、连接池、一源多目标上限、CDC 应用批次、CDC 并行开关/worker 数、增量并行阈值、增量 PG COPY/staging 阈值、ETL 批次并行度）。修改写入元数据库 `system_setting` 并附带审计记录，当前实例立即生效（连接池/CDC 并行开关等启动期参数按各自边界在后续消费者/连接池生效），其他节点约 30 秒收敛；清空输入恢复 application.yml 默认。参数也会随配置包导出/导入，导入完成后立即刷新当前实例。
 - **按目标库阈值**：`sync.incremental-parallel-min-rows-by-target.<DBTYPE>` 与 `sync.incremental-bulk-min-rows-by-target.<DBTYPE>` 可在页面按目标产品覆盖全局阈值，`0` 表示对该目标关闭；非法产品名/越界值会被拒绝。
 - **项目级阈值**：任务进度页可为单个同步任务设置 `incrementalParallelMinRows`（0 禁用，留空跟随全局/目标默认）；该值优先于全局和目标库覆盖，运行中的任务需先停止再修改。
 - **小窗口并行保护**：并行增量仍受阈值和 `full-load-parallelism` 约束；当窗口行数较少时实际 worker 数会按每 worker 至少约 5000 行收敛（开启并行时最少 2 个），避免范围查询、连接借用和线程初始化为小窗口带来额外开销。并行增量连续失败后自动回退单流并进入表级退避，Prometheus 暴露 `jync_incremental_parallel_fallback_total`、`jync_incremental_parallel_blocked_total` 与各阶段耗时。
@@ -131,6 +131,9 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.max-pool-size` | `5` | 每个数据库连接池的全局默认上限；连接编辑页的「连接池大小」可按连接覆盖（留空跟随此值，2–100）。保存连接后该连接的池立即按新值重建，无需重启 |
 | `sync.max-concurrent-tables` | `2` | 多表并发装载上限；受连接池与单表并行度约束 |
 | `sync.small-table-fast-path-rows` | `50000` | 小表快路径阈值（近似行数）；0 关闭 |
+| `sync.small-table-fast-path-max-bytes` | `268435456` | 小表快路径的估算字节上限，与行数条件同时满足才走单流；`0` 不限制字节 |
+| `sync.same-instance-chunk-max-rows` | `20000` | 同实例服务端全量单页最大行数，控制单条语句持锁时间；`0` 不限制行数 |
+| `sync.same-instance-chunk-target-bytes` | `33554432` | 同实例服务端全量单页最大估算字节数；`0` 不限制字节 |
 | PG 族预设 URL | 带 `reWriteBatchedInserts=true` | 批写入折多行 VALUES，PG 族目标全量写入的主要提速项 |
 | `sync.row-count-job-timeout-seconds` | `600` | 精确行数后台任务的总预算（源 + 目标共享）；大表可调大 |
 | `sync.crypto-password` / `crypto-salt` | 留空自动生成 | 连接密码与告警地址的加密密钥 |
@@ -204,9 +207,10 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | `sync.cdc.mysql-group-commit-transactions` | `16` | 一组最多合并的源事务数，达到即提交 |
 | `sync.cdc.mysql-group-commit-max-rows` | `20000` | 一组最多行数，达到即提交；`0` 关闭行数上限 |
 | `sync.cdc.mysql-group-commit-flush-ms` | `200` | 低流量时定时提交的最大等待时间；消费者停止时也会先提交当前组 |
-| `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size` |
+| `sync.cdc.apply-batch-size` | `2000` | 一个 CDC 事务写目标端时每批行数（所有 CDC 引擎共用；驱动会折成多行 INSERT/upsert）。大事务吞吐主要受它影响，事务缓冲与每批字节预算仍限制内存；`0` 回落到 `sync.batch-size`。可在性能参数页或 AI 助手热调，对运行中 CDC 的下一批生效 |
 | `sync.cdc.max-transaction-rows` / `max-transaction-bytes` | `1000000` / `512 MiB` | 单个源事务的缓冲上限，超限先自动抬升重放（见下），仍超则按非瞬态失败停车；`0` 不限 |
-| `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：上限翻倍但不超过 min(配置×4, 堆的 25%)，每笔事务最多两次，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
+| `sync.cdc.auto-escalate-too-large` | `true` | 超限自动抬升：按观测行数/字节包络提升触发维度，并只在另一维度会成为瓶颈时联动；每笔事务最多两次，不超过 min(配置×4, 堆占比上限)，要求空闲堆覆盖新增缓冲；关闭后超限即停车 |
+| `sync.cdc.auto-escalate-max-heap-percent` | `25` | 自动抬升后的单事务缓冲最多占 JVM 最大堆的百分比，范围 10–50；默认 25 为其他 CDC 消费者和应用保留余量，调高前确认堆内存充足 |
 | `sync.cdc.prereq-drift-ms` | `600000` | 运行中 CDC 源库前提漂移复查间隔（binlog_format / wal_level / ARCHIVELOG / 补充日志等）；漂移按告警「CDC 前提漂移」通知，0 关闭 |
 | `sync.cdc.logminer.batch-size` | `10000` | LogMiner 单批行数 |
 | `sync.cdc.logminer.idle-poll-ms` | `1000` | LogMiner 真空闲休眠 |

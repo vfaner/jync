@@ -650,6 +650,41 @@ class YStreamCdcConsumerTest {
 
 
     @Test
+    void anIncompleteInsertImageIsSkippedInsteadOfNullFilling() throws Exception {
+        Map<String, Object> partial = new LinkedHashMap<>();
+        partial.put("ID", 1L);
+        handle(YStreamEvent.begin(pos(1)));
+        handle(insert("ORDERS", partial, pos(1)));
+        handle(YStreamEvent.commit(pos(2)));
+
+        assertThat(count("1=1")).isZero();
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void anIncompleteUpdateImageIsSkippedInsteadOfNullWipingTheTarget() throws Exception {
+        seedTarget(1, "keep");
+        Map<String, Object> partial = new LinkedHashMap<>();
+        partial.put("ID", 1L);
+        handle(YStreamEvent.begin(pos(1)));
+        handle(update("ORDERS", partial, partial, pos(1)));
+        handle(YStreamEvent.commit(pos(2)));
+
+        assertThat(count("id=1 AND name='keep'")).isEqualTo(1);
+        assertThat(stats.snapshot().get("skippedUnsupported")).isEqualTo(1L);
+    }
+
+    @Test
+    void aDdlFlushesAnOpenTransactionWithoutAdvancingToTheDdlPosition() throws Exception {
+        handle(YStreamEvent.begin(pos(1)));
+        handle(insert("ORDERS", row(1, "a"), pos(1)));
+        handle(YStreamEvent.ddl("APP", "ORDERS", pos(3)));
+
+        assertThat(count("id=1")).isEqualTo(1);
+        verify(positionStore, never()).advanceLsn(any(), anyString());
+    }
+
+    @Test
     void groupCommitFoldsTwoSourceTransactionsIntoOneTargetCommit() throws Exception {
         SyncProperties grouped = new SyncProperties();
         grouped.getCdc().getYstream().setGroupCommit(true);

@@ -854,6 +854,14 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                     // reaches here — previously DDL on unrelated tables flooded the WARN
                     // log and invalidated caches.
                     String sql = row.sqlRedo == null ? "" : row.sqlRedo;
+                    if (sql.isBlank()) {
+                        parseFailures.incrementAndGet();
+                        stats.addSkippedUnsupported(1);
+                        log.warn("Skipping DDL row on {}.{} with NULL SQL_REDO at SCN {};"
+                                + " the redo could not be reconstructed",
+                                row.segOwner, row.tableName, row.csn);
+                        continue;
+                    }
                     if (CdcDdlStatements.isTruncateTable(sql)) {
                         CdcTableBinding truncateBinding = supplier.binding(rowOwner,
                                 row.tableName);

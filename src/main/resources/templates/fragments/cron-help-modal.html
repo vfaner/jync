@@ -58,5 +58,62 @@
         </div>
     </div>
 </div>
+
+<!--/* Realtime sync project schedule: same Quartz reference, with project-specific intro/notes
+       (blank means follow the poll interval, not manual-only). */-->
+<div class="modal" id="project-cron-help-modal" aria-hidden="true" role="dialog" aria-modal="true"
+     th:fragment="projectModal" th:attr="aria-label=#{etl.cron.help.title}">
+    <div class="modal-mask" data-close-modal="project-cron-help-modal"></div>
+    <div class="modal-dialog etl-cron-dialog">
+        <button type="button" class="modal-close" data-close-modal="project-cron-help-modal"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{etl.cron.help.title}">How to write Cron expressions</h3>
+            <p class="small muted" th:text="#{option.cronExpressionHelp}">Use a Quartz Cron expression.</p>
+        </div>
+        <table class="tbl dense etl-cron-table">
+            <thead>
+            <tr>
+                <th th:text="#{etl.cron.help.col.scene}">Schedule</th>
+                <th th:text="#{etl.cron.help.col.expr}">Cron expression</th>
+            </tr>
+            </thead>
+            <tbody>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.every30m}">Every 30 minutes</td>
+                <td><span class="mono">0 0/30 * * * ?</span></td>
+            </tr>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.every3h}">Every 3 hours</td>
+                <td><span class="mono">0 0 0/3 * * ?</span></td>
+            </tr>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.daily1}">Daily at 01:00</td>
+                <td><span class="mono">0 0 1 * * ?</span></td>
+            </tr>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.weeklyMon10}">Mondays at 10:00</td>
+                <td><span class="mono">0 0 10 ? * MON</span></td>
+            </tr>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.monthly1}">1st of each month at 01:00</td>
+                <td><span class="mono">0 0 1 1 * ?</span></td>
+            </tr>
+            <tr>
+                <td th:text="#{etl.cron.help.scene.yearlyJan1}">January 1st at 01:00</td>
+                <td><span class="mono">0 0 1 1 JAN ?</span></td>
+            </tr>
+            </tbody>
+        </table>
+        <p class="help small muted" th:text="#{project.cron.help.notes}">Notes</p>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost btn-sm"
+                    data-close-modal="project-cron-help-modal"
+                    th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
 </body>
 </html>

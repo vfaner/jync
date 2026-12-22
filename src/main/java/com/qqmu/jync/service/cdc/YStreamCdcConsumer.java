@@ -878,12 +878,24 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
         switch (operation) {
             case INSERT:
+                if (after == null || !hasKey(after, binding)) {
+                    skipWithoutKey(binding, operation);
+                    return;
+                }
+                if (!hasAllBindingColumns(after, binding)) {
+                    skipIncompleteImage(binding, operation, after);
+                    return;
+                }
                 buffer(binding, after, operation);
                 return;
             case UPDATE: {
                 Map<String, Object> image = postImage(binding, before, after);
                 if (!hasKey(image, binding)) {
                     skipWithoutKey(binding, operation);
+                    return;
+                }
+                if (!hasAllBindingColumns(image, binding)) {
+                    skipIncompleteImage(binding, operation, image);
                     return;
                 }
                 // A key move is a delete of the old key plus an upsert of the new image;
@@ -992,6 +1004,20 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         tx.upsert(binding, spilled, before);
     }
 
+    /** Whether the row carries every binding column, as a complete upsert image requires. */
+    private static boolean hasAllBindingColumns(Map<String, Object> row,
+                                                CdcTableBinding binding) {
+        if (row == null || row.isEmpty()) {
+            return false;
+        }
+        for (String column : binding.columnNames()) {
+            if (!row.containsKey(column)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Whether the image carries every primary-key column — without it the row has no identity. */
     private static boolean hasKey(Map<String, Object> row, CdcTableBinding binding) {
         for (String pk : binding.pkNames()) {
@@ -1018,6 +1044,29 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         log.warn("YStream {} row of {}.{} carries no primary-key image; skipping it — check"
                 + " the table's (ALL) COLUMNS supplemental logging",
                 operation, binding.getDatabase(), binding.getTable());
+    }
+
+    private void skipIncompleteImage(CdcTableBinding binding, Operation operation,
+                                     Map<String, Object> row) {
+        stats.addSkippedUnsupported(1);
+        String key = "incomplete\u0000" + binding.getDatabase() + '\u0000'
+                + binding.getTable() + '\u0000' + operation;
+        long now = clock.getAsLong();
+        Long last = unmappableWarnedAt.get(key);
+        if (last != null && now - last < UNMAPPABLE_WARN_INTERVAL_MS) {
+            return;
+        }
+        unmappableWarnedAt.put(key, now);
+        List<String> missing = new ArrayList<>();
+        for (String column : binding.columnNames()) {
+            if (row == null || !row.containsKey(column)) {
+                missing.add(column);
+            }
+        }
+        log.warn("YStream {} row of {}.{} is missing column(s) {}; skipping it — the row"
+                        + " image is narrower than the target binding, check the table's"
+                        + " (ALL) COLUMNS supplemental logging",
+                operation, binding.getDatabase(), binding.getTable(), missing);
     }
 
     /** Test seam: the warning throttle reads this clock. */
@@ -1069,6 +1118,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         // Commit pre-DDL transactions while their bindings are still valid; mixing them
         // with post-DDL rows in one group can apply an old-binding DELETE after a
         // new-binding UPSERT, deleting a row the source still has.
+        flushOpenTransactionBeforeDdl();
         flushGroupNow();
         stats.addSkippedDdl(1);
         log.warn("YStream DDL on {} skipped (Jync does not apply source DDL); cached columns"
@@ -1088,6 +1138,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                     + " binding", qualifier(event));
             return;
         }
+        flushOpenTransactionBeforeDdl();
         flushGroupNow();
         boolean restartIdentity = event.ddlText() != null
                 && event.ddlText().toUpperCase(java.util.Locale.ROOT)
@@ -1097,6 +1148,24 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         truncate.truncate(binding, restartIdentity);
         YStreamPosition position = event.position() != null ? event.position() : lastSeen;
         applyCommitted(truncate, position);
+    }
+
+    /**
+     * Folds a source transaction still buffered when a DDL/TRUNCATE event arrives into the
+     * pre-DDL group. The event's own position is deliberately not used: advancing to it
+     * before the DDL applies would let a crash skip the truncate/drop.
+     */
+    private void flushOpenTransactionBeforeDdl() throws SQLException {
+        if (tx.isEmpty()) {
+            return;
+        }
+        CdcTransactionBuffer open = tx.take();
+        sourceTransactionOpen = false;
+        if (groupWindow == null) {
+            applyCommitted(open, null);
+            return;
+        }
+        groupWindow.add(open);
     }
 
     /**

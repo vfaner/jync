@@ -57,7 +57,7 @@ SHOW BINARY LOGS;
 
 ### 2. 调 CDC 回放批量 `sync.cdc.apply-batch-size`
 
-CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`（`application.yml` / 启动参数，默认 2000；设为 0 时才回落到 `sync.batch-size`）。它不在系统配置页的热调白名单里，也**不由 AI 助手修改**，需要改配置文件/启动参数并重启消费者后生效；`sync.batch-size`（默认 500）只影响增量轮询，以及 `apply-batch-size=0` 时的回退值。项目级 `batchSize` 只影响全量/轮询，不影响 CDC。
+CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`（默认 2000；设为 0 时回落到 `sync.batch-size`）。它已在系统配置页「性能参数」与 AI 助手 `update_system_params` 的 26 项热调白名单内，保存后对运行中 CDC 消费者的下一批生效；`sync.batch-size`（默认 500）只影响增量轮询，以及 `apply-batch-size=0` 时的回退值。项目级 `batchSize` 只影响全量/轮询，不影响 CDC。
 
 建议从 500 → 1000 → 2000 小步调整（压测或低峰期），每次观察：
 
@@ -68,7 +68,7 @@ CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`�
 
 不要一次调到 20000。批量越大，目标单笔事务越大，失败重放和锁持有时间也越长；CDC 仍按源事务分批提交，事务缓冲和每批字节预算继续限制内存。目标已经接近 IO/CPU 上限时，调大 batch 可能更慢。
 
-如果在管理员可用的热调参数里调 `sync.batch-size`（系统管理 → 系统配置或 AI 助手 `update_system_params`），只会改变轮询/全量相关批量与 `apply-batch-size=0` 时的回退，不会改变默认配置下正在运行的 CDC 消费者批量。
+如果在性能参数里调 `sync.batch-size`（系统管理 → 系统配置或 AI 助手 `update_system_params`），只会改变轮询/全量相关批量与 `apply-batch-size=0` 时的回退；CDC 回放批量请直接调 `sync.cdc.apply-batch-size`。
 
 ### 3. 目标端检查
 
@@ -81,7 +81,7 @@ CDC 回放使用独立的**目标端 JDBC 批量** `sync.cdc.apply-batch-size`�
 ### 4. 源端检查
 
 - 峰值事务数、单事务行数/字节数；
-- 是否存在大量超大事务；超大事务先按 `sync.cdc.auto-escalate-too-large` 自动抬升上限（有界）重放，到硬顶仍超出才按 `sync.cdc.max-transaction-rows` / `max-transaction-bytes` 停车；
+- 是否存在大量超大事务；超大事务先按 `sync.cdc.auto-escalate-too-large` 按观测行数/字节包络自动抬升上限（仅当另一维度会成为瓶颈时联动；每笔最多两次，上限受 `auto-escalate-max-heap-percent` 约束，默认堆的 25%）并重放，到硬顶仍超出才按 `sync.cdc.max-transaction-rows` / `max-transaction-bytes` 停车。如果停在了自动抬升上限，需同时增大 `max-transaction-bytes` 和 JVM 堆，或在源端拆分事务/改轮询；自动抬升值重启或重建基线后恢复配置值；
 - binlog 压缩、网络带宽、代理空闲超时；
 - 不要在同一源库上运行多个 Jync 消费者；确认当前消费者在哪个节点持锁。
 
@@ -145,13 +145,14 @@ Jync 默认**每个 CDC 项目单消费者线程**，但已内置多种跨事务
 把这个任务的轮询批量调到 2000，观察下一轮耗时
 ```
 
-助手会调用 `update_system_params` 生成确认卡（仅限 19 项热调系统性能参数，包括 `sync.batch-size`、`sync.full-load-batch-size`、`sync.fetch-size`、`sync.full-load-fetch-size`、`sync.chunk-size`、`sync.chunk-target-bytes`、`sync.adaptive-chunk-size`、`sync.min-adaptive-chunk-size`、`sync.max-retries`、`sync.full-load-parallelism`、`sync.max-concurrent-tables`、`sync.max-pool-size`、`sync.fanout.max-targets`、`sync.cdc.jdbc-parallel-apply`、`sync.cdc.jdbc-parallel-apply-workers`、`sync.incremental-parallel-min-rows`、`sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、`sync.etl.batch-parallelism`）。确认后：
+助手会调用 `update_system_params` 生成确认卡（仅限 26 项热调系统性能参数：`sync.batch-size`、`sync.full-load-batch-size`、`sync.fetch-size`、`sync.full-load-fetch-size`、`sync.chunk-size`、`sync.chunk-target-bytes`、`sync.adaptive-chunk-size`、`sync.min-adaptive-chunk-size`、`sync.small-table-fast-path-rows`、`sync.small-table-fast-path-max-bytes`、`sync.same-instance-chunk-max-rows`、`sync.same-instance-chunk-target-bytes`、`sync.bulk-merge-min-rows`、`sync.structure-interval-ms`、`sync.max-retries`、`sync.full-load-parallelism`、`sync.max-concurrent-tables`、`sync.max-pool-size`、`sync.fanout.max-targets`、`sync.cdc.jdbc-parallel-apply`、`sync.cdc.jdbc-parallel-apply-workers`、`sync.cdc.apply-batch-size`、`sync.incremental-parallel-min-rows`、`sync.incremental-pg-copy-min-rows`、`sync.incremental-bulk-min-rows`、`sync.etl.batch-parallelism`）。确认后：
 
 - 本节点保存后，轮询/全量相关参数在下一轮/后续同步轮次生效；
 - 其他节点约 30 秒收敛；
+- `sync.cdc.apply-batch-size` 对运行中 CDC 的下一批生效；
 - `sync.cdc.jdbc-parallel-apply*` 只对之后启动/重启的 CDC 消费者生效。
 
-CDC 回放批量 `sync.cdc.apply-batch-size` 不在助手的可修改范围内，助手只能建议属性名、取值与需要重启。助手不会自动反复调参；每次只建议一项改动，并要求观察批量耗时、事件延迟和目标错误后再决定下一步。
+助手不会自动反复调参；每次只建议一项改动，并要求观察批量耗时、事件延迟和目标错误后再决定下一步。
 
 ## PURGED 处置清单
 
