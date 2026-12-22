@@ -130,7 +130,7 @@ public class SyncContextFactory {
         int fullLoadFetchSize = resolveFullLoadFetchSize();
         int fullLoadParallelism = resolveFullLoadParallelism(config, source, target);
 
-        return SyncContext.builder()
+        SyncContext context = SyncContext.builder()
                 .project(project)
                 .config(config)
                 .sourceConfig(source)
@@ -150,10 +150,10 @@ public class SyncContextFactory {
                 // target folds bare names by default (applyTargetDialectOptions).
                 .sourceDialect(dialectFactory.forType(source.getType(), sourceMajorVersion,
                                 sourceFamily).withPreserveIdentifierCase(true))
-                .targetDialect(applyTargetDialectOptions(
+                .targetDialect(isolatedTargetDialect(applyTargetDialectOptions(
                         dialectFactory.forType(target.getType(), targetMajorVersion,
                                 targetFamily),
-                        config))
+                        config)))
                 .batchSize(batchSize)
                 .fullLoadBatchSize(fullLoadBatchSize)
                 .fullLoadFetchSize(fullLoadFetchSize)
@@ -177,6 +177,13 @@ public class SyncContextFactory {
                     }
                 })
                 .build();
+        if (dataSourceManager != null) {
+            // Every JDBC-target context must agree on the physical target spelling before
+            // any service reads config.targetTableName() or builds a catalog lookup.
+            com.qqmu.jync.service.sync.TargetTableCaseResolver.pinForContext(
+                    context, dataSourceManager);
+        }
+        return context;
     }
 
     /**
@@ -295,7 +302,7 @@ public class SyncContextFactory {
         MetadataReader targetReader = readerFactory.forType(target.getType(), targetFamily);
         Integer targetMajorVersion = targetFamily == DatabaseType.DialectFamily.ORACLE
                 ? resolveDialectVersion(target) : serverVersionResolver.majorVersion(target);
-        return SyncContext.builder()
+        SyncContext context = SyncContext.builder()
                 .project(project)
                 .config(config)
                 .targetConfig(target)
@@ -303,9 +310,9 @@ public class SyncContextFactory {
                 .targetFamily(targetFamily)
                 .targetSchema(resolveSchema(target, targetReader))
                 .targetReader(targetReader)
-                .targetDialect(applyTargetDialectOptions(
+                .targetDialect(isolatedTargetDialect(applyTargetDialectOptions(
                         dialectFactory.forType(target.getType(), targetMajorVersion,
-                                targetFamily), config))
+                                targetFamily), config)))
                 .batchSize(properties.getBatchSize())
                 .lockOwner(lockOwner)
                 .lockRenewer(lockRenewer)
@@ -322,6 +329,11 @@ public class SyncContextFactory {
                     }
                 })
                 .build();
+        if (dataSourceManager != null) {
+            com.qqmu.jync.service.sync.TargetTableCaseResolver.pinForContext(
+                    context, dataSourceManager);
+        }
+        return context;
     }
 
     /** Hard ceiling on a full-load batch: a statement must stay small whatever is configured. */
@@ -540,5 +552,17 @@ public class SyncContextFactory {
         } catch (Exception e) {
             throw new IllegalStateException("Could not serialize sync config", e);
         }
+    }
+
+    /**
+     * Contexts pin adopted exact target spellings on their dialect, so the context gets its
+     * own copy instead of mutating a Spring-managed shared dialect instance.
+     */
+    private static SqlDialect isolatedTargetDialect(SqlDialect dialect) {
+        if (dialect == null) {
+            return null;
+        }
+        SqlDialect copy = dialect.isolatedCopy();
+        return copy == null ? dialect : copy;
     }
 }

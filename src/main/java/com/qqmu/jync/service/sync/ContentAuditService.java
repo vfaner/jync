@@ -279,13 +279,13 @@ public class ContentAuditService {
         String targetTable = ctx.getConfig().targetTableName(tableName);
         Map<String, String> targetNames = TargetTableVerifier.columnNamesByUpperName(targetConn,
                 ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
-                ctx.targetPreservesIdentifierCase());
+                ctx.targetPreservesIdentifierCase(targetTable));
         if (targetNames.isEmpty()) {
             return TableContentAudit.skipped(tableName, "target-missing", elapsed(started));
         }
         if (!TargetTableVerifier.missingColumns(targetConn, ctx.getTargetSchema(), targetTable,
                 table, ctx.effectiveTargetType(),
-                ctx.targetPreservesIdentifierCase()).isEmpty()) {
+                ctx.targetPreservesIdentifierCase(targetTable)).isEmpty()) {
             return TableContentAudit.skipped(tableName, "target-missing-columns",
                     elapsed(started));
         }
@@ -419,7 +419,7 @@ public class ContentAuditService {
         Set<String> excluded = new HashSet<>();
         for (String column : TargetTableVerifier.uncomparableColumns(targetConn,
                 ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(), candidates,
-                ctx.targetPreservesIdentifierCase())) {
+                ctx.targetPreservesIdentifierCase(targetTable))) {
             excluded.add(column.toUpperCase(Locale.ROOT));
         }
         // A generated/computed target column is never written: the target computes it, and
@@ -428,7 +428,7 @@ public class ContentAuditService {
         try {
             for (String column : TargetTableVerifier.generatedColumnsByUpperName(targetConn,
                     ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
-                    ctx.targetPreservesIdentifierCase())) {
+                    ctx.targetPreservesIdentifierCase(targetTable))) {
                 excluded.add(column.toUpperCase(Locale.ROOT));
             }
         } catch (SQLException | RuntimeException ignored) {

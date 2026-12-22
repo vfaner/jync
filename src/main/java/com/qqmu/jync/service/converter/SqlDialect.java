@@ -342,6 +342,28 @@ public interface SqlDialect {
     }
 
     /**
+     * Pins one target object spelling exactly as the catalog stores it, bypassing the
+     * dialect's bare-identifier folding for that name. Used when a case-folded target
+     * already holds the table under a different spelling (for example a quoted lower-case
+     * name) and Jync adopts that physical object instead of creating a case twin.
+     */
+    /**
+     * A per-context dialect instance. Contexts pin adopted physical target spellings on
+     * their dialect, so a Spring-managed shared dialect must not be mutated directly.
+     */
+    default SqlDialect isolatedCopy() {
+        return this;
+    }
+
+    default void preserveExactTargetIdentifier(String name) {
+    }
+
+    /** Whether {@link #preserveExactTargetIdentifier(String)} pinned this exact spelling. */
+    default boolean isExactTargetIdentifier(String name) {
+        return false;
+    }
+
+    /**
      * Whether this dialect writes the column with the target's own auto-increment attribute
      * (DM8's {@code AUTO_INCREMENT}) rather than the sequence+trigger emulation. Callers use
      * it to decide that no post-load reseed is needed — after checking the target dictionary,

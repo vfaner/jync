@@ -936,6 +936,11 @@ public final class LogMinerCdcConsumer implements ManagedCdcConsumer {
                         // branch also clears the window counters and releases spilled LOBs.
                         flushGroup(projectId, groupCsn, group, budget);
                         groupCsn = -1L;
+                        // The DDL auto-committed: the next DML row starts a fresh source
+                        // transaction. Leaving the old currentCsn here makes that row fold
+                        // an empty transaction into the next group and overwrite groupCsn
+                        // with the pre-DDL commit before the new CSN is recorded.
+                        currentCsn = -1L;
                     }
                     supplier.invalidate(rowOwner, row.tableName);
                     continue;

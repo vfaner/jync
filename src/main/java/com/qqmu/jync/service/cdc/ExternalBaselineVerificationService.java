@@ -272,12 +272,12 @@ public class ExternalBaselineVerificationService {
         }
         try {
             if (!TargetTableVerifier.tableExists(target, ctx.getTargetSchema(), targetTable,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase())) {
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable))) {
                 return sourceTable + ": target table " + targetTable + " is missing";
             }
             String incompatibility = TargetTableVerifier.verify(target, ctx.getTargetSchema(),
                     targetTable, sourceMeta, ctx.effectiveTargetType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
             return incompatibility == null ? null : sourceTable + ": " + incompatibility;
         } catch (SQLException | RuntimeException e) {
             return sourceTable + ": target metadata unavailable (" + messageOf(e) + ")";

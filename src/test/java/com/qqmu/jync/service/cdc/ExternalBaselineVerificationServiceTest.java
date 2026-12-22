@@ -2,6 +2,7 @@ package com.qqmu.jync.service.cdc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
@@ -188,7 +189,7 @@ class ExternalBaselineVerificationServiceTest {
         when(ctx.getSourceReader()).thenReturn(reader);
         when(ctx.getConfig()).thenReturn(new SyncConfig());
         when(ctx.effectiveTargetType()).thenReturn(DatabaseType.H2);
-        when(ctx.targetPreservesIdentifierCase()).thenReturn(false);
+        lenient().when(ctx.targetPreservesIdentifierCase(anyString())).thenReturn(false);
         return ctx;
     }
 }

@@ -159,8 +159,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * this explicit state — never a default for an unknown/restarted CI — allows clamping
      * when min_lsn is above the watermark.
      */
-    private final Set<String> knownEmptyCaptureInstances =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> knownEmptyCaptureInstances =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** CDC cleanup retention (minutes), cached for this consumer run; 0 = not read yet. */
+    private volatile long cdcCleanupRetentionMinutes;
     /** schema.table -> lower-case computed column names excluded from the binding. */
     private final Map<String, Set<String>> computedColumnsByTable =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -825,8 +827,30 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                             && fromCanonical != null
                             && startCanonical.compareTo(fromCanonical) > 0;
                     boolean freshOrUnobserved = startCanonical != null
-                            && (startsAboveWatermark
-                                || knownEmptyCaptureInstances.contains(ci.captureInstance));
+                            && startsAboveWatermark;
+                    Long emptyObservedAt = knownEmptyCaptureInstances.get(ci.captureInstance);
+                    if (!freshOrUnobserved && startCanonical != null
+                            && emptyObservedAt != null) {
+                        long retentionMs = cleanupRetentionMinutes(conn) * 60_000L;
+                        long ageMs = Math.max(0L, System.currentTimeMillis() - emptyObservedAt);
+                        if (minLsn == null || retentionMs <= 0L || ageMs <= retentionMs) {
+                            // Still inside the source's CDC cleanup retention window: rows
+                            // captured after the empty observation cannot have been purged,
+                            // so min_lsn above the watermark is this instance's first row.
+                            freshOrUnobserved = true;
+                        } else {
+                            // We were away longer than the cleanup retention. min_lsn may
+                            // now be the first retained row after intermediate rows were
+                            // deleted; never clamp past that interval silently.
+                            knownEmptyCaptureInstances.remove(ci.captureInstance);
+                            log.warn("SQLServer CDC: capture instance {} was observed empty"
+                                    + " about {} minute(s) ago, beyond the CDC cleanup"
+                                    + " retention {} minute(s); treating its advanced"
+                                    + " min_lsn {} as potentially purged",
+                                    ci.captureInstance, ageMs / 60_000L,
+                                    cdcCleanupRetentionMinutes, minLsn);
+                        }
+                    }
                     if (freshOrUnobserved) {
                         // ① new CI. min_lsn is NULL while its change table holds no rows
                         // yet — start_lsn is then the lowest LSN the function accepts.
@@ -898,7 +922,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         // rejected — and there is nothing to read anyway. Skipping it is
                         // not a gap: the moment the capture job writes its first row the
                         // next cycle may clamp it inclusively at min_lsn.
-                        knownEmptyCaptureInstances.add(ci.captureInstance);
+                        knownEmptyCaptureInstances.put(ci.captureInstance, System.currentTimeMillis());
                         log.debug("SQLServer CDC: capture instance {} has no captured rows"
                                 + " yet (min_lsn is NULL); skipping it this cycle",
                                 ci.captureInstance);
@@ -1119,7 +1143,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         if (observedCaptureInstances.contains(ci.captureInstance)
-                || knownEmptyCaptureInstances.contains(ci.captureInstance)) {
+                || knownEmptyCaptureInstances.containsKey(ci.captureInstance)) {
             return;
         }
         String minLsn;
@@ -1134,7 +1158,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 && minCanonical.compareTo(fromCanonical) <= 0) {
             observedCaptureInstances.add(ci.captureInstance);
         } else {
-            knownEmptyCaptureInstances.add(ci.captureInstance);
+            knownEmptyCaptureInstances.put(ci.captureInstance, System.currentTimeMillis());
         }
     }
 
@@ -1598,6 +1622,35 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 return rs.next() ? rs.getString(1) : null;
             }
         }
+    }
+
+    /**
+     * The database's CDC cleanup retention in minutes. msdb may be unreadable for a
+     * low-privilege replication account; SQL Server's documented default (4320 = 3 days)
+     * is the safe fallback, and the answer is cached for the consumer run.
+     */
+    private long cleanupRetentionMinutes(Connection conn) {
+        long cached = cdcCleanupRetentionMinutes;
+        if (cached > 0) {
+            return cached;
+        }
+        long value = 4320L;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT retention FROM msdb.dbo.cdc_jobs"
+                        + " WHERE database_id = DB_ID() AND job_type = 'cleanup'");
+             ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+                long configured = rs.getLong(1);
+                if (!rs.wasNull() && configured > 0) {
+                    value = configured;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read SQL Server CDC cleanup retention; using default"
+                    + " {} minute(s): {}", value, e.toString());
+        }
+        cdcCleanupRetentionMinutes = value;
+        return value;
     }
 
     /**

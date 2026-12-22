@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -48,6 +49,15 @@ public class SyncConfig {
     private final SelectionIndex viewsLookup = new SelectionIndex();
     @JsonIgnore
     private final SelectionIndex proceduresLookup = new SelectionIndex();
+
+    /**
+     * Runtime-only physical target table spellings adopted from an existing case variant.
+     * Keyed by the configured target spelling (upper-cased); never persisted. A fresh
+     * config per context/cycle re-resolves from the target catalog when needed.
+     */
+    @JsonIgnore
+    @lombok.Getter(lombok.AccessLevel.NONE)
+    private final Map<String, String> targetTablePhysicalNames = new ConcurrentHashMap<>();
 
     /** Selected view names. Empty means all — or none when {@link #objectSelectionExplicit}. */
     private Set<String> views = new LinkedHashSet<>();
@@ -464,8 +474,43 @@ public class SyncConfig {
         return sourceTable;
     }
 
-    public String targetTableName(String sourceTable) {
+    /**
+     * The target table name after the project's mapping and identifier-case policy, before
+     * any runtime adoption of an existing physical case variant.
+     */
+    public String configuredTargetTableName(String sourceTable) {
         return targetIdentifierName(explicitTargetTableName(sourceTable));
+    }
+
+    public String targetTableName(String sourceTable) {
+        String configured = configuredTargetTableName(sourceTable);
+        if (configured == null) {
+            return null;
+        }
+        String physical = targetTablePhysicalNames.get(configured.toUpperCase(Locale.ROOT));
+        return physical != null ? physical : configured;
+    }
+
+    /** Adopts an existing physical target spelling that differs only by case from configured. */
+    public void rememberPhysicalTargetTableName(String configuredTarget, String physicalName) {
+        if (configuredTarget == null || physicalName == null || physicalName.isBlank()) {
+            return;
+        }
+        targetTablePhysicalNames.put(configuredTarget.toUpperCase(Locale.ROOT), physicalName);
+    }
+
+    /** Runtime-only physical target spelling, or null when none was adopted. */
+    public String adoptedPhysicalTargetTableName(String sourceTable) {
+        String configured = configuredTargetTableName(sourceTable);
+        return configured == null ? null
+                : targetTablePhysicalNames.get(configured.toUpperCase(Locale.ROOT));
+    }
+
+    /** Drops a previously adopted physical spelling so the configured name is used again. */
+    public void forgetPhysicalTargetTableName(String configuredTarget) {
+        if (configuredTarget != null) {
+            targetTablePhysicalNames.remove(configuredTarget.toUpperCase(Locale.ROOT));
+        }
     }
 
     /**

@@ -258,7 +258,7 @@ public class CdcTargetRepairService {
                     }
                 } else if (TargetTableVerifier.tableExists(target, ctx.getTargetSchema(),
                         targetTable, ctx.effectiveTargetType(),
-                        ctx.targetPreservesIdentifierCase())) {
+                        ctx.targetPreservesIdentifierCase(targetTable))) {
                     continue;
                 }
                 return new TargetProbe(new CdcTargetTableMissingException(sourceTable,
@@ -472,7 +472,7 @@ public class CdcTargetRepairService {
                 }
                 String targetTable = ctx.getConfig().targetTableName(sourceTable);
                 if (!TargetTableVerifier.tableExists(target, ctx.getTargetSchema(), targetTable,
-                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase())) {
+                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable))) {
                     missing.add(sourceTable);
                 }
             }
@@ -493,7 +493,7 @@ public class CdcTargetRepairService {
             for (String sourceTable : sourceTables) {
                 String targetTable = ctx.getConfig().targetTableName(sourceTable);
                 if (!TargetTableVerifier.tableExists(target, ctx.getTargetSchema(), targetTable,
-                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase())) {
+                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable))) {
                     stillMissing.add(targetTable);
                 }
             }

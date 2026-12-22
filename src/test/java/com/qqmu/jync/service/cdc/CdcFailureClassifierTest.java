@@ -34,11 +34,17 @@ class CdcFailureClassifierTest {
 
         assertThat(CdcFailureClassifier.classify(wrapped))
                 .isEqualTo(CdcFailureClassifier.Kind.AUTH_FAILURE);
-        // A missing V$ view is reported as ORA-00942; that is a grant, not a transient
-        // reconnect, and not a baseline purge.
+        // ORA-00942 is ambiguous (missing object or missing dictionary-view grant): park
+        // as a schema conflict, never as an auth-only verdict or a transient reconnect.
         assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
                 "ORA-00942: table or view does not exist")))
-                .isEqualTo(CdcFailureClassifier.Kind.AUTH_FAILURE);
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
+        // A wrapped ORA-00942 must not be mislabelled as an archive purge either.
+        assertThat(CdcFailureClassifier.classify(new java.sql.SQLException(
+                "LogMiner cannot add archive file '/arch/1.log' (missing, deleted or not"
+                        + " locally accessible on the source)",
+                new java.sql.SQLException("ORA-00942: table or view does not exist"))))
+                .isEqualTo(CdcFailureClassifier.Kind.SCHEMA_CONFLICT);
     }
 
     @Test
@@ -111,6 +117,17 @@ class CdcFailureClassifierTest {
         assertThat(CdcFailureClassifier.classify(
                 new AuthenticationException("Access denied for user 'repl'@'10.0.0.2'")))
                 .isEqualTo(CdcFailureClassifier.Kind.AUTH_FAILURE);
+    }
+
+    @Test
+    void oversizedPacketWrappedInConnectionExceptionStillParks() {
+        java.sql.SQLException packet = new java.sql.SQLException(
+                "WRITE failed for batch: Packet for query is too large (16MB > max_allowed_packet)",
+                "08S01", 9999);
+        RuntimeException wrapped = new RuntimeException(
+                "Communications link failure", packet);
+        assertThat(CdcFailureClassifier.classify(wrapped))
+                .isEqualTo(CdcFailureClassifier.Kind.TRANSACTION_TOO_LARGE);
     }
 
     @Test

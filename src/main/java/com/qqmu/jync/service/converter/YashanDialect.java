@@ -23,6 +23,14 @@ final class YashanDialect extends OracleDialect {
     }
 
     @Override
+    public SqlDialect isolatedCopy() {
+        YashanDialect copy = new YashanDialect(majorVersion(), emptyStringAsLob(),
+                preservesIdentifierCase());
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
         YashanDialect copy = new YashanDialect(majorVersion, emptyStringAsLob(), preservesIdentifierCase());
         copy.targetIdentifierCase = targetIdentifierCase;

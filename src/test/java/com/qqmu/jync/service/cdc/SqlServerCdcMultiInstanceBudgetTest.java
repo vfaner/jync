@@ -81,6 +81,11 @@ class SqlServerCdcMultiInstanceBudgetTest {
         PreparedStatement ddlPs = mock(PreparedStatement.class);
         ResultSet ddlRs = emptyRs();
         when(ddlPs.executeQuery()).thenReturn(ddlRs);
+        PreparedStatement retentionPs = mock(PreparedStatement.class);
+        ResultSet retentionRs = mock(ResultSet.class);
+        when(retentionRs.next()).thenReturn(true);
+        when(retentionRs.getLong(1)).thenReturn(4320L);
+        when(retentionPs.executeQuery()).thenReturn(retentionRs);
         PreparedStatement lagPs = mock(PreparedStatement.class);
         ResultSet lagRs = emptyRs();
         when(lagPs.executeQuery()).thenReturn(lagRs);
@@ -90,6 +95,7 @@ class SqlServerCdcMultiInstanceBudgetTest {
             if (sql.contains("fn_cdc_get_max_lsn")) return maxPs;
             if (sql.contains("cdc.change_tables")) return discoveryPs;
             if (sql.contains("cdc.ddl_history")) return ddlPs;
+            if (sql.contains("msdb.dbo.cdc_jobs")) return retentionPs;
             if (sql.contains("cdc.lsn_time_mapping")) return lagPs;
             if (sql.contains("fn_cdc_get_all_changes_dbo_t1")) return t1Changes.statement();
             if (sql.contains("fn_cdc_get_all_changes_dbo_t2")) return t2Changes.statement();

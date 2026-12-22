@@ -103,6 +103,13 @@ public class MySqlDialect extends AbstractSqlDialect {
     }
 
     @Override
+    public SqlDialect isolatedCopy() {
+        MySqlDialect copy = new MySqlDialect(connectorJSentinel, majorVersion);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
         MySqlDialect copy = new MySqlDialect(connectorJSentinel, majorVersion);
         copy.targetIdentifierCase = targetIdentifierCase;

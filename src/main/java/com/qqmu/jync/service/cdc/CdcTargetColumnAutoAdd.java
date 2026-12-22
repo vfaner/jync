@@ -59,7 +59,7 @@ final class CdcTargetColumnAutoAdd {
         try (Connection target = ctx.getConnectionProvider().open(ctx.getTargetConfig())) {
             List<ColumnMeta> missing = TargetTableVerifier.missingColumns(target,
                     ctx.getTargetSchema(), binding.getTargetTable(), binding.getMeta(),
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(binding.getTargetTable()));
             if (missing.isEmpty()) {
                 return;
             }

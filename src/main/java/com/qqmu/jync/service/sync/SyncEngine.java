@@ -42,6 +42,7 @@ import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.monitor.ChangeDetector;
 import com.qqmu.jync.service.monitor.CursorStrategy;
 import com.qqmu.jync.service.monitor.CursorStrategyResolver;
+import com.qqmu.jync.service.task.FullLoadCapacity;
 import com.qqmu.jync.util.TargetTableVerifier;
 
 import lombok.extern.slf4j.Slf4j;
@@ -974,6 +975,8 @@ public class SyncEngine {
                 table.getName(), "Auto-created before data sync (target table missing)", table);
         StructureSyncService.ApplyOutcome outcome =
                 structureSync.apply(targetConn, createEvent, ctx);
+        // apply() may have adopted an existing case variant and pinned its physical spelling.
+        targetTable = ctx.getConfig().targetTableName(table.getName());
 
         // ApplyOutcome.applied：ok→true, skipped→false（detail是原因）, failed→false（error是原因）
         if (!outcome.applied && outcome.error != null) {
@@ -1065,7 +1068,7 @@ public class SyncEngine {
         String reason;
         try {
             reason = TargetTableVerifier.verify(targetConn, schema, targetTable, table,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable));
         } catch (SQLException e) {
             log.debug("Could not verify target table {} columns: {}", targetTable, e.getMessage());
             return true;
@@ -1099,7 +1102,7 @@ public class SyncEngine {
         try {
             List<String> extras = TargetTableVerifier.extraNotNullColumnsWithoutDefault(
                     targetConn, schema, targetTable, table, ctx.effectiveTargetType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
             if (!extras.isEmpty()) {
                 log.warn("Project '{}': target table {} has column(s) {} declared NOT NULL with"
                         + " no default that the source does not provide; inserts that omit them"
@@ -1163,7 +1166,7 @@ public class SyncEngine {
                                         String targetTable, SyncContext ctx) {
         try {
             return TargetTableVerifier.verify(targetConn, schema, targetTable, table,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable));
         } catch (SQLException e) {
             // 复核不了就以「可用」论处：这是安全网，驱动答不上来不该拦住同步。
             log.debug("Could not re-verify target table {} columns: {}", targetTable,
@@ -1448,8 +1451,11 @@ public class SyncEngine {
         try {
             try {
                 knownTargetTables = java.util.concurrent.ConcurrentHashMap.newKeySet();
-                for (String name : ctx.getTargetReader()
-                        .listTableNames(target, ctx.getTargetSchema())) {
+                List<String> listedTargets = ctx.getTargetReader()
+                        .listTableNames(target, ctx.getTargetSchema());
+                TargetTableCaseResolver.pinFromListing(ctx, listedTargets,
+                        sourceMeta.getTables().stream().map(TableMeta::getName).toList());
+                for (String name : listedTargets) {
                     knownTargetTables.add(ctx.existingTargetTableKey(name));
                 }
             } catch (SQLException e) {
@@ -1660,15 +1666,18 @@ public class SyncEngine {
                 ? properties.getFullLoadParallelism()
                 : ctx.getConfig().getFullLoadParallelism();
         int perTable = 1 + Math.max(1, tableParallelism);
-        int maxPool = Math.max(2, properties.getMaxPoolSize());
+        int sourcePool = FullLoadCapacity.poolSize(properties, ctx.getSourceConfig());
+        int targetPool = FullLoadCapacity.poolSize(properties, ctx.getTargetConfig());
         boolean shared = ctx.getSourceConfig() != null && ctx.getTargetConfig() != null
                 && ctx.getSourceConfig().getId() != null
                 && ctx.getSourceConfig().getId().equals(ctx.getTargetConfig().getId());
         // Distinct endpoints have one pool per side; a shared config has both sides plus
-        // both sides of every worker in the same pool.
+        // both sides of every worker in the same pool. Per-connection poolSize overrides
+        // must be honored, not just the global sync.max-pool-size.
         int byPool = shared
-                ? Math.max(0, (maxPool - 2) / (2 * perTable))
-                : Math.max(0, (maxPool - 1) / perTable);
+                ? Math.max(0, (Math.min(sourcePool, targetPool) - 2) / (2 * perTable))
+                : Math.max(0, Math.min((sourcePool - 1) / perTable,
+                        (targetPool - 1) / perTable));
         return Math.max(1, Math.min(configured, byPool));
     }
 
@@ -1740,11 +1749,20 @@ public class SyncEngine {
         SyncResult local = new SyncResult();
         try (Connection source = ctx.getConnectionProvider().openWaiting(ctx.getSourceConfig());
              Connection target = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig())) {
-            ctx.requireLease();
-            syncOneTable(table, source, target, ctx, local, blockedTables, knownTargetTables,
-                    auditBudget, progressByTable);
-            stateWriter.flushAdvances();
-            return new TableOutcome(local, null);
+            String targetTable = ctx.getConfig().targetTableName(table.getName());
+            boolean constraintsToggled =
+                    DataSyncService.disableWorkerConstraints(target, ctx, targetTable);
+            try {
+                ctx.requireLease();
+                syncOneTable(table, source, target, ctx, local, blockedTables,
+                        knownTargetTables, auditBudget, progressByTable);
+                stateWriter.flushAdvances();
+                return new TableOutcome(local, null);
+            } finally {
+                if (constraintsToggled) {
+                    DataSyncService.restoreWorkerConstraints(target, ctx, targetTable);
+                }
+            }
         } catch (StopRequestedException | LockLostException | PoolContentionException e) {
             FullLoadActivity.removeLive(ctx.projectId(), table.getName());
             return new TableOutcome(local, e);

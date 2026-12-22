@@ -61,6 +61,12 @@ public final class CdcFailureClassifier {
         if (hasTargetTableMissingCause(t)) {
             return Kind.TARGET_TABLE_MISSING;
         }
+        // A deterministic oversized packet/row can be wrapped by the driver in a
+        // connection-exception type (CommunicationsException / SQLState 08S01). Check it
+        // before the connectivity short-circuit or the project hot-loops replay forever.
+        if (hasOversizePacketCause(t)) {
+            return Kind.TRANSACTION_TOO_LARGE;
+        }
         // Transient connection loss / Oracle snapshot-too-old must win over our own wrapper
         // wording: a dropped source connection during ADD_LOGFILE or V$TRANSACTION has a
         // generic "LogMiner cannot ..." wrapper that would otherwise park as PURGED/AUTH.
@@ -73,6 +79,12 @@ public final class CdcFailureClassifier {
         // the operator told to rebuild a baseline that cannot fix the grant.
         if (hasAuthenticationCause(t)) {
             return Kind.AUTH_FAILURE;
+        }
+        // ORA-00942 is ambiguous (missing object or missing dictionary-view grant): never
+        // classify as a definite credential failure or let an archive wrapper turn it into
+        // PURGED; park with SCHEMA_CONFLICT so the raw Oracle error and object/grant check stay.
+        if (hasOra00942Cause(t)) {
+            return Kind.SCHEMA_CONFLICT;
         }
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
             String message = c.getMessage() == null
@@ -336,6 +348,60 @@ public final class CdcFailureClassifier {
         return Kind.TRANSIENT;
     }
 
+    /** Deterministic packet/record too large, even when wrapped in a connection exception. */
+    private static boolean hasOversizePacketCause(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String typeName = c.getClass().getName().toLowerCase(Locale.ROOT);
+            if (typeName.contains("packettoolargeexception")
+                    || typeName.contains("recordtoolargeexception")) {
+                return true;
+            }
+            if (c instanceof java.sql.SQLException sql) {
+                for (java.sql.SQLException link = sql; link != null;
+                     link = link.getNextException() == link ? null : link.getNextException()) {
+                    if (link.getErrorCode() == 1153) {
+                        return true;
+                    }
+                    String linkMessage = link.getMessage();
+                    if (linkMessage != null) {
+                        String low = linkMessage.toLowerCase(Locale.ROOT);
+                        if (low.contains("packet bigger than")
+                                || low.contains("max_allowed_packet")
+                                || low.contains("packet for query is too large")
+                                || low.contains("message size over max")
+                                || (low.contains("size over max")
+                                    && typeName.contains("mqclientexception"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            String message = c.getMessage();
+            if (message != null) {
+                String low = message.toLowerCase(Locale.ROOT);
+                if (low.contains("packet bigger than")
+                        || low.contains("max_allowed_packet")
+                        || low.contains("packet for query is too large")
+                        || low.contains("message size over max")
+                        || (low.contains("size over max")
+                            && typeName.contains("mqclientexception"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasOra00942Cause(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            String message = c.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("ora-00942")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Oracle codes whose remedy is a reconnect/session retry, never a permanent park. */
     private static boolean hasTransientOracleFailure(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
@@ -374,7 +440,6 @@ public final class CdcFailureClassifier {
                     || message.contains("ora-28000")
                     || message.contains("ora-28001")
                     || message.contains("ora-65040")
-                    || message.contains("ora-00942")
                     || message.contains("access denied")
                     || message.contains("login failed for user")
                     || message.contains("permission was denied")

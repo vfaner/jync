@@ -64,6 +64,43 @@ class FragmentNavigationRedirectFilterTest {
         assertThat(redirectFor("/etl/workflows/7")).isNull();
     }
 
+    @Test
+    void queryFragmentNavigationsDropOnlyTheFragmentParameter() throws Exception {
+        MockHttpServletRequest changeLogs =
+                new MockHttpServletRequest("GET", "/change-logs");
+        changeLogs.setQueryString("fragment=log-card&continue");
+        changeLogs.addHeader("Accept", "text/html");
+        MockHttpServletResponse logsResponse = new MockHttpServletResponse();
+
+        filter.doFilter(changeLogs, logsResponse, new MockFilterChain());
+
+        assertThat(logsResponse.getRedirectedUrl()).isEqualTo("/change-logs?continue");
+
+        MockHttpServletRequest etl = new MockHttpServletRequest("GET", "/etl");
+        etl.setQueryString("view=TASKS&fragment=etl-live");
+        etl.addHeader("Accept", "text/html");
+        MockHttpServletResponse etlResponse = new MockHttpServletResponse();
+
+        filter.doFilter(etl, etlResponse, new MockFilterChain());
+
+        assertThat(etlResponse.getRedirectedUrl()).isEqualTo("/etl?view=TASKS");
+    }
+
+    @Test
+    void aQueryFragmentPollStillReachesTheController() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/change-logs");
+        request.setQueryString("fragment=log-card");
+        request.addHeader("Accept", "*/*");
+        request.addHeader("Sec-Fetch-Mode", "cors");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(response.getRedirectedUrl()).isNull();
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
     private String redirectFor(String uri) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
         request.addHeader("Accept", "text/html");

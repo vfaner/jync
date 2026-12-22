@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -488,49 +487,31 @@ public class SyncPrecheckService {
                              List<PrecheckReport.Check> checks) {
         SyncConfig config = ctx.getConfig();
         DatabaseType targetType = ctx.effectiveTargetType();
-        Set<String> targetTableNames = null;
+        List<String> targetTableNames = null;
         if (ctx.targetQuotedIdentifiersCaseSensitive() && ctx.getTargetReader() != null) {
             try {
-                List<String> names = ctx.getTargetReader()
+                targetTableNames = ctx.getTargetReader()
                         .listTableNames(targetConn, ctx.getTargetSchema());
-                if (names != null) {
-                    targetTableNames = new HashSet<>(names);
-                }
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not list target tables for case-variant precheck: {}",
                         e.toString());
             }
+        }
+        if (targetTableNames != null) {
+            TargetTableCaseResolver.pinFromListing(ctx, targetTableNames,
+                    sourceMeta.getTables().stream()
+                            .filter(t -> config.includesTable(t.getName()))
+                            .map(TableMeta::getName)
+                            .toList());
         }
         for (TableMeta table : sourceMeta.getTables()) {
             if (!config.includesTable(table.getName())) {
                 continue;
             }
             String targetTable = config.targetTableName(table.getName());
-            String caseVariant = null;
-            String expectedPhysical = targetTable;
-            if (targetTableNames != null && ctx.getTargetDialect() != null) {
-                String physical = ctx.getTargetDialect().resolveTargetIdentifier(targetTable);
-                if (physical != null) {
-                    expectedPhysical = physical;
-                }
-                if (physical != null && !targetTableNames.contains(physical)) {
-                    for (String existing : targetTableNames) {
-                        if (existing != null && existing.equalsIgnoreCase(physical)) {
-                            caseVariant = existing;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (caseVariant != null) {
-                checks.add(error("target.table.caseConflict", "TABLE", table.getName(),
-                        "precheck.target.caseConflict",
-                        "existing " + caseVariant + ", expected " + expectedPhysical));
-                continue;
-            }
             try {
                 if (!TargetTableVerifier.tableExists(targetConn, ctx.getTargetSchema(),
-                        targetTable, targetType, ctx.targetPreservesIdentifierCase())) {
+                        targetTable, targetType, ctx.targetPreservesIdentifierCase(targetTable))) {
                     checks.add(new PrecheckReport.Check("target.table.missing",
                             config.isSyncStructure()
                                     ? PrecheckReport.Severity.WARN
@@ -547,7 +528,7 @@ public class SyncPrecheckService {
 
                 List<ColumnMeta> missing = TargetTableVerifier.missingColumns(targetConn,
                         ctx.getTargetSchema(), targetTable, table, targetType,
-                        ctx.targetPreservesIdentifierCase());
+                        ctx.targetPreservesIdentifierCase(targetTable));
                 if (!missing.isEmpty()) {
                     checks.add(new PrecheckReport.Check("target.table.columns",
                             config.isSyncStructure()
@@ -563,7 +544,7 @@ public class SyncPrecheckService {
 
                 String incompatible = TargetTableVerifier.verify(targetConn,
                         ctx.getTargetSchema(), targetTable, table, targetType,
-                        ctx.targetPreservesIdentifierCase());
+                        ctx.targetPreservesIdentifierCase(targetTable));
                 if (incompatible != null) {
                     checks.add(error("target.table.incompatible", "TABLE", table.getName(),
                             "precheck.target.incompatible", incompatible));
@@ -576,7 +557,7 @@ public class SyncPrecheckService {
                         .toList();
                 List<String> uncomparable = TargetTableVerifier.uncomparableColumns(targetConn,
                         ctx.getTargetSchema(), targetTable, targetType, comparable,
-                        ctx.targetPreservesIdentifierCase());
+                        ctx.targetPreservesIdentifierCase(targetTable));
                 if (!uncomparable.isEmpty()) {
                     checks.add(new PrecheckReport.Check("target.columns.uncomparable",
                             PrecheckReport.Severity.INFO, "TABLE", table.getName(),

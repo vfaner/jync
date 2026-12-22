@@ -105,5 +105,9 @@ class ExternalSessionSignInTest {
         assertThat(LoginRedirects.replayable("http://localhost/projects/1/cdc-card"))
                 .isEqualTo("/");
         assertThat(LoginRedirects.replayable("http://localhost/?denied")).isEqualTo("/");
+        assertThat(LoginRedirects.replayable("/change-logs?fragment=log-card&continue"))
+                .isEqualTo("/");
+        assertThat(LoginRedirects.replayable("/etl?fragment=etl-live&view=TASKS"))
+                .isEqualTo("/");
     }
 }

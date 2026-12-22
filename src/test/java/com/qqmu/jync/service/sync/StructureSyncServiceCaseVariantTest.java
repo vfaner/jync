@@ -48,6 +48,7 @@ class StructureSyncServiceCaseVariantTest {
         config.setTargetIdentifierCase(TargetIdentifierCase.LOWER);
         config.setTables(new java.util.LinkedHashSet<>(List.of("ORDERS")));
         config.setObjectSelectionExplicit(true);
+        config.setSyncStructure(false);
         return SyncContext.builder()
                 .project(project)
                 .config(config)
@@ -60,7 +61,7 @@ class StructureSyncServiceCaseVariantTest {
     }
 
     @Test
-    void refusesToCreateASecondTableDifferingOnlyByCase() throws Exception {
+    void adoptsAnExistingTableDifferingOnlyByCaseInsteadOfCreatingATwin() throws Exception {
         Connection target = mock(Connection.class);
         MetadataReader reader = mock(MetadataReader.class);
         when(reader.listTableNames(target, "PUBLIC")).thenReturn(List.of("ORDERS"));
@@ -71,12 +72,15 @@ class StructureSyncServiceCaseVariantTest {
                 ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "ORDERS", "create",
                         sourceTable()), ctx);
 
-        assertThat(outcome.applied).isFalse();
-        assertThat(outcome.error).contains("ORDERS").contains("orders");
+        assertThat(outcome.applied).isTrue();
+        assertThat(outcome.error).isNull();
+        assertThat(outcome.detail).contains("Table already present").contains("ORDERS");
+        assertThat(ctx.getConfig().targetTableName("ORDERS")).isEqualTo("ORDERS");
+        assertThat(ctx.targetPreservesIdentifierCase("ORDERS")).isTrue();
     }
 
     @Test
-    void oracleAutoFoldingAlsoRefusesAQuotedLowerCaseVariant() throws Exception {
+    void oracleAutoFoldingAdoptsAQuotedLowerCaseVariant() throws Exception {
         Connection target = mock(Connection.class);
         MetadataReader reader = mock(MetadataReader.class);
         when(reader.listTableNames(target, "PUBLIC")).thenReturn(List.of("orders"));
@@ -86,6 +90,7 @@ class StructureSyncServiceCaseVariantTest {
         SyncConfig config = new SyncConfig();
         config.setTables(new java.util.LinkedHashSet<>(List.of("orders")));
         config.setObjectSelectionExplicit(true);
+        config.setSyncStructure(false);
         SyncContext ctx = SyncContext.builder()
                 .project(project)
                 .config(config)
@@ -103,10 +108,13 @@ class StructureSyncServiceCaseVariantTest {
                 ChangeEvent.of(ObjectType.TABLE, ChangeType.CREATE, "orders", "create", source),
                 ctx);
 
-        assertThat(outcome.applied).isFalse();
-        assertThat(outcome.error).contains("orders").contains("ORDERS");
-        assertThat(ctx.existingTargetTableKey("orders")).isEqualTo("orders");
-        assertThat(ctx.targetTableKey("orders")).isEqualTo("ORDERS");
+        assertThat(outcome.applied).isTrue();
+        assertThat(outcome.error).isNull();
+        assertThat(outcome.detail).contains("orders");
+        assertThat(ctx.getConfig().targetTableName("orders")).isEqualTo("orders");
+        assertThat(ctx.targetPreservesIdentifierCase("orders")).isTrue();
+        assertThat(ctx.targetTableKey("orders")).isEqualTo("orders");
+        assertThat(ctx.getTargetDialect().quoteIdentifier("orders")).isEqualTo("\"orders\"");
     }
 
     @Test

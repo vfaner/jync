@@ -32,6 +32,10 @@ public abstract class AbstractSqlDialect implements SqlDialect {
     /** Target table/column/index identifier case policy; AUTO leaves dialect defaults. */
     protected TargetIdentifierCase targetIdentifierCase = TargetIdentifierCase.AUTO;
 
+    /** Physical target spellings that must bypass bare-name folding, e.g. adopted case variants. */
+    private final java.util.Set<String> exactTargetIdentifiers =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /**
      * A whole default of the form {@code nextval(...)} (optionally with a trailing cast).
      * Anchored on purpose: a literal default such as {@code 'nextval(foo)'} merely contains
@@ -66,7 +70,7 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (isSafelyWrapped(name, q)) {
             return name;
         }
-        String base = applyCasePolicy
+        String base = applyCasePolicy && !isExactTargetIdentifier(name)
                 ? targetIdentifierCase.apply(name) : name;
         // Any other embedded quote char is doubled, which is how every symmetric-quote
         // product escapes it inside a quoted identifier. Stripping it instead would
@@ -149,7 +153,33 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (name == null) {
             return null;
         }
+        if (isExactTargetIdentifier(name)) {
+            return name;
+        }
         return normalizeBareIdentifier(targetIdentifierCase.apply(name));
+    }
+
+    @Override
+    public SqlDialect isolatedCopy() {
+        try {
+            AbstractSqlDialect copy = getClass().getDeclaredConstructor().newInstance();
+            copy.targetIdentifierCase = targetIdentifierCase;
+            return copy;
+        } catch (ReflectiveOperationException e) {
+            return this;
+        }
+    }
+
+    @Override
+    public void preserveExactTargetIdentifier(String name) {
+        if (name != null && !name.isBlank()) {
+            exactTargetIdentifiers.add(name);
+        }
+    }
+
+    @Override
+    public boolean isExactTargetIdentifier(String name) {
+        return name != null && exactTargetIdentifiers.contains(name);
     }
 
     protected abstract char quoteChar();

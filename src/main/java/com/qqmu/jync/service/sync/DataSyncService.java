@@ -2560,11 +2560,16 @@ public class DataSyncService {
                 futures.add(pool.submit(() -> {
                     Connection src = null;
                     Connection tgt = null;
+                    boolean constraintsToggled = false;
                     try {
                         src = ctx.getConnectionProvider().openWaiting(ctx.getSourceConfig());
                         tgt = ctx.getConnectionProvider().openWaiting(ctx.getTargetConfig());
+                        constraintsToggled = disableWorkerConstraints(tgt, ctx, targetTable);
                         return worker.copy(src, tgt, range);
                     } finally {
+                        if (constraintsToggled) {
+                            restoreWorkerConstraints(tgt, ctx, targetTable);
+                        }
                         closeQuietly(src);
                         closeQuietly(tgt);
                     }
@@ -4204,7 +4209,7 @@ public class DataSyncService {
      * session-scoped and cheap; SQL Server's is persistent DDL and stays on the cycle
      * connection path only.
      */
-    private boolean disableWorkerConstraints(Connection target, SyncContext ctx,
+    static boolean disableWorkerConstraints(Connection target, SyncContext ctx,
                                              String targetTable) {
         if (ctx.getConfig() == null || !ctx.getConfig().isDisableTargetConstraints()
                 || ctx.resolveTargetFamily() != DatabaseType.DialectFamily.MYSQL
@@ -4223,7 +4228,7 @@ public class DataSyncService {
     }
 
     /** Best-effort restore before the worker connection returns to the pool. */
-    private void restoreWorkerConstraints(Connection target, SyncContext ctx,
+    static void restoreWorkerConstraints(Connection target, SyncContext ctx,
                                           String targetTable) {
         try {
             if (target.isClosed()) {
@@ -6653,15 +6658,24 @@ public class DataSyncService {
                 }
                 affected = ps.executeUpdate();
             }
-            long rows;
-            long changed;
-            if (mysqlFamily) {
-                rows = countIncrementalWindow(targetConn, windowSql, params, targetDialect);
-                changed = Math.min(rows, Math.max(0L, affected));
-            } else {
-                changed = Math.max(0L, affected);
-                rows = changed;
+            // Read rows and changed rows are different numbers on every product: a
+            // replayed unchanged row still counts as read (the safety-lag cap keys off it)
+            // while affected reports zero. Count only when the count can change the cap
+            // decision (bounded window) and do it on the source connection, so a target
+            // account without SELECT on the source schema cannot roll back a successful DML.
+            long rawChanged = Math.max(0L, affected);
+            long rows = rawChanged;
+            long lagCap = properties.getSafetyLagMaxRows();
+            if (lagCap > 0 && rawChanged <= lagCap) {
+                try {
+                    rows = countIncrementalWindow(sourceConn, windowSql, params,
+                            ctx.getSourceDialect());
+                } catch (SQLException | RuntimeException countFailed) {
+                    log.debug("Could not count incremental window of {} for read stats: {}",
+                            table.getName(), countFailed.toString());
+                }
             }
+            long changed = Math.min(rows, rawChanged);
             long elapsed = System.nanoTime() - start;
             releaseSavepointQuietly(targetConn, savepoint);
             savepoint = null;
@@ -8083,7 +8097,7 @@ public class DataSyncService {
         try {
             targetColumns = TargetTableVerifier.columnsSnapshot(targetConn,
                     ctx.getTargetSchema(), targetTable, targetType,
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
         } catch (SQLException | RuntimeException e) {
             return null;
         }
@@ -8106,7 +8120,7 @@ public class DataSyncService {
             TargetTableVerifier.TargetColumnSnapshot targetColumn =
                     targetColumns.get(targetName.toUpperCase(java.util.Locale.ROOT));
             if (targetColumn == null || targetColumn.generated()
-                    || !serverCopyCompatibleType(column, targetColumn)) {
+                    || !serverCopyCompatibleType(column, targetColumn, sourceType, targetType)) {
                 return null;
             }
             if (targetNames.size() > 0) {
@@ -8146,14 +8160,30 @@ public class DataSyncService {
                 List.copyOf(pkTypes), List.copyOf(pkTypeNames));
     }
 
-    private static boolean serverCopyCompatibleType(ColumnMeta source,
-                                                    TargetTableVerifier.TargetColumnSnapshot target) {
+    /**
+     * Whether a source column can be loaded straight into the target column by the
+     * same-instance server-side path. MySQL → MySQL deliberately creates a source
+     * {@code TIMESTAMP} as {@code DATETIME} (to keep the session wall-clock value from being
+     * reinterpreted by the target session time zone), so that one normalized pair must be
+     * accepted here or every table carrying a TIMESTAMP column loses the fast path.
+     */
+    static boolean serverCopyCompatibleType(ColumnMeta source,
+                                            TargetTableVerifier.TargetColumnSnapshot target,
+                                            DatabaseType sourceDbType,
+                                            DatabaseType targetDbType) {
         if (source.getJdbcType() != target.jdbcType()) {
             return false;
         }
         String sourceType = canonicalServerCopyType(source.getTypeName());
         String targetTypeName = canonicalServerCopyType(target.typeName());
-        if (sourceType.isEmpty() || !sourceType.equals(targetTypeName)) {
+        if (sourceType.isEmpty()) {
+            return false;
+        }
+        boolean mysqlTimestampToDatetime = sourceDbType != null && targetDbType != null
+                && sourceDbType.getFamily() == DatabaseType.DialectFamily.MYSQL
+                && targetDbType.getFamily() == DatabaseType.DialectFamily.MYSQL
+                && "timestamp".equals(sourceType) && "datetime".equals(targetTypeName);
+        if (!sourceType.equals(targetTypeName) && !mysqlTimestampToDatetime) {
             return false;
         }
         return switch (source.getJdbcType()) {
@@ -8256,7 +8286,7 @@ public class DataSyncService {
                 + String.valueOf(table.getName()).toUpperCase(java.util.Locale.ROOT) + "|"
                 + String.valueOf(targetTable).toUpperCase(java.util.Locale.ROOT) + "|"
                 + String.valueOf(ctx.getTargetSchema()) + "|" + sourceType + "|" + targetType
-                + "|" + ctx.targetPreservesIdentifierCase() + "|"
+                + "|" + ctx.targetPreservesIdentifierCase(targetTable) + "|"
                 + String.join(",", pkColumns) + "|" + signature;
     }
 
@@ -8281,7 +8311,7 @@ public class DataSyncService {
         try {
             targetColumns = TargetTableVerifier.columnsSnapshot(targetConn,
                     ctx.getTargetSchema(), targetTable, targetType,
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
         } catch (SQLException | RuntimeException e) {
             return null;
         }
@@ -9417,7 +9447,7 @@ public class DataSyncService {
         try {
             Map<String, String> actual = TargetTableVerifier.actualColumnNames(targetConn,
                     ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
             targetColumnSpellings.put(key, actual);
             return actual;
         } catch (SQLException | RuntimeException e) {
@@ -9475,7 +9505,7 @@ public class DataSyncService {
         try {
             List<String> uncomparable = TargetTableVerifier.uncomparableColumns(targetConn,
                     ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(), nonKey,
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(targetTable));
             if (!uncomparable.isEmpty()) {
                 log.debug("Target table {} column(s) {} cannot be compared, so Jync rewrites a"
                         + " replayed row even when nothing changed", targetTable, uncomparable);
@@ -9633,7 +9663,7 @@ public class DataSyncService {
             try {
                 names = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
                         ctx.getTargetSchema(), targetTable,
-                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+                        ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable));
             } catch (SQLException | RuntimeException e) {
                 log.debug("Could not read the target generated columns of {} ({}); they stay"
                         + " in the write list", targetTable, e.toString());
@@ -9688,7 +9718,7 @@ public class DataSyncService {
         try {
             columns = TargetTableVerifier.columnsSnapshot(targetConn,
                     ctx.getTargetSchema(), targetTable,
-                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase());
+                    ctx.effectiveTargetType(), ctx.targetPreservesIdentifierCase(targetTable));
         } catch (SQLException | RuntimeException e) {
             log.debug("Could not snapshot the target columns of {} ({}); keeping the"
                     + " previous write decisions", targetTable, e.toString());
@@ -14634,7 +14664,7 @@ public class DataSyncService {
             try {
                 if (TargetTableVerifier.isAutoIncrementColumn(targetConn, ctx.getTargetSchema(),
                         targetTable, identityColumn.getName(), ctx.effectiveTargetType(),
-                        ctx.targetPreservesIdentifierCase())) {
+                        ctx.targetPreservesIdentifierCase(targetTable))) {
                     // DM8 native AUTO_INCREMENT follows the largest explicit id by itself
                     // (including MERGE and multi-row INSERT), and DM rejects a MODIFY of such
                     // a column — reseeding it would only fail.

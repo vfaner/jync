@@ -511,7 +511,7 @@ public class CdcBaselineService {
                 String targetTable = ctx.getConfig().targetTableName(table);
                 if (!com.qqmu.jync.util.TargetTableVerifier.tableExists(target,
                         ctx.getTargetSchema(), targetTable, ctx.effectiveTargetType(),
-                        ctx.targetPreservesIdentifierCase())) {
+                        ctx.targetPreservesIdentifierCase(targetTable))) {
                     continue; // not created yet; the baseline's structure phase owns it
                 }
                 TableMeta meta = ctx.getSourceReader()

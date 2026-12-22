@@ -88,6 +88,9 @@ public class OpenApiController {
     /** Optional so the controller's unit tests keep their constructor (absent = FULL). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.settings.ConnectionDetailsPolicy connectionDetails;
+    /** Optional so unit tests keep the constructor; OpenAPI workflow writes are audited. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.AdminAuditService audit;
 
     public OpenApiController(ProjectService projects, EtlTaskService etlTasks,
                              EtlTaskRepository etlTaskRepository, EtlRunRepository etlRuns,
@@ -507,6 +510,12 @@ public class OpenApiController {
                 .orElseThrow(() -> new NotFound("workflow"));
         AccessGuard.current().requireEditable(workflow.getOwnerUsername());
         EtlWorkflowRun run = workflowRunner.start(workflow, "MANUAL");
+        if (audit != null) {
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_RUN,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.etlWorkflowRun", workflow.getName(),
+                            String.valueOf(run.getId())));
+        }
         return json(Map.of("ok", true, "runId", run.getId()));
     }
 
@@ -517,6 +526,15 @@ public class OpenApiController {
                 .orElseThrow(() -> new NotFound("workflow-run"));
         AccessGuard.current().requireEditable(workflowOwner(run.getWorkflowId()));
         workflowRunner.cancel(runId);
+        if (audit != null) {
+            String name = workflows.findById(run.getWorkflowId())
+                    .map(EtlWorkflow::getName)
+                    .orElse(String.valueOf(run.getWorkflowId()));
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_CANCEL,
+                    com.qqmu.jync.service.audit.AuditDetail.of(
+                            "audit.detail.etlWorkflowCancel", name,
+                            String.valueOf(runId)));
+        }
         return json(Map.of("ok", true));
     }
 
@@ -569,6 +587,11 @@ public class OpenApiController {
             require("run");
         }
         EtlWorkflow saved = workflows.save(form, AccessGuard.current());
+        if (audit != null) {
+            audit.record(com.qqmu.jync.model.AuditAction.ETL_WORKFLOW_SAVE,
+                    EtlWorkflowController.saveDetail("@created", saved.getName(),
+                            EtlWorkflowController.kindCounts(form.getNodes())));
+        }
         return json(Map.of("id", saved.getId()));
     }
 

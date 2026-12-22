@@ -439,7 +439,7 @@ class SyncPrecheckServiceTest {
     }
 
     @Test
-    void reportsAnExistingTargetTableThatDiffersOnlyByCase() throws Exception {
+    void adoptsAnExistingTargetTableThatDiffersOnlyByCase() throws Exception {
         SyncConfig config = config(true);
         config.setTargetIdentifierCase(com.qqmu.jync.model.TargetIdentifierCase.LOWER);
         context(config);
@@ -455,11 +455,10 @@ class SyncPrecheckServiceTest {
 
         PrecheckReport report = service().precheck(PROJECT_ID);
 
-        PrecheckReport.Check conflict = check(report, "target.table.caseConflict");
-        assertThat(conflict).isNotNull();
-        assertThat(conflict.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
-        assertThat(conflict.detail()).contains("ORDERS").contains("orders");
-        assertThat(report.passed()).isFalse();
+        assertThat(check(report, "target.table.caseConflict")).isNull();
+        assertThat(config.targetTableName("ORDERS")).isEqualTo("ORDERS");
+        assertThat(ctx.targetPreservesIdentifierCase("ORDERS")).isTrue();
+        assertThat(report.passed()).isTrue();
     }
 
     @Test

@@ -97,6 +97,13 @@ public final class PgOutputParser {
     private final Map<Integer, Relation> relations = new HashMap<>();
     /** User-defined type OID -> lower-case type name from pgoutput's Type ('Y') message. */
     private final Map<Integer, String> userTypeNames = new HashMap<>();
+
+    /** Registers a user-defined type OID resolved from the catalog (e.g. PostGIS types). */
+    void registerUserTypeName(int typeOid, String typeName) {
+        if (typeName != null && !typeName.isBlank()) {
+            userTypeNames.put(typeOid, typeName.trim().toLowerCase(Locale.ROOT));
+        }
+    }
     /** One-entry cache for the overwhelmingly common same-table consecutive rows. */
     private int lastRelationId = -1;
     private Relation lastRelation;

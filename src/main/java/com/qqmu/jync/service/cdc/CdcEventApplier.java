@@ -837,7 +837,7 @@ public final class CdcEventApplier {
             try {
                 targetNames = TargetTableVerifier.columnNamesByUpperName(targetConn,
                         ctx.getTargetSchema(), binding.getTargetTable(), ctx.getTargetType(),
-                        ctx.targetPreservesIdentifierCase());
+                        ctx.targetPreservesIdentifierCase(binding.getTargetTable()));
             } catch (SQLException | RuntimeException e) {
                 // Metadata must never stop the stream: a target we cannot inspect writes
                 // exactly as before and lets the database decide.

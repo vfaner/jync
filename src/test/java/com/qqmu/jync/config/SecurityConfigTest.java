@@ -900,6 +900,11 @@ class SecurityConfigTest {
                 "https://host/jync/dashboard/live-stats?range=24h")).isTrue();
         assertThat(SecurityConfig.isFragmentUrl(
                 "https://host/jync/etl/workflows/runs/9/card")).isTrue();
+        // Query-parameter fragments (the auto-refresh pollers append these to a page URL).
+        assertThat(SecurityConfig.isFragmentUrl(
+                "https://[::1]:8443/change-logs?fragment=log-card&continue")).isTrue();
+        assertThat(SecurityConfig.isFragmentUrl(
+                "https://host/jync/etl?fragment=etl-live&view=TASKS")).isTrue();
         assertThat(SecurityConfig.isFragmentUrl("https://host/jync/projects/3")).isFalse();
     }
 }

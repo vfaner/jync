@@ -183,6 +183,16 @@ public class SyncContext {
     }
 
     /**
+     * Whether the target catalog lookup for this concrete target table must use the name
+     * verbatim. True for dialects that preserve quoted identifiers, and also when Jync
+     * adopted an existing case variant whose exact spelling was pinned on the dialect.
+     */
+    public boolean targetPreservesIdentifierCase(String targetTable) {
+        return targetPreservesIdentifierCase()
+                || (targetDialect != null && targetDialect.isExactTargetIdentifier(targetTable));
+    }
+
+    /**
      * Whether two target spellings differing only by case can be two distinct physical
      * tables, so an existing case variant must never be silently joined by a new CREATE.
      * Oracle-family products and PostgreSQL quote every identifier case-sensitively; MySQL

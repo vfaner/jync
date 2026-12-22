@@ -218,55 +218,6 @@ public class StructureSyncService {
         return created;
     }
 
-    /**
-     * Existing target table that differs from the requested physical name only by case,
-     * or null when the exact name exists, no variant exists, or the target folds case.
-     * Only consulted when the target matches quoted identifiers case-sensitively
-     * (PostgreSQL and Oracle-family case-preserving modes).
-     */
-    private static String caseVariantTargetTable(Connection targetConn, SyncContext ctx,
-                                                 String targetTable) {
-        if (ctx == null || !ctx.targetQuotedIdentifiersCaseSensitive()
-                || ctx.getTargetReader() == null || ctx.getTargetDialect() == null) {
-            return null;
-        }
-        try {
-            String physical = ctx.getTargetDialect().resolveTargetIdentifier(targetTable);
-            if (physical == null || physical.isBlank()) {
-                return null;
-            }
-            List<String> existing = ctx.getTargetReader().listTableNames(targetConn,
-                    ctx.getTargetSchema());
-            if (existing == null || existing.isEmpty()) {
-                return null;
-            }
-            String variant = null;
-            for (String name : existing) {
-                if (name == null) {
-                    continue;
-                }
-                if (name.equals(physical)) {
-                    return null;
-                }
-                if (variant == null && name.equalsIgnoreCase(physical)) {
-                    variant = name;
-                }
-            }
-            if (variant == null) {
-                return null;
-            }
-            return "Target already has table '" + variant + "', which differs only in case from"
-                    + " the expected target table '" + physical + "'. Rename or drop the"
-                    + " existing table, or change the target identifier case setting; creating '"
-                    + physical + "' beside it would leave two same-named tables.";
-        } catch (SQLException | RuntimeException e) {
-            // Metadata unavailable: keep the previous behaviour and let the target decide.
-            log.debug("Could not check target table case variants for {}: {}", targetTable,
-                    e.toString());
-            return null;
-        }
-    }
-
     /** Records an index that could not be created with its table, de-duplicated by index name. */
     private void queueFailedIndex(long projectId, TableMeta sourceTable, IndexMeta index) {
         String key = pendingKey(projectId, sourceTable.getName());
@@ -402,6 +353,12 @@ public class StructureSyncService {
     public ApplyOutcome apply(Connection targetConn, ChangeEvent event, SyncContext ctx) {
         DdlExecutor executor = new DdlExecutor(targetConn);
         try {
+            if ((event.getObjectType() == ObjectType.TABLE
+                    || event.getObjectType() == ObjectType.COLUMN
+                    || event.getObjectType() == ObjectType.INDEX)
+                    && event.getObjectName() != null) {
+                TargetTableCaseResolver.pinOne(targetConn, ctx, event.getObjectName());
+            }
             switch (event.getObjectType()) {
                 case TABLE:
                     return applyTable(targetConn, executor, event, ctx);
@@ -456,37 +413,42 @@ public class StructureSyncService {
             return ApplyOutcome.ok("Dropped table " + targetTable);
         }
 
-        // A case-sensitive target can hold "orders" and "ORDERS" side by side. When the project
-        // changes its case policy (or a pre-created table has a different spelling), blindly
-        // issuing CREATE would leave a second table next to the populated one and the sync
-        // would write to an empty twin. Refuse instead and name both spellings.
-        String caseConflict = caseVariantTargetTable(targetConn, ctx, targetTable);
-        if (caseConflict != null) {
-            return ApplyOutcome.failed(caseConflict);
+        // A case-sensitive target can hold "orders" and "ORDERS" side by side. When the
+        // target already contains the same table under the other spelling (a quoted
+        // lower-case object from an older run/tool, or a product that folds quoted names),
+        // adopt that physical object instead of creating a twin or retrying forever.
+        boolean knownExistingCaseVariant =
+                ctx.getConfig().adoptedPhysicalTargetTableName(table.getName()) != null;
+        if (knownExistingCaseVariant) {
+            targetTable = ctx.getConfig().targetTableName(table.getName());
         }
 
         // Tables have no override: the review/override feature only covers views and routines,
         // and saveOverride rejects every other kind, so a TABLE key can never be created.
-        String createSql = dialect.getCreateTableSql(table, ctx.getTargetSchema(), targetTable,
-                ctx.effectiveSourceType());
-
-        // Tolerate "already exists": the target may have been created by a previous run that
-        // crashed before its snapshot was written, or pre-created by hand.
         boolean created;
-        try {
-            created = executor.executeIdempotentCreate(createSql);
-        } catch (SQLException e) {
-            if (!isUnknownCharset(e)) {
-                throw e;
+        if (knownExistingCaseVariant) {
+            created = false;
+        } else {
+            String createSql = dialect.getCreateTableSql(table, ctx.getTargetSchema(), targetTable,
+                    ctx.effectiveSourceType());
+            // Tolerate "already exists": the target may have been created by a previous run
+            // that crashed before its snapshot was written, or pre-created by hand.
+            try {
+                created = executor.executeIdempotentCreate(createSql);
+            } catch (SQLException e) {
+                if (!isUnknownCharset(e)) {
+                    throw e;
+                }
+                // The source collation exists on the source server but not on this target (for
+                // example utf8mb4_0900_ai_ci from MySQL 8.0 into a 5.7 target). Creating the
+                // table with the old utf8mb4 default is better than blocking the whole table;
+                // the retry is the exact same DDL minus the inherited charset/collation.
+                log.warn("Target does not know the source charset/collation for table {}: {};"
+                        + " retrying with utf8mb4", targetTable, e.getMessage());
+                created = executor.executeIdempotentCreate(
+                        dialect.getCreateTableSqlWithoutCharset(table, ctx.getTargetSchema(),
+                                targetTable, ctx.effectiveSourceType()));
             }
-            // The source collation exists on the source server but not on this target (for
-            // example utf8mb4_0900_ai_ci from MySQL 8.0 into a 5.7 target). Creating the
-            // table with the old utf8mb4 default is better than blocking the whole table;
-            // the retry is the exact same DDL minus the inherited charset/collation.
-            log.warn("Target does not know the source charset/collation for table {}: {};"
-                    + " retrying with utf8mb4", targetTable, e.getMessage());
-            created = executor.executeIdempotentCreate(dialect.getCreateTableSqlWithoutCharset(
-                    table, ctx.getTargetSchema(), targetTable, ctx.effectiveSourceType()));
         }
 
         // 表本来就在，并不意味着它装得下源端的行：手工预建、或者上一版跑出来的表都可能少列
@@ -632,7 +594,7 @@ public class StructureSyncService {
         SqlDialect dialect = ctx.getTargetDialect();
         List<ColumnMeta> missing = filterAddable(TargetTableVerifier.missingColumns(targetConn,
                 ctx.getTargetSchema(), targetTable, table, ctx.effectiveTargetType(),
-                ctx.targetPreservesIdentifierCase()), nullableOnly);
+                ctx.targetPreservesIdentifierCase(targetTable)), nullableOnly);
         if (missing.isEmpty()) {
             return List.of();
         }

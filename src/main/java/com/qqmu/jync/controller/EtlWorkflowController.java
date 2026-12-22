@@ -228,7 +228,7 @@ public class EtlWorkflowController {
     }
 
     /** Assembles the save-detail args: marker, name, then the node-kind counts. */
-    private static String saveDetail(String marker, String name, String[] counts) {
+    static String saveDetail(String marker, String name, String[] counts) {
         String[] args = new String[counts.length + 2];
         args[0] = marker;
         args[1] = name;

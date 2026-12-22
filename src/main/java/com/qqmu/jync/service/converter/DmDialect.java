@@ -28,6 +28,14 @@ final class DmDialect extends OracleDialect {
     }
 
     @Override
+    public SqlDialect isolatedCopy() {
+        DmDialect copy = new DmDialect(majorVersion(), emptyStringAsLob(),
+                preservesIdentifierCase());
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
     public SqlDialect withServerMajorVersion(Integer majorVersion) {
         DmDialect copy = new DmDialect(majorVersion, emptyStringAsLob(), preservesIdentifierCase());
         copy.targetIdentifierCase = targetIdentifierCase;

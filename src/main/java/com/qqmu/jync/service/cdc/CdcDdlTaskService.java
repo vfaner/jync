@@ -1576,7 +1576,7 @@ public class CdcDdlTaskService {
                 String targetTable = ctx.getConfig().targetTableName(sourceTable.getName());
                 Map<String, String> targetColumns = TargetTableVerifier.columnNamesByUpperName(
                         targetConn, ctx.getTargetSchema(), targetTable, ctx.getTargetType(),
-                        ctx.targetPreservesIdentifierCase());
+                        ctx.targetPreservesIdentifierCase(targetTable));
                 if (targetColumns.isEmpty()) {
                     continue;
                 }

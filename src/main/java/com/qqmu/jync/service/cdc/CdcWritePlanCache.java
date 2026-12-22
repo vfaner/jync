@@ -203,7 +203,7 @@ final class CdcWritePlanCache {
             return TargetTableVerifier.hasAutoIncrementColumn(targetConn,
                     ctx.getTargetSchema(), binding.getTargetTable(),
                     ctx.getTargetConfig().effectiveType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(binding.getTargetTable()));
         } catch (SQLException | RuntimeException e) {
             return false;   // unknown: keep the old behaviour (the write reports 544)
         }
@@ -226,7 +226,7 @@ final class CdcWritePlanCache {
             generated = TargetTableVerifier.generatedColumnsByUpperName(targetConn,
                     ctx.getTargetSchema(), binding.getTargetTable(),
                     ctx.getTargetConfig().effectiveType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(binding.getTargetTable()));
         } catch (SQLException | RuntimeException e) {
             return List.copyOf(columns);
         }
@@ -338,7 +338,7 @@ final class CdcWritePlanCache {
         try {
             return TargetTableVerifier.aCompatibilityBlobColumns(targetConn,
                     ctx.getTargetSchema(), binding.getTargetTable(), ctx.getTargetType(),
-                    ctx.targetPreservesIdentifierCase());
+                    ctx.targetPreservesIdentifierCase(binding.getTargetTable()));
         } catch (SQLException | RuntimeException e) {
             // Metadata must never stop the stream: an unreadable catalog keeps the bytea
             // bind, which is what previous releases did.

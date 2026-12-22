@@ -245,7 +245,12 @@ public final class PgTestDecodingParser {
         }
 
         static ParsedChange decodeFailure(String reason) {
-            return new ParsedChange(null, null, null, null, reason, Skip.DECODE_FAILURE, Set.of());
+            return decodeFailure(null, reason);
+        }
+
+        static ParsedChange decodeFailure(String qualifiedTable, String reason) {
+            return new ParsedChange(null, qualifiedTable, null, null, reason,
+                    Skip.DECODE_FAILURE, Set.of());
         }
 
         public boolean isSkipped() { return unsupportedReason != null; }
@@ -438,7 +443,10 @@ public final class PgTestDecodingParser {
         // DELETE, every column pair is the key image — parse as-is.
         Map<String, Object> row;
         Map<String, Object> oldImage = null;
-        int newIdx = op == Op.UPDATE ? findNewImageStart(payload) : -1;
+        // Plain UPDATEs (no old-key/new-tuple split from REPLICA IDENTITY) carry no
+        // marker; checking that first skips a full quote/array-aware scan per row.
+        int newIdx = op == Op.UPDATE && payload.indexOf(NEW_TUPLE_MARKER) >= 0
+                ? findNewImageStart(payload) : -1;
         if (newIdx >= 0) {
             String oldPart = payload.substring(0, newIdx - NEW_TUPLE_MARKER.length()).trim();
             if (oldPart.startsWith(OLD_KEY_MARKER)) {
@@ -453,7 +461,7 @@ public final class PgTestDecodingParser {
             }
             row = parseColumns(newPart);
             if ((!oldNoTuple && oldImage == null) || row == null) {
-                return SlotLine.row(ParsedChange.decodeFailure(
+                return SlotLine.row(ParsedChange.decodeFailure(qualifiedTable,
                         "test_decoding UPDATE has malformed old/new tuple: " + payload));
             }
         } else if (payload.startsWith(OLD_KEY_MARKER)) {
@@ -464,7 +472,8 @@ public final class PgTestDecodingParser {
             row = parseColumns(payload);
         }
         if (row == null) {
-            return SlotLine.row(ParsedChange.decodeFailure("test_decoding column data is malformed: " + payload));
+            return SlotLine.row(ParsedChange.decodeFailure(qualifiedTable,
+                    "test_decoding column data is malformed: " + payload));
         }
         // The old image needs no branch of its own: test_decoding prints the marker for a
         // column it did not modify, so a marker in the old image means the same column is a

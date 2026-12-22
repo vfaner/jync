@@ -7,9 +7,11 @@ import java.sql.Types;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.model.DatabaseType;
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.service.converter.OracleDialect;
 import com.qqmu.jync.service.converter.PostgresDialect;
 import com.qqmu.jync.service.converter.SqlServerDialect;
+import com.qqmu.jync.util.TargetTableVerifier;
 
 class SameInstanceServerCopyUnitTest {
 
@@ -25,6 +27,28 @@ class SameInstanceServerCopyUnitTest {
                 "SELECT * FROM (SELECT * FROM t ORDER BY id) WHERE ROWNUM <= 2", "a, b"))
                 .isEqualTo("SELECT a, b FROM (SELECT * FROM t ORDER BY id) WHERE ROWNUM <= 2");
         assertThat(DataSyncService.projectSelectStar("SELECT 1 FROM dual", "a")).isNull();
+    }
+
+    @Test
+    void mysqlSameInstanceCopyAcceptsTimestampToAutoCreatedDatetime() {
+        ColumnMeta source = new ColumnMeta();
+        source.setName("created_at");
+        source.setJdbcType(Types.TIMESTAMP);
+        source.setTypeName("TIMESTAMP");
+        TargetTableVerifier.TargetColumnSnapshot targetDatetime =
+                new TargetTableVerifier.TargetColumnSnapshot("created_at", Types.TIMESTAMP,
+                        19, "DATETIME", "YES", "CURRENT_TIMESTAMP", false, false);
+        TargetTableVerifier.TargetColumnSnapshot targetTimestamp =
+                new TargetTableVerifier.TargetColumnSnapshot("created_at", Types.TIMESTAMP,
+                        19, "TIMESTAMP", "YES", "CURRENT_TIMESTAMP", false, false);
+
+        assertThat(DataSyncService.serverCopyCompatibleType(source, targetDatetime,
+                DatabaseType.MYSQL, DatabaseType.MYSQL)).isTrue();
+        assertThat(DataSyncService.serverCopyCompatibleType(source, targetTimestamp,
+                DatabaseType.MYSQL, DatabaseType.MYSQL)).isTrue();
+        // Only the MySQL TIMESTAMP -> DATETIME mapping is a deliberate same-family rewrite.
+        assertThat(DataSyncService.serverCopyCompatibleType(source, targetDatetime,
+                DatabaseType.POSTGRESQL, DatabaseType.MYSQL)).isFalse();
     }
 
     @Test

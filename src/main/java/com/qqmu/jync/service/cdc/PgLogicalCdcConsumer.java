@@ -141,6 +141,10 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * point in the stream.
      */
     private final PgOutputParser pgOutputParser = new PgOutputParser();
+    /** PostGIS type OIDs resolved from the catalog once per consumer run (pgoutput Type msgs
+     * are not guaranteed at protocol v1 text output). */
+    private volatile boolean pgGeometryTypesLoaded;
+    private volatile long lastPgGeometryTypeAttemptMs;
     private volatile boolean pgEncodingResolved;
     /**
      * Whether the effective plugin emits the binary protocol (pgoutput on native PostgreSQL
@@ -792,6 +796,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     connectedAtNs.set(System.nanoTime());
                     if (binaryOutput) {
                         ensurePgEncoding(conn);
+                        loadPgGeometryTypeOids(conn);
                     }
                     if (streaming) {
                         // The polling drain performs this check itself; the streaming path
@@ -1744,6 +1749,17 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 warnUnsupportedRow(reason, sample);
                 return;
             }
+            String failureTable = change.qualifiedTable != null
+                    ? change.qualifiedTable
+                    : (sample == null ? null
+                            : PgTestDecodingParser.quickQualifiedTable(sample));
+            if (failureTable != null && !matchesProjectTable(failureTable)) {
+                // A malformed line from a table this project does not mirror is not this
+                // project's data; skipping it must not park the project.
+                log.debug("Ignoring malformed PG logical decoding row from unrelated table {}: {}",
+                        failureTable, truncate(reason, 160));
+                return;
+            }
             lastParseFailureReason = reason == null ? "unknown decode failure" : reason;
             lastParseFailureSample = truncate(sample, 200);
             parseFailures.incrementAndGet();
@@ -1754,9 +1770,15 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                 throw new IllegalStateException("PG TRUNCATE could not be mapped to its"
                         + " table; refusing to advance past it: " + reason);
             }
-            log.warn("跳过无法解析的 PG 逻辑解码行：{}（样本：{}）",
+            // A malformed selected-table row must not be dropped: advancing the slot past it
+            // would lose the change permanently. Abort the drain instead; the same line
+            // replays, and repeated failures hit PARSE_STRIKE_OUT with the reason/sample.
+            String tableLabel = failureTable == null ? "(unknown table)" : failureTable;
+            log.warn("无法解析 PG 逻辑解码行（项目 {}，表 {}）：{}（样本：{}）；中止本轮回放，"
+                            + "不推进位点", project.getId(), tableLabel,
                     truncate(reason, 200), truncate(sample, 120));
-            return;
+            throw new IllegalStateException("PG logical decoding could not parse a row for "
+                    + tableLabel + ": " + (reason == null ? "unknown decode failure" : reason));
         }
         if (change.op == PgTestDecodingParser.Op.TRUNCATE) {
             handleTruncate(change, tx);
@@ -2686,6 +2708,33 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         Boolean project = ctx == null || ctx.getConfig() == null
                 ? null : ctx.getConfig().getPgGroupCommit();
         return project != null ? project : properties.getCdc().getPg().isGroupCommit();
+    }
+
+    /**
+     * pgoutput protocol v1 text output does not reliably emit Type ('Y') messages for
+     * extension types, so resolve PostGIS geometry/geography OIDs from the catalog once and
+     * let the tuple parser decode their hex EWKB values to bytes as test_decoding does.
+     */
+    private void loadPgGeometryTypeOids(Connection conn) {
+        if (pgGeometryTypesLoaded || conn == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastPgGeometryTypeAttemptMs < 60_000L) {
+            return;
+        }
+        lastPgGeometryTypeAttemptMs = now;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT oid, typname FROM pg_catalog.pg_type"
+                        + " WHERE typname IN ('geometry','geography')");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                pgOutputParser.registerUserTypeName(rs.getInt(1), rs.getString(2));
+            }
+            pgGeometryTypesLoaded = true;
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not resolve PostGIS type OIDs for pgoutput: {}", e.toString());
+        }
     }
 
     /**

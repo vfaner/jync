@@ -198,6 +198,14 @@ public class OracleDialect extends AbstractSqlDialect {
     }
 
     @Override
+    public SqlDialect isolatedCopy() {
+        OracleDialect copy = new OracleDialect(majorVersion, emptyStringAsLob, oracleProduct,
+                preserveIdentifierCase, dmProduct);
+        copy.targetIdentifierCase = targetIdentifierCase;
+        return copy;
+    }
+
+    @Override
     protected String normalizeBareIdentifier(String name) {
         // Oracle folds unquoted identifiers to upper case. A quoted UPPER name is the same
         // object as an unquoted one, so quoting the folded name is safe even for reserved
@@ -207,6 +215,9 @@ public class OracleDialect extends AbstractSqlDialect {
         // A name genuinely containing a quote char is an explicitly quoted, possibly
         // mixed-case object — folding it would point the DDL at a different object, so such
         // names pass through with only the quote-doubling escape applied upstream.
+        if (isExactTargetIdentifier(name)) {
+            return name;
+        }
         return preserveIdentifierCase || name.indexOf('"') >= 0
                 ? name : name.toUpperCase(Locale.ROOT);
     }

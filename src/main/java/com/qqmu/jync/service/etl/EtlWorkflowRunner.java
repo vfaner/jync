@@ -1361,6 +1361,7 @@ public class EtlWorkflowRunner {
             }
             boolean success = false;
             boolean terminal = false;
+            boolean retryable = true;
             // Each attempt starts clean: without this, a SCRIPT/NOTIFY node that failed
             // attempt 1 and succeeded on attempt 2 would persist the stale failure text on
             // its SUCCESS row (the monitor shows errorMessage ahead of the detail). detail
@@ -1406,6 +1407,12 @@ public class EtlWorkflowRunner {
                                 error = result.errorMessage() == null
                                         ? "error.etl.workflow.canceled"
                                         : result.errorMessage();
+                                // An operator cancel from the task page is a deliberate
+                                // stop, not a transient failure; retrying it would restart
+                                // the task behind the operator's back.
+                                if ("error.etl.cancelled".equals(error)) {
+                                    retryable = false;
+                                }
                             } else {
                                 success = result.success();
                                 error = result.success() ? null
@@ -1491,7 +1498,7 @@ public class EtlWorkflowRunner {
                     }
                     error = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
-                terminal = success || attempt == attempts;
+                terminal = success || !retryable || attempt == attempts;
                 if (terminal) {
                     // Persist the terminal state BEFORE releasing the task lease: a
                     // concurrent cancel that still reads RUNNING would otherwise be able to

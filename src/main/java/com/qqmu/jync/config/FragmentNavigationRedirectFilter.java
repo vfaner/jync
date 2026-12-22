@@ -51,6 +51,13 @@ public class FragmentNavigationRedirectFilter extends OncePerRequestFilter {
         if (context != null && !context.isEmpty() && path.startsWith(context)) {
             path = path.substring(context.length());
         }
+        String query = request.getQueryString();
+        String queryUrl = path + (query == null || query.isEmpty() ? "" : "?" + query);
+        String stripped = com.qqmu.jync.service.auth.LoginRedirects.stripFragmentQuery(queryUrl);
+        if (stripped != null) {
+            response.sendRedirect((context == null ? "" : context) + stripped);
+            return;
+        }
         String parent = parentOf(path);
         if (parent == null) {
             chain.doFilter(request, response);

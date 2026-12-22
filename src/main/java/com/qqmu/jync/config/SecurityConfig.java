@@ -647,8 +647,12 @@ public class SecurityConfig {
             // Polling fragments are not pages: resuming one after sign-in renders a bare card
             // with no layout or CSS (the ".../cdc-card?continue" report). Only a top-level
             // document navigation is worth resuming.
+            String requestUrl = request.getRequestURI();
+            if (request.getQueryString() != null && !request.getQueryString().isEmpty()) {
+                requestUrl += "?" + request.getQueryString();
+            }
             if (!isResumableNavigation(request)
-                    || LoginRedirects.isFragmentUrl(request.getRequestURI())) {
+                    || LoginRedirects.isFragmentUrl(requestUrl)) {
                 return;
             }
             this.delegate.saveRequest(request, response);

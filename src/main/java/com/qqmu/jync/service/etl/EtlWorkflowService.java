@@ -341,14 +341,16 @@ public class EtlWorkflowService {
             // this save must be refused without making the workflow look running to the
             // list page or scheduler. The lease is released by afterCompletion.
             editLease = acquireEditLease(workflow.getId());
-            // Reload inside the lease: a concurrent delete may have removed the row after
-            // the initial read, and saving this stale snapshot would resurrect it.
-            workflow = workflows.findById(workflow.getId())
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.workflow.not.found"));
-            actor.requireEditable(workflow.getOwnerUsername());
         }
         try {
+            if (form.getId() != null) {
+                // Reload inside the lease: a concurrent delete may have removed the row
+                // after the initial read, and saving this stale snapshot would resurrect it.
+                workflow = workflows.findById(workflow.getId())
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "error.etl.workflow.not.found"));
+                actor.requireEditable(workflow.getOwnerUsername());
+            }
         workflow.setName(form.getName().trim());
         workflow.setDescription(blankToNull(form.getDescription()));
         workflow.setCronExpression(blankToNull(form.getCronExpression()));

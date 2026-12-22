@@ -430,6 +430,22 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void anOperatorCanceledTaskIsNotRetriedByTheWorkflow() {
+        EtlWorkflowNode retrying = node(1L, 10L);
+        retrying.setRetryCount(2);
+        graph(List.of(retrying), List.of());
+        when(guard.tryAcquireForRunningWorkflow(10L)).thenReturn(true);
+        when(taskService.execute(anyLong(), any()))
+                .thenReturn(EtlRunResult.canceled(0, 0, "error.etl.cancelled"));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        verify(taskService, org.mockito.Mockito.times(1)).execute(anyLong(), any());
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore.get(0).getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
+    }
+
+    @Test
     void anEdgeReferencingAMissingNodeFailsTheRunInsteadOfCrashing() {
         graph(List.of(node(1L, 10L)), List.of(edge(1L, 99L)));
         when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
