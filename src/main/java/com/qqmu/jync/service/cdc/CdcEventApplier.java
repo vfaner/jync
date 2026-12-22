@@ -232,6 +232,9 @@ public final class CdcEventApplier {
             if (isMissingTable(e)) {
                 throw targetTableMissing(binding, e);
             }
+            if (!truncateRefusedByForeignKey(e)) {
+                throw e;
+            }
             String deleteSql = "DELETE FROM " + ctx.getTargetDialect()
                     .qualify(ctx.getTargetSchema(), targetTable);
             log.warn("TRUNCATE failed for target table {} ({}); falling back to DELETE",
@@ -248,6 +251,24 @@ public final class CdcEventApplier {
                 throw fallback;
             }
         }
+    }
+
+    /** Whether TRUNCATE was refused because another table references this one. */
+    private static boolean truncateRefusedByForeignKey(SQLException failure) {
+        for (SQLException e = failure; e != null;
+             e = e.getNextException() == e ? null : e.getNextException()) {
+            String message = e.getMessage() == null ? ""
+                    : e.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (e.getErrorCode() == 1701 || e.getErrorCode() == 4712
+                    || message.contains("foreign key")
+                    || message.contains("ora-02266")
+                    || message.contains("referenced by")
+                    || message.contains("referencing")
+                    || message.contains("references")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void executeTruncateStatement(Connection targetConn, String sql)

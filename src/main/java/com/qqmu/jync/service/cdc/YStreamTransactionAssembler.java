@@ -188,6 +188,7 @@ final class YStreamTransactionAssembler {
 
     /** Drops everything buffered, savepoints included — a savepoint may never cross a commit. */
     void reset() {
+        releaseSavepointSnapshotCharges();
         buffer.clear();
         savepoints.clear();
     }

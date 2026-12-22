@@ -772,15 +772,17 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 boolean aborted = sourceTransactionOpen;
                 long droppedRows = 0L;
                 long droppedBytes = 0L;
-                if (aborted) {
-                    droppedRows = budget.usedRows() - transactionBudgetStartRows;
-                    droppedBytes = budget.usedBytes() - transactionBudgetStartBytes;
+                if (aborted || discarded) {
+                    droppedRows = Math.max(0L, budget.usedRows() - transactionBudgetStartRows);
+                    droppedBytes = Math.max(0L,
+                            budget.usedBytes() - transactionBudgetStartBytes);
                     budget.releaseRolledBackRows(droppedRows, droppedBytes);
-                    if (discarded || droppedRows > 0 || droppedBytes > 0) {
+                    if (aborted || droppedRows > 0 || droppedBytes > 0) {
                         // The source rolled its whole transaction back without saying so
                         // (the rollback LCR itself is delivered as BEGIN of the next
-                        // transaction). Release every charge it made, including rows that
-                        // folded to a net-empty buffer and savepoint snapshots.
+                        // transaction), or a new BEGIN discarded buffered rows. Release
+                        // every charge it made, including rows that folded to a net-empty
+                        // buffer and savepoint snapshots.
                         log.warn("Project {}: a YStream transaction ended without COMMIT; its"
                                 + " buffered rows are dropped and will not be applied",
                                 project.getId());
