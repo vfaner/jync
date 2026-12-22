@@ -89,6 +89,18 @@ class IncrementalPathStatsTest {
     }
 
     @Test
+    void recordsParallelFallbackAndBackoffCounters() {
+        IncrementalPathStats.recordParallelFallback();
+        IncrementalPathStats.recordParallelBlocked();
+        IncrementalPathStats.recordParallelBlocked();
+        assertThat(IncrementalPathStats.parallelFallbackCount()).isEqualTo(1L);
+        assertThat(IncrementalPathStats.parallelBlockedCount()).isEqualTo(2L);
+        IncrementalPathStats.clear();
+        assertThat(IncrementalPathStats.parallelFallbackCount()).isZero();
+        assertThat(IncrementalPathStats.parallelBlockedCount()).isZero();
+    }
+
+    @Test
     void suggestsParallelThresholdOnlyWhenDisabledAndWindowsAreLarge() {
         IncrementalPathStats.record(7L, "orders", IncrementalPathStats.Path.COPY_PASSTHROUGH,
                 null, 30_000L, 30_000L, 1_000_000L);

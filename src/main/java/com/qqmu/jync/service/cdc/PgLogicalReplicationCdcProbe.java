@@ -94,7 +94,7 @@ public class PgLogicalReplicationCdcProbe {
                     ownerTables));
         }
         if (ownerTables != null && !ownerTables.isEmpty()) {
-            checks.add(checkReplicaIdentity(conn, ownerTables));
+            checks.add(checkReplicaIdentity(conn, dialect, ownerTables));
         }
         return CdcProbeResult.of(checks);
     }
@@ -113,7 +113,10 @@ public class PgLogicalReplicationCdcProbe {
                     product + (dialect == PgLogicalDialect.OPENGAUSS
                             ? " (openGauss-compatible; capabilities are verified by the checks"
                                     + " below, not by the product name)"
-                            : ""));
+                            : dialect == PgLogicalDialect.GAUSSDB
+                                    ? " (GaussDB-compatible; capabilities are verified by the"
+                                            + " checks below, not by the product name)"
+                                    : ""));
         } catch (SQLException e) {
             return CdcProbeResult.Check.of(CdcProbeResult.PG_SOURCE, false, msg(e));
         }
@@ -157,10 +160,12 @@ public class PgLogicalReplicationCdcProbe {
             // v1.9.0: openGauss 5.0.0 的初始超级用户两个属性都是 f，却照样能建逻辑槽
             // （docker 实测）。该内核不把 REPLICATION 属性当建槽门槛，硬性要求只会
             // 把所有 openGauss 源误判为不可用；真正的权威是 ⑤ 建槽+删槽探测。
-            if (dialect == PgLogicalDialect.OPENGAUSS) {
+            if (dialect == PgLogicalDialect.OPENGAUSS
+                    || dialect == PgLogicalDialect.GAUSSDB) {
                 return CdcProbeResult.Check.of(CdcProbeResult.PG_REPLICATION_ROLE, true,
-                        detail + " — openGauss does not require the REPLICATION attribute to"
-                                + " create a logical slot; slot creation is verified below");
+                        detail + " — openGauss/GaussDB does not require the REPLICATION"
+                                + " attribute to create a logical slot; slot creation is"
+                                + " verified below");
             }
             return CdcProbeResult.Check.of(CdcProbeResult.PG_REPLICATION_ROLE, false,
                     detail + " — grant with: ALTER ROLE <user> REPLICATION LOGIN;");
@@ -250,12 +255,12 @@ public class PgLogicalReplicationCdcProbe {
                     "KingbaseES: syslogical_output failed (" + sys.getDetail()
                             + "); test_decoding fallback failed (" + text.getDetail() + ")");
         }
-        if (dialect == PgLogicalDialect.POSTGRES) {
-            // Matches the consumer's 'auto' resolution: native PostgreSQL prefers
-            // pgoutput (built in since PG10) and falls back to test_decoding when a
-            // PG-family kernel lacks it or the account cannot create publications. A
-            // minimal install without postgresql-contrib has no test_decoding at all;
-            // probing only test_decoding used to fail such a ready pgoutput source.
+        if (dialect == PgLogicalDialect.POSTGRES
+                || dialect == PgLogicalDialect.GAUSSDB) {
+            // Matches the consumer's 'auto' resolution: native PostgreSQL and GaussDB
+            // prefer pgoutput (built in on both) and fall back to test_decoding when
+            // available. A minimal install without postgresql-contrib (or the GaussDB
+            // image, which ships pgoutput but not test_decoding) has no test_decoding.
             CdcProbeResult.Check pg = probePgOutput(conn, dialect, ownerTables);
             if (pg.isPassed()) {
                 return pg;
@@ -303,6 +308,7 @@ public class PgLogicalReplicationCdcProbe {
         try (Statement st = conn.createStatement()) {
             List<String[]> publicationTables = ownerTables;
             if (ownerTables != null && !ownerTables.isEmpty()
+                    && dialect != PgLogicalDialect.GAUSSDB
                     && !PgLogicalCdcConsumer.supportsPublishViaPartitionRoot(conn, plugin)) {
                 publicationTables = PgLogicalCdcConsumer.expandPublicationTables(conn,
                         ownerTables);
@@ -314,7 +320,7 @@ public class PgLogicalReplicationCdcProbe {
                     + "', '" + plugin + "')");
             slotCreated = true;
             try (PreparedStatement peek = conn.prepareStatement(
-                    PgLogicalCdcConsumer.BINARY_PEEK_SQL)) {
+                    dialect.binaryPeekSql())) {
                 peek.setString(1, slotName);
                 peek.setInt(2, 1);
                 peek.setString(3, pubName);
@@ -629,7 +635,9 @@ public class PgLogicalReplicationCdcProbe {
             String schema = e.getKey();
             Map<String, TableIdentity> identities = new java.util.HashMap<>();
             for (String variant : schemaVariants(schema)) {
-                identitiesByTable(conn, variant, e.getValue())
+                identitiesByTable(conn, variant, e.getValue(),
+                        PgLogicalDialect.isGaussDb(conn)
+                                ? PgLogicalDialect.GAUSSDB : PgLogicalDialect.POSTGRES)
                         .forEach(identities::putIfAbsent);
             }
             for (String table : e.getValue()) {
@@ -645,7 +653,9 @@ public class PgLogicalReplicationCdcProbe {
         return notFull;
     }
 
-    private CdcProbeResult.Check checkReplicaIdentity(Connection conn, List<String[]> ownerTables) {
+    private CdcProbeResult.Check checkReplicaIdentity(Connection conn,
+                                                      PgLogicalDialect dialect,
+                                                      List<String[]> ownerTables) {
         // schema -> table names, preserving selection order for a stable message.
         java.util.LinkedHashMap<String, List<String>> bySchema = new java.util.LinkedHashMap<>();
         for (String[] ot : ownerTables) {
@@ -666,7 +676,7 @@ public class PgLogicalReplicationCdcProbe {
                 String schema = e.getKey();
                 Map<String, TableIdentity> identities = new java.util.HashMap<>();
                 for (String variant : schemaVariants(schema)) {
-                    identitiesByTable(conn, variant, e.getValue())
+                    identitiesByTable(conn, variant, e.getValue(), dialect)
                             .forEach(identities::putIfAbsent);
                 }
                 for (String table : e.getValue()) {
@@ -773,7 +783,8 @@ public class PgLogicalReplicationCdcProbe {
      * identity that carries no PK column is unusable however the old row is imaged.
      */
     private static Map<String, TableIdentity> identitiesByTable(Connection conn, String schema,
-                                                                List<String> tables)
+                                                                List<String> tables,
+                                                                PgLogicalDialect dialect)
             throws SQLException {
         // Every name to ask about, exact spelling first; keep order deterministic.
         java.util.LinkedHashSet<String> asked = new java.util.LinkedHashSet<>();
@@ -789,7 +800,8 @@ public class PgLogicalReplicationCdcProbe {
             List<String> batch = names.subList(from,
                     Math.min(names.size(), from + IDENTITY_QUERY_BATCH));
             try {
-                queryIdentities(conn, schema, batch, identities, true);
+                queryIdentities(conn, schema, batch, identities, true,
+                        dialect == PgLogicalDialect.GAUSSDB);
             } catch (SQLException e) {
                 String message = e.getMessage() == null ? ""
                         : e.getMessage().toLowerCase(Locale.ROOT);
@@ -811,7 +823,8 @@ public class PgLogicalReplicationCdcProbe {
                         // The retry below reports whatever the connection can still do.
                     }
                 }
-                queryIdentities(conn, schema, batch, identities, false);
+                queryIdentities(conn, schema, batch, identities, false,
+                        dialect == PgLogicalDialect.GAUSSDB);
             }
         }
         return identities;
@@ -820,32 +833,43 @@ public class PgLogicalReplicationCdcProbe {
     /** Runs one batched relreplident query; {@code keyedOnly} filters out INCLUDE columns. */
     private static void queryIdentities(Connection conn, String schema, List<String> batch,
                                         Map<String, TableIdentity> identities,
-                                        boolean keyedOnly) throws SQLException {
+                                        boolean keyedOnly, boolean gaussDb) throws SQLException {
         boolean keyOnly = keyedOnly;
         StringBuilder sql = new StringBuilder(
                 "SELECT c.relreplident, c.relname,"
                         + " EXISTS (SELECT 1 FROM pg_catalog.pg_index i"
                         + " WHERE i.indrelid = c.oid AND i.indisprimary) AS has_pk,"
-                        + " (EXISTS (SELECT 1 FROM pg_catalog.pg_index ri"
-                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
-                        + " AND (SELECT COALESCE(array_agg(k ORDER BY k),"
-                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index ri"
-                        + (keyOnly
-                                ? " CROSS JOIN LATERAL unnest(ri.indkey)"
-                                        + " WITH ORDINALITY AS u(k, ord)"
-                                : ", unnest(ri.indkey) k")
-                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident"
-                        + (keyOnly ? " AND ord <= ri.indnkeyatts" : "")
-                        + ")"
-                        + " = (SELECT COALESCE(array_agg(k ORDER BY k),"
-                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index pi"
-                        + (keyOnly
-                                ? " CROSS JOIN LATERAL unnest(pi.indkey)"
-                                        + " WITH ORDINALITY AS u(k, ord)"
-                                : ", unnest(pi.indkey) k")
-                        + " WHERE pi.indrelid = c.oid AND pi.indisprimary"
-                        + (keyOnly ? " AND ord <= pi.indnkeyatts" : "")
-                        + "))"
+                        + (gaussDb
+                                // GaussDB 503 rejects LATERAL / correlated unnest on
+                                // int2vector; compare the index key vectors as text.
+                                ? " ((SELECT COALESCE(ri.indkey::text, '')"
+                                        + " FROM pg_catalog.pg_index ri"
+                                        + " WHERE ri.indrelid = c.oid"
+                                        + " AND ri.indisreplident)"
+                                        + " = (SELECT COALESCE(pi.indkey::text, '')"
+                                        + " FROM pg_catalog.pg_index pi"
+                                        + " WHERE pi.indrelid = c.oid"
+                                        + " AND pi.indisprimary))"
+                                : " (EXISTS (SELECT 1 FROM pg_catalog.pg_index ri"
+                                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident)"
+                                        + " AND (SELECT COALESCE(array_agg(k ORDER BY k),"
+                                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index ri"
+                                        + (keyOnly
+                                                ? " CROSS JOIN LATERAL unnest(ri.indkey)"
+                                                        + " WITH ORDINALITY AS u(k, ord)"
+                                                : ", unnest(ri.indkey) k")
+                                        + " WHERE ri.indrelid = c.oid AND ri.indisreplident"
+                                        + (keyOnly ? " AND ord <= ri.indnkeyatts" : "")
+                                        + ")"
+                                        + " = (SELECT COALESCE(array_agg(k ORDER BY k),"
+                                        + " ARRAY[]::smallint[]) FROM pg_catalog.pg_index pi"
+                                        + (keyOnly
+                                                ? " CROSS JOIN LATERAL unnest(pi.indkey)"
+                                                        + " WITH ORDINALITY AS u(k, ord)"
+                                                : ", unnest(pi.indkey) k")
+                                        + " WHERE pi.indrelid = c.oid AND pi.indisprimary"
+                                        + (keyOnly ? " AND ord <= pi.indnkeyatts" : "")
+                                        + "))")
                         + " AS identity_index_covers_pk"
                         + " FROM pg_catalog.pg_class c"
                         + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"

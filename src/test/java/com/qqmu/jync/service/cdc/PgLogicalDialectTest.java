@@ -68,6 +68,25 @@ class PgLogicalDialectTest {
 
 
     @Test
+    void detectsGaussDbAndUsesLocationBinaryPeekWithoutPgLsn() {
+        assertThat(PgLogicalDialect.detect("GaussDB"))
+                .isEqualTo(PgLogicalDialect.GAUSSDB);
+        assertThat(PgLogicalDialect.detect("gaussdb (GaussDB Kernel 503.1.0 build)"))
+                .isEqualTo(PgLogicalDialect.GAUSSDB);
+        assertThat(PgLogicalDialect.GAUSSDB.binaryPeekSql())
+                .contains("location::text")
+                .contains("NULL::text")
+                .doesNotContain("::pg_lsn");
+        assertThat(PgLogicalDialect.POSTGRES.binaryPeekSql())
+                .contains("lsn::text")
+                .contains("NULL::pg_lsn");
+        assertThat(PgLogicalDialect.GAUSSDB.canIdleFlush()).isFalse();
+        assertThat(PgLogicalDialect.GAUSSDB.canMeasureRetainedWal()).isFalse();
+        assertThat(PgLogicalDialect.GAUSSDB.advanceSlotSql())
+                .isEqualTo(PgLogicalDialect.OPENGAUSS.advanceSlotSql());
+    }
+
+    @Test
     void onlyVanillaPostgresCanFlushAnIdleSlot() {
         assertThat(PgLogicalDialect.POSTGRES.canIdleFlush()).isTrue();
         assertThat(PgLogicalDialect.OPENGAUSS.canIdleFlush()).isFalse();

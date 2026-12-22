@@ -87,9 +87,41 @@ class PgCopyBinaryRendererTest {
         assertThat(PgCopyBinaryRenderer.supports(Types.BIGINT)).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.VARCHAR)).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.NUMERIC)).isTrue();
-        assertThat(PgCopyBinaryRenderer.supports(Types.TIMESTAMP_WITH_TIMEZONE)).isFalse();
-        assertThat(PgCopyBinaryRenderer.supports(Types.TIME)).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.TIMESTAMP_WITH_TIMEZONE)).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.TIME)).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.TIME_WITH_TIMEZONE)).isTrue();
         assertThat(PgCopyBinaryRenderer.supports(Types.CLOB)).isFalse();
         assertThat(PgCopyBinaryRenderer.supports(null)).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "uuid")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "JSONB")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "json")).isTrue();
+        assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, "xml")).isFalse();
+        assertThat(PgCopyBinaryRenderer.supports(Types.OTHER, null)).isFalse();
+    }
+
+    @Test
+    void rendersUuidJsonAndTimeTypes() throws Exception {
+        List<Integer> types = List.of(Types.OTHER, Types.OTHER, Types.OTHER, Types.TIME,
+                Types.TIME_WITH_TIMEZONE, Types.TIMESTAMP_WITH_TIMEZONE);
+        List<String> names = java.util.Arrays.asList("uuid", "json", "jsonb", null, null, null);
+        Object[] row = {
+                "123e4567-e89b-12d3-a456-426614174000",
+                "{\"a\":1}",
+                "{\"b\":[1,2]}",
+                "03:04:05.123456",
+                "03:04:05+08:00",
+                Timestamp.from(java.time.Instant.parse("2026-01-02T03:04:05Z"))
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(PgCopyBinaryRenderer.HEADER, 0, PgCopyBinaryRenderer.HEADER.length);
+        PgCopyBinaryRenderer.writeRow(out, row, types, names);
+        out.write(PgCopyBinaryRenderer.TRAILER, 0, PgCopyBinaryRenderer.TRAILER.length);
+        byte[] stream = out.toByteArray();
+        PgCopyBinaryTracker tracker = new PgCopyBinaryTracker(List.of(Types.OTHER),
+                List.of("uuid"));
+        tracker.feed(stream, stream.length);
+        tracker.finish();
+        assertThat(tracker.rows()).isEqualTo(1);
+        assertThat(tracker.lastPk()).containsExactly("123e4567-e89b-12d3-a456-426614174000");
     }
 }

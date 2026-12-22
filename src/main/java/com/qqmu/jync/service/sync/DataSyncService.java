@@ -2241,6 +2241,7 @@ public class DataSyncService {
             return 0;
         }
         if (parallelIncrementalBlocked(ctx, table)) {
+            IncrementalPathStats.recordParallelBlocked();
             return 0;
         }
         Long approximate = table.getApproximateRowCount();
@@ -2782,6 +2783,7 @@ public class DataSyncService {
                             params, table, targetTable, strategy, upperBound, ctx, copyWorkers);
                 } catch (SQLException e) {
                     blockParallelIncremental(ctx, table);
+                    IncrementalPathStats.recordParallelFallback();
                     log.warn("Parallel incremental COPY for {} failed ({}); retrying with one"
                             + " COPY stream", table.getName(), e.getMessage());
                 }
@@ -2845,6 +2847,7 @@ public class DataSyncService {
                         // window sequentially is safe and avoids failing the cycle on a
                         // transient range failure.
                         blockParallelIncremental(ctx, table);
+                        IncrementalPathStats.recordParallelFallback();
                         log.warn("Parallel incremental window of {} failed ({}); retrying"
                                 + " sequentially", table.getName(), e.getMessage());
                     }
@@ -8659,6 +8662,7 @@ public class DataSyncService {
                             .toList();
                 }
                 Map<String, Integer> typeByColumn = new HashMap<>();
+                Map<String, String> typeNameByColumn = new HashMap<>();
                 // [precision, scale] per column, read off the source metadata exactly as the
                 // mssql driver would read them from a ResultSet source: the TDS bulk stream
                 // encodes them as column metadata, so decimal/datetime2 columns sent as 0/0
@@ -8680,6 +8684,7 @@ public class DataSyncService {
                             : spellings.getOrDefault(upper, sourceName);
                     typeByColumn.put(targetName, bindTypeFor(targetDialect, columnMeta,
                             ctx.effectiveSourceType(), effectiveType, typeNames.get(i)));
+                    typeNameByColumn.put(targetName, typeNames.get(i));
                     precisionScaleByColumn.put(targetName,
                             bulkPrecisionScale(targetDialect, columnMeta,
                                     ctx.effectiveSourceType(), effectiveType,
@@ -8888,7 +8893,8 @@ public class DataSyncService {
                         && ctx.getTargetConfig() != null
                         && PgCopyBridge.availableForBinaryCopy(targetConn,
                                 ctx.getTargetConfig().getType())
-                        && PgCopyBinaryRenderer.supportsAll(typeByColumn, sqlColumns);
+                        && PgCopyBinaryRenderer.supportsAll(typeByColumn, typeNameByColumn,
+                                sqlColumns);
                 String baseCopyStatement = properties.isPgCopyBaseline() && insertFirstWrite
                         && !emulated && commitEachBatch && blobColumns.isEmpty()
                         // A table whose streamed values cannot be materialized (the knob is
@@ -9006,9 +9012,9 @@ public class DataSyncService {
                             // writes: the staging insert when staging, so a failed COPY can
                             // still fill staging in batches and keep the set-based merge.
                             ? writeWithPgCopy(targetConn, copySql, writeUpsertSql, sqlColumns,
-                                    bindOrder,
-                                    typeByColumn, rs, readPlan, ctx, cleanser, pkTrack, sink,
-                                    throughput, bulkRows, spillSession, commitEachBatch,
+                                    bindOrder, typeByColumn, typeNameByColumn, rs, readPlan,
+                                    ctx, cleanser, pkTrack, sink, throughput, bulkRows,
+                                    spillSession, commitEachBatch,
                                     copyLatch(ctx, targetTable), pgBinaryCopy)
                             : mssqlBulk
                                 ? writeWithSqlServerBulk(targetConn, sqlColumns, bindOrder, sqlPkColumns,
@@ -10733,6 +10739,7 @@ public class DataSyncService {
     private WriteStats writeWithPgCopy(Connection targetConn, String copySql, String upsertSql,
                                        List<String> copyColumns, List<String> bindOrder,
                                        Map<String, Integer> typeByColumn,
+                                       Map<String, String> typeNameByColumn,
                                        ResultSet rs, RowReadPlan readPlan, SyncContext ctx,
                                        ColumnCleanser cleanser, List<String> pkTrack,
                                        PkCursor sink, ThroughputMeter throughput, int batchSize,
@@ -10772,8 +10779,11 @@ public class DataSyncService {
         long segmentBytes = properties.getPgCopySegmentBytes();
         // Resolve the render type once per segment instead of per cell.
         Integer[] copyTypes = new Integer[copyColumns.size()];
+        String[] copyTypeNames = new String[copyColumns.size()];
         for (int i = 0; i < copyColumns.size(); i++) {
-            copyTypes[i] = typeByColumn.get(copyColumns.get(i));
+            String column = copyColumns.get(i);
+            copyTypes[i] = typeByColumn.get(column);
+            copyTypeNames[i] = typeNameByColumn == null ? null : typeNameByColumn.get(column);
         }
         // Only a streamed column can hand the renderer a LobValue. Skipping the scan on
         // ordinary tables keeps the per-row cost of the fast path unchanged.
@@ -10808,7 +10818,7 @@ public class DataSyncService {
                     if (binaryCopy) {
                         try {
                             rowBytes = PgCopyBinaryRenderer.writeRow(rendered, row,
-                                    copyColumns, copyTypes);
+                                    copyColumns, copyTypes, copyTypeNames);
                         } catch (SQLException e) {
                             latch.breakCopy("binary COPY row could not be encoded: "
                                     + e.getMessage());

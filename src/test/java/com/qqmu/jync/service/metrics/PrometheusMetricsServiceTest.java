@@ -21,6 +21,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.etl.EtlBatchParallelStats;
 import com.qqmu.jync.service.etl.EtlPathStats;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
@@ -112,6 +113,8 @@ class PrometheusMetricsServiceTest {
             IncrementalPathStats.record(2L, "docs", IncrementalPathStats.Path.DIRECT_BATCH,
                     IncrementalPathStats.Reason.TARGET_NOT_ENABLED, 25L, 10L, 1_500_000_000L);
             IncrementalPathStats.recordCopyPhase("copy", 2_000_000_000L);
+            IncrementalPathStats.recordParallelFallback();
+            IncrementalPathStats.recordParallelBlocked();
 
             String body = service.scrape();
 
@@ -132,7 +135,9 @@ class PrometheusMetricsServiceTest {
                     .contains("jync_incremental_copy_phase_runs_total"
                             + "{phase=\"copy\"} 1")
                     .contains("jync_incremental_copy_phase_seconds_total"
-                            + "{phase=\"copy\"} 2");
+                            + "{phase=\"copy\"} 2")
+                    .contains("jync_incremental_parallel_fallback_total 1")
+                    .contains("jync_incremental_parallel_blocked_total 1");
         } finally {
             IncrementalPathStats.clear();
         }
@@ -141,9 +146,13 @@ class PrometheusMetricsServiceTest {
     @Test
     void etlPathDecisionsAndFallbackCountersAreExposed() {
         EtlPathStats.clear();
+        EtlBatchParallelStats.clear();
         try {
             EtlPathStats.record(7L, EtlPathStats.Path.PG_COPY, EtlPathStats.Reason.FALLBACK,
                     40L, 35L, 2_000_000_000L);
+            EtlBatchParallelStats.recordRun();
+            EtlBatchParallelStats.recordMemberQueueWait(500_000_000L);
+            EtlBatchParallelStats.recordMemberQueueWait(1_000_000_000L);
 
             String body = service.scrape();
 
@@ -154,9 +163,13 @@ class PrometheusMetricsServiceTest {
                     .contains("jync_etl_path_rows_read_total{path=\"pg-copy\"} 40")
                     .contains("jync_etl_path_rows_written_total{path=\"pg-copy\"} 35")
                     .contains("jync_etl_path_duration_seconds_total{path=\"pg-copy\"} 2")
-                    .contains("jync_etl_fallback_total{reason=\"FALLBACK\"} 1");
+                    .contains("jync_etl_fallback_total{reason=\"FALLBACK\"} 1")
+                    .contains("jync_etl_batch_parallel_runs_total 1")
+                    .contains("jync_etl_batch_parallel_members_total 2")
+                    .contains("jync_etl_batch_parallel_queue_wait_seconds_total 1.5");
         } finally {
             EtlPathStats.clear();
+            EtlBatchParallelStats.clear();
         }
     }
 

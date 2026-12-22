@@ -113,6 +113,8 @@ class VendorTypeMapTest {
                 .isEqualTo(Types.SMALLINT);
         assertThat(VendorTypeMap.bindType(DatabaseType.MYSQL, Types.VARCHAR, "VARCHAR"))
                 .isEqualTo(Types.VARCHAR);
+        assertThat(VendorTypeMap.bindType(DatabaseType.H2, Types.TIME,
+                "TIME(6) WITH TIME ZONE")).isEqualTo(Types.TIME_WITH_TIMEZONE);
     }
 
     /**

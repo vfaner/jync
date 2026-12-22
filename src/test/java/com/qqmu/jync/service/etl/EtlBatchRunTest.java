@@ -102,14 +102,22 @@ class EtlBatchRunTest {
                     ? EtlRunResult.success(1, 1) : EtlRunResult.success(1, 1);
         });
 
-        service.execute(5L);
+        EtlBatchParallelStats.clear();
+        try {
+            service.execute(5L);
 
-        verify(taskService, times(2)).executeWithin(anyLong(), any(), any(), any());
-        ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
-        verify(batchRepository).save(saved.capture());
-        assertThat(saved.getValue().getLastRunSuccess()).isTrue();
-        assertThat(saved.getValue().getLastRunResult())
-                .isEqualTo("SUCCESS members=2 read=2 written=2");
+            verify(taskService, times(2)).executeWithin(anyLong(), any(), any(), any());
+            ArgumentCaptor<EtlBatch> saved = ArgumentCaptor.forClass(EtlBatch.class);
+            verify(batchRepository).save(saved.capture());
+            assertThat(saved.getValue().getLastRunSuccess()).isTrue();
+            assertThat(saved.getValue().getLastRunResult())
+                    .isEqualTo("SUCCESS members=2 read=2 written=2");
+            EtlBatchParallelStats.Totals totals = EtlBatchParallelStats.totals();
+            assertThat(totals.runs()).isEqualTo(1L);
+            assertThat(totals.members()).isEqualTo(2L);
+        } finally {
+            EtlBatchParallelStats.clear();
+        }
     }
 
     @Test

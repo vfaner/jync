@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * In-memory, per-table record of which incremental polling write path actually ran and why a
@@ -81,6 +82,8 @@ public final class IncrementalPathStats {
     private static final Map<String, PathTotals> TOTALS = new ConcurrentHashMap<>();
     private static final Map<String, Long> REASON_TOTALS = new ConcurrentHashMap<>();
     private static final Map<String, PhaseTotals> COPY_PHASES = new ConcurrentHashMap<>();
+    private static final LongAdder PARALLEL_FALLBACK = new LongAdder();
+    private static final LongAdder PARALLEL_BLOCKED = new LongAdder();
 
     private IncrementalPathStats() {
     }
@@ -166,6 +169,24 @@ public final class IncrementalPathStats {
      * help, returns a conservative threshold to suggest. The suggestion is advisory only;
      * live configuration is never changed automatically.
      */
+    /** A parallel incremental attempt failed and was replayed sequentially. */
+    public static void recordParallelFallback() {
+        PARALLEL_FALLBACK.increment();
+    }
+
+    public static long parallelFallbackCount() {
+        return PARALLEL_FALLBACK.sum();
+    }
+
+    /** A parallel incremental attempt was skipped because the table is in backoff. */
+    public static void recordParallelBlocked() {
+        PARALLEL_BLOCKED.increment();
+    }
+
+    public static long parallelBlockedCount() {
+        return PARALLEL_BLOCKED.sum();
+    }
+
     public static ThresholdSuggestion parallelThresholdSuggestion(Long projectId,
                                                                   int currentThreshold) {
         if (currentThreshold > 0) {
@@ -194,5 +215,7 @@ public final class IncrementalPathStats {
         TOTALS.clear();
         REASON_TOTALS.clear();
         COPY_PHASES.clear();
+        PARALLEL_FALLBACK.reset();
+        PARALLEL_BLOCKED.reset();
     }
 }

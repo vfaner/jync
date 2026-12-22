@@ -1183,6 +1183,7 @@ public class EtlBatchService {
                     AtomicBoolean leaseLostFlag = new AtomicBoolean();
                     AtomicBoolean canceledFlag = new AtomicBoolean();
                     int poolSize = Math.max(2, parallelism + 1);
+                    EtlBatchParallelStats.recordRun();
                     try (EtlConnections connections = new EtlConnections(dataSourceManager,
                             poolSize)) {
                         ExecutorService memberPool = Executors.newFixedThreadPool(parallelism, r -> {
@@ -1193,7 +1194,10 @@ public class EtlBatchService {
                         List<Future<?>> futures = new ArrayList<>();
                         try {
                             for (EtlTask member : members) {
+                                long submittedAt = System.nanoTime();
                                 futures.add(memberPool.submit(() -> {
+                                    EtlBatchParallelStats.recordMemberQueueWait(
+                                            System.nanoTime() - submittedAt);
                                     if (leaseLostFlag.get() || canceledFlag.get()) {
                                         return;
                                     }

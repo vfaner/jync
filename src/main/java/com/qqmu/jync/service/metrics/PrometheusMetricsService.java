@@ -19,6 +19,7 @@ import com.qqmu.jync.repository.DatabaseConfigRepository;
 import com.qqmu.jync.repository.DbMetricSampleRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.TaskMetricSampleRepository;
+import com.qqmu.jync.service.etl.EtlBatchParallelStats;
 import com.qqmu.jync.service.etl.EtlPathStats;
 import com.qqmu.jync.service.sync.FullLoadPathStats;
 import com.qqmu.jync.service.sync.IncrementalPathStats;
@@ -279,6 +280,18 @@ public class PrometheusMetricsService {
                         durationSeconds(value.durationNanos()));
             });
         }
+        long parallelFallback = IncrementalPathStats.parallelFallbackCount();
+        long parallelBlocked = IncrementalPathStats.parallelBlockedCount();
+        if (parallelFallback > 0 || parallelBlocked > 0) {
+            heading(out, "jync_incremental_parallel_fallback_total", "counter",
+                    "Parallel incremental attempts that failed and were replayed sequentially.");
+            heading(out, "jync_incremental_parallel_blocked_total", "counter",
+                    "Parallel incremental attempts skipped while the table was in backoff.");
+            sample(out, "jync_incremental_parallel_fallback_total", "",
+                    number(parallelFallback));
+            sample(out, "jync_incremental_parallel_blocked_total", "",
+                    number(parallelBlocked));
+        }
     }
 
     private static String durationSeconds(long nanos) {
@@ -332,6 +345,19 @@ public class PrometheusMetricsService {
                     "ETL runs that fell back for this reason.");
             fallbackTotals.forEach((reason, value) -> sample(out,
                     "jync_etl_fallback_total", label("reason", reason), number(value)));
+        }
+        EtlBatchParallelStats.Totals parallel = EtlBatchParallelStats.totals();
+        if (parallel.runs() > 0) {
+            heading(out, "jync_etl_batch_parallel_runs_total", "counter",
+                    "ETL batch runs that used the opt-in parallel member pool.");
+            heading(out, "jync_etl_batch_parallel_members_total", "counter",
+                    "ETL batch members submitted to the parallel member pool.");
+            heading(out, "jync_etl_batch_parallel_queue_wait_seconds_total", "counter",
+                    "Time members waited between submit and worker entry in the parallel pool.");
+            sample(out, "jync_etl_batch_parallel_runs_total", "", number(parallel.runs()));
+            sample(out, "jync_etl_batch_parallel_members_total", "", number(parallel.members()));
+            sample(out, "jync_etl_batch_parallel_queue_wait_seconds_total", "",
+                    durationSeconds(parallel.queueWaitNanos()));
         }
     }
 

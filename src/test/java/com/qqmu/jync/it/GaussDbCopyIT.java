@@ -396,6 +396,69 @@ class GaussDbCopyIT {
                 "gdb-types-pg");
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_GAUSSDB_IT_URL", matches = ".+")
+    void binaryRendererWritesUuidJsonAndTimeTypesToGaussDb() throws Exception {
+        String url = System.getenv("JYNC_GAUSSDB_IT_URL");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!jar.isBlank(), "JYNC_GAUSSDB_IT_JAR is required");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "JYNC_GAUSSDB_IT_PASSWORD is required");
+        String schema = env("JYNC_GAUSSDB_IT_SCHEMA", "public");
+        DatabaseConfig raw = rawConfig("gauss-raw-ext-bin", url, schema, user, pass, jar);
+        String table = "gdb_ext_bin_render";
+        try (Connection c = dataSourceManager.getConnection(raw)) {
+            try (Statement st = c.createStatement()) {
+                dropQuietly(st, schema, table);
+                st.execute("CREATE TABLE " + q(schema, table) + " (id BIGINT PRIMARY KEY,"
+                        + " u UUID, j JSON, jb JSONB, tm TIME, ttz TIMETZ,"
+                        + " tstz TIMESTAMPTZ)");
+            }
+            c.setAutoCommit(false);
+            String copySql = PgCopyBridge.copyInSqlWithFormat(
+                    "COPY " + q(schema, table)
+                            + " (id, u, j, jb, tm, ttz, tstz) FROM STDIN CSV", true);
+            List<Integer> types = List.of(Types.BIGINT, Types.OTHER, Types.OTHER, Types.OTHER,
+                    Types.TIME, Types.TIME_WITH_TIMEZONE, Types.TIMESTAMP_WITH_TIMEZONE);
+            List<String> typeNames = java.util.Arrays.asList(null, "uuid", "json", "jsonb",
+                    null, null, null);
+            byte[] row = PgCopyBinaryRenderer.renderRow(new Object[]{1L,
+                    "123e4567-e89b-12d3-a456-426614174000", "{\"a\":1}", "{\"b\":[1,2]}",
+                    "03:04:05.123456", "03:04:05+08:00",
+                    Timestamp.from(java.time.Instant.parse("2026-01-02T03:04:05Z"))},
+                    types, typeNames);
+            try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(c, copySql)) {
+                copy.write(PgCopyBinaryRenderer.HEADER, 0,
+                        PgCopyBinaryRenderer.HEADER.length);
+                copy.write(row, 0, row.length);
+                copy.write(PgCopyBinaryRenderer.TRAILER, 0,
+                        PgCopyBinaryRenderer.TRAILER.length);
+                copy.end();
+            }
+            c.commit();
+            c.setAutoCommit(true);
+            try (Statement st = c.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT u = '"
+                         + "123e4567-e89b-12d3-a456-426614174000'::uuid,"
+                         + " j::text = '{\"a\":1}'::json::text,"
+                         + " jb = '{\"b\":[1,2]}'::jsonb,"
+                         + " tm = time '03:04:05.123456',"
+                         + " ttz = timetz '03:04:05+08',"
+                         + " tstz = timestamptz '2026-01-02 03:04:05+00' FROM "
+                         + q(schema, table) + " WHERE id = 1")) {
+                assertThat(rs.next()).isTrue();
+                for (int i = 1; i <= 6; i++) {
+                    assertThat(rs.getBoolean(i)).as("column check " + i).isTrue();
+                }
+            } finally {
+                try (Statement st = c.createStatement()) {
+                    dropQuietly(st, schema, table);
+                }
+            }
+        }
+    }
+
     private void verifyExtendedTypeCopy(String url, String jar, String schema, String user,
                                         String pass, String tag) throws Exception {
         String src = "gdb_ext_src", dst = "gdb_ext_dst";
@@ -604,6 +667,138 @@ class GaussDbCopyIT {
             }
         }
         return rows;
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_GAUSSDB_IT_URL", matches = ".+")
+    void h2SourceAndEtlUseExtendedBinaryCopyIntoGaussDb() throws Exception {
+        String url = System.getenv("JYNC_GAUSSDB_IT_URL");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!jar.isBlank(), "JYNC_GAUSSDB_IT_JAR is required");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "JYNC_GAUSSDB_IT_PASSWORD is required");
+        String schema = env("JYNC_GAUSSDB_IT_SCHEMA", "public");
+        String h2Url = "jdbc:h2:mem:gdbh2ext" + System.nanoTime()
+                + ";DB_CLOSE_DELAY=-1;MODE=PostgreSQL";
+        try (Connection h2 = DriverManager.getConnection(h2Url, "sa", "");
+             Statement st = h2.createStatement()) {
+            st.execute("CREATE TABLE GDB_H2_EXT_SRC (ID BIGINT PRIMARY KEY, U UUID,"
+                    + " TM TIME(6), TTZ TIME(6) WITH TIME ZONE,"
+                    + " TSTZ TIMESTAMP(6) WITH TIME ZONE, NOTE VARCHAR(100))");
+            st.execute("INSERT INTO GDB_H2_EXT_SRC VALUES (1,"
+                    + " '123e4567-e89b-12d3-a456-426614174000', TIME '03:04:05.123456',"
+                    + " TIME WITH TIME ZONE '03:04:05+08:00',"
+                    + " TIMESTAMP WITH TIME ZONE '2026-01-02 03:04:05+00:00', 'x')");
+            st.execute("INSERT INTO GDB_H2_EXT_SRC VALUES (2, NULL, NULL, NULL, NULL, NULL)");
+        }
+        String dst = "gdb_h2_ext_dst";
+        String etlDst = "gdb_h2_ext_etl";
+        DatabaseConfig raw = rawConfig("gauss-raw-h2ext", url, schema, user, pass, jar);
+        String ddl = " (\"ID\" BIGINT PRIMARY KEY, \"U\" UUID, \"TM\" TIME,"
+                + " \"TTZ\" TIMETZ, \"TSTZ\" TIMESTAMPTZ, \"NOTE\" TEXT)";
+        try (Connection c = dataSourceManager.getConnection(raw);
+             Statement st = c.createStatement()) {
+            dropQuietly(st, schema, dst);
+            dropQuietly(st, schema, etlDst);
+            st.execute("CREATE TABLE " + q(schema, dst) + ddl);
+            st.execute("CREATE TABLE " + q(schema, etlDst) + ddl);
+        }
+        DatabaseConfig source = new DatabaseConfig();
+        source.setName("gdb-h2-ext-src");
+        source.setType(DatabaseType.H2);
+        source.setRole(ConnectionRole.SOURCE);
+        source.setCustomUrl(h2Url);
+        source.setSchemaName("PUBLIC");
+        source.setUsername("sa");
+        source.setPassword(crypto.encrypt(""));
+        source = configs.save(source);
+        DatabaseConfig target = savedConfig("gdb-h2-ext-dst", url, schema, user, pass,
+                ConnectionRole.TARGET, jar);
+        SyncConfig config = new SyncConfig();
+        config.setTables(Set.of("GDB_H2_EXT_SRC"));
+        config.setTableNameMapping(Map.of("GDB_H2_EXT_SRC", dst));
+        config.setCursorColumns(Map.of("GDB_H2_EXT_SRC", "ID"));
+        config.setSyncProcedures(false);
+        config.setSyncViews(false);
+        config.setSyncIndexes(false);
+        Project project = new Project();
+        project.setName("gdb-h2-ext-copy");
+        project.setSourceDbId(source.getId());
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig(factory.serializeConfig(config));
+        project.setEnabled(false);
+        project = projects.save(project);
+        try {
+            SyncResult result = engine.runCycle(factory.build(project, "it-lock", null));
+            assertThat(result.isSuccess()).as("%s", result.getErrors()).isTrue();
+            assertExtendedTarget(raw, schema, dst);
+        } finally {
+            try (Connection c = dataSourceManager.getConnection(raw);
+                 Statement st = c.createStatement()) {
+                dropQuietly(st, schema, dst);
+            }
+        }
+        DatabaseConfig etlSource = new DatabaseConfig();
+        etlSource.setType(DatabaseType.H2);
+        etlSource.setName("etl-h2-ext-src");
+        etlSource.setCustomUrl(h2Url);
+        etlSource.setUsername("sa");
+        etlSource.setPassword("");
+        DatabaseConfig etlTarget = new DatabaseConfig();
+        etlTarget.setType(DatabaseType.GAUSSDB);
+        etlTarget.setName("etl-gdb-ext-dst");
+        etlTarget.setCustomUrl(url);
+        etlTarget.setSchemaName(schema);
+        etlTarget.setUsername(user);
+        etlTarget.setPassword(pass);
+        etlTarget.setCustomJarPath(jar);
+        EtlTask task = new EtlTask();
+        task.setId(1910L);
+        task.setSourceSql("SELECT ID, U, TM, TTZ, TSTZ, NOTE FROM GDB_H2_EXT_SRC ORDER BY ID");
+        task.setTargetTable(etlDst);
+        task.setWriteMode(EtlWriteMode.APPEND);
+        EtlConnectionProvider provider = cfg -> cfg.getType() == DatabaseType.H2
+                ? DriverManager.getConnection(h2Url, "sa", "")
+                : dataSourceManager.getConnection(raw);
+        EtlPathStats.clear();
+        try {
+            EtlRunResult etl = etlRunner.run(task, etlSource, etlTarget, provider);
+            assertThat(etl.success()).as("%s", etl.errorMessage()).isTrue();
+            assertThat(etl.rowsWritten()).isEqualTo(2);
+            assertExtendedTarget(raw, schema, etlDst);
+            assertThat(EtlPathStats.snapshot(1910L).path()).isEqualTo(EtlPathStats.Path.PG_COPY);
+        } finally {
+            EtlPathStats.clear();
+            try (Connection c = dataSourceManager.getConnection(raw);
+                 Statement st = c.createStatement()) {
+                dropQuietly(st, schema, etlDst);
+            }
+        }
+    }
+
+    private void assertExtendedTarget(DatabaseConfig raw, String schema, String table)
+            throws Exception {
+        try (Connection c = dataSourceManager.getConnection(raw);
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT \"ID\", \"U\"::text, \"TM\"::text,"
+                     + " \"TTZ\"::text, \"TSTZ\" = timestamptz '2026-01-02 03:04:05+00',"
+                     + " \"NOTE\" FROM " + q(schema, table) + " ORDER BY \"ID\"")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(1L);
+            assertThat(rs.getString(2)).isEqualTo("123e4567-e89b-12d3-a456-426614174000");
+            assertThat(rs.getString(3)).isEqualTo("03:04:05.123456");
+            assertThat(rs.getString(4)).contains("03:04:05").contains("08");
+            assertThat(rs.getBoolean(5)).isTrue();
+            assertThat(rs.getString(6)).isEqualTo("x");
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isEqualTo(2L);
+            assertThat(rs.getString(2)).isNull();
+            assertThat(rs.getString(3)).isNull();
+            assertThat(rs.getString(4)).isNull();
+            assertThat(rs.getString(6)).isNull();
+            assertThat(rs.next()).isFalse();
+        }
     }
 
     private DatabaseConfig rawConfig(String name, String url, String schema, String user,

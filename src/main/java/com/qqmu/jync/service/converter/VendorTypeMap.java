@@ -203,6 +203,9 @@ public final class VendorTypeMap {
             case "DATETIMEOFFSET":
             case "TIMESTAMP WITH TIME ZONE":
                 return new Canonical(Types.TIMESTAMP_WITH_TIMEZONE, null);
+            case "TIMETZ":
+            case "TIME WITH TIME ZONE":
+                return new Canonical(Types.TIME_WITH_TIMEZONE, null);
             case "TIMESTAMPLTZ":
             case "TIMESTAMP WITH LOCAL TIME ZONE":
                 return new Canonical(Types.TIMESTAMP, null);

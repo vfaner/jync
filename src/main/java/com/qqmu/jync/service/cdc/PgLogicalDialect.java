@@ -90,6 +90,21 @@ enum PgLogicalDialect {
             // openGauss forked PG 9.2: the WAL-position function keeps its pre-10 name.
             "SELECT pg_current_xlog_location()::text",
             null /* no flush-LSN function; idle flush stays off */,
+            false /* no pg_lsn type at all */),
+
+    /**
+     * Huawei GaussDB (Kernel 503.1). It has no {@code pg_lsn} type either, and its
+     * {@code pg_replication_slots} view exposes {@code confirmed_flush} instead of
+     * {@code confirmed_flush_lsn}; pgoutput binary peek uses the same location/text
+     * surface as openGauss.
+     */
+    GAUSSDB(
+            "SELECT location::text, data FROM pg_logical_slot_peek_changes("
+                    + "?::name, NULL::text, ?::integer,"
+                    + " VARIADIC ARRAY['include-xids', '1']::text[])",
+            "SELECT end_lsn::text FROM pg_replication_slot_advance(?::name, ?::text)",
+            "SELECT pg_current_xlog_location()::text",
+            null /* no flush-LSN function; idle flush stays off */,
             false /* no pg_lsn type at all */);
 
     private final String peekChangesSql;
@@ -130,11 +145,34 @@ enum PgLogicalDialect {
         if (mentionsOpenGauss(productName) || mentionsOpenGauss(versionText)) {
             return OPENGAUSS;
         }
+        if (mentionsGaussDb(productName) || mentionsGaussDb(versionText)) {
+            return GAUSSDB;
+        }
         return POSTGRES;
     }
 
     private static boolean mentionsOpenGauss(String text) {
         return text != null && text.toLowerCase(Locale.ROOT).contains("opengauss");
+    }
+
+    private static boolean mentionsGaussDb(String text) {
+        return text != null && text.toLowerCase(Locale.ROOT).contains("gaussdb");
+    }
+
+    /** Whether the live connection reports Huawei GaussDB (not openGauss). */
+    static boolean isGaussDb(Connection conn) {
+        if (conn == null) {
+            return false;
+        }
+        try {
+            DatabaseMetaData md = conn.getMetaData();
+            if (md != null && mentionsGaussDb(md.getDatabaseProductName())) {
+                return true;
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // fall through to the banner
+        }
+        return mentionsGaussDb(versionText(conn));
     }
 
     /**
@@ -150,8 +188,8 @@ enum PgLogicalDialect {
      */
     static PgLogicalDialect detectLive(Connection conn) {
         Boolean hasPgLsn = hasPgLsnType(conn);
-        if (hasPgLsn != null) {
-            return hasPgLsn ? POSTGRES : OPENGAUSS;
+        if (Boolean.TRUE.equals(hasPgLsn)) {
+            return POSTGRES;
         }
         String product = null;
         try {
@@ -163,7 +201,22 @@ enum PgLogicalDialect {
         if (mentionsOpenGauss(product)) {
             return OPENGAUSS;
         }
-        return detect(product, versionText(conn));
+        if (mentionsGaussDb(product)) {
+            return GAUSSDB;
+        }
+        String banner = hasPgLsn == null ? null : versionText(conn);
+        if (mentionsOpenGauss(banner)) {
+            return OPENGAUSS;
+        }
+        if (mentionsGaussDb(banner)) {
+            return GAUSSDB;
+        }
+        if (hasPgLsn != null) {
+            // Catalog confirmed there is no pg_lsn type; preserve the historical
+            // openGauss-compatible SQL surface for unrecognised pre-9.4 kernels.
+            return OPENGAUSS;
+        }
+        return detect(product, banner == null ? versionText(conn) : banner);
     }
 
     /**
@@ -225,6 +278,21 @@ enum PgLogicalDialect {
 
     String advanceSlotSql() {
         return advanceSlotSql;
+    }
+
+    /**
+     * pgoutput binary peek statement. Native PostgreSQL returns lsn/pg_lsn; the pre-9.4
+     * lineage (openGauss/GaussDB) has no pg_lsn type and exposes location/text instead.
+     */
+    String binaryPeekSql() {
+        if (pgLsnType) {
+            return "SELECT lsn::text, data FROM pg_logical_slot_peek_binary_changes("
+                    + "?::name, NULL::pg_lsn, ?::integer,"
+                    + " 'proto_version', '1', 'publication_names', ?)";
+        }
+        return "SELECT location::text, data FROM pg_logical_slot_peek_binary_changes("
+                + "?::name, NULL::text, ?::integer,"
+                + " 'proto_version', '1', 'publication_names', ?)";
     }
 
     /** One-row, one-text-column query returning the current WAL position. */

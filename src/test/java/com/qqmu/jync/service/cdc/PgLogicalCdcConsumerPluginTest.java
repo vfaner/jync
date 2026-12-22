@@ -170,6 +170,21 @@ class PgLogicalCdcConsumerPluginTest {
     }
 
     @Test
+    void gaussDbSelectsPgOutputForPollingOnly() throws Exception {
+        SyncProperties properties = new SyncProperties();
+        properties.getCdc().getPg().setStreaming(true);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        PgLogicalCdcConsumer consumer =
+                consumer(DatabaseType.GAUSSDB, null, properties, stats);
+        consumer.resolvePluginIfNeeded(connectionWithSlot(null, false), "jync_1");
+        assertThat(consumer.decodingPlugin()).isEqualTo("pgoutput");
+        assertThat(consumer.binaryOutput()).isTrue();
+        assertThat(stats.snapshot())
+                .containsEntry("pgPlugin", "pgoutput")
+                .containsEntry("pgTransport", "polling");
+    }
+
+    @Test
     void nativePostgresExplicitPgOutputRemainsUnchanged() {
         PgLogicalCdcConsumer consumer =
                 consumer(DatabaseType.POSTGRESQL, "pgoutput", new SyncProperties());

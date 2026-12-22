@@ -192,7 +192,12 @@ final class JdbcEtlSourceCursor implements EtlSourceCursor {
                         column.typeName(), sourceType);
             case Types.TIME:
             case Types.TIME_WITH_TIMEZONE:
-                return timeValue(oneBasedIndex);
+                // H2's java.sql.Time drops fractional seconds from getObject(); its string
+                // literal preserves them and both the binary renderer and bind path parse
+                // it. Other drivers keep their ordinary temporal object (MySQL's TIME
+                // domain still falls back to the literal when the driver cannot build one).
+                return sourceType == DatabaseType.H2
+                        ? resultSet.getString(oneBasedIndex) : timeValue(oneBasedIndex);
             default:
                 if (sourceType == DatabaseType.TDENGINE) {
                     // The shared reader is what gives TDengine its VARCHAR -> String and

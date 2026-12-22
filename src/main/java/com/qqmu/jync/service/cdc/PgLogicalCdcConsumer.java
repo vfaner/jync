@@ -390,7 +390,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             String plugin = projectPlugin != null ? projectPlugin : globalPlugin;
             boolean pgOutputCapable = sourceType == null
                     || sourceType == DatabaseType.POSTGRESQL
-                    || sourceType == DatabaseType.CUSTOM;
+                    || sourceType == DatabaseType.CUSTOM
+                    || sourceType == DatabaseType.GAUSSDB;
             boolean autoRequested = projectPlugin == null
                     && (plugin == null || PLUGIN_AUTO.equals(plugin));
             if (autoRequested) {
@@ -1185,7 +1186,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String resolved = isBinaryPlugin(plugin) ? plugin : PLUGIN_TEST_DECODING;
         this.decodingPlugin = resolved;
         this.binaryOutput = isBinaryPlugin(resolved);
-        boolean streamingCapable = PLUGIN_PGOUTPUT.equals(resolved)
+        boolean streamingCapable = (PLUGIN_PGOUTPUT.equals(resolved)
+                    && !gaussDbSource())
                 || (kingbaseSource && PLUGIN_SYSLOGICAL_OUTPUT.equals(resolved)
                         && properties.getCdc().getPg().isKingbaseStreaming());
         this.streaming = wantedStreaming && streamingCapable;
@@ -1241,12 +1243,14 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     log.info("Kingbase project {} has no syslogical_output plugin; using {}",
                             project.getId(), plugin);
                 }
-            } else if (dialect != PgLogicalDialect.POSTGRES || !pgOutputSourceAllowed()
+            } else if ((dialect != PgLogicalDialect.POSTGRES
+                    && dialect != PgLogicalDialect.GAUSSDB)
+                    || !pgOutputSourceAllowed()
                     || PgLogicalDialect.isKingbase(conn)) {
                 plugin = PLUGIN_TEST_DECODING;
                 log.info("PostgreSQL project {} uses test_decoding (pgoutput requires"
-                        + " native PostgreSQL; a KingbaseES server needs the source type"
-                        + " KingbaseES to use syslogical_output)", project.getId());
+                        + " native PostgreSQL or GaussDB; a KingbaseES server needs the"
+                        + " source type KingbaseES to use syslogical_output)", project.getId());
             } else if (probePgOutput(conn)) {
                 plugin = PLUGIN_PGOUTPUT;
                 log.info("PostgreSQL project {} selects decoding plugin 'pgoutput'"
@@ -1279,7 +1283,13 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         }
         DatabaseType type = ctx.getSourceConfig().getType();
         return type == null || type == DatabaseType.POSTGRESQL
-                || type == DatabaseType.CUSTOM;
+                || type == DatabaseType.CUSTOM
+                || type == DatabaseType.GAUSSDB;
+    }
+
+    private boolean gaussDbSource() {
+        return ctx != null && ctx.getSourceConfig() != null
+                && ctx.getSourceConfig().getType() == DatabaseType.GAUSSDB;
     }
 
     /**
@@ -1357,7 +1367,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                         plugin, project.getId(), e.getMessage());
                 return keepOnSlotFailure ? !isMissingPluginError(e) : false;
             }
-            try (PreparedStatement ps = conn.prepareStatement(BINARY_PEEK_SQL)) {
+            try (PreparedStatement ps = conn.prepareStatement(dialect.binaryPeekSql())) {
                 ps.setString(1, slotName);
                 ps.setLong(2, 1);
                 ps.setString(3, pubName);
@@ -1460,18 +1470,21 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             return;
         }
         if (PLUGIN_PGOUTPUT.equals(decodingPlugin)) {
-            if (dialect != PgLogicalDialect.POSTGRES) {
+            if (dialect != PgLogicalDialect.POSTGRES
+                    && dialect != PgLogicalDialect.GAUSSDB) {
                 throw new SQLException("pgoutput CDC is only supported on a native"
-                        + " PostgreSQL source; this connection is openGauss or another"
-                        + " PostgreSQL-compatible product");
+                        + " PostgreSQL or GaussDB source; this connection is openGauss or"
+                        + " another PostgreSQL-compatible product");
             }
             if (ctx.getSourceConfig() != null) {
                 DatabaseType sourceType = ctx.getSourceConfig().getType();
                 if (sourceType != DatabaseType.POSTGRESQL
-                        && sourceType != DatabaseType.CUSTOM) {
-                    throw new SQLException("pgoutput is only available on native PostgreSQL;"
-                            + " source type " + sourceType + " does not provide the plugin"
-                            + " — use test_decoding or syslogical_output");
+                        && sourceType != DatabaseType.CUSTOM
+                        && sourceType != DatabaseType.GAUSSDB) {
+                    throw new SQLException("pgoutput is only available on native PostgreSQL"
+                            + " or GaussDB; source type " + sourceType
+                            + " does not provide the plugin — use test_decoding or"
+                            + " syslogical_output");
                 }
             }
             return;
@@ -2047,7 +2060,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             // Inside the try: a failing publication refresh must still take the rollback /
             // restore-autoCommit path below instead of leaking an open source transaction.
             refreshPublicationIfNeeded(conn);
-            String peekSql = binaryOutput ? BINARY_PEEK_SQL
+            String peekSql = binaryOutput ? dialect.binaryPeekSql()
                     : dialect.peekChangesSql();
             // One PreparedStatement per connection/SQL, executed once per peek batch. A busy
             // cycle peeks up to max-rows-per-cycle / batch-size batches on the same SQL and
@@ -2537,18 +2550,25 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     /** Read the slot's {@code confirmed_flush_lsn}, or null when absent/unsupported. */
     static String readConfirmedFlushLsn(Connection conn, String slotName) {
+        String quotedSlot = slotName.replace("'", "''");
+        String sql = "SELECT %s::text FROM pg_replication_slots"
+                + " WHERE slot_name = '" + quotedSlot + "'"
+                + " AND database = current_database()";
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT confirmed_flush_lsn::text FROM pg_replication_slots"
-                             + " WHERE slot_name = '"
-                             + slotName.replace("'", "''")
-                             + "' AND database = current_database()")) {
-            if (!rs.next()) {
+             ResultSet rs = st.executeQuery(String.format(sql, "confirmed_flush_lsn"))) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException first) {
+            // GaussDB / pre-10 slot views name the column confirmed_flush.
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery(String.format(sql, "confirmed_flush"))) {
+                return rs.next() ? rs.getString(1) : null;
+            } catch (SQLException | RuntimeException second) {
+                log.debug("Could not read confirmed flush position of slot '{}' ({}); leaving"
+                        + " the slot as is", slotName, first.getMessage());
                 return null;
             }
-            return rs.getString(1);
-        } catch (SQLException e) {
-            log.debug("Could not read confirmed_flush_lsn of slot '{}' ({}); leaving the"
+        } catch (RuntimeException e) {
+            log.debug("Could not read confirmed flush position of slot '{}' ({}); leaving the"
                     + " slot as is", slotName, e.getMessage());
             return null;
         }
@@ -2845,7 +2865,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
 
     /** True when a one-row non-consuming peek of the slot returns no changes. */
     private boolean slotPeekEmpty(Connection conn, String slotName) throws SQLException {
-        String inner = binaryOutput ? BINARY_PEEK_SQL : dialect.peekChangesSql();
+        String inner = binaryOutput ? dialect.binaryPeekSql() : dialect.peekChangesSql();
         String sql = "SELECT 1 FROM (" + inner + ") _jync_peek LIMIT 1";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, slotName);
@@ -4740,8 +4760,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             selected.add(new String[]{sourceSchema, table});
         }
         boolean partitionRoot = supportsPublishViaPartitionRoot(conn, plugin);
+        boolean directPublication = partitionRoot || PgLogicalDialect.isGaussDb(conn);
         return "TABLE " + String.join(", ", qualifiedTablesForPublication(conn, selected,
-                partitionRoot));
+                directPublication));
     }
 
     /**

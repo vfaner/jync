@@ -338,6 +338,12 @@ public class EtlRunner {
                 skippedColumns = plan.skipped();
                 List<EtlSourceColumn> writeSources = keptIndexes == null
                         ? columns : pick(columns, keptIndexes);
+                List<String> writeTypeNames = new ArrayList<>(writeColumns.size());
+                for (int i = 0; i < writeColumns.size(); i++) {
+                    EtlSourceColumn sourceInfo = i < writeSources.size()
+                            ? writeSources.get(i) : null;
+                    writeTypeNames.add(sourceInfo == null ? null : sourceInfo.typeName());
+                }
                 List<Integer> convertIndexes = new ArrayList<>();
                 List<EtlColumnTypes.Kind> convertKinds = new ArrayList<>();
                 List<Integer> convertJdbcTypes = new ArrayList<>();
@@ -468,17 +474,21 @@ public class EtlRunner {
                         && !resumable && !emulatedUpsert
                         && !PgCopyBridge.hasStreamLobType(writeTypes)
                         && PgCopyBridge.familySupported(targetConfig.getType())
-                        // Binary columns on a non-native fork (openGauss A-compat blob) are
-                        // left to the bind path; native PostgreSQL keeps its \x CSV form.
-                        && (targetConfig.effectiveType() == DatabaseType.POSTGRESQL
-                                || !PgCopyBridge.hasBinaryType(writeTypes))
                         ? targetDialect.getCopyInSqlQualified(targetName, writeColumns)
                         : null;
                 boolean etlBinaryCopy = baseEtlCopySql != null
                         && PgCopyBridge.availableForBinaryCopy(target, targetConfig.getType())
-                        && PgCopyBinaryRenderer.supportsAll(writeTypes);
-                String etlCopySql = PgCopyBridge.copyInSqlWithFormat(baseEtlCopySql,
-                        etlBinaryCopy);
+                        && PgCopyBinaryRenderer.supportsAll(writeTypes, writeTypeNames);
+                // Binary columns on a non-native fork (openGauss A-compat blob) are left to
+                // the bind path unless the BINARY renderer can encode every column; native
+                // PostgreSQL keeps its \x CSV form.
+                boolean etlCopyAllowed = baseEtlCopySql != null
+                        && (targetConfig.effectiveType() == DatabaseType.POSTGRESQL
+                                || etlBinaryCopy
+                                || !PgCopyBridge.hasBinaryType(writeTypes));
+                String etlCopySql = etlCopyAllowed
+                        ? PgCopyBridge.copyInSqlWithFormat(baseEtlCopySql, etlBinaryCopy)
+                        : null;
                 boolean pgCopyEtl = etlCopySql != null
                         && (etlBinaryCopy
                             || PgCopyBridge.available(target, targetConfig.getType()));
@@ -827,9 +837,10 @@ public class EtlRunner {
                             } else if (pgCopyEtl) {
                                 boolean attempted = !etlCopyBroken;
                                 boolean ok = flushEtlCopySegment(target, etlCopySql, targetName,
-                                        insert, writeTypes, writeBlobFlags, targetDialect,
-                                        lobTracker, copyBuffered, task, etlCopyBroken,
-                                        etlBinaryCopy, reDeleteOnFallback && !deleteCommitted,
+                                        insert, writeTypes, writeTypeNames, writeBlobFlags,
+                                        targetDialect, lobTracker, copyBuffered, task,
+                                        etlCopyBroken, etlBinaryCopy,
+                                        reDeleteOnFallback && !deleteCommitted,
                                         rowsRead - pending + 1, writeContext);
                                 if (attempted) {
                                     if (ok) {
@@ -933,9 +944,9 @@ public class EtlRunner {
                             }
                         } else if (pgCopyEtl) {
                             flushEtlCopySegment(target, etlCopySql, targetName, insert,
-                                    writeTypes, writeBlobFlags, targetDialect, lobTracker,
-                                    copyBuffered, task, etlCopyBroken, etlBinaryCopy,
-                                    reDeleteOnFallback && !deleteCommitted,
+                                    writeTypes, writeTypeNames, writeBlobFlags, targetDialect,
+                                    lobTracker, copyBuffered, task, etlCopyBroken,
+                                    etlBinaryCopy, reDeleteOnFallback && !deleteCommitted,
                                     rowsRead - pending + 1, writeContext);
                         } else if (mssqlBulkEtl) {
                             flushEtlBulkSegment(target, targetName, writeColumns,
@@ -1769,7 +1780,8 @@ public class EtlRunner {
      */
     private boolean flushEtlCopySegment(Connection target, String copySql, String targetName,
                                         PreparedStatement insert,
-                                        List<Integer> writeTypes, boolean[] writeBlobFlags,
+                                        List<Integer> writeTypes, List<String> writeTypeNames,
+                                        boolean[] writeBlobFlags,
                                         SqlDialect targetDialect, LobBinder.Tracker lobTracker,
                                         List<Object[]> buffered,
                                         com.qqmu.jync.model.EtlTask task, boolean copyBroken,
@@ -1787,7 +1799,8 @@ public class EtlRunner {
                         copy.write(PgCopyBinaryRenderer.HEADER, 0,
                                 PgCopyBinaryRenderer.HEADER.length);
                         for (Object[] row : buffered) {
-                            byte[] line = PgCopyBinaryRenderer.renderRow(row, writeTypes);
+                            byte[] line = PgCopyBinaryRenderer.renderRow(row, writeTypes,
+                                    writeTypeNames);
                             copy.write(line, 0, line.length);
                         }
                         copy.write(PgCopyBinaryRenderer.TRAILER, 0,
