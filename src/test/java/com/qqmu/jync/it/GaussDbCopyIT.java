@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -367,6 +368,242 @@ class GaussDbCopyIT {
                 dropQuietly(st, schema, dst);
             }
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_GAUSSDB_IT_URL", matches = ".+")
+    void aCompatibilityBinaryCopyCoversUuidJsonArraysTimeAndLob() throws Exception {
+        String url = System.getenv("JYNC_GAUSSDB_IT_URL");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!jar.isBlank(), "JYNC_GAUSSDB_IT_JAR is required");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "JYNC_GAUSSDB_IT_PASSWORD is required");
+        verifyExtendedTypeCopy(url, jar, env("JYNC_GAUSSDB_IT_SCHEMA", "public"), user, pass,
+                "gdb-types-a");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "JYNC_GAUSSDB_IT_PG_URL", matches = ".+")
+    void pgCompatibilityBinaryCopyCoversUuidJsonArraysTimeAndLob() throws Exception {
+        String url = System.getenv("JYNC_GAUSSDB_IT_PG_URL");
+        String jar = env("JYNC_GAUSSDB_IT_JAR", "");
+        assumeTrue(!jar.isBlank(), "JYNC_GAUSSDB_IT_JAR is required");
+        String user = env("JYNC_GAUSSDB_IT_USER", "jync_app");
+        String pass = env("JYNC_GAUSSDB_IT_PASSWORD", "");
+        assumeTrue(!pass.isBlank(), "JYNC_GAUSSDB_IT_PASSWORD is required");
+        verifyExtendedTypeCopy(url, jar, env("JYNC_GAUSSDB_IT_SCHEMA", "public"), user, pass,
+                "gdb-types-pg");
+    }
+
+    private void verifyExtendedTypeCopy(String url, String jar, String schema, String user,
+                                        String pass, String tag) throws Exception {
+        String src = "gdb_ext_src", dst = "gdb_ext_dst";
+        String srcUuid = "gdb_uuid_src", dstUuid = "gdb_uuid_dst";
+        DatabaseConfig raw = rawConfig(tag + "-raw", url, schema, user, pass, jar);
+        String ddl = " (id INT PRIMARY KEY, u UUID, j JSON, jb JSONB, ia INTEGER[], ta TEXT[],"
+                + " d DATE, tm TIME, ttz TIMETZ, ts TIMESTAMP, tstz TIMESTAMPTZ, bin BYTEA,"
+                + " n NUMERIC(12,3), b BOOLEAN, txt TEXT, vc VARCHAR(100),"
+                + " updated_seq BIGINT NOT NULL)";
+        String uuidDdl = " (id UUID PRIMARY KEY, name TEXT, updated_seq BIGINT NOT NULL)";
+        String uuid1 = "123e4567-e89b-12d3-a456-426614174000";
+        String uuid2 = "123e4567-e89b-12d3-a456-426614174001";
+        String uuid3 = "123e4567-e89b-12d3-a456-426614174002";
+        try (Connection c = dataSourceManager.getConnection(raw);
+             Statement st = c.createStatement()) {
+            dropQuietly(st, schema, src);
+            dropQuietly(st, schema, dst);
+            dropQuietly(st, schema, srcUuid);
+            dropQuietly(st, schema, dstUuid);
+            st.execute("CREATE TABLE " + q(schema, src) + ddl);
+            st.execute("CREATE TABLE " + q(schema, dst) + ddl);
+            st.execute("CREATE TABLE " + q(schema, srcUuid) + uuidDdl);
+            st.execute("CREATE TABLE " + q(schema, dstUuid) + uuidDdl);
+            st.execute("CREATE INDEX gdb_ext_upd ON " + q(schema, src) + " (updated_seq)");
+            st.execute("CREATE INDEX gdb_uuid_upd ON " + q(schema, srcUuid)
+                    + " (updated_seq)");
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + q(schema, src)
+                    + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                int[] ids = {1, 2};
+                for (int i : ids) {
+                    ps.setInt(1, i);
+                    if (i == 1) {
+                        ps.setString(2, uuid1);
+                        ps.setString(3, "{\"a\":1}");
+                        ps.setString(4, "{\"b\":[1,2]}");
+                        ps.setString(5, "{1,2,3}");
+                        ps.setString(6, "{x,y}");
+                        ps.setDate(7, java.sql.Date.valueOf("2026-01-02"));
+                        ps.setTime(8, java.sql.Time.valueOf("03:04:05"));
+                        ps.setString(9, "03:04:05+08:00");
+                        ps.setTimestamp(10, Timestamp.valueOf("2026-01-02 03:04:05.123456"));
+                        ps.setString(11, "2026-01-02 03:04:05.123456+08");
+                        ps.setBytes(12, new byte[]{0, 1, (byte) 0xff});
+                        ps.setBigDecimal(13, new BigDecimal("-123.456"));
+                        ps.setBoolean(14, true);
+                        ps.setString(15, "large-" + "x".repeat(4096));
+                        ps.setString(16, "vc1");
+                    } else {
+                        ps.setNull(2, Types.OTHER);
+                        ps.setNull(3, Types.OTHER);
+                        ps.setNull(4, Types.OTHER);
+                        ps.setNull(5, Types.ARRAY);
+                        ps.setNull(6, Types.ARRAY);
+                        ps.setNull(7, Types.DATE);
+                        ps.setNull(8, Types.TIME);
+                        ps.setNull(9, Types.TIME_WITH_TIMEZONE);
+                        ps.setNull(10, Types.TIMESTAMP);
+                        ps.setNull(11, Types.TIMESTAMP_WITH_TIMEZONE);
+                        ps.setBytes(12, new byte[0]);
+                        ps.setNull(13, Types.NUMERIC);
+                        ps.setNull(14, Types.BOOLEAN);
+                        ps.setNull(15, Types.VARCHAR);
+                        ps.setNull(16, Types.VARCHAR);
+                    }
+                    ps.setLong(17, i);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + q(schema, srcUuid)
+                    + " VALUES (?,?,?)")) {
+                ps.setString(1, uuid1);
+                ps.setString(2, "u1");
+                ps.setLong(3, 1);
+                ps.addBatch();
+                ps.setString(1, uuid2);
+                ps.setString(2, "u2");
+                ps.setLong(3, 2);
+                ps.addBatch();
+                ps.executeBatch();
+            }
+        }
+        DatabaseConfig source = savedConfig(tag + "-src", url, schema, user, pass,
+                ConnectionRole.SOURCE, jar);
+        DatabaseConfig target = savedConfig(tag + "-dst", url, schema, user, pass,
+                ConnectionRole.TARGET, jar);
+        SyncConfig config = new SyncConfig();
+        config.setTables(Set.of(src, srcUuid));
+        config.setTableNameMapping(Map.of(src, dst, srcUuid, dstUuid));
+        config.setCursorColumns(Map.of(src, "updated_seq", srcUuid, "updated_seq"));
+        config.setSyncProcedures(false);
+        config.setSyncViews(false);
+        config.setSyncIndexes(false);
+        Project project = new Project();
+        project.setName(tag);
+        project.setSourceDbId(source.getId());
+        project.setTargetDbId(target.getId());
+        project.setSyncConfig(factory.serializeConfig(config));
+        project.setEnabled(false);
+        project = projects.save(project);
+        try {
+            SyncResult first = engine.runCycle(factory.build(project, "it-lock", null));
+            assertThat(first.isSuccess()).as("%s", first.getErrors()).isTrue();
+            assertThat(FullLoadPathStats.snapshot(project.getId()).get(src.toUpperCase()).path())
+                    .isEqualTo(FullLoadPathStats.Path.COPY_PASSTHROUGH);
+            assertThat(FullLoadPathStats.snapshot(project.getId())
+                    .get(srcUuid.toUpperCase()).path())
+                    .isEqualTo(FullLoadPathStats.Path.COPY_PASSTHROUGH);
+            assertCanonicalEqual(raw, schema, src, dst);
+            assertThat(scalar(raw, "SELECT COUNT(*) FROM " + q(schema, dstUuid)))
+                    .isEqualTo("2");
+
+            try (Connection c = dataSourceManager.getConnection(raw);
+                 PreparedStatement ps = c.prepareStatement("UPDATE " + q(schema, src)
+                         + " SET txt = ?, ia = ?, updated_seq = ? WHERE id = 1")) {
+                ps.setString(1, "updated-" + "y".repeat(8192));
+                ps.setString(2, "{7,8}");
+                ps.setLong(3, 10);
+                ps.executeUpdate();
+                ps.close();
+                try (PreparedStatement ins = c.prepareStatement("INSERT INTO " + q(schema, src)
+                        + " VALUES (3,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,11)")) {
+                    ins.setString(1, uuid3);
+                    ins.setString(2, "{\"c\":3}");
+                    ins.setString(3, "{\"d\":4}");
+                    ins.setString(4, "{4,5}");
+                    ins.setString(5, "{z}");
+                    ins.setDate(6, java.sql.Date.valueOf("2026-02-03"));
+                    ins.setTime(7, java.sql.Time.valueOf("04:05:06"));
+                    ins.setString(8, "04:05:06+08:00");
+                    ins.setTimestamp(9, Timestamp.valueOf("2026-02-03 04:05:06"));
+                    ins.setString(10, "2026-02-03 04:05:06+08");
+                    ins.setBytes(11, new byte[]{9});
+                    ins.setBigDecimal(12, new BigDecimal("1.500"));
+                    ins.setBoolean(13, false);
+                    ins.setString(14, "new");
+                    ins.setString(15, "vc3");
+                    ins.executeUpdate();
+                }
+                try (PreparedStatement up = c.prepareStatement("UPDATE " + q(schema, srcUuid)
+                        + " SET name = ?, updated_seq = ? WHERE id = ?")) {
+                    up.setString(1, "u2-rev");
+                    up.setLong(2, 10);
+                    up.setString(3, uuid2);
+                    up.executeUpdate();
+                }
+                try (PreparedStatement ins = c.prepareStatement("INSERT INTO "
+                        + q(schema, srcUuid) + " VALUES (?,?,11)")) {
+                    ins.setString(1, uuid3);
+                    ins.setString(2, "u3");
+                    ins.executeUpdate();
+                }
+            }
+            SyncResult second = engine.runCycle(factory.build(project, "it-lock", null));
+            assertThat(second.isSuccess()).as("%s", second.getErrors()).isTrue();
+            assertCanonicalEqual(raw, schema, src, dst);
+            assertThat(scalar(raw, "SELECT name FROM " + q(schema, dstUuid)
+                    + " WHERE id = '" + uuid2 + "'")).isEqualTo("u2-rev");
+            assertThat(scalar(raw, "SELECT COUNT(*) FROM " + q(schema, dstUuid)))
+                    .isEqualTo("3");
+            assertThat(IncrementalPathStats.snapshot(project.getId())
+                    .get(src.toUpperCase()).path())
+                    .isEqualTo(IncrementalPathStats.Path.COPY_PASSTHROUGH);
+            assertThat(IncrementalPathStats.snapshot(project.getId())
+                    .get(srcUuid.toUpperCase()).path())
+                    .isEqualTo(IncrementalPathStats.Path.COPY_PASSTHROUGH);
+        } finally {
+            try (Connection c = dataSourceManager.getConnection(raw);
+                 Statement st = c.createStatement()) {
+                dropQuietly(st, schema, src);
+                dropQuietly(st, schema, dst);
+                dropQuietly(st, schema, srcUuid);
+                dropQuietly(st, schema, dstUuid);
+            }
+        }
+    }
+
+    private void assertCanonicalEqual(DatabaseConfig raw, String schema, String src, String dst)
+            throws Exception {
+        String columns = "id, u::text, j::text, jb::text, ia::text, ta::text, d::text, tm::text,"
+                + " ttz::text, ts::text, tstz::text, encode(bin,'hex'), n::text, b::text,"
+                + " coalesce(txt,'<NULL>'), coalesce(vc,'<NULL>')";
+        List<String> sourceRows = canonicalRows(raw, schema, src, columns);
+        List<String> targetRows = canonicalRows(raw, schema, dst, columns);
+        assertThat(targetRows).containsExactlyElementsOf(sourceRows);
+        assertThat(sourceRows).hasSizeGreaterThanOrEqualTo(2);
+    }
+
+    private List<String> canonicalRows(DatabaseConfig raw, String schema, String table,
+                                       String columns) throws Exception {
+        List<String> rows = new ArrayList<>();
+        try (Connection c = dataSourceManager.getConnection(raw);
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT " + columns + " FROM "
+                     + q(schema, table) + " ORDER BY id")) {
+            int count = rs.getMetaData().getColumnCount();
+            while (rs.next()) {
+                StringBuilder row = new StringBuilder();
+                for (int i = 1; i <= count; i++) {
+                    if (i > 1) {
+                        row.append('|');
+                    }
+                    row.append(rs.getString(i));
+                }
+                rows.add(row.toString());
+            }
+        }
+        return rows;
     }
 
     private DatabaseConfig rawConfig(String name, String url, String schema, String user,

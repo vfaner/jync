@@ -4913,7 +4913,8 @@ public class DataSyncService {
                                             List<String> pkColumns, boolean insertFirst,
                                             boolean bulkMergeEligible, PkCursor sink,
                                             ThroughputMeter throughput,
-                                            FullLoadPathChoice pathChoice) throws SQLException {
+                                            FullLoadPathChoice pathChoice,
+                                            PageKeyScope pageScope) throws SQLException {
         if (sourceConn == null || targetConn == null || table == null || ctx == null
                 || ctx.getConfig() == null || ctx.getSourceConfig() == null
                 || ctx.getTargetConfig() == null) {
@@ -4964,7 +4965,7 @@ public class DataSyncService {
         if (!insertFirst) {
             WriteStats directUpsert = trySameInstancePgDirectUpsert(sourceConn, targetConn,
                     projected, params, table, targetTable, ctx, plan, sink, throughput,
-                    pathChoice);
+                    pathChoice, pageScope);
             if (directUpsert != null) {
                 return directUpsert;
             }
@@ -5161,12 +5162,16 @@ public class DataSyncService {
                                                      String targetTable, SyncContext ctx,
                                                      SameProductCopyPlan plan, PkCursor sink,
                                                      ThroughputMeter throughput,
-                                                     FullLoadPathChoice pathChoice)
+                                                     FullLoadPathChoice pathChoice,
+                                                     PageKeyScope pageScope)
             throws SQLException {
         DatabaseType targetType = ctx.effectiveTargetType();
         SqlDialect targetDialect = ctx.getTargetDialect();
+        boolean onConflict = targetDialect != null && targetDialect.supportsOnConflictUpsert();
+        boolean odku = targetDialect != null && targetDialect.supportsOnDuplicateKeyUpsert()
+                && (targetType == DatabaseType.OPENGAUSS || targetType == DatabaseType.GAUSSDB);
         if (!properties.isSameInstanceServerBaseline()
-                || targetDialect == null || !targetDialect.supportsOnConflictUpsert()
+                || (!onConflict && !odku)
                 || !sameInstanceFamilySupported(targetType)) {
             return null;
         }
@@ -5207,18 +5212,34 @@ public class DataSyncService {
         List<String> updatable = targetNames.stream()
                 .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
                 .toList();
-        String updates = updatable.isEmpty()
-                ? targetDialect.quoteIdentifier(pkTargetNames.get(0)) + " = EXCLUDED."
-                        + targetDialect.quoteIdentifier(pkTargetNames.get(0))
-                : updatable.stream()
-                        .map(column -> targetDialect.quoteIdentifier(column) + " = EXCLUDED."
-                                + targetDialect.quoteIdentifier(column))
-                        .collect(java.util.stream.Collectors.joining(", "));
-        String sql = "WITH jync_upserted AS (INSERT INTO " + targetQualified + " ("
-                + insertColumns + ") " + projected + " ON CONFLICT (" + conflict
-                + ") DO UPDATE SET " + updates + " RETURNING " + returning
-                + ") SELECT COUNT(*) OVER(), " + returning + " FROM jync_upserted ORDER BY "
-                + descending + " LIMIT 1";
+        if (odku && (pageScope == null || updatable.isEmpty())) {
+            // openGauss/GaussDB reject RETURNING on ODKU and key-only tables use the
+            // emulated update-then-insert path; keep those shapes on the staged path.
+            return null;
+        }
+        String updates;
+        String sql;
+        if (onConflict) {
+            updates = updatable.isEmpty()
+                    ? targetDialect.quoteIdentifier(pkTargetNames.get(0)) + " = EXCLUDED."
+                            + targetDialect.quoteIdentifier(pkTargetNames.get(0))
+                    : updatable.stream()
+                            .map(column -> targetDialect.quoteIdentifier(column) + " = EXCLUDED."
+                                    + targetDialect.quoteIdentifier(column))
+                            .collect(java.util.stream.Collectors.joining(", "));
+            sql = "WITH jync_upserted AS (INSERT INTO " + targetQualified + " ("
+                    + insertColumns + ") " + projected + " ON CONFLICT (" + conflict
+                    + ") DO UPDATE SET " + updates + " RETURNING " + returning
+                    + ") SELECT COUNT(*) OVER(), " + returning + " FROM jync_upserted ORDER BY "
+                    + descending + " LIMIT 1";
+        } else {
+            updates = updatable.stream()
+                    .map(column -> targetDialect.quoteIdentifier(column) + " = VALUES("
+                            + targetDialect.quoteIdentifier(column) + ")")
+                    .collect(java.util.stream.Collectors.joining(", "));
+            sql = "INSERT INTO " + targetQualified + " (" + insertColumns + ") " + projected
+                    + " ON DUPLICATE KEY UPDATE " + updates;
+        }
         Savepoint savepoint = null;
         boolean commitAttempted = false;
         try {
@@ -5226,25 +5247,44 @@ public class DataSyncService {
             long start = System.nanoTime();
             long rows = 0L;
             List<Object> lastPk = null;
-            try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
-                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
-                for (int i = 0; i < params.size(); i++) {
-                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
-                }
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        rows = rs.getLong(1);
-                        if (rows > 0) {
-                            ResultSetMetaData md = rs.getMetaData();
-                            lastPk = new ArrayList<>(pkTargetNames.size());
-                            for (int i = 0; i < pkTargetNames.size(); i++) {
-                                int column = i + 2;
-                                lastPk.add(JdbcRowMapper.readValue(rs, column,
-                                        md.getColumnType(column), md.getColumnTypeName(column),
-                                        ctx.effectiveSourceType()));
+            if (onConflict) {
+                try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                    for (int i = 0; i < params.size(); i++) {
+                        JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                    }
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            rows = rs.getLong(1);
+                            if (rows > 0) {
+                                ResultSetMetaData md = rs.getMetaData();
+                                lastPk = new ArrayList<>(pkTargetNames.size());
+                                for (int i = 0; i < pkTargetNames.size(); i++) {
+                                    int column = i + 2;
+                                    lastPk.add(JdbcRowMapper.readValue(rs, column,
+                                            md.getColumnType(column),
+                                            md.getColumnTypeName(column),
+                                            ctx.effectiveSourceType()));
+                                }
                             }
                         }
                     }
+                }
+            } else {
+                try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                    JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                    for (int i = 0; i < params.size(); i++) {
+                        JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
+                    }
+                    ps.executeUpdate();
+                }
+                ServerPageBoundary boundary = readServerPageBoundaryAndCount(targetConn, ctx,
+                        plan, projected, params);
+                rows = boundary.rows();
+                lastPk = boundary.lastPk();
+                if (rows > 0 && lastPk == null) {
+                    throw new SQLException("upserted rows have no source PK boundary in page"
+                            + " scope");
                 }
             }
             throughput.recordRead(0L, rows);
@@ -5299,6 +5339,59 @@ public class DataSyncService {
             }
             throw new SQLException("same-instance direct upsert failed: " + e, e);
         }
+    }
+
+    /** Source-page count and maximum PK boundary read without a RETURNING clause. */
+    private record ServerPageBoundary(long rows, List<Object> lastPk) {
+    }
+
+    private ServerPageBoundary readServerPageBoundaryAndCount(Connection targetConn,
+                                                              SyncContext ctx,
+                                                              SameProductCopyPlan plan,
+                                                              String projected,
+                                                              List<Object> params)
+            throws SQLException {
+        SqlDialect dialect = ctx.getTargetDialect();
+        String countSql = "SELECT COUNT(*) FROM (" + projected + ") jync_src_page";
+        long rows;
+        try (PreparedStatement ps = targetConn.prepareStatement(countSql)) {
+            JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+            for (int i = 0; i < params.size(); i++) {
+                JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rows = rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+        List<Object> lastPk = null;
+        if (rows > 0) {
+            String pkList = plan.pkTargetNames().stream().map(dialect::quoteIdentifier)
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String descending = plan.pkTargetNames().stream()
+                    .map(column -> dialect.quoteIdentifier(column) + " DESC")
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String inner = "SELECT " + pkList + " FROM (" + projected
+                    + ") jync_src_page ORDER BY " + descending;
+            String boundarySql = dialect.getPaginationSql(inner, 0, 1);
+            try (PreparedStatement ps = targetConn.prepareStatement(boundarySql)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getQueryTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        ResultSetMetaData md = rs.getMetaData();
+                        lastPk = new ArrayList<>(plan.pkTargetNames().size());
+                        for (int i = 0; i < plan.pkTargetNames().size(); i++) {
+                            lastPk.add(JdbcRowMapper.readValue(rs, i + 1,
+                                    md.getColumnType(i + 1), md.getColumnTypeName(i + 1),
+                                    ctx.effectiveSourceType()));
+                        }
+                    }
+                }
+            }
+        }
+        return new ServerPageBoundary(rows, lastPk);
     }
 
     /**
@@ -6672,6 +6765,160 @@ public class DataSyncService {
     }
 
     /**
+     * MySQL and DM/Yashan non-empty-target same-instance full load: one server-side
+     * {@code INSERT ... SELECT ... ON DUPLICATE KEY UPDATE} (MySQL) or
+     * {@code MERGE INTO target USING (source page)} (DM/Yashan) upserts the page in place.
+     * Neither accepts RETURNING on that form, so the checkpoint boundary and exact page row
+     * count are read from the source page projection under the same savepoint.
+     */
+    private WriteStats trySameInstanceFamilyDirectUpsert(Connection targetConn,
+                                                         List<Object> params, TableMeta table,
+                                                         String targetTable,
+                                                         SameProductCopyPlan plan,
+                                                         String projected, SyncContext ctx,
+                                                         PkCursor sink,
+                                                         ThroughputMeter throughput,
+                                                         FullLoadPathChoice pathChoice,
+                                                         PageKeyScope pageScope)
+            throws SQLException {
+        if (table == null || plan == null || ctx == null || pageScope == null) {
+            return null;
+        }
+        DatabaseType targetType = ctx.effectiveTargetType();
+        if (targetType != DatabaseType.MYSQL && targetType != DatabaseType.DM
+                && targetType != DatabaseType.YASHANDB) {
+            return null;
+        }
+        SqlDialect dialect = ctx.getTargetDialect();
+        if (dialect == null) {
+            return null;
+        }
+        if (hasTextPrimaryKey(table)
+                && (targetType.getFamily() == DatabaseType.DialectFamily.ORACLE
+                    || !sameInstanceTextPkCollationSafe(targetConn, table, targetTable,
+                            targetTable, null, ctx, plan.pkTargetNames()))) {
+            pathChoice.skip(FullLoadPathStats.Reason.TEXT_PRIMARY_KEY, null);
+            return null;
+        }
+        String blockKey = projectScope(ctx) + "|" + targetDbId(ctx) + "|"
+                + targetTable.toUpperCase(java.util.Locale.ROOT);
+        Long blockedUntil = sameInstanceServerCopyBlocked.get(blockKey);
+        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) {
+            pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_BLOCKED, null);
+            return null;
+        }
+        String targetQualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
+        String columnList = plan.targetNames().stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining(", "));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String pk : plan.pkTargetNames()) {
+            keys.add(pk.toUpperCase(java.util.Locale.ROOT));
+        }
+        List<String> updatable = plan.targetNames().stream()
+                .filter(column -> !keys.contains(column.toUpperCase(java.util.Locale.ROOT)))
+                .toList();
+        if (updatable.isEmpty()) {
+            return null;
+        }
+        String sql;
+        if (targetType == DatabaseType.MYSQL) {
+            String updates = updatable.stream()
+                    .map(column -> dialect.quoteIdentifier(column) + " = VALUES("
+                            + dialect.quoteIdentifier(column) + ")")
+                    .collect(java.util.stream.Collectors.joining(", "));
+            sql = "INSERT INTO " + targetQualified + " (" + columnList + ") " + projected
+                    + " ON DUPLICATE KEY UPDATE " + updates;
+        } else {
+            String on = plan.pkTargetNames().stream()
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(" AND "));
+            String updates = updatable.stream()
+                    .map(column -> "t." + dialect.quoteIdentifier(column) + " = s."
+                            + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            String insertValues = plan.targetNames().stream()
+                    .map(column -> "s." + dialect.quoteIdentifier(column))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            sql = "MERGE INTO " + targetQualified + " t USING (" + projected + ") s ON ("
+                    + on + ") WHEN MATCHED THEN UPDATE SET " + updates
+                    + " WHEN NOT MATCHED THEN INSERT (" + columnList + ") VALUES ("
+                    + insertValues + ")";
+        }
+        Savepoint savepoint = null;
+        boolean commitAttempted = false;
+        try {
+            savepoint = targetConn.setSavepoint("jync_srv_family_upsert");
+            long start = System.nanoTime();
+            try (PreparedStatement ps = targetConn.prepareStatement(sql)) {
+                JdbcUtil.applyQueryTimeout(ps, properties.getCopyTimeoutSeconds());
+                for (int i = 0; i < params.size(); i++) {
+                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), dialect);
+                }
+                ps.executeUpdate();
+            }
+            ServerPageBoundary boundary = readServerPageBoundaryAndCount(targetConn, ctx, plan,
+                    projected, params);
+            long rows = boundary.rows();
+            List<Object> lastPk = boundary.lastPk();
+            if (rows > 0 && lastPk == null) {
+                throw new SQLException("upserted rows have no source PK boundary in page scope");
+            }
+            throughput.recordRead(0L, rows);
+            throughput.recordWrite(System.nanoTime() - start);
+            ctx.requireLease();
+            releaseSavepointQuietly(targetConn, savepoint);
+            savepoint = null;
+            commitAttempted = true;
+            commitAndRecord(targetConn, throughput);
+            sink.values.clear();
+            if (lastPk != null) {
+                sink.values.addAll(lastPk);
+            }
+            WriteStats stats = new WriteStats();
+            stats.read = rows;
+            stats.inserted = rows;
+            throughput.logSummary(stats.changedRows());
+            pathChoice.hitServer();
+            String noticeKey = projectScope(ctx) + ":familyupsert:" + table.getName();
+            if (pgCopyPassthroughNotices.add(noticeKey)) {
+                log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
+                        + " (upsert) directly ({} -> {})", table.getName(),
+                        ctx.effectiveSourceType(), targetType);
+            }
+            return stats;
+        } catch (Exception e) {
+            if (savepoint != null) {
+                rollbackToSavepointQuietly(targetConn, savepoint);
+            }
+            if (e instanceof StopRequestedException || e instanceof LockLostException
+                    || e instanceof PoolContentionException) {
+                if (commitAttempted) {
+                    throw (RuntimeException) e;
+                }
+                rollbackQuietly(targetConn);
+                throw (RuntimeException) e;
+            }
+            if (!commitAttempted) {
+                sameInstanceServerCopyBlocked.put(blockKey,
+                        System.currentTimeMillis() + GUARD_VERDICT_TTL_MS);
+                pathChoice.skip(FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK,
+                        shortError(e));
+                log.debug("Same-instance direct family upsert of {} unavailable ({}); falling"
+                        + " back to staging", table.getName(), e.toString());
+                return null;
+            }
+            if (e instanceof SQLException sqlError) {
+                throw sqlError;
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new SQLException("same-instance family direct upsert failed: " + e, e);
+        }
+    }
+
+    /**
      * Oracle/DM/Yashan, MySQL-family and non-PG PostgreSQL-family products use a private
      * staging table for every page: INSERT ... SELECT lands the source page server-side,
      * COUNT/MAX-PK reads back the checkpoint boundary from that private table, then a plain
@@ -6717,6 +6964,12 @@ public class DataSyncService {
                     targetTable, plan, projected, ctx, sink, throughput, pathChoice);
             if (mariaDirect != null) {
                 return mariaDirect;
+            }
+            WriteStats familyDirect = trySameInstanceFamilyDirectUpsert(targetConn, params,
+                    table, targetTable, plan, projected, ctx, sink, throughput, pathChoice,
+                    pageScope);
+            if (familyDirect != null) {
+                return familyDirect;
             }
         }
         WriteStats emptyDirect = trySameInstanceEmptyTargetDirect(targetConn, params, table,
@@ -8037,6 +8290,12 @@ public class DataSyncService {
      * business tables without risking a locale-dependent COPY parse.
      */
     private static boolean safeSameProductCopyType(String canonicalType) {
+        if (canonicalType.endsWith("[]") || canonicalType.startsWith("_")) {
+            // PostgreSQL-family binary/text array wire forms are shared by PG, openGauss
+            // and GaussDB; the copy compatibility check already requires both sides to
+            // report the same canonical array type.
+            return true;
+        }
         return switch (canonicalType) {
             case "smallint", "integer", "bigint", "numeric", "real", "double precision",
                     "boolean", "char", "varchar", "text", "bytea", "date", "time", "timetz",
@@ -8265,7 +8524,7 @@ public class DataSyncService {
         try {
             direct = trySameProductPgCopy(sourceConn, targetConn, selectSql, params,
                     table, targetTable, ctx, pkColumns, insertFirst, bulkMergeEligible, sink,
-                    throughput, pathChoice);
+                    throughput, pathChoice, pageScope);
             if (direct == null) {
                 direct = trySameInstanceFamilyServerCopy(sourceConn, targetConn, selectSql,
                         params, table, targetTable, ctx, pkColumns, insertFirst,

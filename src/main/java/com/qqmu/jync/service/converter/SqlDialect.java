@@ -486,6 +486,15 @@ public interface SqlDialect {
         return false;
     }
 
+    /**
+     * Whether this dialect's upsert form is {@code INSERT ... ON DUPLICATE KEY UPDATE}
+     * (MySQL/MariaDB, openGauss and GaussDB), which can also be applied to an
+     * {@code INSERT ... SELECT} server-side statement.
+     */
+    default boolean supportsOnDuplicateKeyUpsert() {
+        return false;
+    }
+
     default String getCopyInSql(String schema, String table, List<String> columns) {
         return null;
     }

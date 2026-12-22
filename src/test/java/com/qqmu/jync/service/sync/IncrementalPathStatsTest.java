@@ -89,6 +89,25 @@ class IncrementalPathStatsTest {
     }
 
     @Test
+    void suggestsParallelThresholdOnlyWhenDisabledAndWindowsAreLarge() {
+        IncrementalPathStats.record(7L, "orders", IncrementalPathStats.Path.COPY_PASSTHROUGH,
+                null, 30_000L, 30_000L, 1_000_000L);
+        IncrementalPathStats.record(7L, "small", IncrementalPathStats.Path.COPY_PASSTHROUGH,
+                null, 2_000L, 2_000L, 1_000_000L);
+        IncrementalPathStats.ThresholdSuggestion suggestion =
+                IncrementalPathStats.parallelThresholdSuggestion(7L, 0);
+        assertThat(suggestion).isNotNull();
+        assertThat(suggestion.observedRows()).isEqualTo(30_000L);
+        assertThat(suggestion.suggestedMinRows()).isEqualTo(15_000);
+        assertThat(IncrementalPathStats.parallelThresholdSuggestion(7L, 15_000)).isNull();
+
+        IncrementalPathStats.record(8L, "orders", IncrementalPathStats.Path.COPY_PASSTHROUGH,
+                null, 19_999L, 19_999L, 1_000_000L);
+        assertThat(IncrementalPathStats.parallelThresholdSuggestion(8L, 0)).isNull();
+        assertThat(IncrementalPathStats.parallelThresholdSuggestion(null, 0)).isNull();
+    }
+
+    @Test
     void accumulatesParallelCopyPhaseTimings() {
         IncrementalPathStats.recordCopyPhase("setup", 1_000_000L);
         IncrementalPathStats.recordCopyPhase("copy", 5_000_000L);

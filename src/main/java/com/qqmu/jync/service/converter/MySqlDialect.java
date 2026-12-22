@@ -1228,6 +1228,11 @@ public class MySqlDialect extends AbstractSqlDialect {
         return sb.toString();
     }
 
+    @Override
+    public boolean supportsOnDuplicateKeyUpsert() {
+        return true;
+    }
+
     /**
      * {@code INSERT ... ON DUPLICATE KEY UPDATE} — natively idempotent, and it keys off any
      * unique constraint, so it also absorbs unique-key conflicts, not just primary keys.

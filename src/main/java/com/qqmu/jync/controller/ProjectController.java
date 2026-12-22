@@ -1052,6 +1052,20 @@ public class ProjectController {
         addTableStatuses(project, config, fullLoad, model);
         model.addAttribute("incrementalPaths", IncrementalPathStats.snapshot(id));
         model.addAttribute("copyPhaseTotals", IncrementalPathStats.copyPhaseTotals());
+        DatabaseType targetType = project.getTargetDbId() == null ? null
+                : databaseConfigService.findById(project.getTargetDbId())
+                        .map(DatabaseConfig::effectiveType).orElse(null);
+        if (targetType != null) {
+            IncrementalPathStats.ThresholdSuggestion suggestion =
+                    IncrementalPathStats.parallelThresholdSuggestion(id,
+                            properties.incrementalParallelMinRowsFor(targetType));
+            if (suggestion != null) {
+                model.addAttribute("parallelCopyHint", messages.get(
+                        "incremental.parallel.hint", LocaleContextHolder.getLocale(),
+                        suggestion.observedRows(), targetType.name(),
+                        suggestion.suggestedMinRows()));
+            }
+        }
         Set<String> columnRuleTables = new TreeSet<>();
         for (ColumnRule r : config.getColumnRules()) {
             if (r.getTable() != null && !r.getTable().isBlank()) {

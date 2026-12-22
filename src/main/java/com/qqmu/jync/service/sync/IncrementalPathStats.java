@@ -70,6 +70,13 @@ public final class IncrementalPathStats {
     public record PhaseTotals(long runs, long durationNanos) {
     }
 
+    /** Minimum last-window size that makes an opt-in parallel threshold worth suggesting. */
+    private static final long PARALLEL_HINT_MIN_ROWS = 20_000L;
+
+    /** A UI/config suggestion derived from the last observed incremental windows. */
+    public record ThresholdSuggestion(long observedRows, int suggestedMinRows) {
+    }
+
     private static final Map<Long, Map<String, Decision>> BY_PROJECT = new ConcurrentHashMap<>();
     private static final Map<String, PathTotals> TOTALS = new ConcurrentHashMap<>();
     private static final Map<String, Long> REASON_TOTALS = new ConcurrentHashMap<>();
@@ -151,6 +158,29 @@ public final class IncrementalPathStats {
     /** Cumulative fallback decisions keyed by stable reason code. */
     public static Map<String, Long> reasonTotals() {
         return Collections.unmodifiableMap(new TreeMap<>(REASON_TOTALS));
+    }
+
+    /**
+     * When a target has parallel incremental windows disabled (threshold 0) and the latest
+     * observed windows are large enough that parallel COPY/batch has a measurable chance to
+     * help, returns a conservative threshold to suggest. The suggestion is advisory only;
+     * live configuration is never changed automatically.
+     */
+    public static ThresholdSuggestion parallelThresholdSuggestion(Long projectId,
+                                                                  int currentThreshold) {
+        if (currentThreshold > 0) {
+            return null;
+        }
+        long maxRows = snapshot(projectId).values().stream()
+                .mapToLong(Decision::rowsRead)
+                .max()
+                .orElse(0L);
+        if (maxRows < PARALLEL_HINT_MIN_ROWS) {
+            return null;
+        }
+        long half = (maxRows / 2L / 1_000L) * 1_000L;
+        int suggested = (int) Math.min(Integer.MAX_VALUE, Math.max(10_000L, half));
+        return new ThresholdSuggestion(maxRows, suggested);
     }
 
     public static void evictProject(Long projectId) {

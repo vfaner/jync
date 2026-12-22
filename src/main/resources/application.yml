@@ -244,7 +244,9 @@ sync:
     # resumable runs checkpoint after each committed segment. 0 falls back to sync.batch-size.
     bulk-batch-size: 2000
     # Maximum ETL batch members running concurrently. Default 1 keeps sequential execution;
-    # 2..8 is opt-in and uses dedicated per-run connection pools (clamped at 8).
+    # 2..8 is opt-in and uses dedicated per-run connection pools (clamped at 8). Real PG
+    # benchmark (4 members × 50k rows to separate tables, COPY): sequential 774 ms, par=2
+    # 337 ms, par=4 283 ms; keep opt-in because members sharing one hotspot table can lock.
     batch-parallelism: 1
   migration:
     history-retention-days: 180
@@ -334,6 +336,9 @@ sync:
   incremental-pg-copy-min-rows: 1000
   # 大增量窗口并行化（按数值主键范围拆分，仅对标准批量 upsert 路径生效；默认 0 关闭，
   # 需先按目标库/连接池评估）。并行度沿用 full-load-parallelism 与连接池上限。
+  # PG 实测（跨实例 binary COPY）：100k 行单路 872ms / 2 路 845ms，300k 行单路 2717ms、
+  # 2 路 3162ms、4 路 2858ms，收益受数据宽度与 I/O 噪声影响，因此保持 opt-in；项目详情页
+  # 会在关闭且观察到 ≥2 万行增量窗口时给出 per-target 阈值建议。
   incremental-parallel-min-rows: 0
   # 按目标库覆盖并行增量阈值，例如 POSTGRESQL: 50000；0 表示该目标禁用。
   # incremental-parallel-min-rows-by-target:

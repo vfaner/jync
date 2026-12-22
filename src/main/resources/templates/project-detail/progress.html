@@ -65,6 +65,8 @@
                 <span class="mono" th:text="|${#numbers.formatDecimal(copyPhaseTotals.get('merge').durationNanos() / 1000000.0, 1, 0)} ms|">0 ms</span>
             </span>
         </div>
+        <div class="small muted" style="margin:0 0 8px"
+             th:if="${parallelCopyHint != null}" th:text="${parallelCopyHint}">Hint</div>
         <div th:if="${#lists.isEmpty(tableStatuses)}" class="empty">
             <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#hourglass'"/></svg></div>
             <h3 th:text="#{dashboard.noActivity}">No activity yet.</h3>
