@@ -70,7 +70,12 @@ class EtlBatchViewTest {
 
         assertThat(page).contains("name=\"name\"").contains("name=\"sourceDbId\"")
                 .contains("name=\"targetDbId\"").contains("data-batch-tables")
-                .contains("name=\"writeMode\"").contains("name=\"upsertKeys\"");
+                .contains("name=\"writeMode\"").contains("name=\"upsertKeys\"")
+                .contains("data-open-modal=\"etl-cron-help-modal\"")
+                .contains("id=\"etl-cron-help-modal\"")
+                // The create-page target-kind script must actually render (it lives in the
+                // scripts fragment passed to the layout).
+                .contains("etl-batch-target-kind-field").contains("TDENGINE");
         // 默认覆盖模式不需要主键列：首屏由服务端隐藏，切换下拉由 app.js 跟进。
         assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).contains("hidden");
     }

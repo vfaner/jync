@@ -1,5 +1,9 @@
 package com.qqmu.jync.controller;
 
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -69,6 +73,7 @@ public class EtlBatchController {
         EtlBatch batch = new EtlBatch();
         model.addAttribute("batch", batch);
         model.addAttribute("returnTo", returnTo);
+        model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
         model.addAttribute("selectedTables", List.of());
         model.addAttribute("existingTables", List.of());
         model.addAttribute("writeMode", EtlWriteMode.OVERWRITE.name());
@@ -91,8 +96,7 @@ public class EtlBatchController {
             flash.addFlashAttribute("message", "msg.etl.batch.created");
             // A new batch always lands on the batch tab; only a batch-tab return path adds
             // its filters/expanded member state. Returning to the task tab would hide it.
-            String backTo = returnTo != null && returnTo.contains("view=BATCHES")
-                    ? returnTo : null;
+            String backTo = returnsToBatches(returnTo) ? returnTo : null;
             return EtlNavigation.returnTo(backTo, "/etl?view=BATCHES");
         } catch (EtlBatchTableException e) {
             // The names that were refused travel back to the form so the operator can see
@@ -100,12 +104,41 @@ public class EtlBatchController {
             model.addAttribute("error", e.getMessage());
             model.addAttribute("errorDetail", String.join(", ", e.names()));
             model.addAttribute("returnTo", returnTo);
+            model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
             return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
             model.addAttribute("returnTo", returnTo);
+            model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
             return redisplayCreateForm(batch, chosen, writeMode, upsertKeys, model);
         }
+    }
+
+    /** True only when returnTo's actual view query parameter is BATCHES (not a q value). */
+    private static boolean returnsToBatches(String returnTo) {
+        if (returnTo == null || returnTo.isBlank()) {
+            return false;
+        }
+        try {
+            String query = URI.create(returnTo.trim()).getRawQuery();
+            if (query == null) {
+                return false;
+            }
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                String key = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq),
+                        StandardCharsets.UTF_8);
+                if (!"view".equals(key)) {
+                    continue;
+                }
+                String value = eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1),
+                        StandardCharsets.UTF_8);
+                return "BATCHES".equalsIgnoreCase(value);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Invalid URI: fall through to the default batch tab.
+        }
+        return false;
     }
 
     private String redisplayCreateForm(EtlBatch batch, List<String> chosen,
@@ -225,7 +258,10 @@ public class EtlBatchController {
         model.addAttribute("runs", memberRuns);
         model.addAttribute("taskNames", taskNames);
         model.addAttribute("retryableCount", retryable);
-        model.addAttribute("running", etlBatchService.isRunning(id));
+        // Cross-node progress rows are visible from any node; keep retry hidden while a
+        // batch run is active on another instance too.
+        model.addAttribute("running", etlBatchService.isRunning(id)
+                || etlBatchService.progress(id).isPresent());
         model.addAttribute("retryOfRun",
                 run.getRetryOfRunId() == null ? null
                         : etlBatchService.batchRun(run.getRetryOfRunId()).orElse(null));
@@ -241,29 +277,50 @@ public class EtlBatchController {
             return "redirect:/etl";
         }
         AccessGuard.current().requireEditable(batch.getOwnerUsername());
+        return renderEditForm(batch, model, returnTo);
+    }
+
+    private String renderEditForm(EtlBatch batch, Model model, String returnTo) {
+        Long id = batch.getId();
         List<EtlTask> members = etlBatchService.members(id);
-        Map<Long, Boolean> memberRunning = new HashMap<>();
-        for (EtlTask member : members) {
-            memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
-        }
+        Map<Long, Boolean> memberRunning = runningMembers(id, members);
         model.addAttribute("batch", batch);
         model.addAttribute("members", members);
         model.addAttribute("memberRunning", memberRunning);
-        model.addAttribute("running", etlBatchService.isRunning(id));
+        model.addAttribute("running", etlBatchService.isRunning(id)
+                || memberRunning.containsValue(Boolean.TRUE));
         // The picker on the edit page offers the source's remaining tables; every target
         // table already in the batch is refused (two overwrite members on one table).
-        List<String> takenTargets = members.stream()
+        model.addAttribute("existingTables", members.stream()
                 .map(EtlTask::getTargetTable)
-                .toList();
-        model.addAttribute("existingTables", takenTargets);
+                .toList());
         model.addAttribute("selectedTables", List.of());
         model.addAttribute("returnTo", returnTo);
+        model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
         addFormOptions(model, batch);
         return "etl-batch-form";
     }
 
+    /** Local running set merged with live progress rows owned by another cluster node. */
+    private Map<Long, Boolean> runningMembers(Long batchId, List<EtlTask> members) {
+        Map<Long, Boolean> memberRunning = new HashMap<>();
+        for (EtlTask member : members) {
+            memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
+        }
+        if (progressStore != null && batchId != null) {
+            for (EtlProgress progress : progressStore.activeSince(
+                    Instant.now().minus(EtlProgressStore.STALE_AFTER))) {
+                if (batchId.equals(progress.getBatchId()) && progress.getTaskId() != null) {
+                    memberRunning.put(progress.getTaskId(), true);
+                }
+            }
+        }
+        return memberRunning;
+    }
+
     @PostMapping("/save")
-    public String save(@ModelAttribute("batch") EtlBatch batch, RedirectAttributes flash,
+    public String save(@ModelAttribute("batch") EtlBatch batch, Model model,
+                       RedirectAttributes flash,
                        @RequestParam(required = false) String returnTo) {
         try {
             EtlBatch saved = etlBatchService.saveSettings(batch, AccessGuard.current());
@@ -271,9 +328,30 @@ public class EtlBatchController {
             return EtlNavigation.returnTo(returnTo,
                     "/etl/batches/" + saved.getId() + "/edit");
         } catch (IllegalArgumentException | IllegalStateException e) {
-            flash.addFlashAttribute("error", e.getMessage());
-            return batch.getId() == null
-                    ? "redirect:/etl" : "redirect:/etl/batches/" + batch.getId() + "/edit";
+            if (batch.getId() == null) {
+                flash.addFlashAttribute("error", e.getMessage());
+                return "redirect:/etl";
+            }
+            EtlBatch stored = etlBatchService.findById(batch.getId()).orElse(null);
+            if (stored == null) {
+                flash.addFlashAttribute("error", "error.etl.batch.not.found");
+                return "redirect:/etl";
+            }
+            AccessGuard.current().requireEditable(stored.getOwnerUsername());
+            // Re-render with the submitted editable settings, but never trust hidden fields
+            // for the locked connection pair, owner or server-owned last-run summary.
+            batch.setSourceDbId(stored.getSourceDbId());
+            batch.setTargetDbId(stored.getTargetDbId());
+            batch.setTargetKind(stored.getTargetKindOrDefault());
+            batch.setOwnerUsername(stored.getOwnerUsername());
+            batch.setEnabled(stored.getEnabled());
+            batch.setLastRunTime(stored.getLastRunTime());
+            batch.setLastRunSuccess(stored.getLastRunSuccess());
+            batch.setLastRunResult(stored.getLastRunResult());
+            batch.setCreatedAt(stored.getCreatedAt());
+            batch.setUpdatedAt(stored.getUpdatedAt());
+            model.addAttribute("error", e.getMessage());
+            return renderEditForm(batch, model, returnTo);
         }
     }
 
@@ -304,6 +382,7 @@ public class EtlBatchController {
 
     @PostMapping("/{id}/members/{taskId}/remove")
     public String removeMember(@PathVariable Long id, @PathVariable Long taskId,
+                               @RequestParam(required = false) String returnTo,
                                RedirectAttributes flash) {
         try {
             etlBatchService.removeMember(id, taskId, AccessGuard.current());
@@ -312,7 +391,7 @@ public class EtlBatchController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", e.getMessage());
         }
-        return "redirect:/etl/batches/" + id + "/edit";
+        return EtlNavigation.returnTo(returnTo, "/etl/batches/" + id + "/edit");
     }
 
     /** Applies one write mode to every table task in the batch. */
@@ -464,6 +543,7 @@ public class EtlBatchController {
         List<EtlBatchRun> chronological = new ArrayList<>(newestFirst);
         Collections.reverse(chronological);
         List<Long> durations = new ArrayList<>(chronological.size());
+        List<Long> summaryDurations = new ArrayList<>(chronological.size());
         List<Long> rowsPerSecond = new ArrayList<>(chronological.size());
         List<Long> failures = new ArrayList<>(chronological.size());
         List<Boolean> outcomes = new ArrayList<>(chronological.size());
@@ -476,6 +556,7 @@ public class EtlBatchController {
                 // A skipped trigger or a cancel says nothing about the batch's health.
                 failures.add(null);
                 outcomes.add(null);
+                summaryDurations.add(null);
             } else {
                 int members = run.getMembers() == null ? 0 : run.getMembers();
                 int failed = (run.getFailedCount() == null ? 0 : run.getFailedCount())
@@ -483,6 +564,7 @@ public class EtlBatchController {
                 failures.add(members <= 0 ? null
                         : Math.round(Math.min(failed, members) * 100.0 / members));
                 outcomes.add(Boolean.TRUE.equals(run.getSuccess()));
+                summaryDurations.add(run.getDurationMs());
             }
         }
         model.addAttribute("trendDurationPoints", EtlTrendChart.points(durations));
@@ -493,7 +575,8 @@ public class EtlBatchController {
         model.addAttribute("trendRowsArea", EtlTrendChart.area(rowsPerSecond));
         model.addAttribute("trendFailurePoints", EtlTrendChart.points(failures, 100));
         model.addAttribute("trendFailureArea", EtlTrendChart.area(failures, 100));
-        model.addAttribute("trendSummary", EtlTrendChart.summary(outcomes, durations));
+        model.addAttribute("trendSummary",
+                EtlTrendChart.summary(outcomes, summaryDurations));
     }
 
     private static Long rowsPerSecond(EtlBatchRun run) {
@@ -549,15 +632,15 @@ public class EtlBatchController {
         // A new batch belongs to its creator; an edit keeps the stored owner's scope.
         String scope = EtlConnectionOptions.optionScope(
                 batch == null ? null : batch.getOwnerUsername(), AccessGuard.current());
-        model.addAttribute("connections", EtlConnectionOptions.sources(connections,
+        model.addAttribute("connections", EtlConnectionOptions.batchSources(connections,
                 batch == null ? null : batch.getSourceDbId(), scope));
         model.addAttribute("targetConnections", EtlConnectionOptions.targets(connections,
                 batch == null ? null : batch.getTargetDbId(), scope));
-        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = kafkaTargets == null
-                ? List.of() : kafkaTargets.findAll().stream()
-                        .filter(target -> scope == null
-                                || scope.equals(target.getOwnerUsername()))
-                        .toList();
+        boolean kafkaSelected = batch != null
+                && batch.getTargetKindOrDefault() == com.qqmu.jync.model.EtlTargetKind.KAFKA;
+        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = EtlConnectionOptions.kafkaTargets(
+                kafkaTargets == null ? List.of() : kafkaTargets.findAll(),
+                kafkaSelected ? batch.getTargetDbId() : null, scope);
         model.addAttribute("kafkaTargets", kafkaOptions);
         Map<Long, String> kafkaNames = new HashMap<>();
         for (com.qqmu.jync.model.KafkaTarget target : kafkaOptions) {
@@ -576,5 +659,11 @@ public class EtlBatchController {
                 && connections.stream().anyMatch(config -> batch.getTargetDbId().equals(config.getId())
                         && config.effectiveType() == com.qqmu.jync.model.DatabaseType.IOTDB);
         model.addAttribute("batchIotdbTarget", batchIotdbTarget);
+        boolean batchTdengineTarget = batch != null
+                && batch.getTargetKindOrDefault() == com.qqmu.jync.model.EtlTargetKind.JDBC
+                && batch.getTargetDbId() != null
+                && connections.stream().anyMatch(config -> batch.getTargetDbId().equals(config.getId())
+                        && config.effectiveType() == com.qqmu.jync.model.DatabaseType.TDENGINE);
+        model.addAttribute("batchTdengineTarget", batchTdengineTarget);
     }
 }

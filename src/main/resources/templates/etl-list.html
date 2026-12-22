@@ -23,6 +23,7 @@
             </a>
             <form method="post" enctype="multipart/form-data" th:action="@{/etl/import}"
                   style="display:inline">
+                <input type="hidden" name="returnTo" th:value="${returnTo}">
                 <label class="btn btn-ghost btn-sm" style="cursor:pointer">
                     <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
                     <span th:text="#{csv.import.any}">Import CSV</span>
@@ -473,6 +474,7 @@
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
                                           th:attr="data-confirm=#{etl.batch.removeMember}">
+                                        <input type="hidden" name="returnTo" th:value="${returnTo}">
                                         <button type="submit" class="btn-icon is-danger"
                                                 th:disabled="${running[member.id]}"
                                                 th:title="#{etl.batch.removeMember}">
@@ -485,7 +487,7 @@
                         </tr>
                         <tr th:if="${#lists.isEmpty(expandedMembers)}">
                             <td colspan="5" class="small muted"
-                                th:text="${memberQuery != null} ? #{etl.member.noMatch} : #{etl.batch.empty}">No tables.</td>
+                                th:text="${memberQuery != null} ? #{etl.member.noMatch} : #{etl.batch.noMembers}">No tables.</td>
                         </tr>
                         </tbody>
                     </table>

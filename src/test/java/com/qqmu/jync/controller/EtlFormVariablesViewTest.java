@@ -87,9 +87,30 @@ class EtlFormVariablesViewTest {
 
         assertThat(textarea(page, "variables")).contains("name=\"variables\"");
         assertThat(page).contains("one name=value per line");
-        // Every built-in the operator can write without defining it.
+        // Cron syntax help is a shared modal opened from the schedule label row.
+        assertThat(page).contains("data-open-modal=\"etl-cron-help-modal\"")
+                .contains("id=\"etl-cron-help-modal\"")
+                .contains("Cron examples")
+                .contains("0 0 0/3 * * ?")
+                .contains("0 0 1 1 JAN ?");
+        // Every built-in the operator can write without defining it lives in the modal.
         assertThat(page).contains("${date}", "${datetime}", "${yesterday}", "${month}",
-                "${year}", "${taskName}", "${targetTable}", "${runIndex}");
+                "${year}", "${taskName}", "${targetTable}", "${runIndex}",
+                "${yesterdayStart}", "${todayStart}", "${tomorrowStart}",
+                "${weekStart}", "${nextWeekStart}", "${hourStart}", "${nextHourStart}",
+                "${monthStart}", "${nextMonthStart}", "${lastMonth}", "${lastMonthStart}",
+                "${yearStart}", "${nextYearStart}", "${lastYear}", "${lastYearStart}",
+                "${lastSuccessDate}", "${epochMillis}", "${epochSeconds}");
+        assertThat(page)
+                .contains("data-open-modal=\"etl-vars-modal\"")
+                .contains("id=\"etl-vars-modal\"")
+                .contains("data-vars-page-index=\"0\"",
+                        "data-vars-page-index=\"1\"", "data-vars-page-index=\"2\"")
+                .contains("data-vars-page-button")
+                .contains("data-role=\"etl-vars-prev\"", "data-role=\"etl-vars-next\"")
+                .contains("data-template=\"Page {0} of {1}\"")
+                .contains("2027-03-15")
+                .contains("same-named custom variables override built-ins");
     }
 
     /** Read order: define the values first, then write the query that references them. */

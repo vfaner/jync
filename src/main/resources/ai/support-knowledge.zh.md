@@ -455,8 +455,12 @@ ETL 任务/批次/工作流与专属迁移用 Spring 调度器：停机期间错
 ## ETL 任务与变量
 
 ETL 任务用客户自己的取数 SQL 复制结果行，支持覆盖、追加、范围覆盖与主键更新。SQL 里可用
-`${date}`、`${datetime}`、`${yesterday}`、`${month}`、`${year}`、`${taskName}`、`${targetTable}`、
-`${runIndex}` 等内置变量，也可在任务上自定义 `name=value` 变量。未知变量会在保存、预检、运行时分别报错。
+`${date}`、`${datetime}`、`${yesterday}`、`${yesterdayStart}`、`${todayStart}`、`${tomorrowStart}`、
+`${weekStart}`（周一开始）、`${nextWeekStart}`、`${hourStart}`、`${nextHourStart}`、`${month}`、
+`${monthStart}`、`${nextMonthStart}`、`${lastMonth}`、`${lastMonthStart}`、`${year}`、`${yearStart}`、
+`${nextYearStart}`、`${lastYear}`、`${lastYearStart}`、`${taskName}`、`${targetTable}`、`${runIndex}`、
+`${lastSuccessStart}`、`${lastSuccessDate}`、`${epochMillis}`、`${epochSeconds}` 等内置变量，也可在任务上自定义
+`name=value` 变量。未知变量会在保存、预检、运行时分别报错；自定义变量与内置变量同名（区分大小写）时自定义优先。
 
 `${runIndex}` 是该任务已成功运行的次数：首次运行是 0，每次成功加 1，失败不计数（重试仍读同一个值）；
 修改取数 SQL 或变量定义后从 0 重新开始。适合按运行次数推进窗口的取数，

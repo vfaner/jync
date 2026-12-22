@@ -309,16 +309,20 @@
       applyFilter();
       var table = row.dataset.object || '';
       if (estimateMode()) {
+        var estimateToken = runId;
         var url = btn.dataset.action + '?table=' + encodeURIComponent(table)
             + '&mode=estimate';
         return getJson(url).then(function (payload) {
+          if (estimateToken !== runId) { return; }
           if (!payload.success) {
             fail(row, payload.message || '');
             return;
           }
           apply(row, payload.rowCount || {});
         }).catch(function () {
-          fail(row, 'error.unexpected');
+          if (estimateToken === runId) {
+            fail(row, 'error.unexpected');
+          }
         });
       }
 
@@ -524,6 +528,8 @@
     modal.querySelectorAll('[data-close-modal="row-count-modal"]').forEach(function (el) {
       el.addEventListener('click', stop);
     });
+    // Esc and the shared modal mask close without calling the explicit close listeners.
+    modal.addEventListener('jync:modal-closed', stop);
 
     if (startBtn) {
       startBtn.addEventListener('click', function () {
@@ -1494,6 +1500,53 @@
     apply();
   }
 
+  /* ETL 内置变量弹窗：三页表格（日期时间 / 月年 / 任务运行与时间戳），
+     只切换显示页，不重新请求服务端。沿用通用弹窗的打开/关闭机制。 */
+  function bindEtlVariablesModal() {
+    var modal = document.getElementById('etl-vars-modal');
+    if (!modal || modal.getAttribute('data-vars-bound') === '1') { return; }
+    modal.setAttribute('data-vars-bound', '1');
+    var pages = modal.querySelectorAll('[data-vars-page-index]');
+    var pageButtons = modal.querySelectorAll('[data-vars-page-button]');
+    var prev = modal.querySelector('[data-role="etl-vars-prev"]');
+    var next = modal.querySelector('[data-role="etl-vars-next"]');
+    var label = modal.querySelector('[data-role="etl-vars-page-label"]');
+    var template = label ? (label.getAttribute('data-template') || '') : '';
+    var current = 0;
+    if (!pages.length) { return; }
+
+    function show(index) {
+      current = Math.max(0, Math.min(pages.length - 1, index));
+      if (pages[0].parentNode) { pages[0].parentNode.scrollTop = 0; }
+      Array.prototype.forEach.call(pages, function (page, i) {
+        page.hidden = i !== current;
+      });
+      Array.prototype.forEach.call(pageButtons, function (button, i) {
+        var active = i === current;
+        button.classList.toggle('is-current', active);
+        button.disabled = active;
+        if (active) { button.setAttribute('aria-current', 'page'); }
+        else { button.removeAttribute('aria-current'); }
+      });
+      if (prev) { prev.disabled = current === 0; }
+      if (next) { next.disabled = current === pages.length - 1; }
+      if (label && template) {
+        label.textContent = template.replace('{0}', String(current + 1))
+            .replace('{1}', String(pages.length));
+      }
+    }
+
+    Array.prototype.forEach.call(pageButtons, function (button, i) {
+      button.addEventListener('click', function () { show(i); });
+    });
+    if (prev) { prev.addEventListener('click', function () { show(current - 1); }); }
+    if (next) { next.addEventListener('click', function () { show(current + 1); }); }
+    document.querySelectorAll('[data-open-modal="etl-vars-modal"]').forEach(function (opener) {
+      opener.addEventListener('click', function () { show(0); });
+    });
+    show(0);
+  }
+
   /* 批次表单的写入方式（新建批次 / 编辑页批量设置）只影响「主键列」：选主键更新
      才显示，与单任务表单一致；隐藏的是属性而不是禁用，来回切换不会丢已填的主键。 */
 
@@ -1701,8 +1754,6 @@
   Jync.bindEtlPrecheck = bindEtlPrecheck;
   Jync.bindRowCount = bindRowCount;
   Jync.bindPrecheck = bindPrecheck;
-  Jync.previewState = previewState;
-  Jync.previewRequest = previewRequest;
   Jync.bindTablePreview = bindTablePreview;
   Jync.bindPreviewSide = bindPreviewSide;
   Jync.bindPreviewCheckTab = bindPreviewCheckTab;
@@ -1718,6 +1769,7 @@
   Jync.bindTargetTablePicker = bindTargetTablePicker;
   Jync.bindEtlSourceKind = bindEtlSourceKind;
   Jync.bindEtlWriteMode = bindEtlWriteMode;
+  Jync.bindEtlVariablesModal = bindEtlVariablesModal;
   Jync.bindBatchWriteMode = bindBatchWriteMode;
   Jync.bindBatchTablePicker = bindBatchTablePicker;
 })();

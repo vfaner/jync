@@ -1383,6 +1383,8 @@ public class ProjectController {
         boolean cdcBaselinePending = cdcActive
                 && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone()));
         model.addAttribute("cdcBaselinePending", cdcBaselinePending);
+        model.addAttribute("cdcBaselineRunning",
+                cdcBaselineRunning(project, cdcPosition, cdcStats, task));
         // The co-location warning is only actionable while a heavy first load is still ahead
         // (a new/cloned project, or a CDC baseline not yet completed). Once the target is
         // populated, an already healthy shared instance does not need a permanent banner; the
@@ -1941,6 +1943,30 @@ public class ProjectController {
                 : com.qqmu.jync.util.DurationFormat.format(seconds * 1000L);
     }
 
+    /**
+     * Whether a baseline is actually running or owned by another live node. A disabled task,
+     * a parked ERROR task, or an enabled task with no local consumer/licence has no baseline
+     * progress to show even when the persisted position still says baselineDone=false.
+     */
+    private static boolean cdcBaselineRunning(Project project, CdcPosition position,
+                                              Map<String, Object> stats, SyncTask task) {
+        if (project == null || !Boolean.TRUE.equals(project.getEnabled())
+                || (position != null && Boolean.TRUE.equals(position.isBaselineDone()))) {
+            return false;
+        }
+        if (task != null && task.getStatus() == com.qqmu.jync.model.TaskStatus.ERROR) {
+            return false;
+        }
+        if (stats != null) {
+            return true;
+        }
+        if (task == null || task.getLockOwner() == null) {
+            return false;
+        }
+        return task.getLockExpiresAt() == null
+                || task.getLockExpiresAt().isAfter(java.time.Instant.now());
+    }
+
     @GetMapping("/{id}/cdc-card")
     public String cdcCardFragment(@PathVariable Long id, Model model) {
         boolean cdcActive = false;
@@ -1961,6 +1987,7 @@ public class ProjectController {
                 cdcStats = stats == null ? null : stats.snapshot();
             }
             model.addAttribute("cdcSlotName", cdcSlotName(project, strategy, cdcPosition));
+            model.addAttribute("task", projectService.findTask(id).orElse(null));
             // The fragment runs every 5 seconds: only PG projects need the source row
             // (to tell native PostgreSQL from PG-family forks); skip the lookup otherwise.
             DatabaseConfig source = strategy == CaptureStrategy.PG_LOGICAL_CDC
@@ -1976,8 +2003,13 @@ public class ProjectController {
                 ? cdcBudgetEscalation.statusFor(id, properties) : null);
         model.addAttribute("cdcPositionAgeSeconds", positionAgeSeconds(cdcPosition));
         model.addAttribute("cdcPositionAgeLabel", positionAgeLabel(cdcPosition));
-        model.addAttribute("cdcBaselinePending", cdcActive
-                && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone())));
+        boolean fragmentBaselinePending = cdcActive
+                && (cdcPosition == null || !Boolean.TRUE.equals(cdcPosition.isBaselineDone()));
+        model.addAttribute("cdcBaselinePending", fragmentBaselinePending);
+        model.addAttribute("cdcBaselineRunning",
+                cdcBaselineRunning(maybeProject.orElse(null), cdcPosition,
+                        cdcStats, maybeProject.isPresent()
+                                ? projectService.findTask(id).orElse(null) : null));
         model.addAttribute("externalScopeBackfillEligible",
                 externalScopeBackfillEligible(maybeProject.orElse(null), cdcPosition));
         return "project-detail/cdc-status :: cdc-card";

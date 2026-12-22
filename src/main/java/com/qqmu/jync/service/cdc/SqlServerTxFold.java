@@ -82,14 +82,9 @@ final class SqlServerTxFold {
             if (beforeImages == null) {
                 beforeImages = new LinkedHashMap<>();
             }
-            if (!beforeImages.containsKey(key) || beforeImages.get(key) == null) {
-                // A newer upsert after a delete keeps the row present at group start; if it
-                // carries a before image, replace the delete's null reservation instead of
-                // emitting a phantom INSERT for an existing row.
-                if (before != null || !beforeImages.containsKey(key)) {
-                    beforeImages.put(key, before);
-                    return before != null;
-                }
+            if (!beforeImages.containsKey(key)) {
+                beforeImages.put(key, before);
+                return before != null;
             }
             return false;
         }

@@ -35,7 +35,14 @@
                            th:value="${workflow != null ? workflow.name : ''}">
                 </div>
                 <div class="field">
-                    <label for="wf-cron" th:text="#{wf.cron}">Schedule</label>
+                    <div class="label-row">
+                        <label for="wf-cron" th:text="#{wf.cron}">Schedule</label>
+                        <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                                data-open-modal="etl-cron-help-modal">
+                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                            <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                        </button>
+                    </div>
                     <input class="input mono" id="wf-cron" maxlength="128"
                            placeholder="0 0 2 * * ?"
                            th:value="${workflow != null ? workflow.cronExpression : ''}">
@@ -544,6 +551,8 @@
             th:text="#{wf.edge.delete}">Delete edge</button>
 </div>
 
+<th:block th:replace="~{fragments/cron-help-modal :: modal}"/>
+
 </th:block>
 <th:block th:fragment="scripts" th:remove="tag">
 <script th:inline="javascript">
@@ -559,8 +568,10 @@
         edgeAlways: /*[[#{wf.edge.always}]]*/ 'Always',
         retryHint: /*[[#{wf.node.retryHint}]]*/ 'Retries after a failure',
         task: /*[[#{wf.kind.TASK}]]*/ 'ETL',
+        taskKindJdbc: /*[[#{etl.targetKind.jdbc}]]*/ 'Database',
+        taskKindKafka: /*[[#{etl.targetKind.kafka}]]*/ 'Kafka',
         condition: /*[[#{wf.kind.CONDITION}]]*/ 'Condition',
-        script: /*[[#{wf.kind.SCRIPT}]]*/ 'SQL / write-back',
+        script: /*[[#{wf.kind.SCRIPT}]]*/ 'SQL script',
         query: /*[[#{wf.kind.QUERY}]]*/ 'Query',
         wait: /*[[#{wf.kind.WAIT}]]*/ 'Wait',
         waitUntil: /*[[#{wf.kind.WAIT_UNTIL}]]*/ 'Wait until',
@@ -569,6 +580,8 @@
         http: /*[[#{wf.kind.HTTP}]]*/ 'API / HTTP',
         notify: /*[[#{wf.kind.NOTIFY}]]*/ 'Notify',
         httpTesting: /*[[#{wf.http.testing}]]*/ 'Sending…',
+        httpTestOk: /*[[#{wf.http.testOk}]]*/ 'Test succeeded · HTTP {0} · {1} ms',
+        httpTestVars: /*[[#{wf.http.testVars}]]*/ 'Extracted variables: {0}',
         condInvalid: /*[[#{wf.condInvalid}]]*/ 'Invalid expression',
         condValid: /*[[#{wf.condValid}]]*/ 'Expression OK',
         searchNoMatch: /*[[#{wf.searchNoMatch}]]*/ 'No matching node',

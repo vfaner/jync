@@ -1021,6 +1021,19 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void anUnknownNodeKindIsRejectedInsteadOfBecomingATask() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("bad-kind");
+        EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
+        node.setKey("k");
+        node.setKind("NOT_A_KIND");
+        form.getNodes().add(node);
+
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.node.kind:NOT_A_KIND");
+    }
+
+    @Test
     void aWaitUntilNodeRefusesNonSelectSqlAndMissingTimeout() {
         EtlWorkflowForm form = new EtlWorkflowForm();
         form.setName("bad-poll");
@@ -1034,7 +1047,7 @@ class EtlWorkflowServiceTest {
         poll.setTimeoutSeconds(10);
         form.getNodes().add(poll);
         assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
-                .hasMessage("error.etl.workflow.query.sql");
+                .hasMessage("error.etl.workflow.poll.sql");
         poll.setScriptSql("SELECT 1");
         poll.setTimeoutSeconds(null);
         assertThatThrownBy(() -> service.save(form, AccessGuard.system()))

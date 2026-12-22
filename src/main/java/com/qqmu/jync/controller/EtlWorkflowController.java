@@ -227,7 +227,7 @@ public class EtlWorkflowController {
         }
     }
 
-    /** Assembles the save-detail args: marker, name, then the five counts. */
+    /** Assembles the save-detail args: marker, name, then the node-kind counts. */
     private static String saveDetail(String marker, String name, String[] counts) {
         String[] args = new String[counts.length + 2];
         args[0] = marker;
@@ -411,7 +411,8 @@ public class EtlWorkflowController {
                     .body(Map.of("ok", false, "error", localized(e.getMessage())));
         } catch (RuntimeException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("ok", false, "error", String.valueOf(e.getMessage())));
+                    .body(Map.of("ok", false, "error", e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage()));
         }
     }
 
@@ -505,9 +506,10 @@ public class EtlWorkflowController {
         // The two loads are separate on purpose: filtering the table by the trend window
         // emptied it whenever an idle workflow's last run fell outside the range.
         Instant trendSince = EtlTrendChart.since(range);
+        int recentLimit = trendLimit(range);
         List<EtlWorkflowRun> runs = service.runsOf(id, (Instant) null, 5);
-        List<EtlWorkflowRun> recentRuns = service.runsOf(id, trendSince,
-                trendLimit(range));
+        List<EtlWorkflowRun> recentRuns = service.runsOf(id, trendSince, recentLimit);
+        boolean trendTruncated = trendSince != null && recentRuns.size() >= recentLimit;
         EtlWorkflowRun selected;
         if (run == null) {
             selected = runs.isEmpty() ? null : runs.get(0);
@@ -536,6 +538,8 @@ public class EtlWorkflowController {
         // The trend card only polls while the workflow runs; the fragment drops the URL
         // when the run finishes, which is what stops the loop.
         model.addAttribute("trendRefresh", running);
+        model.addAttribute("wfTrendRun", run != null && selected != null ? selected.getId() : null);
+        model.addAttribute("wfTrendTruncated", trendTruncated);
         addTrend(model, recentRuns, trendSince, range);
         addMonitor(model, id, selected);
         model.addAttribute("running", running);
@@ -642,16 +646,22 @@ public class EtlWorkflowController {
     @GetMapping("/{id}/trend-card")
     public String trendCard(@PathVariable Long id,
                             @RequestParam(defaultValue = "20") String range,
+                            @RequestParam(required = false) Long run,
                             Model model) {
         EtlWorkflow workflow = service.findById(id).orElse(null);
         model.addAttribute("wfId", id);
         model.addAttribute("range", range);
+        model.addAttribute("wfTrendRun", run);
         model.addAttribute("trendRefresh", workflow != null && runner.isRunning(id));
         if (workflow == null) {
             model.addAttribute("wfTrendCount", 0);
+            model.addAttribute("wfTrendTruncated", false);
         } else {
             Instant since = EtlTrendChart.since(range);
-            addTrend(model, service.runsOf(id, since, trendLimit(range)), since, range);
+            int limit = trendLimit(range);
+            List<EtlWorkflowRun> recentRuns = service.runsOf(id, since, limit);
+            model.addAttribute("wfTrendTruncated", since != null && recentRuns.size() >= limit);
+            addTrend(model, recentRuns, since, range);
         }
         return "etl-workflow-trend :: card";
     }
@@ -854,16 +864,19 @@ public class EtlWorkflowController {
                         Duration.between(run.getStartedAt(), run.getFinishedAt()).toMillis());
             }
             durations.add(duration);
-            if (duration != null) {
-                allDurations.add(duration);
-            }
             EtlWorkflowRunStatus status = run.getStatus();
             if (status == EtlWorkflowRunStatus.SUCCESS) {
                 failures.add(0L);
                 outcomes.add(Boolean.TRUE);
+                if (duration != null) {
+                    allDurations.add(duration);
+                }
             } else if (status == EtlWorkflowRunStatus.FAILED) {
                 failures.add(100L);
                 outcomes.add(Boolean.FALSE);
+                if (duration != null) {
+                    allDurations.add(duration);
+                }
             } else {
                 // RUNNING has no outcome yet; CANCELED is not a failure of the workflow.
                 failures.add(null);

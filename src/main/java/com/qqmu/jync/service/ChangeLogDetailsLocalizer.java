@@ -405,6 +405,9 @@ public class ChangeLogDetailsLocalizer {
                     + " via (\\w+) strategy(?: on (\\S+))?(.*)$");
     private static final Pattern DATA_SCANNED =
             Pattern.compile(" \\((\\d+) scanned(?:, (\\d+) already up to date)?\\)");
+    /** Stable suffix appended by SyncEngine for an initial/full load's actual write path. */
+    private static final Pattern WRITE_PATH_SUFFIX = Pattern.compile(
+            "\\s*\\[write-path=([\\w-]+);writer=([\\w-]*);fallback=([01])(?:;reason=([A-Z_]+))?\\]$");
     private static final Pattern DATA_DELETED =
             Pattern.compile("^(\\d+) row\\(s\\) removed to match source$");
     private static final Pattern DATA_DELETION_SKIPPED = Pattern.compile(
@@ -1694,12 +1697,46 @@ public class ChangeLogDetailsLocalizer {
         String strategy = get(locale, "log.detail.data.strategy", m.group(5));
         String column = m.group(6) == null
                 ? "" : get(locale, "log.detail.data.onColumn", m.group(6));
-        String cause = m.group(7).isEmpty() ? "" : auditCause(m.group(7), locale);
+        String extra = m.group(7);
+        String writePath = "";
+        Matcher wp = WRITE_PATH_SUFFIX.matcher(extra);
+        if (wp.find()) {
+            String writer = wp.group(2) == null || wp.group(2).isBlank()
+                    ? "jdbc-batch" : wp.group(2);
+            String writerLabel = get(locale, "log.detail.data.writer." + writer);
+            if (writerLabel == null) {
+                writerLabel = get(locale, "log.detail.data.path." + wp.group(1));
+            }
+            if (writerLabel == null) {
+                writerLabel = writer;
+            }
+            String text = get(locale, "log.detail.data.writePath", writerLabel);
+            if (text != null && "1".equals(wp.group(3))) {
+                String switched = get(locale, "log.detail.data.writeSwitch");
+                if (switched != null) {
+                    text += switched;
+                }
+            } else if (text != null && wp.group(4) != null
+                    && !"STANDARD_PATH".equals(wp.group(4))) {
+                String reasonLabel = get(locale,
+                        "fullload.path.reason." + wp.group(4));
+                if (reasonLabel != null) {
+                    String notFast = get(locale, "log.detail.data.notUsingFastPath",
+                            reasonLabel);
+                    if (notFast != null) {
+                        text += notFast;
+                    }
+                }
+            }
+            writePath = text == null ? "" : text;
+            extra = extra.substring(0, wp.start());
+        }
+        String cause = extra.isEmpty() ? "" : auditCause(extra, locale);
         if (head == null || scanned == null || strategy == null || column == null
                 || cause == null) {
             return null;
         }
-        return head + scanned + strategy + column + cause;
+        return head + scanned + strategy + column + cause + writePath;
     }
 
     /**

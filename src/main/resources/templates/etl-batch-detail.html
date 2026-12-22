@@ -289,7 +289,7 @@
         </div>
         <div class="card-body tight">
             <div class="empty" th:if="${#lists.isEmpty(members)}">
-                <p th:text="#{etl.batch.empty}">No tables yet.</p>
+                <p th:text="#{etl.batch.noMembers}">No tables yet.</p>
             </div>
             <div class="tbl-wrap" th:unless="${#lists.isEmpty(members)}">
                 <table class="tbl">
@@ -382,7 +382,9 @@
                         <td class="small"
                             th:text="${memberNames.get(entry.key) != null
                                      ? memberNames.get(entry.key) : entry.key}">member</td>
-                        <td class="small mono" th:text="${entry.value.phase}">COPY</td>
+                        <td class="small mono"
+                            th:text="${entry.value.phase != null
+                                     ? #messages.msg('etl.progress.phase.' + entry.value.phase) : '—'}">COPY</td>
                         <td class="small"
                             th:text="|${entry.value.rowsRead} / ${entry.value.rowsWritten}|">0 / 0</td>
                         <td class="small"

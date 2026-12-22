@@ -2,8 +2,7 @@
 <html xmlns:th="http://www.thymeleaf.org">
 <body>
 <th:block th:fragment="block" th:remove="tag">
-<div class="field" th:if="${task.batchId == null}" id="etl-target-kind-field"
-     th:attr="data-topic-label=#{etl.targetTable.kafka},data-topic-hint=#{etl.targetTable.kafka.hint}">
+<div class="field" th:if="${task.batchId == null}" id="etl-target-kind-field">
     <label th:text="#{etl.targetKind}">Target type</label>
     <div class="radio-row">
         <label class="radio-inline">
@@ -154,7 +153,8 @@
             var tableLabel = document.getElementById('target-table-label');
             var tableHint = document.getElementById('target-table-hint');
             var writeHint = document.getElementById('write-mode-hint');
-            var notice = document.querySelector('[data-role="etl-target-notice"] .alert-body');
+            var noticeBox = document.querySelector('[data-role="etl-target-notice"]');
+            var notice = noticeBox ? noticeBox.querySelector('.alert-body') : null;
             var sqlScripts = document.querySelector('[data-role="etl-sql-scripts"]');
             if (tableLabel) {
                 tableLabel.textContent = kafkaModeNow
@@ -175,12 +175,12 @@
                 writeHint.textContent = writeHint.getAttribute(writeKey)
                         || writeHint.getAttribute('data-db-hint');
             }
-            if (notice) {
+            if (notice && noticeBox) {
                 var noticeKey = type === 'KAFKA' ? 'data-kafka-notice'
                         : type === 'TDENGINE' ? 'data-tdengine-notice'
                         : type === 'IOTDB' ? 'data-iotdb-notice' : 'data-default-notice';
-                notice.textContent = notice.getAttribute(noticeKey)
-                        || notice.getAttribute('data-default-notice');
+                notice.textContent = noticeBox.getAttribute(noticeKey)
+                        || noticeBox.getAttribute('data-default-notice');
             }
             if (sqlScripts) { sqlScripts.hidden = kafkaModeNow; }
         }
@@ -198,7 +198,10 @@
             var panel = document.getElementById('targetTablePanel');
             var pickerStatus = document.querySelector('[data-role="target-table-status"]');
             if (kafkaModeNow && panel) { panel.hidden = true; }
-            if (kafkaModeNow && pickerStatus) { pickerStatus.hidden = true; }
+            if (pickerStatus) {
+                pickerStatus.hidden = kafkaModeNow
+                        || !String(pickerStatus.textContent || '').trim();
+            }
             applyWriteMode();
             applyTargetCopy();
         }

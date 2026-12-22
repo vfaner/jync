@@ -108,6 +108,19 @@ class EtlBatchServiceTest {
     }
 
     @Test
+    void aNativeMongoSourceCannotBeUsedForABatch() {
+        DatabaseConfig mongo = config(1L, DatabaseType.MONGODB_NATIVE);
+        DatabaseConfig target = config(2L, DatabaseType.MYSQL);
+        when(databaseConfigService.findById(1L)).thenReturn(Optional.of(mongo));
+        when(databaseConfigService.findById(2L)).thenReturn(Optional.of(target));
+
+        assertThatThrownBy(() -> service.saveSettings(form(), AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.sourceJdbcOnly");
+        verify(batchRepository, never()).save(any());
+    }
+
+    @Test
     void aReadOnlyConnectionCannotBeTheBatchTarget() {
         DatabaseConfig source = config(1L, DatabaseType.MYSQL);
         DatabaseConfig target = config(2L, DatabaseType.MONGODB);

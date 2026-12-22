@@ -134,14 +134,16 @@ class EtlBatchMembershipTest {
 
     @Test
     void aNativeMongoSourceIsRejectedBeforeAnyMemberIsCreated() {
-        stubConnections();
-        when(catalogService.listTables(1L))
-                .thenThrow(new IllegalArgumentException("error.mongodb.native.jdbcUnsupported"));
+        DatabaseConfig mongo = config(1L);
+        mongo.setType(DatabaseType.MONGODB_NATIVE);
+        when(databaseConfigService.findById(1L)).thenReturn(Optional.of(mongo));
+        when(databaseConfigService.findById(2L)).thenReturn(Optional.of(config(2L)));
 
         assertThatThrownBy(() -> service.createWithTables(form(), List.of("a"), AccessGuard.system()))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("error.mongodb.native.jdbcUnsupported");
+                .hasMessage("error.etl.batch.sourceJdbcOnly");
         verify(batchRepository, never()).save(any());
+        verify(catalogService, never()).listTables(any());
     }
 
     @Test

@@ -2457,11 +2457,17 @@ public class SyncEngine {
             phase = tableResult.isInitialLoad() ? "Initial load: " : "Incremental sync: ";
         }
         String verb = changeType == ChangeType.INSERT ? " inserted" : " updated";
+        String pathSuffix = "";
+        if (tableResult.isInitialLoad()) {
+            FullLoadPathStats.Decision decision =
+                    FullLoadPathStats.find(ctx.projectId(), table.getName());
+            pathSuffix = FullLoadPathStats.changeLogSuffix(decision);
+        }
         stateWriter.recordLog(ctx.projectId(), ObjectType.DATA, table.getName(), changeType,
                 phase + rows + " row(s)" + verb + scanned + " via "
                         + strategyLabel(strategy) + " strategy"
                         + (strategy.getColumn() != null ? " on " + strategy.getColumn() : "")
-                        + (cause != null ? cause : ""),
+                        + (cause != null ? cause : "") + pathSuffix,
                 true, durationMs, affectedRows(rows));
     }
 

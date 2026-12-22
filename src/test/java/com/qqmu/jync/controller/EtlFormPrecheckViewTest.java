@@ -41,7 +41,8 @@ import com.qqmu.jync.service.etl.EtlTaskService;
  * supplies the colour).
  */
 @WebMvcTest(EtlController.class)
-@Import(GlobalModelAdvice.class)
+@Import({GlobalModelAdvice.class,
+        com.qqmu.jync.service.etl.EtlResultText.class})
 @TestPropertySource(properties = "app.github-url=https://example.com/repo")
 class EtlFormPrecheckViewTest {
 
@@ -104,8 +105,12 @@ class EtlFormPrecheckViewTest {
     void precheckUsesTheStoredRunCountersForAnExistingTask() throws Exception {
         com.qqmu.jync.model.EtlTask stored = new com.qqmu.jync.model.EtlTask();
         stored.setId(7L);
+        stored.setBatchId(3L);
         stored.setRunIndex(4);
         stored.setLastSuccessStart(java.time.Instant.parse("2026-03-04T10:00:00Z"));
+        stored.setLastRunTime(java.time.Instant.parse("2026-03-04T11:00:00Z"));
+        stored.setLastRunSuccess(false);
+        stored.setLastRunResult("FAILED rows=0");
         when(etlTaskService.findById(7L)).thenReturn(java.util.Optional.of(stored));
         when(etlTaskService.requireEditable(org.mockito.ArgumentMatchers.eq(7L), any()))
                 .thenReturn(stored);
@@ -114,12 +119,19 @@ class EtlFormPrecheckViewTest {
             assertThat(form.getRunIndex()).isEqualTo(4);
             assertThat(form.getLastSuccessStart())
                     .isEqualTo(java.time.Instant.parse("2026-03-04T10:00:00Z"));
+            assertThat(form.getBatchId()).isEqualTo(3L);
+            assertThat(form.getLastRunResult()).isEqualTo("FAILED rows=0");
+            assertThat(form.getLastRunTime())
+                    .isEqualTo(java.time.Instant.parse("2026-03-04T11:00:00Z"));
             return new EtlPrecheckResult(List.of(), List.of());
         });
 
-        mvc.perform(post("/etl/precheck").with(asAdmin()).with(csrf())
+        String page = mvc.perform(post("/etl/precheck").with(asAdmin()).with(csrf())
                         .param("id", "7"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        // The stored last-run card is restored on the re-rendered form too.
+        assertThat(page).contains("Last run");
     }
 
     @Test

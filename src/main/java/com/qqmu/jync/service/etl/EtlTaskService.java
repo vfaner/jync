@@ -862,15 +862,10 @@ public class EtlTaskService {
     }
 
     private static boolean usesTaskName(EtlTask task) {
-        return containsTaskName(task.getSourceSql())
-                || containsTaskName(task.getPreSql())
-                || containsTaskName(task.getPostSql())
-                || containsTaskName(task.getRangeCondition())
-                || containsTaskName(task.getVariables());
-    }
-
-    private static boolean containsTaskName(String value) {
-        return value != null && value.contains("${taskName}");
+        // Uses the shared reference scanner so an overridden ${taskName} does not make a
+        // rename look like an extraction change, and a literal inside a variable value is
+        // not mistaken for a reference (values are never re-scanned).
+        return EtlSqlVariables.references(task, true, "taskName");
     }
 
     private static String trim(String value) {

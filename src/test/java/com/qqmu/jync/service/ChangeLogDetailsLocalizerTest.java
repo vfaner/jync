@@ -522,6 +522,28 @@ class ChangeLogDetailsLocalizerTest {
     }
 
     @Test
+    void fullLoadWritePathSuffixIsTranslatedWithoutCallingStandardWritersFallbacks() {
+        String base = "Initial load: 4 row(s) inserted via identity strategy on created_at";
+        assertThat(localizer.localize(base
+                        + " [write-path=jdbc-copy;writer=jdbc-batch;fallback=0;reason=NO_PRIMARY_KEY]",
+                ZH))
+                .isEqualTo("首次加载：插入 4 行，使用 identity 策略，列 created_at，"
+                        + "写入方式：标准批量写入（JDBC），未使用快路径：表没有主键，无法使用分块快传");
+        assertThat(localizer.localize(base
+                        + " [write-path=jdbc-copy;writer=jdbc-batch;fallback=1]", ZH))
+                .isEqualTo("首次加载：插入 4 行，使用 identity 策略，列 created_at，"
+                        + "写入方式：标准批量写入（JDBC），已自动切换写入通道");
+        assertThat(localizer.localize(base
+                        + " [write-path=jdbc-copy;writer=oracle-direct-path;fallback=0]", ZH))
+                .isEqualTo("首次加载：插入 4 行，使用 identity 策略，列 created_at，"
+                        + "写入方式：Oracle/崖山直接路径写入（APPEND_VALUES）");
+        assertThat(localizer.localize(base
+                        + " [write-path=jdbc-copy;writer=jdbc-batch;fallback=1]", Locale.ENGLISH))
+                .contains("write path: Standard batch write (JDBC)")
+                .contains("write channel switched automatically");
+    }
+
+    @Test
     void theDeletionSkipNoteIsTranslatedWithItsReason() {
         String raw = "Deletion sync for orders is skipped: it has no primary key, so rows cannot"
                 + " be matched. Rows deleted at the source stay on the target.";

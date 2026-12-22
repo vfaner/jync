@@ -23,7 +23,7 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#search'"/></svg>
                 <span th:text="#{etl.precheck.run}">Precheck</span>
             </button>
-            <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
+            <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
         </div>
 
         <th:block th:replace="~{etl-form/head :: alerts}"/>
@@ -43,6 +43,8 @@
     </div>
 
     <th:block th:replace="~{etl-form/precheck-modal :: modal}"/>
+    <th:block th:replace="~{etl-form/variables-modal :: modal}"/>
+    <th:block th:replace="~{fragments/cron-help-modal :: modal}"/>
 
 </div>
 </th:block>

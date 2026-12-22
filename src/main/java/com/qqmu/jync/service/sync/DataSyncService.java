@@ -4822,20 +4822,69 @@ public class DataSyncService {
         private FullLoadPathStats.Path path;
         private FullLoadPathStats.Reason reason;
         private String detail;
+        private String writer;
+        private boolean fallback;
 
         private void hit(FullLoadPathStats.Path selected) {
+            hit(selected, this.writer);
+        }
+
+        private void hit(FullLoadPathStats.Path selected, String selectedWriter) {
             this.path = selected;
+            this.writer = selectedWriter;
         }
 
         private void hitServer() {
+            hitServer("insert-select");
+        }
+
+        private void hitServer(String selectedWriter) {
             this.path = FullLoadPathStats.Path.SAME_INSTANCE_SERVER;
             this.reason = null;
             this.detail = null;
+            this.writer = selectedWriter;
+            this.fallback = false;
         }
 
         private void skip(FullLoadPathStats.Reason why, String info) {
             this.reason = why;
             this.detail = info;
+            if (why == FullLoadPathStats.Reason.COPY_PRE_COMMIT_FALLBACK
+                    || why == FullLoadPathStats.Reason.SERVER_SIDE_PRE_COMMIT_FALLBACK) {
+                this.fallback = true;
+                this.writer = "jdbc-batch";
+            }
+        }
+
+        /** Chinese operator-facing suffix appended to the throughput line. */
+        private String logSuffix(java.util.function.Function<FullLoadPathStats.Reason, String>
+                                         reasonText) {
+            String pathCode = path == null ? FullLoadPathStats.Path.JDBC_COPY.code()
+                    : path.code();
+            String writerCode = writer == null ? "jdbc-batch" : writer;
+            StringBuilder text = new StringBuilder("写入方式=")
+                    .append(FullLoadPathStats.writerChinese(writerCode))
+                    .append(" [").append(pathCode).append('/').append(writerCode).append(']');
+            if (fallback) {
+                text.append(" 已自动切换写入通道");
+            } else if (reason != null && reason != FullLoadPathStats.Reason.STANDARD_PATH
+                    && FullLoadPathStats.isStandardWriter(writerCode)) {
+                String label = reasonText == null ? null : reasonText.apply(reason);
+                if (label == null || label.isBlank()) {
+                    label = reason.code();
+                }
+                text.append(" 未使用快路径=").append(label);
+            }
+            return text.toString();
+        }
+
+        private String describeReason(java.util.function.Function<FullLoadPathStats.Reason, String>
+                                              reasonText) {
+            if (reason == null) {
+                return "";
+            }
+            String label = reasonText == null ? null : reasonText.apply(reason);
+            return label == null || label.isBlank() ? reason.code() : label;
         }
     }
 
@@ -4858,18 +4907,30 @@ public class DataSyncService {
         if (path == FullLoadPathStats.Path.JDBC_COPY && reason == null) {
             reason = FullLoadPathStats.Reason.STANDARD_PATH;
         }
-        FullLoadPathStats.record(cacheProjectId(ctx), table.getName(), path, reason);
+        String writer = choice.writer == null ? null : choice.writer;
+        boolean fallback = choice.fallback;
+        FullLoadPathStats.record(cacheProjectId(ctx), table.getName(), path, reason,
+                writer, fallback);
         String key = projectScope(ctx) + ":path:" + table.getName() + "|" + path.code()
-                + "|" + (reason == null ? "" : reason.code());
+                + "|" + (reason == null ? "" : reason.code())
+                + "|" + (writer == null ? "" : writer) + "|" + fallback;
         if (!fullLoadPathNotices.add(key)) {
             return;
         }
         String reasonText = reasonDescription(reason);
         String reasonLabel = reason == null ? "" : reasonText == null
                 ? reason.code() : reason.code() + " - " + reasonText;
+        String writerLabel = FullLoadPathStats.writerChinese(writer);
         if (path == FullLoadPathStats.Path.JDBC_COPY) {
-            log.info("Full load of {} uses standard JDBC/COPY path ({}){}", table.getName(),
-                    reasonLabel, choice.detail == null ? "" : ": " + choice.detail);
+            String extra = "";
+            if (fallback) {
+                extra = " 已自动切换写入通道";
+            } else if (reason != null && reason != FullLoadPathStats.Reason.STANDARD_PATH
+                    && FullLoadPathStats.isStandardWriter(writer)) {
+                extra = " 未使用快路径 (" + reasonLabel + ")";
+            }
+            log.info("全量写入方式：{} 使用{} [{}]{}", table.getName(), writerLabel,
+                    path.code() + "/" + (writer == null ? "jdbc-batch" : writer), extra);
         } else if (reason != null) {
             log.debug("Full load of {} uses {} (preferred path skipped: {}){}",
                     table.getName(), path.code(), reasonLabel,
@@ -5112,8 +5173,9 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = copied;
             stats.inserted = copied;
+            pathChoice.hit(FullLoadPathStats.Path.COPY_PASSTHROUGH,
+                    binary ? "pg-copy-binary" : "pg-copy-csv");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hit(FullLoadPathStats.Path.COPY_PASSTHROUGH);
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 String skipText = reasonDescription(pathChoice.reason);
@@ -5325,8 +5387,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("insert-select-upsert");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -5533,8 +5595,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("insert-select");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -5915,8 +5977,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("merge-returning");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side MERGE ... RETURNING"
@@ -6041,8 +6103,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("on-duplicate-key");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... ON DUPLICATE"
@@ -6223,8 +6285,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("empty-direct-insert");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":directempty:" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance empty-target direct INSERT ..."
@@ -6364,8 +6426,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("insert-select-returning");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT ..."
@@ -6902,8 +6964,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("insert-select-upsert");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":familyupsert:" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -7105,8 +7167,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("insert-select");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -7322,8 +7384,8 @@ public class DataSyncService {
             WriteStats stats = new WriteStats();
             stats.read = rows;
             stats.inserted = rows;
+            pathChoice.hitServer("sqlserver-output");
             throughput.logSummary(stats.changedRows());
-            pathChoice.hitServer();
             String noticeKey = projectScope(ctx) + ":" + table.getName();
             if (pgCopyPassthroughNotices.add(noticeKey)) {
                 log.info("Full load of {} uses same-instance server-side INSERT ... SELECT"
@@ -8538,12 +8600,16 @@ public class DataSyncService {
         SourceReadSession sourceRead = null;
         // The meter starts before the page query, so elapsed is the pass's real wall time and
         // rows/s cannot look healthy while most of the time is spent waiting for the cursor.
+        FullLoadPathChoice pathChoice = new FullLoadPathChoice();
         ThroughputMeter throughput = new ThroughputMeter(table.getName());
+        if (fullLoad) {
+            throughput.setPathSummarySupplier(() ->
+                    pathChoice.logSuffix(this::reasonDescription));
+        }
         // Same-product PostgreSQL/Kingbase full loads can stream the source server's COPY
         // output straight into the target COPY input, avoiding JDBC row mapping and CSV
         // rendering entirely. Only an empty-target direct load (plain COPY INSERT) qualifies;
         // every unsupported shape returns null and continues on the established path.
-        FullLoadPathChoice pathChoice = new FullLoadPathChoice();
         WriteStats direct;
         try {
             direct = trySameProductPgCopy(sourceConn, targetConn, selectSql, params,
@@ -8571,7 +8637,6 @@ public class DataSyncService {
         if (pathChoice.reason == null) {
             pathChoice.skip(FullLoadPathStats.Reason.STANDARD_PATH, null);
         }
-        recordFullLoadPath(ctx, table, pathChoice, fullLoad);
         long queryStarted = System.nanoTime();
         try (PreparedStatement select = sourceConn.prepareStatement(selectSql)) {
             sourceRead = SourceReadSession.begin(sourceConn, needsSourceTransaction(ctx));
@@ -9044,19 +9109,28 @@ public class DataSyncService {
                 // 性的，不适用时优化器自动忽略）。目标表带 INSERT 触发器的部署应关闭
                 // sync.oracle-direct-path-baseline——直接路径按设计跳过触发器。达梦同族
                 // 方言但语义不同，类型闸只放原生 Oracle。
-                if (stagingTable == null && properties.isOracleDirectPathBaseline()
+                boolean oracleDirectPath = stagingTable == null
+                        && properties.isOracleDirectPathBaseline()
                         && insertFirst && !emulated
                         && commitEachBatch
                         && ctx.getTargetConfig() != null
                         && (ctx.getTargetConfig().effectiveType() == DatabaseType.ORACLE
                             || ctx.getTargetConfig().effectiveType()
-                                    == DatabaseType.YASHANDB)) {
+                                    == DatabaseType.YASHANDB);
+                if (oracleDirectPath) {
                     // The native writer consumes writeUpsertSql (upsertSql only feeds the
                     // PG COPY fallback), so decorating upsertSql here was a dead
                     // assignment: Oracle's empty-target shortcut never actually ran with
                     // APPEND_VALUES. The staging insert was already decorated above.
                     writeUpsertSql = ctx.getTargetDialect().directPathInsertSql(writeUpsertSql);
                 }
+                String standardWriter = stagingTable != null ? "staging-merge"
+                        : pgCopy ? (pgBinaryCopy ? "pg-copy-binary" : "pg-copy-csv")
+                        : mssqlBulk ? "sqlserver-bulkcopy"
+                        : mysqlLoadData ? "mysql-load-data"
+                        : oracleDirectPath ? "oracle-direct-path"
+                        : emulated ? "emulated-upsert" : "jdbc-batch";
+                pathChoice.hit(FullLoadPathStats.Path.JDBC_COPY, standardWriter);
                 int bulkRows = Math.max(batchSize, properties.getBulkSegmentRows());
                 try {
                     total = pgCopy
@@ -9184,6 +9258,17 @@ public class DataSyncService {
                     total.inserted += total.unclassified;
                     total.unclassified = 0;
                 }
+                if (stagingTable == null
+                        && ("pg-copy-csv".equals(pathChoice.writer)
+                            || "pg-copy-binary".equals(pathChoice.writer)
+                            || "sqlserver-bulkcopy".equals(pathChoice.writer)
+                            || "mysql-load-data".equals(pathChoice.writer))
+                        && copyLatch(ctx, targetTable).broken()) {
+                    pathChoice.fallback = true;
+                    pathChoice.reason = FullLoadPathStats.Reason.COPY_PRE_COMMIT_FALLBACK;
+                    pathChoice.writer = "jdbc-batch";
+                }
+                recordFullLoadPath(ctx, table, pathChoice, fullLoad);
                 throughput.logSummary(total.changedRows());
             }
             // The read is over before the target commits: the source transaction holds no

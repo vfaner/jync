@@ -41,6 +41,53 @@ class EtlSqlVariablesTest {
     }
 
     @Test
+    void newCalendarAndTimestampBuiltInsComeFromTheSameInstant() {
+        EtlTask task = task("SELECT * FROM t");
+
+        assertThat(EtlSqlVariables.values(task, CLOCK, target())).contains(
+                Map.entry("yesterdayStart", "2026-03-04 00:00:00"),
+                Map.entry("todayStart", "2026-03-05 00:00:00"),
+                Map.entry("tomorrowStart", "2026-03-06 00:00:00"),
+                Map.entry("weekStart", "2026-03-02"),
+                Map.entry("nextWeekStart", "2026-03-09"),
+                Map.entry("hourStart", "2026-03-05 07:00:00"),
+                Map.entry("nextHourStart", "2026-03-05 08:00:00"),
+                Map.entry("monthStart", "2026-03-01"),
+                Map.entry("nextMonthStart", "2026-04-01"),
+                Map.entry("lastMonth", "2026-02"),
+                Map.entry("lastMonthStart", "2026-02-01"),
+                Map.entry("yearStart", "2026-01-01"),
+                Map.entry("nextYearStart", "2027-01-01"),
+                Map.entry("lastYear", "2025"),
+                Map.entry("lastYearStart", "2025-01-01"),
+                Map.entry("epochMillis", Long.toString(CLOCK.instant().toEpochMilli())),
+                Map.entry("epochSeconds", Long.toString(CLOCK.instant().getEpochSecond())));
+    }
+
+    @Test
+    void weekStartsOnMondayEvenWhenTodayIsSunday() {
+        Clock sunday = Clock.fixed(Instant.parse("2026-03-08T02:00:00Z"), ZoneId.of("UTC"));
+        EtlTask task = task("SELECT * FROM t");
+
+        assertThat(EtlSqlVariables.values(task, sunday, target()))
+                .containsEntry("date", "2026-03-08")
+                .containsEntry("weekStart", "2026-03-02")
+                .containsEntry("nextWeekStart", "2026-03-09");
+    }
+
+    @Test
+    void lastSuccessDateIsTheDatePartOfLastSuccessStart() {
+        EtlTask task = task("SELECT * FROM t");
+
+        assertThat(EtlSqlVariables.values(task, CLOCK, target()))
+                .containsEntry("lastSuccessDate", "1970-01-01");
+
+        task.setLastSuccessStart(Instant.parse("2026-03-04T15:00:00Z"));
+        assertThat(EtlSqlVariables.values(task, CLOCK, target()))
+                .containsEntry("lastSuccessDate", "2026-03-04");
+    }
+
+    @Test
     void taskNameAndTargetTableComeFromTheTask() {
         EtlTask task = task("SELECT * FROM t");
         task.setName("daily-orders");
@@ -93,10 +140,35 @@ class EtlSqlVariablesTest {
     }
 
     @Test
-    void runIndexCannotBeRedefined() {
-        assertThatThrownBy(() -> EtlSqlVariables.parseDefinitions("runIndex=5"))
-                .isInstanceOf(EtlVariableException.class)
-                .hasMessage("error.etl.var.reserved:runIndex");
+    void aCustomVariableOverridesASameNamedBuiltIn() {
+        EtlTask task = task("SELECT '${runIndex}', '${date}'");
+        task.setVariables("runIndex=5\ndate=2027-01-01");
+
+        EtlTask resolved = EtlSqlVariables.resolve(task, true, CLOCK, target());
+
+        assertThat(resolved.getSourceSql()).isEqualTo("SELECT '5', '2027-01-01'");
+    }
+
+    @Test
+    void overridingABuiltInIsCaseSensitive() {
+        EtlTask task = task("SELECT '${date}', '${DATE}'");
+        task.setVariables("DATE=upper");
+
+        EtlTask resolved = EtlSqlVariables.resolve(task, true, CLOCK, target());
+
+        // ${date} still reads the built-in; only an exact name overrides it.
+        assertThat(resolved.getSourceSql()).isEqualTo("SELECT '2026-03-05', 'upper'");
+    }
+
+    @Test
+    void anOverriddenBuiltInIsNotReportedAsAReferencedBuiltIn() {
+        EtlTask task = task("SELECT '${taskName}', '${lastSuccessStart}'");
+        assertThat(EtlSqlVariables.references(task, true, "taskName")).isTrue();
+        assertThat(EtlSqlVariables.references(task, true, "lastSuccessStart")).isTrue();
+
+        task.setVariables("taskName=custom\nlastSuccessStart=custom");
+        assertThat(EtlSqlVariables.references(task, true, "taskName")).isFalse();
+        assertThat(EtlSqlVariables.references(task, true, "lastSuccessStart")).isFalse();
     }
 
     @Test
@@ -110,13 +182,6 @@ class EtlSqlVariablesTest {
         task.setLastSuccessStart(Instant.parse("2026-03-04T15:00:00Z"));
         assertThat(EtlSqlVariables.resolve(task, true, CLOCK, target()).getSourceSql())
                 .isEqualTo("SELECT * FROM t WHERE up_time >= '2026-03-04 23:00:00'");
-    }
-
-    @Test
-    void lastSuccessStartCannotBeRedefined() {
-        assertThatThrownBy(() -> EtlSqlVariables.parseDefinitions("lastSuccessStart=now"))
-                .isInstanceOf(EtlVariableException.class)
-                .hasMessage("error.etl.var.reserved:lastSuccessStart");
     }
 
     @Test
@@ -334,14 +399,10 @@ class EtlSqlVariablesTest {
     }
 
     @Test
-    void aBuiltInNameCannotBeRedefined() {
-        assertThatThrownBy(() -> EtlSqlVariables.parseDefinitions("date=2020-01-01"))
-                .isInstanceOf(EtlVariableException.class)
-                .hasMessage("error.etl.var.reserved:date");
-        // Case does not save it: DATE and date would both read as the same thing to an operator.
-        assertThatThrownBy(() -> EtlSqlVariables.parseDefinitions("DATE=2020-01-01"))
-                .isInstanceOf(EtlVariableException.class)
-                .hasMessage("error.etl.var.reserved:DATE");
+    void definitionsWithBuiltInNamesAreAcceptedAndKeepTheirExactCase() {
+        assertThat(EtlSqlVariables.parseDefinitions("date=2020-01-01\nDATE=2020-01-02"))
+                .containsExactly(Map.entry("date", "2020-01-01"),
+                        Map.entry("DATE", "2020-01-02"));
     }
 
     @Test

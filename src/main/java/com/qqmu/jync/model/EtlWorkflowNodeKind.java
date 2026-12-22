@@ -35,4 +35,20 @@ public enum EtlWorkflowNodeKind {
             return TASK;
         }
     }
+
+    /**
+     * Like {@link #parse}, but rejects an unknown non-blank spelling instead of silently
+     * turning it into TASK (which would fail later with a misleading "task missing" error).
+     */
+    public static EtlWorkflowNodeKind parseStrict(String value) {
+        if (value == null || value.isBlank()) {
+            return TASK;
+        }
+        try {
+            return valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "error.etl.workflow.node.kind:" + value.trim());
+        }
+    }
 }

@@ -291,6 +291,15 @@
     return labels.task || 'ETL';
   }
 
+  /** Localized target kind badge for TASK nodes (JDBC database vs Kafka). */
+  function taskKindLabel(kind) {
+    var labels = window.wfLabels || {};
+    if (String(kind || '').toUpperCase() === 'KAFKA') {
+      return labels.taskKindKafka || 'Kafka';
+    }
+    return labels.taskKindJdbc || 'JDBC';
+  }
+
   function defaultNameOf(node) {
     if (node.kind && node.kind !== 'TASK') {
       return kindLabel(node.kind);
@@ -512,7 +521,7 @@
           || node.kind === 'NOTIFY' || node.kind === 'HTTP'
           ? 'badge-info' : 'badge-brand');
       kind.textContent = node.kind && node.kind !== 'TASK'
-        ? kindLabel(node.kind) : (taskKinds[node.taskId] || 'ETL');
+        ? kindLabel(node.kind) : taskKindLabel(taskKinds[node.taskId]);
       if (node.kind === 'TASK' || !node.kind) {
         if (taskScheduled[node.taskId]) {
           var sched = document.createElement('span');
@@ -1763,6 +1772,8 @@
         validateConditionLive(exprInput.value.trim());
       }
     });
+  }
+  if (scriptConn) {
     scriptConn.addEventListener('change', function () {
       var node = selectedNode();
       if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY'
@@ -1773,6 +1784,8 @@
         commitHistory();
       }
     });
+  }
+  if (scriptSql) {
     scriptSql.addEventListener('input', function () {
       var node = selectedNode();
       if (node && (node.kind === 'SCRIPT' || node.kind === 'QUERY'
@@ -1781,6 +1794,7 @@
         touched();
       }
     });
+  }
     if (queryOutputInput) {
       queryOutputInput.addEventListener('input', function () {
         var node = selectedNode();
@@ -1960,9 +1974,13 @@
             }
             var vars = b.outputVars || {};
             var varNames = Object.keys(vars);
-            var text = '✓ HTTP ' + b.status + ' · ' + b.elapsedMs + ' ms';
+            var okTemplate = label('httpTestOk') || 'Test succeeded · HTTP {0} · {1} ms';
+            var text = '✓ ' + okTemplate
+                .replace('{0}', String(b.status)).replace('{1}', String(b.elapsedMs));
             if (varNames.length) {
-              text += ' · ' + varNames.map(function (k) { return k + '=' + vars[k]; }).join(', ');
+              var varsTemplate = label('httpTestVars') || 'Extracted variables: {0}';
+              text += ' · ' + varsTemplate.replace('{0}',
+                  varNames.map(function (k) { return k + '=' + vars[k]; }).join(', '));
             }
             if (httpTestResult) {
               httpTestResult.className = 'small wf-ok';
@@ -1980,6 +1998,7 @@
         });
       }
     }
+  if (notifyMsg) {
     notifyMsg.addEventListener('input', function () {
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') {
@@ -1987,6 +2006,8 @@
         touched();
       }
     });
+  }
+  if (notifyUrl) {
     notifyUrl.addEventListener('input', function () {
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') {
@@ -1998,6 +2019,8 @@
         touched();
       }
     });
+  }
+  if (notifyUrlClear) {
     notifyUrlClear.addEventListener('click', function () {
       var node = selectedNode();
       if (node && node.kind === 'NOTIFY') {
@@ -2008,16 +2031,16 @@
         commitHistory();
       }
     });
-    if (notifyFormat) {
-      notifyFormat.addEventListener('change', function () {
-        var node = selectedNode();
-        if (node && node.kind === 'NOTIFY') {
-          node.notifyFormat = notifyFormat.value;
-          markDirty();
-          commitHistory();
-        }
-      });
-    }
+  }
+  if (notifyFormat) {
+    notifyFormat.addEventListener('change', function () {
+      var node = selectedNode();
+      if (node && node.kind === 'NOTIFY') {
+        node.notifyFormat = notifyFormat.value;
+        markDirty();
+        commitHistory();
+      }
+    });
   }
   if (editSelectedBtn) {
     editSelectedBtn.addEventListener('click', function () {

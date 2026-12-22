@@ -2028,6 +2028,41 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .etl-precheck-dialog-body > .card { margin-top: 0 !important; border: 0; background: transparent; }
 .etl-precheck-dialog-body > .card > .card-head { display: none; }
 .etl-precheck-dialog-body .card-body { padding: 0; }
+/* ETL built-in SQL variables dialog: paged tables, still bounded in height. */
+.etl-vars-dialog { width: min(920px, calc(100vw - 48px)); max-width: min(920px, calc(100vw - 48px)); }
+.etl-vars-pages {
+  max-height: min(58vh, 560px); overflow: auto;
+  border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+}
+.etl-vars-pages h4 { margin: 0 0 10px; font-size: 13px; color: var(--ink-soft); }
+.etl-vars-pages table.tbl { table-layout: fixed; width: 100%; font-size: 13px; }
+.etl-vars-pages table.tbl th:nth-child(1) { width: 21%; }
+.etl-vars-pages table.tbl th:nth-child(2) { width: 20%; }
+.etl-vars-pages table.tbl th:nth-child(3) { width: 23%; }
+.etl-vars-pages table.tbl th:nth-child(4) { width: 36%; }
+.etl-vars-pages table.tbl th { padding: 8px 10px; }
+.etl-vars-pages table.tbl td {
+  padding: 8px 10px; white-space: normal; overflow-wrap: anywhere;
+  word-break: break-word; vertical-align: top;
+}
+.etl-vars-pager {
+  margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line);
+}
+.etl-vars-pager .pager-num { font-family: inherit; cursor: pointer; }
+.etl-vars-pager .pager-num:disabled { cursor: default; }
+.etl-vars-note { margin: 10px 0 0; }
+/* Shared Cron syntax reference dialog (ETL task / batch / workflow schedule). */
+.etl-cron-dialog {
+  width: min(720px, calc(100vw - 48px));
+  max-width: min(720px, calc(100vw - 48px));
+  text-align: left;
+}
+.etl-cron-dialog .modal-head { text-align: left; }
+.etl-cron-table { width: 100%; }
+.etl-cron-table th:nth-child(1) { width: 46%; }
+.etl-cron-table th:nth-child(2) { width: 54%; }
+.etl-cron-table td { vertical-align: middle; }
+.etl-cron-dialog > .help { margin: 12px 0 0; }
 /* Pre-sync check: long details (DDL suggestions, table lists) wrap inside the dialog
    instead of stretching the table past the modal width. */
 #precheck-summary {

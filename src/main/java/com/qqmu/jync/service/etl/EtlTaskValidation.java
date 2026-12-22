@@ -66,6 +66,18 @@ final class EtlTaskValidation {
      */
     static void rejectSelfRead(com.qqmu.jync.model.EtlTask task,
                                DatabaseConfig source, DatabaseConfig target) {
+        rejectSelfRead(task, source, target, true);
+    }
+
+    /**
+     * @param detectVariableReference true only while the placeholders are still unresolved;
+     *                                after resolution the table name is already in the SQL,
+     *                                and a literal {@code ${targetTable}} inserted from a
+     *                                variable value must not be mistaken for a reference
+     */
+    static void rejectSelfRead(com.qqmu.jync.model.EtlTask task,
+                               DatabaseConfig source, DatabaseConfig target,
+                               boolean detectVariableReference) {
         // The run path must repeat the id check: a task installed by a configuration import
         // never went through save validation, and "same connection row on both sides" is
         // wrong for every query, not only the overlapping ones.
@@ -78,7 +90,11 @@ final class EtlTaskValidation {
             return;
         }
         if (EtlTableReferences.reads(task.getSourceSql(), task.getTargetTable(),
-                source.resolvedFamily())) {
+                source.resolvedFamily())
+                || (detectVariableReference
+                        && EtlSqlVariables.references(task, true, "targetTable"))) {
+            // A query built from the built-in ${targetTable} reads the very table it writes
+            // even though the configured name is not visible in the raw SQL yet.
             throw new IllegalArgumentException("error.etl.same.table");
         }
     }

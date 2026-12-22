@@ -4,14 +4,18 @@
 <!--/* 变量框放在取数来源之前：先定义取值，再写引用它们的 SQL。它不属于 source-sql
      分组 —— 原生 MongoDB 源没有取数 SQL，但预执行/后处理 SQL 照样使用变量。 */-->
 <div class="field" th:fragment="block">
-    <label for="variables" th:text="#{etl.variables}">SQL variables</label>
+    <div class="label-row" style="justify-content:space-between">
+        <label for="variables" th:text="#{etl.variables}">SQL variables</label>
+        <button type="button" class="btn btn-ghost btn-sm" data-open-modal="etl-vars-modal">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+            <span th:text="#{etl.variables.builtin.button}">View built-in variables</span>
+        </button>
+    </div>
     <textarea class="input mono" id="variables" name="variables" rows="3"
               wrap="off" spellcheck="false"
               th:text="${task.variables}"></textarea>
     <div class="help" th:text="#{etl.variables.hint}">Optional: one name=value per line; reference ${name} in the extraction SQL, pre-SQL, post-SQL or the range condition. Values are inserted verbatim, without quotes.</div>
-    <div class="help" th:text="#{etl.variables.builtinsHint}">Built-in variables are available without defining them.</div>
-    <div class="help" th:text="#{etl.variables.progressHint}">Run progress variables.</div>
-    <div class="help" th:text="#{etl.variables.notesHint}">Only ASCII-identifier references are replaced.</div>
+    <div class="help" th:text="#{etl.variables.notesHint}">Only ASCII-identifier references are replaced; same-named custom variables override built-ins (case-sensitive).</div>
 </div>
 </body>
 </html>

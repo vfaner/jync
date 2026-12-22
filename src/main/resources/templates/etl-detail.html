@@ -180,9 +180,13 @@
                                : (${lastRun.success} ? #{etl.result.status.SUCCESS}
                                : #{etl.result.status.FAILED})">Success</span>
                 <span class="badge" th:if="${!running and lastRun == null and task.lastRunTime != null}"
-                      th:classappend="${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger'"
-                      th:text="${task.lastRunSuccess} ? #{etl.result.status.SUCCESS}
-                               : #{etl.result.status.FAILED}">Success</span>
+                      th:classappend="${task.lastRunResult != null and #strings.startsWith(task.lastRunResult, 'CANCELED')}
+                                      ? 'badge-mute'
+                                      : (${task.lastRunSuccess} ? 'badge-ok' : 'badge-danger')"
+                      th:text="${task.lastRunResult != null and #strings.startsWith(task.lastRunResult, 'CANCELED')}
+                               ? #{etl.result.status.CANCELED}
+                               : (${task.lastRunSuccess} ? #{etl.result.status.SUCCESS}
+                               : #{etl.result.status.FAILED})">Success</span>
             </div>
             <div class="card-body">
                 <div class="small muted" th:if="${lastRun == null and task.lastRunTime == null and !running}"

@@ -33,6 +33,7 @@
   var bindEtlPrecheck = Jync.bindEtlPrecheck;
   var bindEtlSourceKind = Jync.bindEtlSourceKind;
   var bindEtlWriteMode = Jync.bindEtlWriteMode;
+  var bindEtlVariablesModal = Jync.bindEtlVariablesModal;
   var bindExternalBaselineReverify = Jync.bindExternalBaselineReverify;
   var bindCopyText = Jync.bindCopyText;
   var bindExternalScopeBackfill = Jync.bindExternalScopeBackfill;
@@ -155,6 +156,7 @@
     callBind(bindEtlPrecheck);
     callBind(bindEtlSourceKind);
     callBind(bindEtlWriteMode);
+    callBind(bindEtlVariablesModal);
     callBind(bindBatchWriteMode);
     eachBind('[data-role="target-table"]', bindTargetTablePicker);
     eachBind('[data-batch-tables]', bindBatchTablePicker);

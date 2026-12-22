@@ -1166,7 +1166,7 @@ public class EtlRunner {
             // Connection rows can be edited after save or installed by a config import, so
             // re-check identity on every run. OVERWRITE would otherwise delete the rows the
             // extraction is about to read.
-            EtlTaskValidation.rejectSelfRead(task, sourceConfig, targetConfig);
+            EtlTaskValidation.rejectSelfRead(task, sourceConfig, targetConfig, false);
         } catch (IllegalArgumentException e) {
             throw new EtlProgramException(e.getMessage());
         }

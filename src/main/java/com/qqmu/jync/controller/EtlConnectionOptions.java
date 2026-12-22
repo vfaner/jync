@@ -6,6 +6,7 @@ import java.util.stream.Collectors;
 
 import com.qqmu.jync.model.ConnectionRole;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.KafkaTarget;
 import com.qqmu.jync.service.auth.AccessGuard;
 
 /**
@@ -37,6 +38,24 @@ final class EtlConnectionOptions {
     }
 
     /**
+     * Batch sources must be readable through JDBC: the batch form builds each member from the
+     * source catalog and a generated {@code select *}. Native MongoDB has no table catalog and
+     * stays available to standalone ETL tasks only.
+     */
+    static List<DatabaseConfig> batchSources(List<DatabaseConfig> connections, Long selectedId,
+                                             String scope) {
+        List<DatabaseConfig> options = sources(connections, selectedId, scope).stream()
+                .filter(c -> c.effectiveType() != null && c.effectiveType().hasJdbcDriver())
+                .collect(Collectors.toCollection(ArrayList::new));
+        // Keep an existing saved pick visible on the edit page; save/add paths explain why.
+        if (selectedId != null && options.stream().noneMatch(c -> selectedId.equals(c.getId()))) {
+            connections.stream().filter(c -> selectedId.equals(c.getId())).findFirst()
+                    .ifPresent(options::add);
+        }
+        return options;
+    }
+
+    /**
      * Connections a task or batch may write to: classified as a target and able to take a write.
      * Elasticsearch and MongoDB expose a read-only SQL interface, so they stay in the source
      * list only. A saved pick still shows its current target — the save path refuses it with a
@@ -54,6 +73,23 @@ final class EtlConnectionOptions {
                 .filter(DatabaseConfig::supportsEtlTarget)
                 .collect(Collectors.toCollection(ArrayList::new));
         appendSelected(connections, options, selectedId);
+        return options;
+    }
+
+    /**
+     * Kafka targets a task/batch form may pick, keeping a stored selection visible even when
+     * ownership or the caller's scope changed (mirrors {@link #appendSelected}).
+     */
+    static List<KafkaTarget> kafkaTargets(List<KafkaTarget> all, Long selectedId, String scope) {
+        List<KafkaTarget> options = all == null ? new ArrayList<>()
+                : all.stream()
+                        .filter(target -> scope == null || scope.equals(target.getOwnerUsername()))
+                        .collect(Collectors.toCollection(ArrayList::new));
+        if (selectedId != null && all != null
+                && options.stream().noneMatch(target -> selectedId.equals(target.getId()))) {
+            all.stream().filter(target -> selectedId.equals(target.getId()))
+                    .findFirst().ifPresent(options::add);
+        }
         return options;
     }
 

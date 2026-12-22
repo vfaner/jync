@@ -250,6 +250,7 @@ public class EtlBatchService {
         List<String> chosen = requireSelection(tables);
         DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                 form.getSourceDbId(), form.getTargetDbId());
+        requireJdbcBatchSource(source);
         DatabaseConfig target = targetConfig(form.getTargetDbId());
         EtlTaskValidation.rejectSameEndpointForBatch(source, target);
         if (target.effectiveType() == DatabaseType.IOTDB) {
@@ -296,6 +297,7 @@ public class EtlBatchService {
         }
         DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        requireJdbcBatchSource(source);
         KafkaTarget kafka = kafkaTargets == null || form.getTargetDbId() == null
                 ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
         if (kafka == null) {
@@ -385,6 +387,7 @@ public class EtlBatchService {
             }
             DatabaseConfig source = EtlTaskValidation.validateConnections(databaseConfigService,
                     batch.getSourceDbId(), batch.getTargetDbId());
+            requireJdbcBatchSource(source);
             DatabaseConfig target = targetConfig(batch.getTargetDbId());
             EtlTaskValidation.rejectSameEndpointForBatch(source, target);
             ConnectionCatalogService.Tables catalog = catalogService.listTables(batch.getSourceDbId());
@@ -447,6 +450,7 @@ public class EtlBatchService {
         }
         DatabaseConfig source = databaseConfigService.findById(batch.getSourceDbId())
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        requireJdbcBatchSource(source);
         KafkaTarget kafka = kafkaTargets == null || batch.getTargetDbId() == null
                 ? null : kafkaTargets.find(batch.getTargetDbId()).orElse(null);
         if (kafka == null) {
@@ -852,6 +856,7 @@ public class EtlBatchService {
         }
         DatabaseConfig source = databaseConfigService.findById(sourceId)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
+        requireJdbcBatchSource(source);
         DatabaseConfig target = null;
         if (kind == EtlTargetKind.KAFKA) {
             KafkaTarget kafka = kafkaTargets == null || targetId == null ? null
@@ -1527,6 +1532,7 @@ public class EtlBatchService {
                 DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "error.etl.source.missing"));
+                requireJdbcBatchSource(source);
                 KafkaTarget kafka = kafkaTargets == null || form.getTargetDbId() == null
                         ? null : kafkaTargets.find(form.getTargetDbId()).orElse(null);
                 if (kafka == null) {
@@ -1539,6 +1545,7 @@ public class EtlBatchService {
             } else {
                 DatabaseConfig source = EtlTaskValidation.validateConnections(
                         databaseConfigService, form.getSourceDbId(), form.getTargetDbId());
+                requireJdbcBatchSource(source);
                 DatabaseConfig target = targetConfig(form.getTargetDbId());
                 EtlTaskValidation.rejectSameEndpointForBatch(source, target);
                 // The create branch is a second way into a new batch. A batch is a standing
@@ -1670,6 +1677,17 @@ public class EtlBatchService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** Batches build members from a JDBC table catalog; native MongoDB is standalone-only. */
+    private static void requireJdbcBatchSource(DatabaseConfig source) {
+        if (source == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        DatabaseType type = source.effectiveType();
+        if (type == null || !type.hasJdbcDriver()) {
+            throw new IllegalArgumentException("error.etl.batch.sourceJdbcOnly");
+        }
     }
 
     private static List<String> requireSelection(List<String> tables) {

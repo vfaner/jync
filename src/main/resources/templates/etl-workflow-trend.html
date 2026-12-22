@@ -8,30 +8,45 @@
 */-->
 <div th:fragment="card" class="card" id="wf-trend-card" style="margin-top:18px"
      th:attr="data-refresh-url=${trendRefresh}
-               ? @{/etl/workflows/{id}/trend-card(id=${wfId}, range=${range})} : null">
+               ? (${wfTrendRun != null}
+                   ? @{/etl/workflows/{id}/trend-card(id=${wfId}, range=${range}, run=${wfTrendRun})}
+                   : @{/etl/workflows/{id}/trend-card(id=${wfId}, range=${range})}) : null">
     <div class="card-head">
         <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg>
             <span th:text="#{wf.trend.title}">Run trend</span></h2>
         <div class="card-head-tools">
             <div class="seg" style="margin-right:8px">
                 <a class="seg-btn" th:classappend="${range == '20'} ? 'is-active' : ''"
-                   th:href="@{/etl/workflows/{id}(id=${wfId},range='20')}"
+                   th:href="${wfTrendRun != null}
+                       ? @{/etl/workflows/{id}(id=${wfId},range='20',run=${wfTrendRun})}
+                       : @{/etl/workflows/{id}(id=${wfId},range='20')}"
                    th:text="#{etl.trend.range20}">Last 20</a>
                 <a class="seg-btn" th:classappend="${range == '7d'} ? 'is-active' : ''"
-                   th:href="@{/etl/workflows/{id}(id=${wfId},range='7d')}"
+                   th:href="${wfTrendRun != null}
+                       ? @{/etl/workflows/{id}(id=${wfId},range='7d',run=${wfTrendRun})}
+                       : @{/etl/workflows/{id}(id=${wfId},range='7d')}"
                    th:text="#{etl.trend.range7d}">7d</a>
                 <a class="seg-btn" th:classappend="${range == '30d'} ? 'is-active' : ''"
-                   th:href="@{/etl/workflows/{id}(id=${wfId},range='30d')}"
+                   th:href="${wfTrendRun != null}
+                       ? @{/etl/workflows/{id}(id=${wfId},range='30d',run=${wfTrendRun})}
+                       : @{/etl/workflows/{id}(id=${wfId},range='30d')}"
                    th:text="#{etl.trend.range30d}">30d</a>
                 <a class="seg-btn" th:classappend="${range == '90d'} ? 'is-active' : ''"
-                   th:href="@{/etl/workflows/{id}(id=${wfId},range='90d')}"
+                   th:href="${wfTrendRun != null}
+                       ? @{/etl/workflows/{id}(id=${wfId},range='90d',run=${wfTrendRun})}
+                       : @{/etl/workflows/{id}(id=${wfId},range='90d')}"
                    th:text="#{etl.trend.range90d}">90d</a>
             </div>
             <span class="small muted" th:if="${wfTrendCount != null and wfTrendCount > 0}"
-                  th:text="#{wf.trend.scope(${wfTrendCount})}">Last N runs</span>
+                  th:text="${range == null or range == '20'}
+                      ? #{wf.trend.scope(${wfTrendCount})}
+                      : #{wf.trend.scopeRange(${wfTrendCount})}">Last N runs</span>
         </div>
     </div>
     <div class="card-body" th:if="${wfTrendCount != null and wfTrendCount > 0}">
+        <div class="small muted" style="margin-bottom:10px" th:if="${wfTrendTruncated}">
+            <span th:text="#{wf.trend.truncated}">Older runs were omitted from the trend sample.</span>
+        </div>
         <div class="small muted" style="margin-bottom:10px"
              th:if="${wfTrendSummary != null and wfTrendSummary.total > 0}"
              th:text="#{wf.trend.summary(${wfTrendSummary.success}, ${wfTrendSummary.failed}, ${wfTrendSummary.successRate}, ${#numbers.formatDecimal(wfTrendSummary.averageDurationMs / 1000.0, 0, 1)})}">summary</div>

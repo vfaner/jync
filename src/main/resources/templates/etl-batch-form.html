@@ -16,7 +16,7 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                 <span th:text="#{etl.batch.clone}">Clone batch</span>
             </button>
-            <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
+            <a class="btn btn-ghost btn-sm" th:href="${backTo != null ? backTo : '/etl'}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
         </div>
@@ -97,7 +97,9 @@
                                     <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-in-down-left'"/></svg>
                                     <span th:text="#{etl.batch.target}">Target connection</span><span class="req">*</span>
                                 </label>
-                                <select class="select" id="targetDbId" name="targetDbId" required>
+                                <select class="select" id="targetDbId" name="targetDbId"
+                                        th:required="${batch.targetKindOrDefault.name() != 'KAFKA'}"
+                                        th:disabled="${batch.targetKindOrDefault.name() == 'KAFKA'}">
                                     <option value="" th:text="#{project.selectDatabase}">-- select --</option>
                                     <option th:each="db : ${targetConnections}" th:value="${db.id}"
                                             th:selected="${batch.targetKindOrDefault.name() == 'JDBC'
@@ -112,7 +114,9 @@
                                     <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                                     <span th:text="#{etl.targetKafka}">Kafka target</span><span class="req">*</span>
                                 </label>
-                                <select class="select" id="targetKafkaId" name="targetDbId">
+                                <select class="select" id="targetKafkaId" name="targetDbId"
+                                        th:required="${batch.targetKindOrDefault.name() == 'KAFKA'}"
+                                        th:disabled="${batch.targetKindOrDefault.name() != 'KAFKA'}">
                                     <option value="" th:text="#{project.selectDatabase}">-- select --</option>
                                     <option th:each="kt : ${kafkaTargets}" th:value="${kt.id}"
                                             th:selected="${batch.targetKindOrDefault.name() == 'KAFKA'
@@ -125,7 +129,14 @@
 
                         <div class="grid-2">
                             <div class="field">
-                                <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                                <div class="label-row">
+                                    <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                                    <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                                            data-open-modal="etl-cron-help-modal">
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                                        <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                                    </button>
+                                </div>
                                 <input type="text" class="input" id="cronExpression" name="cronExpression"
                                        maxlength="128" placeholder="0 0 2 * * *" th:value="${batch.cronExpression}">
                                 <div class="help" th:text="#{etl.batch.cron.hint}">The batch runs its tables sequentially at this schedule; member tasks have no schedule of their own.</div>
@@ -182,7 +193,7 @@
                         <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                         <span th:text="#{common.save}">Save</span>
                     </button>
-                    <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
+                    <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
                 </div>
             </form>
         </th:block>
@@ -231,7 +242,14 @@
 
                         <div class="grid-2">
                             <div class="field">
-                                <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                                <div class="label-row">
+                                    <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                                    <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                                            data-open-modal="etl-cron-help-modal">
+                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                                        <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                                    </button>
+                                </div>
                                 <input type="text" class="input" id="cronExpression" name="cronExpression"
                                        maxlength="128" placeholder="0 0 2 * * *" th:value="${batch.cronExpression}">
                                 <div class="help" th:text="#{etl.batch.cron.hint}">The batch runs its tables sequentially at this schedule; member tasks have no schedule of their own.</div>
@@ -255,7 +273,7 @@
                                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
                                 <span th:text="#{common.save}">Save</span>
                             </button>
-                            <a class="btn btn-ghost" th:href="@{/etl}" th:text="#{common.cancel}">Cancel</a>
+                            <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
                         </div>
                     </div>
                 </div>
@@ -269,8 +287,8 @@
                 </div>
                 <div class="card-body tight">
                     <div th:if="${#lists.isEmpty(members)}" class="empty">
-                        <h3 th:text="#{etl.batch.empty}">No ETL batches yet.</h3>
-                        <p th:text="#{etl.batch.emptyHint}">Put tables that share a source and target in one batch; they run one after another instead of each taking a schedule.</p>
+                        <h3 th:text="#{etl.batch.noMembers}">No tables in this batch yet.</h3>
+                        <p th:text="#{etl.batch.noMembersHint}">Add tables from the source connection below.</p>
                     </div>
                     <div th:unless="${#lists.isEmpty(members)}" class="tbl-wrap">
                         <table class="tbl">
@@ -316,6 +334,7 @@
                                         <form method="post" style="display:inline"
                                               th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
                                               th:attr="data-confirm=#{etl.batch.removeMember}">
+                                            <input type="hidden" name="returnTo" th:value="${returnTo}">
                                             <button type="submit" class="btn-icon is-danger"
                                                     th:disabled="${memberRunning[member.id]}"
                                                     th:title="#{etl.batch.removeMember}">
@@ -349,7 +368,7 @@
                                             th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
                                     <option value="APPEND" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
                                             th:text="#{etl.mode.APPEND}">Append</option>
-                                    <option value="UPSERT" th:if="${!batchIotdbTarget}"
+                                    <option value="UPSERT" th:if="${!batchIotdbTarget and !batchTdengineTarget}"
                                             th:text="#{etl.mode.UPSERT}">Upsert by key</option>
                                 </select>
                             </div>
@@ -446,6 +465,7 @@
             </div>
         </th:block>
     </div>
+    <th:block th:replace="~{fragments/cron-help-modal :: modal}"/>
 
 </div>
 </th:block>
@@ -455,7 +475,7 @@
 <div th:fragment="batch-table-picker" th:remove="tag">
     <div class="field" data-batch-tables
          th:attr="data-base=@{/api/databases},
-                  data-source-id=${batch.sourceDbId},
+                  data-source-id=${batch.id != null ? batch.sourceDbId : null},
                   data-selected=${#strings.listJoin(selectedTables, ',')},
                   data-existing=${#strings.listJoin(existingTables, ',')}">
         <label th:text="#{etl.batch.pickTables}">Choose tables</label>
@@ -472,7 +492,7 @@
     </div>
 </div>
 
-<th:block th:fragment="scripts" th:remove="tag"></th:block>
+<th:block th:fragment="scripts" th:remove="tag">
 <script>
 (function () {
     var field = document.getElementById('etl-batch-target-kind-field');
@@ -491,18 +511,24 @@
         dbSelect.required = !kafkaMode;
         kafkaSelect.required = kafkaMode;
         var option = dbSelect.options[dbSelect.selectedIndex];
-        var iotdb = !kafkaMode && option && option.getAttribute('data-type') === 'IOTDB';
+        var type = option ? option.getAttribute('data-type') : '';
+        var iotdb = !kafkaMode && type === 'IOTDB';
+        var tdengine = !kafkaMode && type === 'TDENGINE';
         var mode = document.getElementById('writeMode');
         if (mode) {
             for (var i = 0; i < mode.options.length; i++) {
                 var item = mode.options[i];
                 item.disabled = kafkaMode ? item.value !== 'UPSERT'
-                        : (iotdb && item.value !== 'APPEND');
+                        : ((iotdb && item.value !== 'APPEND')
+                            || (tdengine && item.value === 'UPSERT'));
             }
             if (kafkaMode && mode.value !== 'UPSERT') {
                 mode.value = 'UPSERT';
                 mode.dispatchEvent(new Event('change', { bubbles: true }));
             } else if (iotdb && mode.value !== 'APPEND') {
+                mode.value = 'APPEND';
+                mode.dispatchEvent(new Event('change', { bubbles: true }));
+            } else if (tdengine && mode.value === 'UPSERT') {
                 mode.value = 'APPEND';
                 mode.dispatchEvent(new Event('change', { bubbles: true }));
             }
@@ -514,5 +540,6 @@
     apply();
 })();
 </script>
+</th:block>
 </body>
 </html>

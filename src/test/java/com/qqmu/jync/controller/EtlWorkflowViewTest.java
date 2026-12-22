@@ -125,6 +125,8 @@ class EtlWorkflowViewTest {
                 .contains("class=\"wf-top-row\"")
                 .contains("class=\"input wf-node-search\"")
                 .contains("class=\"wf-canvas-toolbar\"")
+                .contains("data-open-modal=\"etl-cron-help-modal\"")
+                .contains("id=\"etl-cron-help-modal\"")
                 .contains("id=\"wf-zoom-reset\"")
                 .contains("id=\"wf-fullscreen\"")
                 .contains("id=\"wf-fullscreen-save\"")

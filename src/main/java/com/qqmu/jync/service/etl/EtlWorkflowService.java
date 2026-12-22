@@ -335,19 +335,20 @@ public class EtlWorkflowService {
         // the editing actor: an admin editing another user's workflow must not bind a
         // connection that owner's scheduled runs will always refuse.
         validate(form, actor, workflow.getOwnerUsername());
+        EtlExecutionGuard.MutationLease editLease = null;
         if (form.getId() != null) {
-            // Hold the same workflow lease the runner uses across the whole replacement:
-            // a start racing this save would otherwise have its node/edge rows deleted. The
-            // lease is released by the transaction's afterCompletion.
-            if (guard != null && !guard
-                    .lockForMutation(EtlWorkflowRunner.workflowKey(workflow.getId()))
-                    .acquired()) {
-                throw new IllegalStateException("error.etl.workflow.running");
-            }
-            if (hasRunningRun(workflow.getId())) {
-                throw new IllegalStateException("error.etl.workflow.running");
-            }
+            // Hold a separate mutation lease across the whole replacement: a start racing
+            // this save must be refused without making the workflow look running to the
+            // list page or scheduler. The lease is released by afterCompletion.
+            editLease = acquireEditLease(workflow.getId());
+            // Reload inside the lease: a concurrent delete may have removed the row after
+            // the initial read, and saving this stale snapshot would resurrect it.
+            workflow = workflows.findById(workflow.getId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.etl.workflow.not.found"));
+            actor.requireEditable(workflow.getOwnerUsername());
         }
+        try {
         workflow.setName(form.getName().trim());
         workflow.setDescription(blankToNull(form.getDescription()));
         workflow.setCronExpression(blankToNull(form.getCronExpression()));
@@ -480,6 +481,34 @@ public class EtlWorkflowService {
         }
         events.publishEvent(new EtlWorkflowChangedEvent(saved.getId(), false));
         return saved;
+        } finally {
+            if (editLease != null) {
+                editLease.close();
+            }
+        }
+    }
+
+    /**
+     * Takes the edit lease and verifies no run owns the workflow. Both keys stay held until
+     * the surrounding transaction completes. Throws {@code error.etl.workflow.running} on
+     * contention instead of letting a save/delete race a starting or running DAG.
+     */
+    private EtlExecutionGuard.MutationLease acquireEditLease(Long workflowId) {
+        if (guard == null) {
+            if (hasRunningRun(workflowId)) {
+                throw new IllegalStateException("error.etl.workflow.running");
+            }
+            return null;
+        }
+        EtlExecutionGuard.MutationLease lease =
+                guard.lockForMutation(EtlWorkflowRunner.editKey(workflowId));
+        if (!lease.acquired()
+                || guard.isLeased(EtlWorkflowRunner.workflowKey(workflowId))
+                || hasRunningRun(workflowId)) {
+            lease.close();
+            throw new IllegalStateException("error.etl.workflow.running");
+        }
+        return lease;
     }
 
     @Transactional
@@ -489,30 +518,34 @@ public class EtlWorkflowService {
         actor.requireEditable(workflow.getOwnerUsername());
         // Serialize with the runner's start: a run starting after the count check would have
         // its rows deleted (or the coordinator could run with an empty node/edge set).
-        if (guard != null && !guard
-                .lockForMutation(EtlWorkflowRunner.workflowKey(id)).acquired()) {
-            throw new IllegalStateException("error.etl.workflow.running");
-        }
-        if (hasRunningRun(id)) {
-            throw new IllegalStateException("error.etl.workflow.running");
-        }
-        // Page until empty: a workflow with more history than one page must not leave
-        // orphan run rows behind.
-        while (true) {
-            List<EtlWorkflowRun> batch = runs.findByWorkflowIdOrderByIdDesc(id,
-                    org.springframework.data.domain.PageRequest.of(0, 200));
-            if (batch.isEmpty()) {
-                break;
+        EtlExecutionGuard.MutationLease editLease = acquireEditLease(id);
+        try {
+            workflow = workflows.findById(id)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.etl.workflow.not.found"));
+            actor.requireEditable(workflow.getOwnerUsername());
+            // Page until empty: a workflow with more history than one page must not leave
+            // orphan run rows behind.
+            while (true) {
+                List<EtlWorkflowRun> batch = runs.findByWorkflowIdOrderByIdDesc(id,
+                        org.springframework.data.domain.PageRequest.of(0, 200));
+                if (batch.isEmpty()) {
+                    break;
+                }
+                // 每页两条批量语句，避免历史上千条运行时逐行 delete 的 O(N) 往返
+                List<Long> runIds = batch.stream().map(EtlWorkflowRun::getId).toList();
+                nodeRuns.deleteByRunIdIn(runIds);
+                runs.deleteByIdIn(runIds);
             }
-            // 每页两条批量语句，避免历史上千条运行时逐行 delete 的 O(N) 往返
-            List<Long> runIds = batch.stream().map(EtlWorkflowRun::getId).toList();
-            nodeRuns.deleteByRunIdIn(runIds);
-            runs.deleteByIdIn(runIds);
+            nodes.deleteByWorkflowId(id);
+            edges.deleteByWorkflowId(id);
+            workflows.delete(workflow);
+            events.publishEvent(new EtlWorkflowChangedEvent(id, true));
+        } finally {
+            if (editLease != null) {
+                editLease.close();
+            }
         }
-        nodes.deleteByWorkflowId(id);
-        edges.deleteByWorkflowId(id);
-        workflows.delete(workflow);
-        events.publishEvent(new EtlWorkflowChangedEvent(id, true));
     }
 
     /** The graph as portable JSON: tasks by name, edges by node key. */
@@ -654,7 +687,7 @@ public class EtlWorkflowService {
             if (!(entry instanceof Map<?, ?> nodeMap)) {
                 throw new IllegalArgumentException("error.etl.workflow.json.invalid");
             }
-            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(
+            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parseStrict(
                     text(nodeMap.get("kind")));
             EtlWorkflowForm.Node node = new EtlWorkflowForm.Node();
             node.setKind(kind.name());
@@ -856,31 +889,42 @@ public class EtlWorkflowService {
         EtlWorkflow workflow = workflows.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
         actor.requireEditable(workflow.getOwnerUsername());
-        if (enabled) {
-            if (workflow.getCronExpression() == null
-                    || workflow.getCronExpression().isBlank()) {
-                throw new IllegalArgumentException("error.etl.cron.required");
+        EtlExecutionGuard.MutationLease editLease = acquireEditLease(id);
+        try {
+            workflow = workflows.findById(id)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "error.etl.workflow.not.found"));
+            actor.requireEditable(workflow.getOwnerUsername());
+            if (enabled) {
+                if (workflow.getCronExpression() == null
+                        || workflow.getCronExpression().isBlank()) {
+                    throw new IllegalArgumentException("error.etl.cron.required");
+                }
+                String cron = workflow.getCronExpression().trim();
+                if (cron.length() > 128) {
+                    throw new IllegalArgumentException("error.etl.cron.tooLong");
+                }
+                try {
+                    CronExpression.parse(cron);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("error.etl.cron.invalid");
+                }
+                if (nodesOf(id).isEmpty()) {
+                    throw new IllegalArgumentException("error.etl.workflow.nodes.required");
+                }
+            } else {
+                workflow.setQueuedAt(null);
+                workflow.setQueuedTrigger(null);
             }
-            String cron = workflow.getCronExpression().trim();
-            if (cron.length() > 128) {
-                throw new IllegalArgumentException("error.etl.cron.tooLong");
+            workflow.setEnabled(enabled);
+            EtlWorkflow saved = workflows.save(workflow);
+            events.publishEvent(new EtlWorkflowChangedEvent(id, false));
+            return saved;
+        } finally {
+            if (editLease != null) {
+                editLease.close();
             }
-            try {
-                CronExpression.parse(cron);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("error.etl.cron.invalid");
-            }
-            if (nodesOf(id).isEmpty()) {
-                throw new IllegalArgumentException("error.etl.workflow.nodes.required");
-            }
-        } else {
-            workflow.setQueuedAt(null);
-            workflow.setQueuedTrigger(null);
         }
-        workflow.setEnabled(enabled);
-        EtlWorkflow saved = workflows.save(workflow);
-        events.publishEvent(new EtlWorkflowChangedEvent(id, false));
-        return saved;
     }
 
     private void requireConnectionReference(EtlWorkflowForm.Node node, AccessGuard actor,
@@ -991,6 +1035,9 @@ public class EtlWorkflowService {
         boolean scriptAllowed = featureSwitches == null || featureSwitches.scriptEnabled();
         boolean httpAllowed = featureSwitches == null || featureSwitches.httpEnabled();
         for (EtlWorkflowForm.Node node : form.getNodes()) {
+            if (node == null) {
+                throw new IllegalArgumentException("error.etl.workflow.node.invalid");
+            }
             if (node.getKey() == null || node.getKey().isBlank()
                     || !keys.add(node.getKey())) {
                 throw new IllegalArgumentException("error.etl.workflow.node.key");
@@ -1000,7 +1047,7 @@ public class EtlWorkflowService {
                 throw new IllegalArgumentException(
                         "error.etl.workflow.nodeName.duplicate:" + nodeName);
             }
-            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parse(node.getKind());
+            EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parseStrict(node.getKind());
             if (kind != EtlWorkflowNodeKind.TASK) {
                 validateBuiltInNode(node, kind, actor, owner, scriptAllowed, httpAllowed);
                 continue;
@@ -1031,6 +1078,9 @@ public class EtlWorkflowService {
             inDegree.put(key, 0);
         }
         for (EtlWorkflowForm.Edge edge : form.getEdges()) {
+            if (edge == null) {
+                throw new IllegalArgumentException("error.etl.workflow.edge.invalid");
+            }
             if (edge.getFrom() == null || edge.getTo() == null
                     || !keys.contains(edge.getFrom()) || !keys.contains(edge.getTo())) {
                 throw new IllegalArgumentException("error.etl.workflow.edge.unknown");
@@ -1119,16 +1169,16 @@ public class EtlWorkflowService {
                     throw new IllegalArgumentException("error.etl.workflow.script.disabled");
                 }
                 if (node.getScriptConnectionId() == null) {
-                    throw new IllegalArgumentException("error.etl.workflow.script.connection");
+                    throw new IllegalArgumentException("error.etl.workflow.poll.connection");
                 }
                 if (node.getScriptSql() == null || node.getScriptSql().isBlank()) {
-                    throw new IllegalArgumentException("error.etl.workflow.query.sql");
+                    throw new IllegalArgumentException("error.etl.workflow.poll.sql");
                 }
                 if (node.getScriptSql().length() > 100_000) {
                     throw new IllegalArgumentException("error.etl.workflow.script.tooLong");
                 }
                 if (!EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql())) {
-                    throw new IllegalArgumentException("error.etl.workflow.query.sql");
+                    throw new IllegalArgumentException("error.etl.workflow.poll.sql");
                 }
                 if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
                     throw new IllegalArgumentException("error.etl.workflow.condition.tooLong");

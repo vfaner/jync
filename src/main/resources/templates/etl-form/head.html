@@ -14,7 +14,7 @@
         </p>
     </div>
     <div class="page-actions">
-        <a class="btn btn-ghost btn-sm" th:href="@{/etl}">
+        <a class="btn btn-ghost btn-sm" th:href="${backTo != null ? backTo : '/etl'}">
             <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
         </a>
     </div>

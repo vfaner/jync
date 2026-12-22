@@ -133,6 +133,13 @@ final class ThroughputMeter {
      * be attributed to the code path that ran it. {@code changedRows} is next to {@code rows}
      * because the two differ exactly when the pass re-read an unchanged table.
      */
+    private java.util.function.Supplier<String> pathSummarySupplier;
+
+    /** Optional trailing path description for full-load lines (Chinese + stable codes). */
+    void setPathSummarySupplier(java.util.function.Supplier<String> supplier) {
+        this.pathSummarySupplier = supplier;
+    }
+
     String describe(long changedRows) {
         long measured = queryNanos + readNanos + writeNanos;
         // Write windows include the commit that closed a batch; report row work net of it.
@@ -149,13 +156,20 @@ final class ThroughputMeter {
         // not a 100% "commit" made of nothing.
         int commitPct = measured == 0 ? 0 : 100 - queryPct - readPct - writePct;
         double rowsPerBatch = batches == 0 ? 0 : (double) rows / batches;
-        return String.format(Locale.ROOT,
+        String line = String.format(Locale.ROOT,
                 "table=%s thread=%s rows=%d changed=%d elapsed=%.1fs rows/s=%.1f"
                         + " query=%d%% read=%d%% write=%d%% commit=%d%%"
                         + " batches=%d rowsPerBatch=%.0f",
                 table, Thread.currentThread().getName(), rows, changedRows,
                 elapsedNanos() / 1e9, rowsPerSecond(), queryPct, readPct, writePct, commitPct,
                 batches, rowsPerBatch);
+        if (pathSummarySupplier != null) {
+            String suffix = pathSummarySupplier.get();
+            if (suffix != null && !suffix.isBlank()) {
+                line += " " + suffix;
+            }
+        }
+        return line;
     }
 
     /** Rounded cumulative share; zero when nothing was measured. */

@@ -103,7 +103,7 @@
                     <td class="small" th:text="${@changeLogDetailsLocalizer.localize(run.skipReason)}">reason</td>
                 </tr>
                 <tr th:if="${run.batchRunId != null and batch == null}">
-                    <td class="muted">batchRunId</td>
+                    <td class="muted" th:text="#{etl.run.batchRunId}">batchRunId</td>
                     <td class="small mono" th:text="${run.batchRunId}">run</td>
                 </tr>
                 </tbody>

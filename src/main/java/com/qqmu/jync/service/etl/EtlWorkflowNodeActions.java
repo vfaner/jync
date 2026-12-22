@@ -85,6 +85,13 @@ public class EtlWorkflowNodeActions {
 
     /** Node run id -> statement currently executing, for the workflow cancel path. */
     private final Map<Long, Statement> running = new ConcurrentHashMap<>();
+    /**
+     * Node runs whose SQL was asked to cancel. Checked right before execute and again before
+     * commit: some drivers accept {@code Statement.cancel()} before execution starts as a
+     * no-op, so without this flag a script could still commit after the cancel was reported
+     * as delivered.
+     */
+    private final java.util.Set<Long> sqlCancelRequested = ConcurrentHashMap.newKeySet();
     private final Map<Long, CompletableFuture<?>> runningHttp = new ConcurrentHashMap<>();
     /** Node run id -> response body stream being read, so cancel can close it too. */
     private final Map<Long, InputStream> runningBodies = new ConcurrentHashMap<>();
@@ -189,8 +196,17 @@ public class EtlWorkflowNodeActions {
                 running.put(nodeRunId, statement);
             }
             try {
+                if (sqlCancelRequested.contains(nodeRunId)) {
+                    throw new IllegalStateException("error.etl.workflow.canceled");
+                }
                 statement.execute(node.getScriptSql());
+                if (sqlCancelRequested.contains(nodeRunId)) {
+                    throw new IllegalStateException("error.etl.workflow.canceled");
+                }
                 int updateCount = sumUpdateCounts(statement);
+                if (sqlCancelRequested.contains(nodeRunId)) {
+                    throw new IllegalStateException("error.etl.workflow.canceled");
+                }
                 connection.commit();
                 ScriptResult result = new ScriptResult(updateCount,
                         (System.nanoTime() - startedAt) / 1_000_000L);
@@ -221,6 +237,7 @@ public class EtlWorkflowNodeActions {
                 }
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);
+                    sqlCancelRequested.remove(nodeRunId);
                 }
             }
         } finally {
@@ -352,18 +369,33 @@ public class EtlWorkflowNodeActions {
             return new HttpResult(status, elapsedMs, outputVars);
         } catch (TimeoutException e) {
             future.cancel(true);
+            log.warn("Workflow HTTP call timed out: workflow={} nodeRun={} node={} method={}",
+                    workflow == null ? null : workflow.getId(), nodeRunId,
+                    node.getNodeName(), method);
             throw new IllegalStateException("error.etl.workflow.http.timeout");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             future.cancel(true);
+            log.warn("Workflow HTTP call interrupted: workflow={} nodeRun={} node={} method={}",
+                    workflow == null ? null : workflow.getId(), nodeRunId,
+                    node.getNodeName(), method);
             throw new IllegalStateException("error.etl.workflow.http.failed:interrupted");
         } catch (java.util.concurrent.CancellationException e) {
+            log.info("Workflow HTTP call canceled: workflow={} nodeRun={} node={} method={}",
+                    workflow == null ? null : workflow.getId(), nodeRunId,
+                    node.getNodeName(), method);
             throw new IllegalStateException("error.etl.workflow.canceled");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (cause instanceof java.util.concurrent.CancellationException) {
+                log.info("Workflow HTTP call canceled: workflow={} nodeRun={} node={} method={}",
+                        workflow == null ? null : workflow.getId(), nodeRunId,
+                        node.getNodeName(), method);
                 throw new IllegalStateException("error.etl.workflow.canceled");
             }
+            log.warn("Workflow HTTP call failed: workflow={} nodeRun={} node={} method={} error={}",
+                    workflow == null ? null : workflow.getId(), nodeRunId,
+                    node.getNodeName(), method, cause.toString());
             String detail = cause.getMessage() == null
                     ? cause.getClass().getSimpleName() : cause.getMessage();
             if (detail.startsWith("error.")) {
@@ -391,6 +423,12 @@ public class EtlWorkflowNodeActions {
             }
             throw new IllegalStateException("error.etl.workflow.http.failed:"
                     + detail.replaceAll("[\\r\\n]+", " ").trim());
+        } catch (RuntimeException e) {
+            // Status mismatches, body read failures and response assertions land here.
+            log.warn("Workflow HTTP call failed: workflow={} nodeRun={} node={} method={} error={}",
+                    workflow == null ? null : workflow.getId(), nodeRunId,
+                    node.getNodeName(), method, e.getMessage());
+            throw e;
         } finally {
             if (nodeRunId != null) {
                 runningHttp.remove(nodeRunId);
@@ -598,7 +636,11 @@ public class EtlWorkflowNodeActions {
             if (nodeRunId != null) {
                 running.put(nodeRunId, statement);
             }
-            try (ResultSet rs = statement.executeQuery(sql)) {
+            try {
+                if (nodeRunId != null && sqlCancelRequested.contains(nodeRunId)) {
+                    throw new IllegalStateException("error.etl.workflow.canceled");
+                }
+                try (ResultSet rs = statement.executeQuery(sql)) {
                 ResultSetMetaData md = rs.getMetaData();
                 int columnCount = md.getColumnCount();
                 List<String> rawLabels = new ArrayList<>();
@@ -633,6 +675,7 @@ public class EtlWorkflowNodeActions {
                         workflow == null ? null : workflow.getId(), nodeRunId,
                         node.getNodeName(), config.getName(), vars.size(), result.elapsedMs());
                 return result;
+                }
             } catch (SQLException | RuntimeException e) {
                 try {
                     connection.rollback();
@@ -657,6 +700,7 @@ public class EtlWorkflowNodeActions {
                 }
                 if (nodeRunId != null) {
                     running.remove(nodeRunId);
+                    sqlCancelRequested.remove(nodeRunId);
                 }
             }
         } finally {
@@ -1214,6 +1258,7 @@ public class EtlWorkflowNodeActions {
         if (statement == null) {
             return false;
         }
+        sqlCancelRequested.add(nodeRunId);
         try {
             statement.cancel();
         } catch (SQLException | RuntimeException e) {
@@ -1385,8 +1430,8 @@ public class EtlWorkflowNodeActions {
         if (delivery == null || !delivery.ok()) {
             String detail = delivery == null ? null : delivery.detail();
             throw new IllegalStateException(detail == null || detail.isBlank()
-                    ? "error.etl.workflow.notify.failed"
-                    : "error.etl.workflow.notify.failed:" + detail);
+                    ? "error.etl.workflow.notify.emailFailed"
+                    : "error.etl.workflow.notify.emailFailed:" + detail);
         }
     }
 

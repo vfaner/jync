@@ -675,9 +675,13 @@ type — the three kinds fail for different reasons.
 
 ETL runs the customer's own SELECT and copies the rows; write modes are overwrite, append, range
 overwrite and upsert by key. Built-in variables include `${date}`, `${datetime}`, `${yesterday}`,
-`${month}`, `${year}`, `${taskName}`, `${targetTable}` and
-`${runIndex}`; custom `name=value` variables can be added per task. Unknown variables are rejected
-on save, precheck and run.
+`${yesterdayStart}`, `${todayStart}`, `${tomorrowStart}`, `${weekStart}` (Monday), `${nextWeekStart}`,
+`${hourStart}`, `${nextHourStart}`, `${month}`, `${monthStart}`, `${nextMonthStart}`, `${lastMonth}`,
+`${lastMonthStart}`, `${year}`, `${yearStart}`, `${nextYearStart}`, `${lastYear}`, `${lastYearStart}`,
+`${taskName}`, `${targetTable}`, `${runIndex}`, `${lastSuccessStart}`, `${lastSuccessDate}`,
+`${epochMillis}` and `${epochSeconds}`; custom `name=value` variables can be added per task. Unknown
+variables are rejected on save, precheck and run; a same-named custom variable (case-sensitive) overrides
+the built-in.
 
 `${runIndex}` is the number of successful runs of the task: 0 on the first run, +1 per success,
 unchanged by a failure (a retry reads the same value), and back to 0 after the extraction SQL or its

@@ -1,9 +1,12 @@
 package com.qqmu.jync.service.etl;
 
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -13,7 +16,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.EtlTask;
@@ -30,7 +32,8 @@ import com.qqmu.jync.model.EtlWriteMode;
  *
  * <p>Resolution happens once at the start of a run and a precheck, into a detached copy of the
  * task. The entity is never changed: a saved task keeps its placeholders, so the next day's run
- * and the form that shows it see the same text the operator wrote.
+ * and the form that shows it see the same text the operator wrote. A custom definition whose
+ * name exactly matches a built-in (case-sensitive) wins over the built-in value.
  */
 final class EtlSqlVariables {
 
@@ -39,7 +42,12 @@ final class EtlSqlVariables {
 
     static final Set<String> BUILT_INS = Set.of(
             "date", "datetime", "yesterday", "month", "year", "taskName", "targetTable",
-            "runIndex", "lastSuccessStart");
+            "runIndex", "lastSuccessStart",
+            "yesterdayStart", "todayStart", "tomorrowStart", "weekStart", "nextWeekStart",
+            "hourStart", "nextHourStart",
+            "monthStart", "nextMonthStart", "lastMonth", "lastMonthStart",
+            "yearStart", "nextYearStart", "lastYear", "lastYearStart",
+            "lastSuccessDate", "epochMillis", "epochSeconds");
 
     static final int MAX_NAME_LENGTH = 128;
     static final int MAX_VALUE_LENGTH = 4000;
@@ -52,11 +60,6 @@ final class EtlSqlVariables {
 
     /** First-run value of {@code ${lastSuccessStart}}: no successful run has happened yet. */
     static final String INITIAL_LAST_SUCCESS_START = "1970-01-01 00:00:00";
-
-    /** Case-folded so {@code DATE=...} is refused with the same message as {@code date=...}. */
-    private static final Set<String> BUILT_INS_FOLDED = BUILT_INS.stream()
-            .map(name -> name.toLowerCase(Locale.ROOT))
-            .collect(Collectors.toUnmodifiableSet());
 
     private EtlSqlVariables() {
     }
@@ -87,9 +90,6 @@ final class EtlSqlVariables {
             }
             if (name.length() > MAX_NAME_LENGTH) {
                 throw new EtlVariableException("error.etl.var.nameTooLong", name);
-            }
-            if (BUILT_INS_FOLDED.contains(name.toLowerCase(Locale.ROOT))) {
-                throw new EtlVariableException("error.etl.var.reserved", name);
             }
             String value = line.substring(equals + 1).trim();
             if (value.length() > MAX_VALUE_LENGTH) {
@@ -131,12 +131,34 @@ final class EtlSqlVariables {
     /** The built-in clock values and the task's definitions, ready to substitute. */
     static Map<String, String> values(EtlTask task, Clock clock, DatabaseConfig targetConfig) {
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), clock.getZone());
+        LocalDate today = now.toLocalDate();
         Map<String, String> values = new LinkedHashMap<>();
-        values.put("date", now.format(DATE));
+        values.put("date", today.format(DATE));
         values.put("datetime", now.format(DATETIME));
-        values.put("yesterday", now.minusDays(1).format(DATE));
-        values.put("month", now.format(MONTH));
-        values.put("year", now.format(YEAR));
+        values.put("yesterday", today.minusDays(1).format(DATE));
+        values.put("month", today.format(MONTH));
+        values.put("year", today.format(YEAR));
+        values.put("yesterdayStart", today.minusDays(1).atStartOfDay().format(DATETIME));
+        values.put("todayStart", today.atStartOfDay().format(DATETIME));
+        values.put("tomorrowStart", today.plusDays(1).atStartOfDay().format(DATETIME));
+        LocalDate weekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        values.put("weekStart", weekStart.format(DATE));
+        values.put("nextWeekStart", weekStart.plusWeeks(1).format(DATE));
+        LocalDateTime hourStart = now.truncatedTo(java.time.temporal.ChronoUnit.HOURS);
+        values.put("hourStart", hourStart.format(DATETIME));
+        values.put("nextHourStart", hourStart.plusHours(1).format(DATETIME));
+        LocalDate monthStart = today.withDayOfMonth(1);
+        values.put("monthStart", monthStart.format(DATE));
+        values.put("nextMonthStart", monthStart.plusMonths(1).format(DATE));
+        LocalDate lastMonthStart = monthStart.minusMonths(1);
+        values.put("lastMonth", lastMonthStart.format(MONTH));
+        values.put("lastMonthStart", lastMonthStart.format(DATE));
+        LocalDate yearStart = today.withDayOfYear(1);
+        values.put("yearStart", yearStart.format(DATE));
+        values.put("nextYearStart", yearStart.plusYears(1).format(DATE));
+        LocalDate lastYearStart = yearStart.minusYears(1);
+        values.put("lastYear", lastYearStart.format(YEAR));
+        values.put("lastYearStart", lastYearStart.format(DATE));
         values.put("taskName", task.getName() == null ? "" : task.getName().trim());
         values.put("targetTable", targetName(task, targetConfig));
         // Completed successful runs before this one; a null column predates the counter.
@@ -146,6 +168,12 @@ final class EtlSqlVariables {
         values.put("lastSuccessStart", lastSuccessStart == null
                 ? INITIAL_LAST_SUCCESS_START
                 : LocalDateTime.ofInstant(lastSuccessStart, clock.getZone()).format(DATETIME));
+        values.put("lastSuccessDate", lastSuccessStart == null
+                ? INITIAL_LAST_SUCCESS_START.substring(0, 10)
+                : LocalDate.ofInstant(lastSuccessStart, clock.getZone()).format(DATE));
+        values.put("epochMillis", Long.toString(clock.instant().toEpochMilli()));
+        values.put("epochSeconds", Long.toString(clock.instant().getEpochSecond()));
+        // Custom definitions go last on purpose: they win over same-named built-ins.
         values.putAll(parseDefinitions(task.getVariables()));
         return values;
     }
@@ -166,6 +194,11 @@ final class EtlSqlVariables {
     /** True when one of the task's executable SQL fields references {@code name}. */
     static boolean references(EtlTask task, boolean sqlSource, String name) {
         if (task == null || name == null) {
+            return false;
+        }
+        // A same-named custom definition replaces the built-in value, so callers asking
+        // whether a built-in is actually in effect must treat its references as custom.
+        if (overrides(task, name)) {
             return false;
         }
         for (String sql : sqlTexts(task, sqlSource)) {
@@ -235,6 +268,16 @@ final class EtlSqlVariables {
         resolved.setUpsertKeyColumns(task.getUpsertKeyColumns());
         resolved.setTimeoutSeconds(task.getTimeoutSeconds());
         return resolved;
+    }
+
+    private static boolean overrides(EtlTask task, String name) {
+        try {
+            return parseDefinitions(task.getVariables()).containsKey(name);
+        } catch (RuntimeException e) {
+            // Invalid definitions are reported by validation; here they simply do not
+            // suppress the built-in reference check.
+            return false;
+        }
     }
 
     private static Iterable<String> sqlTexts(EtlTask task, boolean sqlSource) {

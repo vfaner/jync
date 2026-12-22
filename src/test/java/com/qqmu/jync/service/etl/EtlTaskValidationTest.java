@@ -69,6 +69,17 @@ class EtlTaskValidationTest {
     }
 
     @Test
+    void aQueryUsingTheTargetTableVariableIsRefusedAsASelfRead() {
+        DatabaseConfig source = config("localhost");
+        DatabaseConfig target = config("localhost");
+        EtlTask task = task("SELECT * FROM ${targetTable}", "dst");
+
+        assertThatThrownBy(() -> EtlTaskValidation.rejectSelfRead(task, source, target))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.same.table");
+    }
+
+    @Test
     void batchesKeepTheStrictEndpointGuardBecauseTheyCopyTableToTable() {
         DatabaseConfig source = config("localhost");
         DatabaseConfig target = config("127.0.0.1");

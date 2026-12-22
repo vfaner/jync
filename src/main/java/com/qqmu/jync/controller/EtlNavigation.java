@@ -107,12 +107,13 @@ final class EtlNavigation {
     }
 
     /**
-     * A form-supplied return path. Only a path-relative ETL URL is accepted: an absolute URL
-     * (or a protocol-relative {@code //host}) would turn a save into an open redirect.
+     * A form-supplied return path, or {@code fallback}. Only a path-relative ETL URL is
+     * accepted: an absolute URL (or a protocol-relative {@code //host}) would turn a save
+     * into an open redirect.
      */
-    static String returnTo(String value, String fallback) {
+    static String safeReturnTo(String value, String fallback) {
         if (value == null || value.isBlank()) {
-            return "redirect:" + fallback;
+            return fallback;
         }
         String path = value.trim();
         int queryAt = path.indexOf('?');
@@ -124,8 +125,12 @@ final class EtlNavigation {
                 || path.indexOf('\\') >= 0
                 || path.indexOf('\r') >= 0
                 || path.indexOf('\n') >= 0) {
-            return "redirect:" + fallback;
+            return fallback;
         }
-        return "redirect:" + path;
+        return path;
+    }
+
+    static String returnTo(String value, String fallback) {
+        return "redirect:" + safeReturnTo(value, fallback);
     }
 }

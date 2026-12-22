@@ -33,7 +33,9 @@ class EtlFormTemplateAssemblyTest {
                 .contains("etl-form/schedule :: card")
                 .contains("etl-form/last-run :: card")
                 .contains("etl-form/precheck :: card")
-                .contains("etl-form/precheck-modal :: modal");
+                .contains("etl-form/precheck-modal :: modal")
+                .contains("etl-form/variables-modal :: modal")
+                .contains("fragments/cron-help-modal :: modal");
     }
 
     @Test
@@ -113,6 +115,7 @@ class EtlFormTemplateAssemblyTest {
         assertFragment("last-run.html", "card");
         assertFragment("precheck.html", "card");
         assertFragment("precheck-modal.html", "modal");
+        assertFragment("variables-modal.html", "modal");
     }
 
     private static void assertFragment(String file, String fragment) throws IOException {

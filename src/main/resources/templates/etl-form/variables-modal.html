@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<div class="modal" id="etl-vars-modal" aria-hidden="true" role="dialog" aria-modal="true"
+     th:fragment="modal" th:attr="aria-label=#{etl.variables.builtin.title}">
+    <div class="modal-mask" data-close-modal="etl-vars-modal"></div>
+    <div class="modal-dialog preview-dialog etl-vars-dialog">
+        <button type="button" class="modal-close" data-close-modal="etl-vars-modal"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{etl.variables.builtin.title}">Built-in SQL variables</h3>
+            <p class="small muted" th:text="#{etl.variables.builtin.hint}">Variables are resolved once when a run or precheck starts; same-named custom variables win (case-sensitive).</p>
+        </div>
+
+        <div class="etl-vars-pages">
+            <section data-vars-page-index="0">
+                <h4 th:text="#{etl.variables.builtin.group.date}">Date and time</h4>
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{etl.variables.builtin.col.name}">Variable</th>
+                        <th th:text="#{etl.variables.builtin.col.format}">Format</th>
+                        <th th:text="#{etl.variables.builtin.col.default}">Default / value rule</th>
+                        <th th:text="#{etl.variables.builtin.col.desc}">Description</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr>
+                        <td><span class="mono">${date}</span></td>
+                        <td th:text="#{etl.variables.builtin.date.format}">yyyy-MM-dd</td>
+                        <td th:text="#{etl.variables.builtin.date.default}">Current date at runtime (e.g. 2027-03-15)</td>
+                        <td th:text="#{etl.variables.builtin.date.desc}">Server-local date when the run or precheck starts</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${datetime}</span></td>
+                        <td th:text="#{etl.variables.builtin.datetime.format}">yyyy-MM-dd HH:mm:ss</td>
+                        <td th:text="#{etl.variables.builtin.datetime.default}">Current time at runtime (e.g. 2027-03-15 09:30:00)</td>
+                        <td th:text="#{etl.variables.builtin.datetime.desc}">All references in one run or precheck use the same instant</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${yesterday}</span></td>
+                        <td th:text="#{etl.variables.builtin.yesterday.format}">yyyy-MM-dd</td>
+                        <td th:text="#{etl.variables.builtin.yesterday.default}">Current date minus one day (e.g. 2027-03-14)</td>
+                        <td th:text="#{etl.variables.builtin.yesterday.desc}">Yesterday's date</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${yesterdayStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.yesterdayStart.format}">yyyy-MM-dd HH:mm:ss</td>
+                        <td th:text="#{etl.variables.builtin.yesterdayStart.default}">Yesterday 00:00:00 (e.g. 2027-03-14 00:00:00)</td>
+                        <td th:text="#{etl.variables.builtin.yesterdayStart.desc}">Start of yesterday; pair with ${todayStart} for a half-open range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${todayStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.todayStart.format}">yyyy-MM-dd HH:mm:ss</td>
+                        <td th:text="#{etl.variables.builtin.todayStart.default}">Today 00:00:00 (e.g. 2027-03-15 00:00:00)</td>
+                        <td th:text="#{etl.variables.builtin.todayStart.desc}">Start of today; pair with ${tomorrowStart} for today's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${tomorrowStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.tomorrowStart.format}">yyyy-MM-dd HH:mm:ss</td>
+                        <td th:text="#{etl.variables.builtin.tomorrowStart.default}">Tomorrow 00:00:00 (e.g. 2027-03-16 00:00:00)</td>
+                        <td th:text="#{etl.variables.builtin.tomorrowStart.desc}">Start of tomorrow; right boundary for today's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${hourStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.hourStart.format}">yyyy-MM-dd HH:00:00</td>
+                        <td th:text="#{etl.variables.builtin.hourStart.default}">Start of the current hour (e.g. 2027-03-15 09:00:00)</td>
+                        <td th:text="#{etl.variables.builtin.hourStart.desc}">Start of the current hour; pair with ${nextHourStart} for this hour's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${nextHourStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.nextHourStart.format}">yyyy-MM-dd HH:00:00</td>
+                        <td th:text="#{etl.variables.builtin.nextHourStart.default}">Start of the next hour (e.g. 2027-03-15 10:00:00)</td>
+                        <td th:text="#{etl.variables.builtin.nextHourStart.desc}">Start of the next hour; right boundary for this hour's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${weekStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.weekStart.format}">yyyy-MM-dd</td>
+                        <td th:text="#{etl.variables.builtin.weekStart.default}">Monday of this week (e.g. 2027-03-15)</td>
+                        <td th:text="#{etl.variables.builtin.weekStart.desc}">Start of this week; weeks start on Monday</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${nextWeekStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.nextWeekStart.format}">yyyy-MM-dd</td>
+                        <td th:text="#{etl.variables.builtin.nextWeekStart.default}">Monday of next week (e.g. 2027-03-22)</td>
+                        <td th:text="#{etl.variables.builtin.nextWeekStart.desc}">Start of next week; right boundary for this week's range</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section data-vars-page-index="1" hidden>
+                <h4 th:text="#{etl.variables.builtin.group.monthYear}">Month and year</h4>
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{etl.variables.builtin.col.name}">Variable</th>
+                        <th th:text="#{etl.variables.builtin.col.format}">Format</th>
+                        <th th:text="#{etl.variables.builtin.col.default}">Default / value rule</th>
+                        <th th:text="#{etl.variables.builtin.col.desc}">Description</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr>
+                        <td><span class="mono">${month}</span></td>
+                        <td th:text="#{etl.variables.builtin.month.format}">yyyy-MM</td>
+                        <td th:text="#{etl.variables.builtin.month.default}">Current month at runtime (e.g. 2027-03)</td>
+                        <td th:text="#{etl.variables.builtin.month.desc}">Current month string</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${monthStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.monthStart.format}">yyyy-MM-01</td>
+                        <td th:text="#{etl.variables.builtin.monthStart.default}">First day of this month (e.g. 2027-03-01)</td>
+                        <td th:text="#{etl.variables.builtin.monthStart.desc}">Start of this month</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${nextMonthStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.nextMonthStart.format}">yyyy-MM-01</td>
+                        <td th:text="#{etl.variables.builtin.nextMonthStart.default}">First day of next month (e.g. 2027-04-01)</td>
+                        <td th:text="#{etl.variables.builtin.nextMonthStart.desc}">Start of next month; right boundary for this month's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastMonth}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastMonth.format}">yyyy-MM</td>
+                        <td th:text="#{etl.variables.builtin.lastMonth.default}">Previous month (e.g. 2027-02)</td>
+                        <td th:text="#{etl.variables.builtin.lastMonth.desc}">Previous month string</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastMonthStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastMonthStart.format}">yyyy-MM-01</td>
+                        <td th:text="#{etl.variables.builtin.lastMonthStart.default}">First day of last month (e.g. 2027-02-01)</td>
+                        <td th:text="#{etl.variables.builtin.lastMonthStart.desc}">Start of last month; pair with ${monthStart} for last month's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${year}</span></td>
+                        <td th:text="#{etl.variables.builtin.year.format}">yyyy</td>
+                        <td th:text="#{etl.variables.builtin.year.default}">Current year at runtime (e.g. 2027)</td>
+                        <td th:text="#{etl.variables.builtin.year.desc}">Current year string</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${yearStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.yearStart.format}">yyyy-01-01</td>
+                        <td th:text="#{etl.variables.builtin.yearStart.default}">First day of this year (e.g. 2027-01-01)</td>
+                        <td th:text="#{etl.variables.builtin.yearStart.desc}">Start of this year</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${nextYearStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.nextYearStart.format}">yyyy-01-01</td>
+                        <td th:text="#{etl.variables.builtin.nextYearStart.default}">First day of next year (e.g. 2028-01-01)</td>
+                        <td th:text="#{etl.variables.builtin.nextYearStart.desc}">Start of next year; right boundary for this year's range</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastYear}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastYear.format}">yyyy</td>
+                        <td th:text="#{etl.variables.builtin.lastYear.default}">Previous year (current year minus one)</td>
+                        <td th:text="#{etl.variables.builtin.lastYear.desc}">Previous year string</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastYearStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastYearStart.format}">yyyy-01-01</td>
+                        <td th:text="#{etl.variables.builtin.lastYearStart.default}">First day of last year (January 1 of current year minus one)</td>
+                        <td th:text="#{etl.variables.builtin.lastYearStart.desc}">Start of last year; pair with ${yearStart} for last year's range</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section data-vars-page-index="2" hidden>
+                <h4 th:text="#{etl.variables.builtin.group.task}">Task run and timestamps</h4>
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{etl.variables.builtin.col.name}">Variable</th>
+                        <th th:text="#{etl.variables.builtin.col.format}">Format</th>
+                        <th th:text="#{etl.variables.builtin.col.default}">Default / value rule</th>
+                        <th th:text="#{etl.variables.builtin.col.desc}">Description</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr>
+                        <td><span class="mono">${taskName}</span></td>
+                        <td th:text="#{etl.variables.builtin.taskName.format}">Text</td>
+                        <td th:text="#{etl.variables.builtin.taskName.default}">Current task name</td>
+                        <td th:text="#{etl.variables.builtin.taskName.desc}">Task name; before saving, the current form value is used</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${targetTable}</span></td>
+                        <td th:text="#{etl.variables.builtin.targetTable.format}">Text</td>
+                        <td th:text="#{etl.variables.builtin.targetTable.default}">Current target table; prefixed with schema. when the target connection configures a schema</td>
+                        <td th:text="#{etl.variables.builtin.targetTable.desc}">Same table the run writes; usable in DELETE FROM ${targetTable}</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${runIndex}</span></td>
+                        <td th:text="#{etl.variables.builtin.runIndex.format}">Integer</td>
+                        <td th:text="#{etl.variables.builtin.runIndex.default}">0</td>
+                        <td th:text="#{etl.variables.builtin.runIndex.desc}">Successful runs so far: 0 on first run, +1 per success, failures do not count; resets when extraction SQL or variables change</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastSuccessStart}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessStart.format}">yyyy-MM-dd HH:mm:ss</td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessStart.default}">1970-01-01 00:00:00</td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessStart.desc}">Start time of the last successful run; failures and cancellations do not advance it</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${lastSuccessDate}</span></td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessDate.format}">yyyy-MM-dd</td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessDate.default}">1970-01-01</td>
+                        <td th:text="#{etl.variables.builtin.lastSuccessDate.desc}">Date part of the last successful run start; useful for daily partitions</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${epochMillis}</span></td>
+                        <td th:text="#{etl.variables.builtin.epochMillis.format}">Integer (milliseconds)</td>
+                        <td th:text="#{etl.variables.builtin.epochMillis.default}">Unix timestamp in milliseconds at runtime</td>
+                        <td th:text="#{etl.variables.builtin.epochMillis.desc}">Current Unix time in milliseconds; useful for BIGINT audit columns or numeric watermarks</td>
+                    </tr>
+                    <tr>
+                        <td><span class="mono">${epochSeconds}</span></td>
+                        <td th:text="#{etl.variables.builtin.epochSeconds.format}">Integer (seconds)</td>
+                        <td th:text="#{etl.variables.builtin.epochSeconds.default}">Unix timestamp in seconds at runtime</td>
+                        <td th:text="#{etl.variables.builtin.epochSeconds.desc}">Current Unix time in seconds</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </section>
+        </div>
+
+        <div class="pager-bar row-count-pager etl-vars-pager">
+            <span class="small muted" data-role="etl-vars-page-label"
+                  th:attr="data-template=#{etl.variables.builtin.page}"
+                  th:text="${#messages.msg('etl.variables.builtin.page', 1, 3)}">Page 1 of 3</span>
+            <div class="pager-mid">
+                <button type="button" class="btn btn-ghost btn-sm pager-arrow"
+                        data-role="etl-vars-prev" disabled
+                        th:title="#{log.previous}" th:attr="aria-label=#{log.previous}">
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-left'"/></svg>
+                </button>
+                <button type="button" class="pager-num is-current" data-vars-page-button disabled
+                        aria-current="page">1</button>
+                <button type="button" class="pager-num" data-vars-page-button>2</button>
+                <button type="button" class="pager-num" data-vars-page-button>3</button>
+                <button type="button" class="btn btn-ghost btn-sm pager-arrow"
+                        data-role="etl-vars-next"
+                        th:title="#{log.next}" th:attr="aria-label=#{log.next}">
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#chevron-right'"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <p class="small muted etl-vars-note" th:text="#{etl.variables.builtin.note}">Only ASCII-identifier references are replaced; substitution is never re-scanned.</p>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-close-modal="etl-vars-modal"
+                    th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
+</body>
+</html>

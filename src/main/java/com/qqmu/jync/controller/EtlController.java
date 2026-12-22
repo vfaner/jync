@@ -230,7 +230,7 @@ public class EtlController {
                 back.queryParam("memberQuery", memberNeedle);
             }
         }
-        model.addAttribute("returnTo", back.build().toUriString());
+        model.addAttribute("returnTo", back.build().encode().toUriString());
         model.addAttribute("view", tab);
         model.addAttribute("taskCount", taskCount);
         model.addAttribute("batchCount", batchCount);
@@ -340,6 +340,7 @@ public class EtlController {
 
     @PostMapping("/import")
     public String importCsv(@RequestParam("file") MultipartFile file,
+                            @RequestParam(required = false) String returnTo,
                             RedirectAttributes flash) {
         if (!AccessGuard.current().canWrite()) {
             throw new org.springframework.security.access.AccessDeniedException("error.forbidden");
@@ -353,7 +354,7 @@ public class EtlController {
             flash.addFlashAttribute("error", e.getMessage() == null
                     ? "error.csv.import" : e.getMessage());
         }
-        return "redirect:/etl?view=TASKS";
+        return EtlNavigation.returnTo(returnTo, "/etl?view=TASKS");
     }
 
     @GetMapping("/new")
@@ -363,6 +364,7 @@ public class EtlController {
         task.setWriteMode(EtlWriteMode.OVERWRITE);
         model.addAttribute("task", task);
         model.addAttribute("returnTo", returnTo);
+        model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
         addFormOptions(model, task);
         return "etl-form";
     }
@@ -378,8 +380,18 @@ public class EtlController {
         AccessGuard.current().requireEditable(task.getOwnerUsername());
         model.addAttribute("task", task);
         model.addAttribute("returnTo", returnTo);
+        model.addAttribute("backTo", safeTaskBackTo(returnTo));
         addFormOptions(model, task);
         return "etl-form";
+    }
+
+    /**
+     * The member-edit shortcut passes the edit page itself as returnTo so saving stays on the
+     * form; Back/Cancel should not reload that same page, so only list-like paths are used.
+     */
+    private static String safeTaskBackTo(String returnTo) {
+        String safe = EtlNavigation.safeReturnTo(returnTo, "/etl");
+        return safe.equals("/etl") || safe.matches("^/etl/\\d+/edit$") ? "/etl" : safe;
     }
 
     @PostMapping("/save")
@@ -399,6 +411,7 @@ public class EtlController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("error", e.getMessage());
             model.addAttribute("returnTo", returnTo);
+            model.addAttribute("backTo", safeTaskBackTo(returnTo));
             addFormOptions(model, task);
             return "etl-form";
         }
@@ -408,28 +421,57 @@ public class EtlController {
     public String precheck(@ModelAttribute("task") EtlTask task, Model model,
                            @RequestParam(required = false) String returnTo) {
         model.addAttribute("returnTo", returnTo);
+        model.addAttribute("backTo", safeTaskBackTo(returnTo));
         try {
             if (task.getId() != null) {
                 // The form names an existing task: rehearsal must be the task owner's too.
                 EtlTask stored = etlTaskService.requireEditable(task.getId(), AccessGuard.current());
-                // Server-owned counters/watermarks are not form fields; precheck must see the
-                // stored values, i.e. exactly what the next run will resolve.
-                task.setRunIndex(stored.getRunIndex());
-                task.setLastSuccessStart(stored.getLastSuccessStart());
+                // Server-owned fields are not form fields; precheck must see the stored values,
+                // i.e. exactly what the next run will resolve, and the re-rendered page must
+                // keep the stored last-run card/batch banner.
+                restoreServerOwned(task, stored);
             } else {
                 // Never trust client-supplied run state on a new-task form.
-                task.setRunIndex(null);
-                task.setLastSuccessStart(null);
+                clearServerOwned(task);
             }
             EtlPrecheckResult result = precheckService.check(task, AccessGuard.current());
             model.addAttribute("precheck", result);
         } catch (IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("precheckError", e.getMessage());
         }
+        if (task.getId() == null) {
+            clearServerOwned(task);
+        }
         addFormOptions(model, task);
         // Pass the task back to the form (it may have binding errors)
         model.addAttribute("task", task);
         return "etl-form";
+    }
+
+    private static void restoreServerOwned(EtlTask form, EtlTask stored) {
+        form.setBatchId(stored.getBatchId());
+        form.setRunIndex(stored.getRunIndex());
+        form.setLastSuccessStart(stored.getLastSuccessStart());
+        form.setLastRunTime(stored.getLastRunTime());
+        form.setLastRunSuccess(stored.getLastRunSuccess());
+        form.setLastRunResult(stored.getLastRunResult());
+        form.setOwnerUsername(stored.getOwnerUsername());
+        form.setEnabled(stored.getEnabled());
+        form.setCreatedAt(stored.getCreatedAt());
+        form.setUpdatedAt(stored.getUpdatedAt());
+    }
+
+    private static void clearServerOwned(EtlTask form) {
+        form.setBatchId(null);
+        form.setRunIndex(null);
+        form.setLastSuccessStart(null);
+        form.setLastRunTime(null);
+        form.setLastRunSuccess(null);
+        form.setLastRunResult(null);
+        form.setOwnerUsername(null);
+        form.setEnabled(false);
+        form.setCreatedAt(null);
+        form.setUpdatedAt(null);
     }
 
     @PostMapping("/{id}/start")
@@ -507,13 +549,13 @@ public class EtlController {
         EtlTask stored = task == null || task.getId() == null
                 ? null : etlTaskService.findById(task.getId()).orElse(null);
         if (stored != null) {
-            // The form posts only the id: membership and the stored schedule are not fields.
-            // Without this, a re-render after a rejected save or a precheck would show a member
-            // as a standalone task — editable connections and a cron box the save then refuses.
-            if (task.getBatchId() == null) {
-                task.setBatchId(stored.getBatchId());
-            }
+            // The form posts only the id: membership, last-run summary and counters are not
+            // fields. Restore them so a re-render after a rejected save or a precheck keeps
+            // the stored values instead of showing a member as standalone or losing last-run.
+            restoreServerOwned(task, stored);
             model.addAttribute("running", etlTaskService.isRunning(task.getId()));
+        } else if (task != null) {
+            clearServerOwned(task);
         }
         if (task != null && task.getBatchId() != null) {
             // The banner and the locked connection pair come from the owning batch.
@@ -535,11 +577,11 @@ public class EtlController {
         model.addAttribute("connections", sources);
         model.addAttribute("targetConnections", EtlConnectionOptions.targets(connections,
                 task == null ? null : task.getTargetDbId(), scope));
-        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = kafkaTargets == null
-                ? List.of() : kafkaTargets.findAll().stream()
-                        .filter(target -> scope == null
-                                || scope.equals(target.getOwnerUsername()))
-                        .toList();
+        boolean kafkaTarget = task != null
+                && task.getTargetKindOrDefault() == EtlTargetKind.KAFKA;
+        List<com.qqmu.jync.model.KafkaTarget> kafkaOptions = EtlConnectionOptions.kafkaTargets(
+                kafkaTargets == null ? List.of() : kafkaTargets.findAll(),
+                kafkaTarget ? task.getTargetDbId() : null, scope);
         model.addAttribute("kafkaTargets", kafkaOptions);
         Map<Long, String> kafkaNames = new HashMap<>();
         for (com.qqmu.jync.model.KafkaTarget target : kafkaOptions) {
@@ -547,8 +589,6 @@ public class EtlController {
         }
         model.addAttribute("kafkaTargetNames", kafkaNames);
         model.addAttribute("writeModes", EtlWriteMode.values());
-        boolean kafkaTarget = task != null
-                && task.getTargetKindOrDefault() == EtlTargetKind.KAFKA;
         DatabaseType targetType = null;
         if (!kafkaTarget && task != null && task.getTargetDbId() != null) {
             for (DatabaseConfig db : connections) {
@@ -560,8 +600,6 @@ public class EtlController {
         }
         boolean targetTdengine = targetType == DatabaseType.TDENGINE;
         boolean targetIotdb = targetType == DatabaseType.IOTDB;
-        model.addAttribute("targetIotdb", targetIotdb);
-        model.addAttribute("targetTdengine", targetTdengine);
         model.addAttribute("targetKafka", kafkaTarget);
         model.addAttribute("targetTypeName", kafkaTarget ? "KAFKA"
                 : targetTdengine ? "TDENGINE" : targetIotdb ? "IOTDB" : "JDBC");

@@ -38,24 +38,30 @@
                    避免把正常的首次全量误报成故障；任务停用或基线已完成但仍连不上时才显示已断开。 */-->
             <span class="badge" th:if="${stats != null}"
                   th:classappend="${stats.connected} ? 'badge-ok'
-                                : (${project.enabled}
-                                    ? (${cdcBaselinePending} ? 'badge-info' : 'badge-danger')
-                                    : 'badge-mute')">
+                                : (${!project.enabled}
+                                    ? 'badge-mute'
+                                    : (${cdcBaselineRunning} ? 'badge-info'
+                                       : (${cdcBaselinePending} ? 'badge-warn' : 'badge-danger')))">
                 <span class="dot" th:classappend="${stats.connected} ? 'dot-live' : ''"></span>
                 <span th:text="${stats.connected} ? #{cdc.status.connected}
-                              : (${project.enabled}
-                                  ? (${cdcBaselinePending} ? #{cdc.status.baseline.running}
-                                     : #{cdc.status.disconnected})
-                                  : #{status.STOPPED})">Connected</span>
+                              : (${!project.enabled}
+                                  ? #{status.STOPPED}
+                                  : (${cdcBaselineRunning}
+                                      ? #{cdc.status.baseline.running}
+                                      : (${cdcBaselinePending}
+                                          ? #{cdc.status.baseline.waiting}
+                                          : #{cdc.status.disconnected})))">Connected</span>
             </span>
             <!--/* 当前节点没有消费器（任务停止 / 基线未完成 / 在别的节点运行）时也给出状态，
                    不再让卡片头部完全空着。 */-->
             <span class="badge" th:if="${stats == null}"
                   th:classappend="${!project.enabled} ? 'badge-mute'
-                                : (${cdcBaselinePending} ? 'badge-info' : 'badge-mute')">
+                                : (${cdcBaselineRunning} ? 'badge-info'
+                                   : (${cdcBaselinePending} ? 'badge-warn' : 'badge-mute'))">
                 <span th:text="${!project.enabled} ? #{status.STOPPED}
-                              : (${cdcBaselinePending} ? #{cdc.status.baseline.running}
-                                 : #{cdc.status.remote})">Stopped</span>
+                              : (${cdcBaselineRunning} ? #{cdc.status.baseline.running}
+                                 : (${cdcBaselinePending} ? #{cdc.status.baseline.waiting}
+                                    : #{cdc.status.remote}))">Stopped</span>
             </span>
         </div>
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
@@ -107,7 +113,9 @@
             <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#info-circle-fill'"/></svg>
             <div class="alert-body">
                 <b th:text="#{cdc.status.baseline.pending.title}">Baseline pending</b>
-                <div class="small" th:text="#{cdc.status.baseline.pending}">Baseline text</div>
+                <div class="small"
+                     th:text="${cdcBaselineRunning} ? #{cdc.status.baseline.pending}
+                              : #{cdc.status.baseline.waitingText}">Baseline text</div>
             </div>
         </div>
         <div class="cdc-hint" th:if="${stats == null}">

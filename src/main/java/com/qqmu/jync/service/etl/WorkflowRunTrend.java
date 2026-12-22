@@ -48,7 +48,9 @@ public final class WorkflowRunTrend {
             Long duration = duration(run);
             Boolean outcome = outcome(run);
             outcomes.add(outcome);
-            if (duration != null) {
+            // Only finished runs with an outcome count toward the summary average; a canceled
+            // or still-running row would otherwise skew it.
+            if (duration != null && outcome != null) {
                 allDurations.add(duration);
             }
             if (run.getStartedAt() == null) {

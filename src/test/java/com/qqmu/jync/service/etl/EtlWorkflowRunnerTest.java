@@ -418,6 +418,18 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void aTaskCanceledOutsideTheWorkflowFailsTheNodeInsteadOfSkippingIt() {
+        graph(List.of(node(1L, 10L)), List.of());
+        when(taskService.execute(anyLong(), any()))
+                .thenReturn(EtlRunResult.canceled(0, 0, "error.etl.timeout"));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore.get(0).getStatus()).isEqualTo(EtlWorkflowNodeStatus.FAILED);
+    }
+
+    @Test
     void anEdgeReferencingAMissingNodeFailsTheRunInsteadOfCrashing() {
         graph(List.of(node(1L, 10L)), List.of(edge(1L, 99L)));
         when(taskService.execute(anyLong(), any())).thenAnswer(invocation -> {
@@ -935,6 +947,7 @@ class EtlWorkflowRunnerTest {
 
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.wait.result:1");
+        assertThat(nodeRunStore.get(0).getDefinitionHash()).isNotBlank();
     }
 
     @Test
@@ -995,6 +1008,7 @@ class EtlWorkflowRunnerTest {
 
         assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
         assertThat(nodeRunStore.get(0).getDetail()).isEqualTo("wf.node.wait.result:1");
+        assertThat(nodeRunStore.get(0).getDefinitionHash()).isNotBlank();
     }
 
     @Test

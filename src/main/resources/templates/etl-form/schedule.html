@@ -11,7 +11,14 @@
              th:text="#{etl.batch.cron.hint}">The batch owns the schedule.</div>
         <div class="grid-2">
             <div class="field" th:if="${task.batchId == null}">
-                <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                <div class="label-row">
+                    <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                    <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                            data-open-modal="etl-cron-help-modal">
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                        <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                    </button>
+                </div>
                 <input type="text" class="input" id="cronExpression" name="cronExpression"
                        maxlength="128" placeholder="0 0 2 * * *" th:value="${task.cronExpression}">
                 <div class="help" th:text="#{etl.cron.hint}">Leave blank for manual-only. Saving does not enable the task; use the start button in the list.</div>

@@ -64,6 +64,29 @@ class FullLoadPathStatsTest {
     }
 
     @Test
+    void changeLogSuffixCarriesWriterAndOnlyRelevantReasons() {
+        FullLoadPathStats.record(1L, "orders", FullLoadPathStats.Path.JDBC_COPY,
+                FullLoadPathStats.Reason.NO_PRIMARY_KEY, "jdbc-batch", false);
+        FullLoadPathStats.Decision standard = FullLoadPathStats.find(1L, "orders");
+        assertThat(FullLoadPathStats.changeLogSuffix(standard))
+                .contains("writer=jdbc-batch;fallback=0;reason=NO_PRIMARY_KEY");
+
+        FullLoadPathStats.record(1L, "orders", FullLoadPathStats.Path.JDBC_COPY,
+                FullLoadPathStats.Reason.SERVER_SIDE_TYPE_MISMATCH, "oracle-direct-path", false);
+        FullLoadPathStats.Decision direct = FullLoadPathStats.find(1L, "orders");
+        assertThat(FullLoadPathStats.changeLogSuffix(direct))
+                .contains("writer=oracle-direct-path;fallback=0]");
+        assertThat(FullLoadPathStats.writerChinese("oracle-direct-path")).contains("直接路径");
+
+        FullLoadPathStats.record(1L, "orders", FullLoadPathStats.Path.JDBC_COPY,
+                FullLoadPathStats.Reason.COPY_PRE_COMMIT_FALLBACK, "jdbc-batch", true);
+        FullLoadPathStats.Decision fallback = FullLoadPathStats.find(1L, "orders");
+        assertThat(FullLoadPathStats.changeLogSuffix(fallback))
+                .contains("writer=jdbc-batch;fallback=1]")
+                .doesNotContain("COPY_PRE_COMMIT_FALLBACK");
+    }
+
+    @Test
     void repeatedPagesDoNotInflateCountsAndEvictionRemovesProject() {
         for (int i = 0; i < 10; i++) {
             FullLoadPathStats.record(7L, "docs", FullLoadPathStats.Path.SAME_INSTANCE_SERVER, null);

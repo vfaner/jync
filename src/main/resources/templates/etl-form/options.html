@@ -8,7 +8,7 @@
     <textarea class="input mono sql-edit" id="preSql" name="preSql" rows="2"
               wrap="off" spellcheck="false"
               th:text="${task.preSql}"></textarea>
-    <div class="help" th:text="#{etl.preSql.hint}">Optional: runs on the target database before the load and commits immediately, e.g. DELETE FROM target WHERE dt &lt; '2026-01-01'.</div>
+    <div class="help" th:text="#{etl.preSql.hint}">Optional: runs on the target database before the load and commits immediately, e.g. DELETE FROM target WHERE dt &lt; '2027-01-01'.</div>
 </div>
 
 <div class="field">
@@ -28,7 +28,7 @@
         <label for="rangeCondition" th:text="#{etl.rangeCondition}">Range condition</label>
         <input type="text" class="input" id="rangeCondition" name="rangeCondition"
                maxlength="1000" th:value="${task.rangeCondition}">
-        <div class="help" th:text="#{etl.rangeCondition.hint}">Required for range overwrite; raw SQL after WHERE, e.g. dt &gt;= '2026-01-01'.</div>
+        <div class="help" th:text="#{etl.rangeCondition.hint}">Required for range overwrite; raw SQL after WHERE, e.g. dt &gt;= '2027-01-01'.</div>
     </div>
     <div class="field" data-role="resume-group" th:hidden="${!resumeApplicable}">
         <label for="resumeKeyColumn" th:text="#{etl.resumeKey}">Resume key</label>

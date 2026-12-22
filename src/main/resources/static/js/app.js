@@ -570,6 +570,15 @@
     }
     modal.classList.toggle('open', open);
     modal.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (!open) {
+      // Let a modal-specific controller stop polling / cancel background work when the
+      // generic close button, mask or Esc closes the dialog.
+      try {
+        modal.dispatchEvent(new CustomEvent('jync:modal-closed'));
+      } catch (ignored) {
+        // Very old browsers without CustomEvent constructor: close still works.
+      }
+    }
     // 弹窗自己可滚动，锁住背景避免两层滚动条打架
     document.body.style.overflow = open ? 'hidden' : '';
     if (open) {
