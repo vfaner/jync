@@ -17,7 +17,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     @Transactional
     @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true,
             flushAutomatically = true)
-    @Query("update EtlTask t set t.enabled = :enabled, t.updatedAt = :now where t.id = :id")
+    @Query("update EtlTask t set t.enabled = :enabled, t.updatedAt = :now, " + "t.optVersion = coalesce(t.optVersion, 0) + 1 where t.id = :id")
     int updateEnabled(@Param("id") Long id, @Param("enabled") boolean enabled,
                       @Param("now") java.time.Instant now);
 

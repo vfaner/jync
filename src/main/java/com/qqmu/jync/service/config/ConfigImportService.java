@@ -540,7 +540,15 @@ public class ConfigImportService {
                                         "error.etl.workflow.http.disabled");
                             }
                             entity.setTaskId(EtlWorkflowNode.NO_TASK);
-                            validateBuiltInNode(kind, node);
+                            Long scriptConnection = map(databaseIds, node.scriptConnectionId());
+                            boolean sqlKind = kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
+                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL;
+                            DatabaseConfig connection = sqlKind && scriptConnection != null
+                                    ? databaseConfigs.findById(scriptConnection).orElse(null)
+                                    : null;
+                            validateBuiltInNode(kind, node,
+                                    connection == null ? null : connection.effectiveType());
                             if (kind == com.qqmu.jync.model.EtlWorkflowNodeKind.HTTP
                                     && alertConfigService != null) {
                                 try {
@@ -554,24 +562,23 @@ public class ConfigImportService {
                                 }
                             }
                             entity.setConditionExpr(node.conditionExpr());
-                            Long scriptConnection = map(databaseIds, node.scriptConnectionId());
-                            boolean sqlKind = kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SCRIPT
-                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
-                                    || kind == com.qqmu.jync.model.EtlWorkflowNodeKind.WAIT_UNTIL;
-                            if (sqlKind && scriptConnection != null) {
+                            if (sqlKind && connection != null
+                                    && connection.effectiveType()
+                                        == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
                                 // The editor refuses a native Mongo connection for SCRIPT
                                 // (no JDBC behind it); a hand-edited package must not slip
                                 // past that and fail on every run instead.
-                                DatabaseConfig connection = databaseConfigs
-                                        .findById(scriptConnection).orElse(null);
-                                if (connection != null && connection.effectiveType()
-                                        == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
-                                    throw new ConfigPackageException(
-                                            "error.config.import.workflowNodeInvalid");
-                                }
+                                throw new ConfigPackageException(
+                                        "error.config.import.workflowNodeInvalid");
                             }
                             entity.setScriptConnectionId(sqlKind ? scriptConnection : null);
                             entity.setScriptSql(sqlKind ? node.scriptSql() : null);
+                            entity.setVarName(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SET_VAR
+                                            ? node.variableName() : null);
+                            entity.setVarValue(
+                                    kind == com.qqmu.jync.model.EtlWorkflowNodeKind.SET_VAR
+                                            ? node.variableValue() : null);
                             entity.setQueryOutputName(
                                     kind == com.qqmu.jync.model.EtlWorkflowNodeKind.QUERY
                                             ? node.queryOutputName() : null);
@@ -1113,7 +1120,8 @@ public class ConfigImportService {
      */
     private static void validateBuiltInNode(
             com.qqmu.jync.model.EtlWorkflowNodeKind kind,
-            ConfigPackageDtos.EtlWorkflowNodeDto node) {
+            ConfigPackageDtos.EtlWorkflowNodeDto node,
+            com.qqmu.jync.model.DatabaseType dialect) {
         boolean invalid = switch (kind) {
             // 500 matches the condition_expr column; the editor input caps it the same way.
             case CONDITION -> blank(node.conditionExpr())
@@ -1126,7 +1134,7 @@ public class ConfigImportService {
                     || blank(node.scriptSql())
                     || node.scriptSql().length() > 100_000
                     || !com.qqmu.jync.service.etl.EtlWorkflowNodeActions
-                            .isReadOnlyQuery(node.scriptSql())
+                            .isReadOnlyQuery(node.scriptSql(), dialect)
                     || (node.queryOutputName() != null && !node.queryOutputName().isBlank()
                         && !node.queryOutputName().matches("[A-Za-z_][A-Za-z0-9_]{0,63}"));
             case WAIT -> node.delaySeconds() == null
@@ -1135,7 +1143,7 @@ public class ConfigImportService {
                     || blank(node.scriptSql())
                     || node.scriptSql().length() > 100_000
                     || !com.qqmu.jync.service.etl.EtlWorkflowNodeActions
-                            .isReadOnlyQuery(node.scriptSql())
+                            .isReadOnlyQuery(node.scriptSql(), dialect)
                     || blank(node.conditionExpr())
                     || node.conditionExpr().length() > 500
                     || !validCondition(node)
@@ -1158,6 +1166,11 @@ public class ConfigImportService {
                         && node.httpAssertPath().length() > 256)
                     || (node.httpAssertValue() != null
                         && node.httpAssertValue().length() > 512);
+            case SET_VAR -> node.variableName() == null
+                    || !node.variableName().matches("[A-Za-z_][A-Za-z0-9_]{0,63}")
+                    || node.variableValue() == null
+                    || node.variableValue().isBlank()
+                    || node.variableValue().length() > 4_000;
             case NOTIFY -> blank(node.notifyMessage())
                     || node.notifyMessage().length() > 4_000
                     || (node.notifyFormat() != null && !node.notifyFormat().isBlank()

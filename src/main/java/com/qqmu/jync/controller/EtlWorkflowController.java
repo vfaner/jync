@@ -181,6 +181,8 @@ public class EtlWorkflowController {
             entry.put("httpExtractPath", node.getHttpExtractPath());
             entry.put("httpAssertPath", node.getHttpAssertPath());
             entry.put("httpAssertValue", node.getHttpAssertValue());
+            entry.put("variableName", node.getVarName());
+            entry.put("variableValue", node.getVarValue());
             entry.put("httpHeadersSet", node.getHttpHeadersEnc() != null);
             entry.put("notifyMessage", node.getNotifyMessage());
             entry.put("notifyFormat", node.getNotifyFormat());
@@ -266,6 +268,7 @@ public class EtlWorkflowController {
         int http = 0;
         int wait = 0;
         int notify = 0;
+        int variable = 0;
         for (com.qqmu.jync.model.EtlWorkflowNodeKind kind : kinds) {
             switch (kind) {
                 case TASK -> task++;
@@ -276,18 +279,20 @@ public class EtlWorkflowController {
                 // WAIT_UNTIL shares the wait slot in the audit summary so its nodes are
                 // included in the total instead of silently disappearing from the count.
                 case WAIT, WAIT_UNTIL -> wait++;
+                case SET_VAR -> variable++;
                 case NOTIFY -> notify++;
             }
         }
-        return counts(task, condition, script, query, http, wait, notify);
+        return counts(task, condition, script, query, http, wait, notify, variable);
     }
 
     private static String[] counts(int task, int condition, int script, int query, int http,
-                                   int wait, int notify) {
-        int total = task + condition + script + query + http + wait + notify;
+                                   int wait, int notify, int variable) {
+        int total = task + condition + script + query + http + wait + notify + variable;
         return new String[]{String.valueOf(total), String.valueOf(task),
                 String.valueOf(condition), String.valueOf(script), String.valueOf(query),
-                String.valueOf(http), String.valueOf(wait), String.valueOf(notify)};
+                String.valueOf(http), String.valueOf(wait), String.valueOf(notify),
+                String.valueOf(variable)};
     }
 
     @PostMapping("/{id}/delete")
@@ -1279,6 +1284,12 @@ public class EtlWorkflowController {
             } catch (RuntimeException ignored) {
                 // Fall through to the generic rendering below.
             }
+        }
+        String varPrefix = "wf.node.var.result:";
+        if (detail.startsWith(varPrefix)) {
+            String name = detail.substring(varPrefix.length());
+            return messages.getMessage("wf.node.var.result", new Object[]{name},
+                    LocaleContextHolder.getLocale());
         }
         String reusedPrefix = "wf.node.reused:";
         if (detail.startsWith(reusedPrefix)) {

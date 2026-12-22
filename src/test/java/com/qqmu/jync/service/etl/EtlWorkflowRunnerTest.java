@@ -1217,6 +1217,99 @@ class EtlWorkflowRunnerTest {
     }
 
     @Test
+    void aSetVarNodeExpandsItsTemplateAndExposesTheVariable() {
+        EtlWorkflowNode set = builtin(1L, EtlWorkflowNodeKind.SET_VAR, null);
+        set.setVarName("target");
+        set.setVarValue("orders-${workflow}");
+        graph(List.of(set), List.of());
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        EtlWorkflowNodeRun row = nodeRunStore.get(0);
+        assertThat(row.getDetail()).isEqualTo("wf.node.var.result:target");
+        assertThat(row.getOutputVars()).contains("\"target\":\"orders-wf\"");
+    }
+
+    @Test
+    void aTaskNodeThatNeverRanDoesNotLinkAnEarlierEtlRun() {
+        graph(List.of(node(1L, 10L)), List.of());
+        when(guard.tryAcquireForRunningWorkflow(10L)).thenReturn(false);
+        EtlRun stale = new EtlRun();
+        stale.setId(99L);
+        when(etlRuns.findFirstByEtlTaskIdOrderByIdDesc(10L))
+                .thenReturn(Optional.of(stale));
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore.get(0).getEtlRunId()).isNull();
+        verify(taskService, org.mockito.Mockito.never()).execute(anyLong(), any());
+    }
+
+    @Test
+    void aWaitUntilNodeToleratesATransientPollErrorUntilTheConditionHolds() throws Exception {
+        EtlWorkflowNode poll = builtin(1L, EtlWorkflowNodeKind.WAIT_UNTIL, null);
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("SELECT status FROM t");
+        poll.setConditionExpr("var.status == \"READY\"");
+        poll.setDelaySeconds(1);
+        poll.setTimeoutSeconds(5);
+        graph(List.of(poll), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        AtomicInteger polls = new AtomicInteger();
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenAnswer(invocation -> {
+                    if (polls.incrementAndGet() == 1) {
+                        throw new java.sql.SQLException("connection reset", "08S01");
+                    }
+                    return new EtlWorkflowNodeActions.QueryResult("READY",
+                            Map.of("status", "READY"), 1);
+                });
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.SUCCESS);
+        assertThat(polls.get()).isEqualTo(2);
+        assertThat(nodeRunStore.get(0).getOutputVars()).contains("\"status\":\"READY\"");
+        verify(actions, org.mockito.Mockito.times(2)).runQuery(
+                org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void aWaitUntilNodeFailsImmediatelyOnANonTransientPollError() throws Exception {
+        EtlWorkflowNode poll = builtin(1L, EtlWorkflowNodeKind.WAIT_UNTIL, null);
+        poll.setScriptConnectionId(5L);
+        poll.setScriptSql("SELECT status FROM missing_table");
+        poll.setConditionExpr("var.status == \"READY\"");
+        poll.setDelaySeconds(1);
+        poll.setTimeoutSeconds(5);
+        graph(List.of(poll), List.of());
+        EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
+        when(actions.runQuery(org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenThrow(new java.sql.SQLSyntaxErrorException("table missing", "42S02"));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "nodeActions", actions);
+
+        EtlWorkflowRun run = runner.start(workflow(), "MANUAL");
+
+        assertThat(run.getStatus()).isEqualTo(EtlWorkflowRunStatus.FAILED);
+        assertThat(nodeRunStore.get(0).getErrorMessage()).contains("table missing");
+        verify(actions, org.mockito.Mockito.times(1)).runQuery(
+                org.mockito.ArgumentMatchers.eq(poll), anyLong(), any(),
+                org.mockito.ArgumentMatchers.nullable(EtlConnectionProvider.class),
+                org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     void aWaitUntilNodeTimesOutWithoutPollingAgainAfterTheDeadline() throws Exception {
         EtlWorkflowNode poll = builtin(1L, EtlWorkflowNodeKind.WAIT_UNTIL, null);
         poll.setScriptConnectionId(5L);
@@ -1296,7 +1389,7 @@ class EtlWorkflowRunnerTest {
         taskRun.setRowsRead(7L);
         taskRun.setAffectedRows(3);
         when(etlRuns.findFirstByEtlTaskIdOrderByIdDesc(10L))
-                .thenReturn(Optional.of(taskRun));
+                .thenReturn(Optional.empty(), Optional.of(taskRun));
         when(etlRuns.findAllById(any())).thenReturn(List.of(taskRun));
         EtlWorkflowNodeActions actions = mock(EtlWorkflowNodeActions.class);
         when(actions.runQuery(org.mockito.ArgumentMatchers.eq(query), anyLong(), any(),

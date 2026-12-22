@@ -81,7 +81,7 @@ public class CdcBudgetEscalation {
         }
     };
 
-    private record State(long rows, long bytes, int escalations) {
+    private record State(long rows, long bytes, int escalations, long totalEscalations) {
     }
 
     private final HeapProbe heap;
@@ -196,7 +196,7 @@ public class CdcBudgetEscalation {
         long configuredRows = Math.max(0L, properties.getCdc().getMaxTransactionRows());
         long configuredBytes = Math.max(0L, properties.getCdc().getMaxTransactionBytes());
         State state = states.computeIfAbsent(projectId,
-                ignored -> new State(configuredRows, configuredBytes, 0));
+                ignored -> new State(configuredRows, configuredBytes, 0, 0));
         if (state.escalations() >= MAX_ESCALATIONS) {
             log.warn("CDC transaction buffer for project {} stays at rows {}, bytes {}: the"
                             + " limit was already raised {} times without a successful commit",
@@ -296,7 +296,8 @@ public class CdcBudgetEscalation {
         }
 
         int attempt = state.escalations() + 1;
-        states.put(projectId, new State(newRows, newBytes, attempt));
+        states.put(projectId, new State(newRows, newBytes, attempt,
+                state.totalEscalations() + 1));
         log.warn("CDC transaction buffer for project {} raised: rows {} -> {}, bytes {} -> {}"
                         + " (escalation {}/{}; heap share {}% = {} byte(s); {} byte(s) free;"
                         + " observed {} row(s) / {} byte(s), avg {} byte(s)/row); replaying"
@@ -343,7 +344,8 @@ public class CdcBudgetEscalation {
      */
     void committed(long projectId) {
         states.computeIfPresent(projectId,
-                (ignored, state) -> new State(state.rows(), state.bytes(), 0));
+                (ignored, state) -> new State(state.rows(), state.bytes(), 0,
+                        state.totalEscalations()));
     }
 
     /** Releases the project's override when its consumer stops; a restart starts fresh. */
@@ -369,6 +371,7 @@ public class CdcBudgetEscalation {
         status.put("effectiveBytes", effectiveBytes);
         status.put("effectiveBytesLabel", humanBytes(effectiveBytes));
         status.put("escalations", state != null ? state.escalations() : 0);
+        status.put("totalEscalations", state != null ? state.totalEscalations() : 0);
         status.put("maxEscalations", MAX_ESCALATIONS);
         status.put("autoEscalate", properties.getCdc().isAutoEscalateTooLarge());
         int heapPercent = heapSharePercent(properties);

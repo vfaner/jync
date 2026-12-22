@@ -116,7 +116,7 @@
                         <p class="help" th:text="#{alert.completion.help}">
                             Off by default; only actions with a definite end are notified.
                         </p>
-                        <!--/* 与告警分类一致：五个独立开关在宽屏上排成多列，窄屏自动回单列；
+                        <!--/* 与告警分类一致：独立开关在宽屏上排成多列，窄屏自动回单列；
                                一条一行会把卡片拉得过高。 */-->
                         <div class="cat-grid">
                             <div class="field">
@@ -124,7 +124,10 @@
                                     <input type="checkbox" name="completionEvents" value="BASELINE_DONE"
                                            th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'BASELINE_DONE')}">
                                     <span class="track"></span>
-                                    <span class="switch-text"><strong th:text="#{openapi.event.project.baseline.done}">Baseline done</strong></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.project.baseline.done}">Baseline done</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.baseline}">Baseline notice</span>
+                                    </span>
                                 </label>
                             </div>
                             <div class="field">
@@ -132,7 +135,21 @@
                                     <input type="checkbox" name="completionEvents" value="ETL_RUN_FINISHED"
                                            th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'ETL_RUN_FINISHED')}">
                                     <span class="track"></span>
-                                    <span class="switch-text"><strong th:text="#{openapi.event.etl.run.finished}">ETL run finished</strong></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.etl.run.finished}">ETL run finished</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.etl}">ETL task notice</span>
+                                    </span>
+                                </label>
+                            </div>
+                            <div class="field">
+                                <label class="switch">
+                                    <input type="checkbox" name="completionEvents" value="ETL_BATCH_RUN_FINISHED"
+                                           th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'ETL_BATCH_RUN_FINISHED')}">
+                                    <span class="track"></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.etl.batch.run.finished}">ETL batch run finished</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.etlBatch}">ETL batch notice</span>
+                                    </span>
                                 </label>
                             </div>
                             <div class="field">
@@ -140,7 +157,10 @@
                                     <input type="checkbox" name="completionEvents" value="WORKFLOW_RUN_FINISHED"
                                            th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'WORKFLOW_RUN_FINISHED')}">
                                     <span class="track"></span>
-                                    <span class="switch-text"><strong th:text="#{openapi.event.workflow.run.finished}">Workflow run finished</strong></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.workflow.run.finished}">Workflow run finished</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.workflow}">Workflow notice</span>
+                                    </span>
                                 </label>
                             </div>
                             <div class="field">
@@ -148,7 +168,10 @@
                                     <input type="checkbox" name="completionEvents" value="PROJECT_RUN_FINISHED"
                                            th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'PROJECT_RUN_FINISHED')}">
                                     <span class="track"></span>
-                                    <span class="switch-text"><strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.project.run.finished}">Project cycle finished</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.project}">Sync cycle notice</span>
+                                    </span>
                                 </label>
                             </div>
                             <div class="field">
@@ -156,7 +179,10 @@
                                     <input type="checkbox" name="completionEvents" value="MIGRATION_RUN_FINISHED"
                                            th:checked="${form.completionEvents != null and #lists.contains(form.completionEvents, 'MIGRATION_RUN_FINISHED')}">
                                     <span class="track"></span>
-                                    <span class="switch-text"><strong th:text="#{openapi.event.migration.run.finished}">Migration run finished</strong></span>
+                                    <span class="switch-text">
+                                        <strong th:text="#{openapi.event.migration.run.finished}">Migration run finished</strong>
+                                        <span class="help" th:text="#{alert.completion.desc.migration}">Migration notice</span>
+                                    </span>
                                 </label>
                             </div>
                         </div>
@@ -177,18 +203,23 @@
                         <div class="help" th:text="#{alert.categoriesHelp}">
                             Only the checked categories are evaluated and notified.
                         </div>
-                        <!--/* 分类多且彼此独立，一列一行的开关清单在宽屏上拉出很长一屏；
-                               桌面按可用宽度排成多列，窄屏自动回到单列。 */-->
-                        <div class="cat-grid">
-                            <div class="field" th:each="c : ${categories}">
-                                <label class="switch">
-                                    <input type="checkbox" name="categories" th:value="${c.name()}"
-                                           th:checked="${#lists.contains(form.categories, c.name())}">
-                                    <span class="track"></span>
-                                    <span class="switch-text">
-                                        <strong th:text="${#messages.msg(c.messageKey())}">Category</strong>
-                                    </span>
-                                </label>
+                        <!--/* 分类多且彼此独立，按同步 / CDC / ETL / 迁移 / 基础设施分组，
+                               组内宽屏多列、窄屏单列，每个分类带一行短说明。 */-->
+                        <div class="cat-group" th:each="g : ${categoryGroups}">
+                            <h3 class="cat-group-title"
+                                th:text="${#messages.msg(g['group'].messageKey())}">Sync</h3>
+                            <div class="cat-grid">
+                                <div class="field" th:each="c : ${g['categories']}">
+                                    <label class="switch">
+                                        <input type="checkbox" name="categories" th:value="${c.name()}"
+                                               th:checked="${#lists.contains(form.categories, c.name())}">
+                                        <span class="track"></span>
+                                        <span class="switch-text">
+                                            <strong th:text="${#messages.msg(c.messageKey())}">Category</strong>
+                                            <span class="help" th:text="${#messages.msg(c.descriptionKey())}">Description</span>
+                                        </span>
+                                    </label>
+                                </div>
                             </div>
                         </div>
                     </div>

@@ -126,18 +126,27 @@ public class MigrationRunStore {
         });
         updateTaskSummary(taskId, finishedAt, status == MigrationRunStatus.SUCCESS,
                 summary(status, result));
-        publishRunFinished(taskId, runId, status == MigrationRunStatus.SUCCESS);
+        publishRunFinished(taskId, runId, status == MigrationRunStatus.SUCCESS, result);
     }
 
     /** A run-lifecycle fact for the Open API and the completion notices; never fatal. */
-    private void publishRunFinished(Long taskId, Long runId, boolean success) {
+    private void publishRunFinished(Long taskId, Long runId, boolean success,
+                                    MigrationRunResult result) {
         if (openApiEvents == null) {
             return;
         }
         try {
+            java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+            if (result != null) {
+                data.put("indicesTotal", result.indicesTotal());
+                data.put("indicesSucceeded", result.indicesSucceeded());
+                data.put("indicesFailed", result.indicesFailed());
+                data.put("documentsRead", result.documentsRead());
+                data.put("documentsWritten", result.documentsWritten());
+            }
             openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
                     com.qqmu.jync.service.openapi.OpenApiEvent.MIGRATION_RUN_FINISHED,
-                    "migration-task", taskId, runId, success, java.util.Map.of()));
+                    "migration-task", taskId, runId, success, data));
         } catch (RuntimeException e) {
             log.warn("Could not publish the migration run-finished event for run {}: {}",
                     runId, e.toString());
@@ -169,7 +178,7 @@ public class MigrationRunStore {
         }
         updateTaskSummary(taskId, finishedAt, false,
                 summary == null || summary.isBlank() ? "FAILED" : "FAILED " + summary);
-        publishRunFinished(taskId, runId, false);
+        publishRunFinished(taskId, runId, false, null);
     }
 
     /**

@@ -244,6 +244,8 @@ sync:
     script-timeout-seconds: 300
     # HTTP node request timeout (seconds); 0 skips the request timeout (60s safety wait).
     http-timeout-seconds: 30
+    # A RUNNING workflow with no node progress for this long raises WORKFLOW_STUCK; 0 disables.
+    workflow-stuck-ms: 1800000
     # Rows per commit on the ETL APPEND fast paths (PG COPY / SQL Server bulk / MySQL LOAD DATA /
     # IoTDB multi-row INSERT). A larger segment cuts commits, COPY calls and progress writes;
     # resumable runs checkpoint after each committed segment. 0 falls back to sync.batch-size.

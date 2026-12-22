@@ -1727,6 +1727,14 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
 
     /** XA ROLLBACK: discard exactly what this branch buffered; it will never commit. */
     private void rollbackXaBranch(String sql, EventHeaderV4 header) {
+        if (!xaPrepared && !xaBranchOpen) {
+            // A rollback for a branch prepared before this stream started has no buffered
+            // rows of ours. Do not clear a buffer that may belong to another transaction;
+            // only advance when nothing is pending.
+            log.debug("Ignoring XA ROLLBACK for an unobserved branch: {}", sql);
+            advancePastAutonomousDdl(header);
+            return;
+        }
         requirePreparedBranch("XA ROLLBACK", sql);
         clearBuffer();
         clearXaState();

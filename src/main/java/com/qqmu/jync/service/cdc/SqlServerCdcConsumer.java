@@ -1840,6 +1840,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
         lastDiscoveryAtMs = now;
         cachedCaptureInstances = discoverCaptureInstances(conn);
+        // Sample once per consumer run (cleanupRetentionMinutes caches its answer): the alert
+        // collector compares the watermark lag against it to warn before cleanup purges rows
+        // the consumer has not read yet.
+        long retentionMinutes = cleanupRetentionMinutes(conn);
+        if (retentionMinutes > 0) {
+            stats.recordCdcCleanupRetentionMinutes(retentionMinutes);
+        }
         return cachedCaptureInstances;
     }
 

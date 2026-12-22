@@ -17,7 +17,7 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
     @Transactional
     @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true,
             flushAutomatically = true)
-    @Query("update EtlBatch b set b.enabled = :enabled, b.updatedAt = :now where b.id = :id")
+    @Query("update EtlBatch b set b.enabled = :enabled, b.updatedAt = :now, " + "b.optVersion = coalesce(b.optVersion, 0) + 1 where b.id = :id")
     int updateEnabled(@Param("id") Long id, @Param("enabled") boolean enabled,
                       @Param("now") java.time.Instant now);
 

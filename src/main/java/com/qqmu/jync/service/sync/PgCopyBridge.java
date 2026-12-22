@@ -51,6 +51,15 @@ import com.qqmu.jync.service.connection.DriverShim;
  */
 public final class PgCopyBridge {
 
+    /** Daemon scheduler cancelling COPY streams whose per-task deadline expires. */
+    private static final java.util.concurrent.ScheduledExecutorService COPY_TIMEOUTS =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "jync-pg-copy-timeout");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+
     /** Driver prefixes whose {@code core.BaseConnection} / {@code copy.CopyManager} we bridge. */
     private static final List<String> DRIVER_PREFIXES = List.of(
             "org.postgresql", "com.kingbase8", "com.highgo.jdbc",
@@ -549,13 +558,50 @@ public final class PgCopyBridge {
         private final byte[] chunk = new byte[COPY_CHUNK_BYTES];
         private int used;
         private boolean ended;
+        private volatile boolean timedOut;
+        private volatile java.util.concurrent.ScheduledFuture<?> timeoutTask;
 
         private CopyStream(Handles handles, Object copyIn) {
             this.handles = handles;
             this.copyIn = copyIn;
         }
 
+        private void armTimeout(int timeoutSeconds) {
+            if (timeoutSeconds <= 0) {
+                return;
+            }
+            timeoutTask = COPY_TIMEOUTS.schedule(() -> {
+                timedOut = true;
+                cancelActive();
+            }, timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
+        }
+
+        private void cancelTimeout() {
+            java.util.concurrent.ScheduledFuture<?> task = timeoutTask;
+            timeoutTask = null;
+            if (task != null) {
+                task.cancel(false);
+            }
+        }
+
+        private void cancelActive() {
+            try {
+                if (Boolean.TRUE.equals(invoke(handles.isActive, copyIn))) {
+                    invoke(handles.cancelCopy, copyIn);
+                }
+            } catch (Exception ignored) {
+                // The copy already ended or the connection is broken.
+            }
+        }
+
+        private void checkTimeout() throws Exception {
+            if (timedOut) {
+                throw new java.sql.SQLTimeoutException("COPY timed out");
+            }
+        }
+
         public void write(byte[] data, int offset, int length) throws Exception {
+            checkTimeout();
             if (length >= chunk.length) {
                 flushChunk();
                 // Honour the same 256 KiB slice bound on the direct path: one huge
@@ -578,6 +624,7 @@ public final class PgCopyBridge {
 
         private void flushChunk() throws Exception {
             if (used > 0) {
+                checkTimeout();
                 invoke(handles.writeToCopy, copyIn, chunk, 0, used);
                 used = 0;
             }
@@ -585,7 +632,9 @@ public final class PgCopyBridge {
 
         /** Finishes the COPY and returns the server-reported row count. */
         public long end() throws Exception {
+            cancelTimeout();
             flushChunk();
+            checkTimeout();
             long rows = (Long) invoke(handles.endCopy, copyIn);
             ended = true;
             return rows;
@@ -593,21 +642,21 @@ public final class PgCopyBridge {
 
         @Override
         public void close() {
+            cancelTimeout();
             if (ended) {
                 return;
             }
-            try {
-                if (Boolean.TRUE.equals(invoke(handles.isActive, copyIn))) {
-                    invoke(handles.cancelCopy, copyIn);
-                }
-            } catch (Exception ignored) {
-                // The connection is already failed or copying is not active.
-            }
+            cancelActive();
         }
     }
 
     /** Opens a CSV COPY stream for incremental writes; always finish with end() or close(). */
     public static CopyStream openCsv(Connection conn, String sql) throws Exception {
+        return openCsv(conn, sql, 0);
+    }
+
+    public static CopyStream openCsv(Connection conn, String sql, int timeoutSeconds)
+            throws Exception {
         Handles h = handlesFor(conn);
         if (h == null) {
             throw new SQLException("COPY is not supported by this target driver");
@@ -615,7 +664,9 @@ public final class PgCopyBridge {
         Object pgConn = conn.unwrap(h.baseConnection);
         Object manager = construct(h.newManager, pgConn);
         Object copyIn = invoke(h.copyIn, manager, sql);
-        return new CopyStream(h, copyIn);
+        CopyStream stream = new CopyStream(h, copyIn);
+        stream.armTimeout(timeoutSeconds);
+        return stream;
     }
     /** Streams CSV lines through {@code COPY ... FROM STDIN CSV}; returns the row count. */
     public static long copyInCsv(Connection conn, String sql, Iterable<byte[]> lines) throws Exception {

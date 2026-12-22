@@ -77,6 +77,7 @@ class JavaKeyLiteralsExistInBothBundlesTest {
     private static final Set<String> WEBHOOK_EVENT_NAMES = Set.of(
             "project.run.finished",
             "etl.run.finished",
+            "etl.batch.run.finished",
             "workflow.run.finished",
             "project.baseline.done",
             "migration.run.finished");

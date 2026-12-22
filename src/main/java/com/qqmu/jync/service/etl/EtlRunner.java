@@ -1890,7 +1890,13 @@ public class EtlRunner {
         // re-insert already-copied rows.
         try {
             if (!copyBroken) {
-                try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(target, copySql)) {
+                int copyTimeout = properties.getCopyTimeoutSeconds();
+                int taskTimeout = taskTimeout(task);
+                int effectiveCopyTimeout = taskTimeout > 0 && copyTimeout > 0
+                        ? Math.min(taskTimeout, copyTimeout)
+                        : (taskTimeout > 0 ? taskTimeout : copyTimeout);
+                try (PgCopyBridge.CopyStream copy = PgCopyBridge.openCsv(target, copySql,
+                        effectiveCopyTimeout)) {
                     if (binaryCopy) {
                         copy.write(PgCopyBinaryRenderer.HEADER, 0,
                                 PgCopyBinaryRenderer.HEADER.length);

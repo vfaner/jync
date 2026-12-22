@@ -698,4 +698,34 @@ class EtlBatchRunTest {
         task.setBatchId(5L);
         return task;
     }
+    @Test
+    void aSuccessfulRunPublishesOneBatchCompletionEventWithSummary() {
+        stubBatchAndMembers(List.of(member(1L), member(2L)));
+        when(taskService.executeWithin(anyLong(), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(3, 2), EtlRunResult.success(4, 3));
+
+        service.execute(5L);
+
+        ArgumentCaptor<Object> published = ArgumentCaptor.forClass(Object.class);
+        verify(events).publishEvent(published.capture());
+        assertThat(published.getValue())
+                .isInstanceOf(com.qqmu.jync.service.openapi.OpenApiEvent.class);
+        com.qqmu.jync.service.openapi.OpenApiEvent event =
+                (com.qqmu.jync.service.openapi.OpenApiEvent) published.getValue();
+        assertThat(event.type())
+                .isEqualTo(com.qqmu.jync.service.openapi.OpenApiEvent.ETL_BATCH_RUN_FINISHED);
+        assertThat(event.entityType()).isEqualTo("etl-batch");
+        assertThat(event.entityId()).isEqualTo(5L);
+        assertThat(event.success()).isTrue();
+        assertThat(event.data())
+                .containsEntry("members", 2)
+                .containsEntry("ok", 2)
+                .containsEntry("failed", 0)
+                .containsEntry("skipped", 0)
+                .containsEntry("rowsRead", 7L)
+                .containsEntry("rowsWritten", 5L)
+                .containsEntry("trigger", "MANUAL");
+        assertThat(event.data().get("batchRunId")).isNotNull();
+    }
+
 }

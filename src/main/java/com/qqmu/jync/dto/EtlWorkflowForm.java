@@ -48,7 +48,7 @@ public class EtlWorkflowForm {
         private Integer y;
         /** Retries after the first failure (0..10); clamped by the service on save. */
         private Integer retry;
-        /** TASK (default), CONDITION, SCRIPT, HTTP or NOTIFY. */
+        /** TASK (default) or a built-in kind: CONDITION, SET_VAR, SCRIPT, QUERY, WAIT, WAIT_UNTIL, HTTP or NOTIFY. */
         private String kind;
         /** CONDITION expression, e.g. {@code rowsWritten > 0}. */
         private String conditionExpr;
@@ -62,6 +62,9 @@ public class EtlWorkflowForm {
         private Integer delaySeconds;
         /** WAIT_UNTIL total timeout in seconds. */
         private Integer timeoutSeconds;
+        /** SET_VAR variable name and template value. */
+        private String variableName;
+        private String variableValue;
         /** Skip node execution and treat it as success. */
         private Boolean bypassed;
         /** HTTP node: request method. */

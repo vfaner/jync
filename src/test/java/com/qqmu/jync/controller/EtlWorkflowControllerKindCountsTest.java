@@ -29,6 +29,19 @@ class EtlWorkflowControllerKindCountsTest {
     }
 
     @Test
+    void setVarNodesAreIncludedInTheSaveAuditSummary() {
+        EtlWorkflowForm.Node setVar = new EtlWorkflowForm.Node();
+        setVar.setKind("SET_VAR");
+        EtlWorkflowForm.Node task = new EtlWorkflowForm.Node();
+        task.setKind("TASK");
+
+        String[] counts = EtlWorkflowController.kindCounts(List.of(setVar, task));
+
+        assertThat(counts[0]).as("total").isEqualTo("2");
+        assertThat(counts[8]).as("variable").isEqualTo("1");
+    }
+
+    @Test
     void waitUntilEntitiesAreCountedForDuplicateAndImportAuditsToo() {
         EtlWorkflowNode wait = new EtlWorkflowNode();
         wait.setKind(EtlWorkflowNodeKind.WAIT);

@@ -1211,6 +1211,17 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void xaRollbackForABranchPreparedBeforeTheStreamDoesNotClearBufferedRows() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("XA ROLLBACK 'branchOld'");
+        xid(500L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts()).hasSize(1);
+    }
+
+    @Test
     void ddlWhileABranchIsPreparedIsFatal() {
         // 被跟踪表的 DDL 会 invalidate 缓存并 clearBuffer —— 已准备分支的行就躺在这个
         // buffer 里,清掉之后它提交时无事可 flush(源端已提交、目标端永久缺失)。

@@ -92,6 +92,10 @@
                     <span class="badge badge-warn" th:text="#{wf.kind.CONDITION}">Condition</span>
                     <span class="wf-palette-desc" th:text="#{wf.kind.CONDITION.desc}">Branch on upstream metrics</span>
                 </li>
+                <li draggable="true" data-kind="SET_VAR" th:title="#{wf.kind.setVarHint}">
+                    <span class="badge badge-info" th:text="#{wf.kind.SET_VAR}">Set variable</span>
+                    <span class="wf-palette-desc" th:text="#{wf.kind.SET_VAR.desc}">Set a template variable</span>
+                </li>
                 <li draggable="true" data-kind="SCRIPT" th:if="${workflowScriptEnabled}"
                     th:title="#{wf.kind.scriptHint}">
                     <span class="badge badge-mute" th:text="#{wf.kind.SCRIPT}">Script</span>
@@ -340,6 +344,17 @@
                                     </ul>
                                 </details>
                             </div>
+                            <div class="field" id="wf-config-setvar" hidden>
+                                <label for="wf-node-var-name" th:text="#{wf.var.name}">Variable name</label>
+                                <input class="input mono" id="wf-node-var-name" maxlength="64"
+                                       placeholder="targetTable">
+                                <div class="help" th:text="#{wf.var.nameHint}">Letters, digits and underscores; starts with a letter or underscore.</div>
+                                <label for="wf-node-var-value" style="margin-top:10px"
+                                       th:text="#{wf.var.value}">Value template</label>
+                                <textarea class="input mono" id="wf-node-var-value" rows="4"
+                                          placeholder="${var.orderId}"></textarea>
+                                <div class="help" th:text="#{wf.var.valueHint}">Supports ${workflow} ${run} ${status} and ${var.name}.</div>
+                            </div>
                             <div class="field" id="wf-config-script" hidden>
                                 <label for="wf-node-script-conn" th:text="#{wf.script.connection}">Connection</label>
                                 <select class="input" id="wf-node-script-conn"
@@ -575,6 +590,7 @@
         query: /*[[#{wf.kind.QUERY}]]*/ 'Query',
         wait: /*[[#{wf.kind.WAIT}]]*/ 'Wait',
         waitUntil: /*[[#{wf.kind.WAIT_UNTIL}]]*/ 'Wait until',
+        setVar: /*[[#{wf.kind.SET_VAR}]]*/ 'Set variable',
         bypassed: /*[[#{wf.node.bypassed}]]*/ 'Bypassed',
         bypassHint: /*[[#{wf.node.bypassHint}]]*/ 'Skip execution and treat as succeeded',
         http: /*[[#{wf.kind.HTTP}]]*/ 'API / HTTP',

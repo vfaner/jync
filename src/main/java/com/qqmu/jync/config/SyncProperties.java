@@ -129,6 +129,13 @@ public class SyncProperties {
         private volatile int httpTimeoutSeconds = 30;
 
         /**
+         * How long a RUNNING workflow may go without node progress before WORKFLOW_STUCK is
+         * raised, in milliseconds; 0 disables the check. A long-running single node counts as
+         * no progress, so raise this if workflows legitimately run one node for longer.
+         */
+        private volatile long workflowStuckMs = 30 * 60_000L;
+
+        /**
          * Rows per commit on the APPEND fast paths (PostgreSQL COPY, SQL Server bulk). Those
          * paths are not resumable, so the only price of a larger segment is a larger replay
          * unit after a crash — while the payoff is proportionally fewer commits, COPY calls

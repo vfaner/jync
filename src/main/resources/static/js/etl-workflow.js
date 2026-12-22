@@ -60,6 +60,9 @@
   var retryInput = document.getElementById('wf-node-retry');
   var configRetry = document.getElementById('wf-config-retry');
   var configPoll = document.getElementById('wf-config-poll');
+  var configSetVar = document.getElementById('wf-config-setvar');
+  var varNameInput = document.getElementById('wf-node-var-name');
+  var varValueInput = document.getElementById('wf-node-var-value');
   var bypassedInput = document.getElementById('wf-node-bypassed');
   var pollExprInput = document.getElementById('wf-node-poll-expr');
   var pollExprStatus = document.getElementById('wf-poll-expr-status');
@@ -152,6 +155,8 @@
       queryOutputName: node.queryOutputName || 'value',
       delaySeconds: node.delaySeconds != null ? String(node.delaySeconds) : '5',
       timeoutSeconds: node.timeoutSeconds != null ? String(node.timeoutSeconds) : '300',
+      variableName: node.variableName || '',
+      variableValue: node.variableValue || '',
       bypassed: node.bypassed === true,
       httpMethod: node.httpMethod || 'POST',
       httpUrl: node.httpUrl || '',
@@ -295,6 +300,7 @@
     if (kind === 'QUERY') return labels.query || 'Query';
     if (kind === 'WAIT') return labels.wait || 'Wait';
     if (kind === 'WAIT_UNTIL') return labels.waitUntil || 'Wait until';
+    if (kind === 'SET_VAR') return labels.setVar || 'Set variable';
     if (kind === 'HTTP') return labels.http || 'API / HTTP';
     if (kind === 'NOTIFY') return labels.notify || 'Notify';
     return labels.task || 'ETL';
@@ -527,7 +533,7 @@
       kind.className = 'badge ' + (node.kind === 'CONDITION' ? 'badge-warn'
         : node.kind === 'SCRIPT' || node.kind === 'QUERY' ? 'badge-mute'
         : node.kind === 'WAIT' || node.kind === 'WAIT_UNTIL'
-          || node.kind === 'NOTIFY' || node.kind === 'HTTP'
+          || node.kind === 'NOTIFY' || node.kind === 'HTTP' || node.kind === 'SET_VAR'
           ? 'badge-info' : 'badge-brand');
       kind.textContent = node.kind && node.kind !== 'TASK'
         ? kindLabel(node.kind) : taskKindLabel(taskKinds[node.taskId]);
@@ -542,7 +548,7 @@
       }
       // A condition is deterministic; a retry budget there would do nothing.
       if (node.retry > 0 && node.kind !== 'CONDITION' && node.kind !== 'WAIT'
-          && node.kind !== 'WAIT_UNTIL') {
+          && node.kind !== 'WAIT_UNTIL' && node.kind !== 'SET_VAR') {
         var retryBadge = document.createElement('span');
         retryBadge.className = 'badge badge-info';
         retryBadge.style.marginLeft = '6px';
@@ -881,7 +887,7 @@
     if (bypassedInput) bypassedInput.checked = !!node.bypassed;
     if (configRetry) {
       var fixedRetry = node.kind === 'CONDITION' || node.kind === 'WAIT'
-        || node.kind === 'WAIT_UNTIL';
+        || node.kind === 'WAIT_UNTIL' || node.kind === 'SET_VAR';
       configRetry.hidden = fixedRetry;
       if (retryInput) {
         retryInput.disabled = fixedRetry;
@@ -900,6 +906,9 @@
     if (pollExprInput) pollExprInput.value = node.conditionExpr || '';
     if (pollIntervalInput) pollIntervalInput.value = node.delaySeconds || '5';
     if (pollTimeoutInput) pollTimeoutInput.value = node.timeoutSeconds || '300';
+    if (configSetVar) configSetVar.hidden = node.kind !== 'SET_VAR';
+    if (varNameInput) varNameInput.value = node.variableName || '';
+    if (varValueInput) varValueInput.value = node.variableValue || '';
     configHttp.hidden = node.kind !== 'HTTP';
     configNotify.hidden = node.kind !== 'NOTIFY';
     exprInput.value = node.conditionExpr || '';
@@ -1786,7 +1795,8 @@
     retryInput.addEventListener('change', function () {
       var node = selectedNode();
       if (!node) { return; }
-      if (node.kind === 'CONDITION' || node.kind === 'WAIT' || node.kind === 'WAIT_UNTIL') {
+      if (node.kind === 'CONDITION' || node.kind === 'WAIT' || node.kind === 'WAIT_UNTIL'
+          || node.kind === 'SET_VAR') {
         retryInput.value = '0';
         return;
       }
@@ -1820,6 +1830,7 @@
       if (!node) return;
       node.name = nodeNameInput.value;
       updateNodeTitle(node);
+      if (searchInput && searchInput.value.trim()) applySearch();
       touched();
     });
   }
@@ -1855,6 +1866,24 @@
       }
     });
   }
+    if (varNameInput) {
+      varNameInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'SET_VAR') {
+          node.variableName = varNameInput.value;
+          touched();
+        }
+      });
+    }
+    if (varValueInput) {
+      varValueInput.addEventListener('input', function () {
+        var node = selectedNode();
+        if (node && node.kind === 'SET_VAR') {
+          node.variableValue = varValueInput.value;
+          touched();
+        }
+      });
+    }
     if (queryOutputInput) {
       queryOutputInput.addEventListener('input', function () {
         var node = selectedNode();
@@ -2330,6 +2359,8 @@
       queryOutputName: src.queryOutputName || 'value',
       delaySeconds: src.delaySeconds || '5',
       timeoutSeconds: src.timeoutSeconds || '300',
+      variableName: src.variableName || '',
+      variableValue: src.variableValue || '',
       bypassed: !!src.bypassed,
       httpMethod: src.httpMethod || 'POST',
       httpUrl: src.httpUrl || '',
@@ -2370,6 +2401,8 @@
       queryOutputName: copy.queryOutputName,
       delaySeconds: copy.delaySeconds,
       timeoutSeconds: copy.timeoutSeconds,
+      variableName: copy.variableName,
+      variableValue: copy.variableValue,
       bypassed: copy.bypassed,
       httpMethod: copy.httpMethod,
       httpUrl: copy.httpUrl,
@@ -2522,6 +2555,8 @@
       queryOutputName: 'value',
       delaySeconds: (kind === 'WAIT' || kind === 'WAIT_UNTIL') ? '5' : '',
       timeoutSeconds: kind === 'WAIT_UNTIL' ? '300' : '',
+      variableName: '',
+      variableValue: '',
       bypassed: false,
       httpMethod: 'POST',
       httpUrl: '',
@@ -2555,6 +2590,8 @@
       queryOutputName: 'value',
       delaySeconds: '',
       timeoutSeconds: '',
+      variableName: '',
+      variableValue: '',
       bypassed: false,
       httpMethod: 'POST',
       httpUrl: '',
@@ -2996,6 +3033,9 @@
           }
         } else if (kind === 'WAIT') {
           out.delaySeconds = numberOrNull(node.delaySeconds);
+        } else if (kind === 'SET_VAR') {
+          out.variableName = node.variableName || '';
+          out.variableValue = node.variableValue || '';
         } else if (kind === 'HTTP') {
           out.httpMethod = node.httpMethod || 'POST';
           out.httpUrl = node.httpUrl || '';

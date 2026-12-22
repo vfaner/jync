@@ -36,6 +36,7 @@ import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.DatabaseConfig;
+import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlWorkflowNode;
 import com.qqmu.jync.service.DatabaseConfigService;
 import com.qqmu.jync.service.alert.AlertConfigService;
@@ -92,6 +93,8 @@ public class EtlWorkflowNodeActions {
      * as delivered.
      */
     private final java.util.Set<Long> sqlCancelRequested = ConcurrentHashMap.newKeySet();
+    /** Node runs inside runScript/runQuery before their statement is registered. */
+    private final java.util.Set<Long> activeSqlNodeRuns = ConcurrentHashMap.newKeySet();
     private final Map<Long, CompletableFuture<?>> runningHttp = new ConcurrentHashMap<>();
     /** Node run id -> response body stream being read, so cancel can close it too. */
     private final Map<Long, InputStream> runningBodies = new ConcurrentHashMap<>();
@@ -178,6 +181,9 @@ public class EtlWorkflowNodeActions {
                 ? new EtlConnections(dataSourceManager) : null;
         EtlConnectionProvider provider = sharedConnections != null
                 ? sharedConnections : owned;
+        if (nodeRunId != null) {
+            activeSqlNodeRuns.add(nodeRunId);
+        }
         try (Connection connection = provider.open(config);
              Statement statement = connection.createStatement()) {
             if (scriptTimeoutSeconds > 0) {
@@ -243,6 +249,10 @@ public class EtlWorkflowNodeActions {
                 }
             }
         } finally {
+            if (nodeRunId != null) {
+                activeSqlNodeRuns.remove(nodeRunId);
+                sqlCancelRequested.remove(nodeRunId);
+            }
             if (owned != null) {
                 owned.close();
             }
@@ -608,7 +618,7 @@ public class EtlWorkflowNodeActions {
         DatabaseConfig config = scriptConnection(node);
         requireOwnerMayUse(config, workflow);
         String sql = node.getScriptSql() == null ? "" : node.getScriptSql().trim();
-        if (!isReadOnlyQuery(sql)) {
+        if (!isReadOnlyQuery(sql, config.effectiveType())) {
             throw new IllegalStateException("error.etl.workflow.query.sql");
         }
         long startedAt = System.nanoTime();
@@ -616,6 +626,9 @@ public class EtlWorkflowNodeActions {
                 ? new EtlConnections(dataSourceManager) : null;
         EtlConnectionProvider provider = sharedConnections != null
                 ? sharedConnections : owned;
+        if (nodeRunId != null) {
+            activeSqlNodeRuns.add(nodeRunId);
+        }
         try (Connection connection = provider.open(config);
              Statement statement = connection.createStatement()) {
             int queryTimeout = scriptTimeoutSeconds;
@@ -627,6 +640,12 @@ public class EtlWorkflowNodeActions {
                 statement.setQueryTimeout(queryTimeout);
             }
             boolean autoCommit = connection.getAutoCommit();
+            // Start the transaction before asking for read-only mode: several drivers
+            // (PostgreSQL among them) only apply the read-only hint at transaction start
+            // and reject or ignore a change made inside an already-started transaction.
+            if (autoCommit) {
+                connection.setAutoCommit(false);
+            }
             boolean readOnlyChanged = false;
             try {
                 if (!connection.isReadOnly()) {
@@ -635,20 +654,6 @@ public class EtlWorkflowNodeActions {
                 }
             } catch (SQLException | RuntimeException ignored) {
                 // Some drivers reject read-only mode; the SQL shape check still applies.
-            }
-            if (autoCommit) {
-                try {
-                    connection.setAutoCommit(false);
-                } catch (SQLException e) {
-                    if (readOnlyChanged) {
-                        try {
-                            connection.setReadOnly(false);
-                        } catch (SQLException | RuntimeException ignored) {
-                            // ignored, pool resets
-                        }
-                    }
-                    throw e;
-                }
             }
             statement.setMaxRows(1);
             if (nodeRunId != null) {
@@ -702,18 +707,18 @@ public class EtlWorkflowNodeActions {
                 }
                 throw e;
             } finally {
-                if (autoCommit) {
-                    try {
-                        connection.setAutoCommit(true);
-                    } catch (SQLException ignored) {
-                        // Pool discards a connection whose session state cannot be reset.
-                    }
-                }
                 if (readOnlyChanged) {
                     try {
                         connection.setReadOnly(false);
                     } catch (SQLException | RuntimeException ignored) {
                         // The pool resets/evicts a connection whose state cannot be reset.
+                    }
+                }
+                if (autoCommit) {
+                    try {
+                        connection.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                        // Pool discards a connection whose session state cannot be reset.
                     }
                 }
                 if (nodeRunId != null) {
@@ -722,6 +727,10 @@ public class EtlWorkflowNodeActions {
                 }
             }
         } finally {
+            if (nodeRunId != null) {
+                activeSqlNodeRuns.remove(nodeRunId);
+                sqlCancelRequested.remove(nodeRunId);
+            }
             if (owned != null) {
                 owned.close();
             }
@@ -780,6 +789,10 @@ public class EtlWorkflowNodeActions {
 
     /** Index of a semicolon outside quotes, identifiers and comments, or -1. */
     static int statementSeparator(String sql) {
+        return statementSeparator(sql, false);
+    }
+
+    static int statementSeparator(String sql, boolean backslashEscapes) {
         char quote = 0;
         boolean lineComment = false;
         boolean blockComment = false;
@@ -803,7 +816,8 @@ public class EtlWorkflowNodeActions {
                     } else {
                         quote = 0;
                     }
-                } else if (c == '\\' && quote != '`' && i + 1 < sql.length()) {
+                } else if (backslashEscapes && c == '\\' && quote != '`'
+                        && i + 1 < sql.length()) {
                     i++;
                 }
                 continue;
@@ -862,6 +876,18 @@ public class EtlWorkflowNodeActions {
     }
 
     public static boolean isReadOnlyQuery(String sql) {
+        return isReadOnlyQuery(sql, null);
+    }
+
+    /**
+     * @param dialect target connection product; drives backslash-escape handling because
+     *                PostgreSQL (standard_conforming_strings=on) and most non-MySQL
+     *                products treat a backslash inside a string as an ordinary character,
+     *                while MySQL-family products let it escape the closing quote
+     */
+    public static boolean isReadOnlyQuery(String sql, DatabaseType dialect) {
+        boolean backslashEscapes = dialect != null
+                && dialect.getFamily() == DatabaseType.DialectFamily.MYSQL;
         String normalized = sql == null ? "" : sql.trim();
         while (normalized.startsWith("--") || normalized.startsWith("/*")) {
             if (normalized.startsWith("--")) {
@@ -878,7 +904,7 @@ public class EtlWorkflowNodeActions {
             }
         }
         String body = normalized;
-        int sep = statementSeparator(body);
+        int sep = statementSeparator(body, backslashEscapes);
         if (sep >= 0) {
             String tail = body.substring(sep + 1).trim();
             if (!tail.isEmpty()) {
@@ -895,7 +921,7 @@ public class EtlWorkflowNodeActions {
         if (!select && !with) {
             return false;
         }
-        if (containsExecutableComment(body)) {
+        if (containsExecutableComment(body, backslashEscapes)) {
             // MySQL/MariaDB run /*!...*/ and /*M!...*/ contents as SQL; a "read-only" node
             // must not smuggle INTO OUTFILE, a second statement or a write through them.
             return false;
@@ -904,10 +930,11 @@ public class EtlWorkflowNodeActions {
         // wrap INSERT / UPDATE / DELETE / MERGE on PostgreSQL, SQL Server and MySQL. The
         // connection read-only hint is not enforced by every driver, so shape-check these
         // write forms before execution as well.
-        if (containsKeywordOutsideLiterals(body, QUERY_FORBIDDEN_KEYWORDS)) {
+        if (containsKeywordOutsideLiterals(body, QUERY_FORBIDDEN_KEYWORDS, backslashEscapes)) {
             return false;
         }
-        return !with || !containsKeywordOutsideLiterals(body, CTE_WRITE_KEYWORDS);
+        return !with || !containsKeywordOutsideLiterals(
+                body, CTE_WRITE_KEYWORDS, backslashEscapes);
     }
 
     /** SELECT ... INTO creates a table or writes a file; reject it for query nodes. */
@@ -918,6 +945,10 @@ public class EtlWorkflowNodeActions {
 
     /** Lexes quotes/comments and reports a MySQL/MariaDB executable comment outside literals. */
     static boolean containsExecutableComment(String sql) {
+        return containsExecutableComment(sql, false);
+    }
+
+    static boolean containsExecutableComment(String sql, boolean backslashEscapes) {
         int n = sql.length();
         for (int i = 0; i < n; ) {
             char c = sql.charAt(i);
@@ -948,7 +979,8 @@ public class EtlWorkflowNodeActions {
                             i++;
                             break;
                         }
-                    } else if (sql.charAt(i) == '\\' && quote != '`' && i + 1 < n) {
+                    } else if (backslashEscapes && sql.charAt(i) == '\\'
+                            && quote != '`' && i + 1 < n) {
                         i += 2;
                     } else {
                         i++;
@@ -967,11 +999,16 @@ public class EtlWorkflowNodeActions {
      * inside literals, quoted identifiers and comments do not false-positive.
      */
     static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords) {
-        return containsKeywordOutsideLiterals(sql, keywords, 0);
+        return containsKeywordOutsideLiterals(sql, keywords, false);
+    }
+
+    static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords,
+                                                  boolean backslashEscapes) {
+        return containsKeywordOutsideLiterals(sql, keywords, backslashEscapes, 0);
     }
 
     private static boolean containsKeywordOutsideLiterals(String sql, Set<String> keywords,
-                                                          int depth) {
+                                                          boolean backslashEscapes, int depth) {
         int n = sql.length();
         for (int i = 0; i < n; ) {
             char c = sql.charAt(i);
@@ -997,7 +1034,7 @@ public class EtlWorkflowNodeActions {
                     }
                     // MySQL/MariaDB executable comments run their content as SQL.
                     if (containsKeywordOutsideLiterals(sql.substring(bodyStart, end), keywords,
-                            depth + 1)) {
+                            backslashEscapes, depth + 1)) {
                         return true;
                     }
                 }
@@ -1015,7 +1052,8 @@ public class EtlWorkflowNodeActions {
                             i++;
                             break;
                         }
-                    } else if (sql.charAt(i) == '\\' && quote != '`' && i + 1 < n) {
+                    } else if (backslashEscapes && sql.charAt(i) == '\\'
+                            && quote != '`' && i + 1 < n) {
                         i += 2;
                     } else {
                         i++;
@@ -1272,7 +1310,17 @@ public class EtlWorkflowNodeActions {
      *         on the next round instead of recording the cancel as issued
      */
     public boolean cancelScript(Long nodeRunId) {
-        Statement statement = nodeRunId == null ? null : running.get(nodeRunId);
+        if (nodeRunId == null) {
+            return false;
+        }
+        // Remember the intent even while the node is still opening its connection or
+        // registering its statement. The coordinator retries until it sees the node
+        // finish; without this marker a cancel during setup could be lost and the script
+        // would still execute and commit afterwards.
+        if (activeSqlNodeRuns.contains(nodeRunId)) {
+            sqlCancelRequested.add(nodeRunId);
+        }
+        Statement statement = running.get(nodeRunId);
         if (statement == null) {
             return false;
         }

@@ -441,8 +441,110 @@ class EtlWorkflowNodeActionsTest {
                 "SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */")).isFalse();
         assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
                 "SELECT 1 /*M!100000 INTO OUTFILE '/tmp/x' */")).isFalse();
+        // PostgreSQL treats backslash literally inside ordinary strings, so the quote
+        // really closes there and the following INTO / second statement is real SQL.
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT 'a\\' INTO t", com.qqmu.jync.model.DatabaseType.POSTGRESQL))
+                .isFalse();
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT 'a\\'; DELETE FROM t", com.qqmu.jync.model.DatabaseType.POSTGRESQL))
+                .isFalse();
+        // MySQL's default mode lets backslash escape the quote inside the string.
+        assertThat(EtlWorkflowNodeActions.isReadOnlyQuery(
+                "SELECT 'it\\'s' AS v", com.qqmu.jync.model.DatabaseType.MYSQL))
+                .isTrue();
     }
 
+
+    @Test
+    void queryNodeStartsTransactionBeforeRequestingReadOnlyMode() throws Exception {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        DatabaseConfig config = connection(null);
+        config.setType(com.qqmu.jync.model.DatabaseType.POSTGRESQL);
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(config));
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, null, null, null, null, null, new SyncProperties());
+        java.sql.Connection connection = mock(java.sql.Connection.class);
+        Statement statement = mock(Statement.class);
+        java.sql.ResultSet resultSet = mock(java.sql.ResultSet.class);
+        java.sql.ResultSetMetaData meta = mock(java.sql.ResultSetMetaData.class);
+        when(connection.getAutoCommit()).thenReturn(true);
+        when(connection.isReadOnly()).thenReturn(false);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery("SELECT 1 AS v")).thenReturn(resultSet);
+        when(resultSet.getMetaData()).thenReturn(meta);
+        when(meta.getColumnCount()).thenReturn(1);
+        when(meta.getColumnLabel(1)).thenReturn("v");
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(1)).thenReturn("READY");
+        EtlWorkflowNode node = new EtlWorkflowNode();
+        node.setScriptConnectionId(5L);
+        node.setScriptSql("SELECT 1 AS v");
+
+        EtlWorkflowNodeActions.QueryResult result = actions.runQuery(
+                node, null, workflow(null), cfg -> connection);
+
+        assertThat(result.value()).isEqualTo("READY");
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(connection);
+        order.verify(connection).setAutoCommit(false);
+        order.verify(connection).setReadOnly(true);
+        verify(connection).commit();
+        verify(connection).setReadOnly(false);
+        verify(connection).setAutoCommit(true);
+    }
+
+    @Test
+    void cancelDuringConnectionSetupStopsScriptBeforeExecution() throws Exception {
+        DatabaseConfigService databaseConfigs = mock(DatabaseConfigService.class);
+        when(databaseConfigs.findById(5L)).thenReturn(Optional.of(connection(null)));
+        EtlWorkflowNodeActions actions = new EtlWorkflowNodeActions(
+                databaseConfigs, null, null, null, null, null, new SyncProperties());
+        java.sql.Connection connection = mock(java.sql.Connection.class);
+        Statement statement = mock(Statement.class);
+        when(connection.getAutoCommit()).thenReturn(true);
+        when(connection.createStatement()).thenReturn(statement);
+        java.util.concurrent.CountDownLatch opening = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch proceed = new java.util.concurrent.CountDownLatch(1);
+        EtlConnectionProvider provider = cfg -> {
+            opening.countDown();
+            try {
+                proceed.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return connection;
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors
+                .newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<EtlWorkflowNodeActions.ScriptResult> future =
+                    pool.submit(() -> actions.runScript(scriptNode(), 7L, workflow(null), provider));
+            assertThat(opening.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            // The statement is not registered yet: the coordinator retries, but the intent
+            // must already be remembered so the script cannot run once setup completes.
+            assertThat(actions.cancelScript(7L)).isFalse();
+            assertThat(cancelRequested(actions)).contains(7L);
+
+            proceed.countDown();
+            Throwable failure = org.assertj.core.api.Assertions.catchThrowable(
+                    () -> future.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(failure).hasCauseInstanceOf(IllegalStateException.class);
+            assertThat(failure.getCause()).hasMessage("error.etl.workflow.canceled");
+            verify(statement, org.mockito.Mockito.never())
+                    .execute(org.mockito.ArgumentMatchers.anyString());
+            assertThat(cancelRequested(actions)).doesNotContain(7L);
+        } finally {
+            proceed.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Set<Long> cancelRequested(EtlWorkflowNodeActions actions) {
+        return (java.util.Set<Long>) ReflectionTestUtils.getField(
+                actions, "sqlCancelRequested");
+    }
 
     @Test
     void emailNotifyUsesSmtpWithoutNeedingAWebhook() {

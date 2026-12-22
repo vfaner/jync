@@ -154,6 +154,8 @@ public final class CdcRuntimeStats {
     private volatile boolean archiveFloorWarning;
     /** True when the resume position (or open-transaction floor) is already below it. */
     private volatile boolean archiveFloorCritical;
+    /** SQL Server CDC cleanup retention in minutes, sampled once per consumer run. */
+    private volatile Long cdcCleanupRetentionMinutes;
 
     /** LSN watermark — populated only for PG_LOGICAL_CDC / SQLSERVER_CDC; null otherwise. */
     private volatile String positionLsn;
@@ -803,6 +805,27 @@ public final class CdcRuntimeStats {
                 && positionScn - floorScn <= warnGapScns;
         this.archiveFloorCritical = critical;
         this.archiveFloorWarning = critical || near;
+    }
+
+    public Long getArchiveFloorScn() {
+        return archiveFloorScn;
+    }
+
+    public boolean isArchiveFloorWarning() {
+        return archiveFloorWarning;
+    }
+
+    public boolean isArchiveFloorCritical() {
+        return archiveFloorCritical;
+    }
+
+    public Long getCdcCleanupRetentionMinutes() {
+        return cdcCleanupRetentionMinutes;
+    }
+
+    /** Records the source's SQL Server CDC cleanup retention for the retention-risk alert. */
+    public void recordCdcCleanupRetentionMinutes(long minutes) {
+        this.cdcCleanupRetentionMinutes = minutes > 0 ? minutes : null;
     }
 
     /**

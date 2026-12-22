@@ -70,6 +70,8 @@ class DefaultAlertSignalCollectorTest {
     @Mock private EtlBatchRepository etlBatchRepository;
     @Mock private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflowRepository;
     @Mock private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
+    @Mock private com.qqmu.jync.repository.EtlWorkflowNodeRunRepository etlWorkflowNodeRunRepository;
+    @Mock private com.qqmu.jync.service.cdc.CdcBudgetEscalation cdcBudgetEscalation;
     @Mock private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
     @Mock private com.qqmu.jync.service.SystemMetrics systemMetrics;
 
@@ -96,6 +98,10 @@ class DefaultAlertSignalCollectorTest {
         ReflectionTestUtils.setField(collector, "etlWorkflowRepository", etlWorkflowRepository);
         ReflectionTestUtils.setField(collector, "etlWorkflowRunRepository",
                 etlWorkflowRunRepository);
+        ReflectionTestUtils.setField(collector, "etlWorkflowNodeRunRepository",
+                etlWorkflowNodeRunRepository);
+        ReflectionTestUtils.setField(collector, "properties",
+                new com.qqmu.jync.config.SyncProperties());
         lenient().when(migrationTaskRepository.findByEnabledTrue()).thenReturn(new ArrayList<>());
         ReflectionTestUtils.setField(collector, "migrationTaskRepository",
                 migrationTaskRepository);
@@ -1011,4 +1017,141 @@ class DefaultAlertSignalCollectorTest {
             return now;
         }
     }
+    @Test
+    void aRunningWorkflowWithoutNodeProgressBecomesWorkflowStuck() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findByStatus(
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of(workflowRun(3L, 77L,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING,
+                        T0.minus(Duration.ofMinutes(60)))));
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of());
+        com.qqmu.jync.model.EtlWorkflowNodeRun node =
+                new com.qqmu.jync.model.EtlWorkflowNodeRun();
+        node.setId(1L);
+        node.setRunId(77L);
+        node.setNodeId(1L);
+        node.setTaskId(1L);
+        node.setStatus(com.qqmu.jync.model.EtlWorkflowNodeStatus.RUNNING);
+        node.setStartedAt(T0.minus(Duration.ofMinutes(50)));
+        when(etlWorkflowNodeRunRepository.findByRunIdOrderByIdAsc(77L))
+                .thenReturn(List.of(node));
+
+        AlertEvent event = only(collect(), AlertCategory.WORKFLOW_STUCK);
+
+        assertThat(event.subject()).isEqualTo("nightly-dag");
+        assertThat(event.detailKey()).isEqualTo("alert.detail.workflowStuck");
+        assertThat(event.detailArgs()).containsExactly(77L, 50L, 30L);
+    }
+
+    @Test
+    void aRunningWorkflowWithRecentNodeProgressIsNotStuck() {
+        com.qqmu.jync.model.EtlWorkflow workflow = workflow(3L, "nightly-dag", true);
+        when(etlWorkflowRepository.findAllByOrderByNameAsc()).thenReturn(List.of(workflow));
+        when(etlWorkflowRunRepository.findByStatus(
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of(workflowRun(3L, 77L,
+                        com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING,
+                        T0.minus(Duration.ofMinutes(60)))));
+        when(etlWorkflowRunRepository.findLatestTerminalByWorkflowIds(List.of(3L),
+                com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING))
+                .thenReturn(List.of());
+        com.qqmu.jync.model.EtlWorkflowNodeRun node =
+                new com.qqmu.jync.model.EtlWorkflowNodeRun();
+        node.setRunId(77L);
+        node.setStatus(com.qqmu.jync.model.EtlWorkflowNodeStatus.SUCCESS);
+        node.setStartedAt(T0.minus(Duration.ofMinutes(10)));
+        node.setFinishedAt(T0.minus(Duration.ofMinutes(5)));
+        when(etlWorkflowNodeRunRepository.findByRunIdOrderByIdAsc(77L))
+                .thenReturn(List.of(node));
+
+        assertThat(collect()).noneMatch(e -> e.category() == AlertCategory.WORKFLOW_STUCK);
+    }
+
+    @Test
+    void aLogMinerArchiveFloorNearThePositionIsReportedAsLogRetentionRisk() {
+        Project project = project(1L, "orders");
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project));
+        when(cdcManager.strategyOf(project)).thenReturn(CaptureStrategy.LOGMINER_CDC);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        stats.recordPositionScn(1_000_000L);
+        stats.recordArchiveFloor(1_000_100L, 1_000_000L, null, 5_000_000L);
+        when(cdcManager.statsFor(1L)).thenReturn(stats);
+
+        AlertEvent event = only(collect(), AlertCategory.CDC_LOG_RETENTION);
+
+        assertThat(event.detailKey())
+                .isEqualTo("alert.detail.cdcLogRetentionArchiveCritical");
+        assertThat(event.detailArgs()).containsExactly(1_000_100L, 1_000_000L);
+    }
+
+    @Test
+    void aShortSqlServerCleanupRetentionIsReportedAsLogRetentionRisk() {
+        Project project = project(1L, "orders");
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project));
+        when(cdcManager.strategyOf(project)).thenReturn(CaptureStrategy.SQLSERVER_CDC);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        stats.recordCdcCleanupRetentionMinutes(30);
+        when(cdcManager.statsFor(1L)).thenReturn(stats);
+
+        AlertEvent event = only(collect(), AlertCategory.CDC_LOG_RETENTION);
+
+        assertThat(event.detailKey())
+                .isEqualTo("alert.detail.cdcLogRetentionSqlServerShort");
+        assertThat(event.detailArgs()).containsExactly(30L, 1440L);
+    }
+
+    @Test
+    void aBinlogRetentionFailureUsesItsOwnCategoryInsteadOfPrereqDrift() {
+        com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher watcher =
+                mock(com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher.class);
+        when(watcher.currentDrift()).thenReturn(Map.of(1L,
+                new com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher.Drift(
+                        1L, "orders", List.of(
+                                com.qqmu.jync.service.cdc.CdcProbeResult.BINLOG_RETENTION),
+                        Map.of(com.qqmu.jync.service.cdc.CdcProbeResult.BINLOG_RETENTION,
+                                "expire_logs_days=0"))));
+        ReflectionTestUtils.setField(collector, "prereqDriftWatcher", watcher);
+
+        List<AlertEvent> events = collect();
+
+        AlertEvent event = only(events, AlertCategory.CDC_LOG_RETENTION);
+        assertThat(event.detailKey()).isEqualTo("alert.detail.cdcLogRetentionBinlog");
+        assertThat(event.detailArgs()).containsExactly("expire_logs_days=0");
+        assertThat(events).noneMatch(e -> e.category() == AlertCategory.CDC_PREREQ_DRIFT);
+    }
+
+    @Test
+    void anActiveCdcTransactionBufferEscalationIsReported() {
+        Project project = project(1L, "orders");
+        when(projectRepository.findByEnabledTrue()).thenReturn(List.of(project));
+        when(cdcManager.strategyOf(project)).thenReturn(CaptureStrategy.BINLOG_CDC);
+        CdcRuntimeStats stats = new CdcRuntimeStats();
+        stats.setConnected(true);
+        when(cdcManager.statsFor(1L)).thenReturn(stats);
+        Map<String, Object> status = new java.util.LinkedHashMap<>();
+        status.put("escalations", 1);
+        status.put("totalEscalations", 1);
+        status.put("maxEscalations", 2);
+        status.put("effectiveRows", 2_000_000);
+        status.put("effectiveBytesLabel", "1.0 GiB");
+        status.put("configuredRows", 1_000_000);
+        status.put("configuredBytesLabel", "512 MiB");
+        status.put("autoEscalateMaxHeapPercent", 25);
+        when(cdcBudgetEscalation.statusFor(eq(1L),
+                any(com.qqmu.jync.config.SyncProperties.class))).thenReturn(status);
+        ReflectionTestUtils.setField(collector, "cdcBudgetEscalation", cdcBudgetEscalation);
+
+        AlertEvent event = only(collect(), AlertCategory.CDC_TX_BUFFER_PRESSURE);
+
+        assertThat(event.detailKey()).isEqualTo("alert.detail.cdcTxBufferPressure");
+        assertThat(event.detailArgs()[4]).isEqualTo(1L);
+        assertThat(event.detailArgs()[5]).isEqualTo(2);
+    }
+
 }

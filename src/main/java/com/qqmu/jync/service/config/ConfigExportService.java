@@ -362,7 +362,8 @@ public class ConfigExportService {
                         node.getHttpExpectStatus(), node.getHttpExtractName(),
                         node.getHttpExtractPath(), node.getHttpAssertPath(),
                         node.getHttpAssertValue(), node.getTimeoutSeconds(),
-                        node.getNotifyChannel(), node.getBypassed()));
+                        node.getNotifyChannel(), node.getVarName(), node.getVarValue(),
+                        node.getBypassed()));
             }
             java.util.List<ConfigPackageDtos.EtlWorkflowEdgeDto> edges = new java.util.ArrayList<>();
             for (EtlWorkflowEdge edge : edgesByWorkflow.getOrDefault(workflow.getId(),

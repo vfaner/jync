@@ -379,6 +379,8 @@ public final class ConfigPackageDtos {
                                      String httpAssertValue,
                                      Integer timeoutSeconds,
                                      String notifyChannel,
+                                     String variableName,
+                                     String variableValue,
                                      Boolean bypassed) {
 
         /** Pre-kind packages carry a null kind, which is a TASK node. */

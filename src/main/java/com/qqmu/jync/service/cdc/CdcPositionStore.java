@@ -299,7 +299,11 @@ public class CdcPositionStore {
             position.setBaselineAnchorMap(null);
             position.setUpdatedAt(Instant.now());
             repository.save(position);
-            publishBaselineDone(projectId);
+            java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+            if (tables != null) {
+                data.put("tableCount", tables.size());
+            }
+            publishBaselineDone(projectId, data);
         });
     }
 
@@ -403,13 +407,18 @@ public class CdcPositionStore {
      * back.
      */
     private void publishBaselineDone(Long projectId) {
+        publishBaselineDone(projectId, java.util.Map.of());
+    }
+
+    private void publishBaselineDone(Long projectId, java.util.Map<String, Object> data) {
         if (openApiEvents == null) {
             return;
         }
+        java.util.Map<String, Object> payload = data == null ? java.util.Map.of() : data;
         Runnable publish = () -> openApiEvents.publishEvent(
                 new com.qqmu.jync.service.openapi.OpenApiEvent(
                         com.qqmu.jync.service.openapi.OpenApiEvent.BASELINE_DONE,
-                        "project", projectId, null, true, java.util.Map.of()));
+                        "project", projectId, null, true, payload));
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(
                     new TransactionSynchronization() {

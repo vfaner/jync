@@ -95,7 +95,10 @@ class AlertSettingsViewTest {
         String page = render();
 
         assertThat(page).contains("同步失败", "轮询卡死", "项目未运行", "CDC 停摆",
-                "数据漂移", "连接健康", "PG slot 积压", "CDC DDL 被跳过");
+                "数据漂移", "连接健康", "PG slot 积压", "CDC DDL 被跳过")
+                .contains("CDC 日志保留风险", "CDC 事务缓冲压力", "工作流卡死")
+                .contains("同步", "CDC", "ETL 与工作流", "专属迁移", "基础设施")
+                .contains("源库日志保留不足或位点逼近清理边界");
         assertThat(page).contains("发送测试消息");
         // Scheduled alerts have no request locale; the operator picks their language here.
         assertThat(page).contains("name=\"language\"", "中文", "English");
@@ -419,7 +422,9 @@ class AlertSettingsViewTest {
         org.assertj.core.api.Assertions.assertThat(page)
                 .contains("完成通知")
                 .contains("value=\"ETL_RUN_FINISHED\"")
-                .contains("value=\"PROJECT_RUN_FINISHED\"");
+                .contains("value=\"ETL_BATCH_RUN_FINISHED\"")
+                .contains("value=\"PROJECT_RUN_FINISHED\"")
+                .contains("同步任务周期结束（仅有数据变更时通知）");
     }
 
     /**

@@ -1843,9 +1843,7 @@ public class EtlBatchService {
         // Nothing succeeded: the batch failed, not "partially succeeded". Keep the counts in
         // the FAILED line so the list badge and the run detail still say how much ran.
         boolean nothingSucceeded = ok == 0 && (failed > 0 || skipped > 0);
-        batch.setLastRunTime(Instant.now());
-        batch.setLastRunSuccess(success);
-        batch.setLastRunResult(canceled
+        String resultText = canceled
                 ? "CANCELED members=" + members + " ok=" + ok + " failed=" + failed
                 + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten
                 + " error=" + (cancelReason == null ? "error.etl.cancelled" : cancelReason)
@@ -1854,8 +1852,36 @@ public class EtlBatchService {
                 : (nothingSucceeded ? "FAILED" : "PARTIAL") + " members=" + members
                 + " ok=" + ok + " failed=" + failed
                 + " skipped=" + skipped + " read=" + rowsRead + " written=" + rowsWritten
-                + (failureDetail == null ? "" : " error=" + failureDetail));
-        batchRepository.save(batch);
+                + (failureDetail == null ? "" : " error=" + failureDetail);
+        Instant finishedAt = Instant.now();
+        batch.setLastRunTime(finishedAt);
+        batch.setLastRunSuccess(success);
+        batch.setLastRunResult(resultText);
+        try {
+            batchRepository.save(batch);
+        } catch (RuntimeException first) {
+            // setEnabled/another edit bumped @Version between our re-read and save. Apply
+            // the outcome once more to the fresh row instead of losing the run summary.
+            log.warn("Could not update ETL batch {} after its run; retrying on a fresh row: {}",
+                    batchId, first.getMessage());
+            EtlBatch fresh = batchRepository.findById(batchId).orElse(null);
+            if (fresh == null) {
+                log.debug("ETL batch {} was deleted during its run; nothing to record",
+                        batchId);
+                return;
+            }
+            fresh.setLastRunTime(finishedAt);
+            fresh.setLastRunSuccess(success);
+            fresh.setLastRunResult(resultText);
+            batch = fresh;
+            try {
+                batchRepository.save(batch);
+            } catch (RuntimeException second) {
+                log.warn("Could not update ETL batch {} after its run: {}",
+                        batchId, second.getMessage());
+                return;
+            }
+        }
 
         EtlBatchRun run = new EtlBatchRun();
         run.setRunId(batchRunId);
@@ -1882,6 +1908,44 @@ public class EtlBatchService {
             // missing aggregate row must not turn a finished batch into a failure.
             log.warn("Could not record the ETL batch run history for {}: {}",
                     batchId, e.getMessage());
+        }
+        publishRunFinished(batchId, batchRunId, trigger, success, canceled, members, ok,
+                failed, skipped, rowsRead, rowsWritten, retryOfRunId);
+    }
+
+    /**
+     * Publishes the batch-level lifecycle event once per finished run. Member tasks still
+     * publish their own ETL_RUN_FINISHED for the Open API, but the completion notifier
+     * suppresses those children so a human gets one batch summary instead of one per table.
+     */
+    private void publishRunFinished(Long batchId, String batchRunId, EtlRunTrigger trigger,
+                                    boolean success, boolean canceled, int members, int ok,
+                                    int failed, int skipped, long rowsRead, long rowsWritten,
+                                    String retryOfRunId) {
+        if (events == null) {
+            return;
+        }
+        try {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("batchRunId", batchRunId);
+            data.put("members", members);
+            data.put("ok", ok);
+            data.put("failed", failed);
+            data.put("skipped", skipped);
+            data.put("rowsRead", rowsRead);
+            data.put("rowsWritten", rowsWritten);
+            data.put("trigger", (trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
+            data.put("canceled", canceled);
+            if (retryOfRunId != null && !retryOfRunId.isBlank()) {
+                data.put("retryOfRunId", retryOfRunId);
+            }
+            events.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
+                    com.qqmu.jync.service.openapi.OpenApiEvent.ETL_BATCH_RUN_FINISHED,
+                    "etl-batch", batchId, null, success, data));
+        } catch (RuntimeException e) {
+            // A listener or dispatcher failure must never turn a finished batch into a crash.
+            log.warn("Could not publish the ETL batch run-finished event for {}: {}",
+                    batchId, e.toString());
         }
     }
 

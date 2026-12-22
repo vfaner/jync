@@ -1032,7 +1032,13 @@ consume the JDBC pool.
   predecessors (rowsRead / rowsWritten / durationMs / nodesSucceeded / nodesFailed /
   nodesTotal, summed), combinable with AND / OR (&& / ||; AND binds tighter, no parentheses),
   taking the Success edge when true and the Failure edge when false (status "Condition
-  false", which does not fail the run); an invalid expression fails the node. A **script**
+  false", which does not fail the run); an invalid expression fails the node. A **set-variable**
+  node expands a template (`${workflow}`, `${run}`, `${status}`, `${var.name}` and friends)
+  into a downstream variable without touching a database or the network; a **query** node runs
+  a read-only SELECT/WITH and exposes its first row's columns as variables; a **wait-until**
+  node polls such a query until its condition holds or times out (transient
+  connection/deadlock errors on one poll keep retrying until the deadline, other errors fail
+  immediately); a **wait** node delays without holding an ETL worker. A **script**
   runs one SQL statement on the chosen connection and commits (300-second default statement
   timeout; cancelling the workflow interrupts it); the monitor then shows the affected-row
   count and elapsed time on the succeeded node. A **notify** posts to the webhook configured
@@ -1061,8 +1067,9 @@ consume the JDBC pool.
   or daily averages so a frequent scheduler still covers the whole window. The detail page's
   "Execution flow" card always
   shows the DAG: grey "Not run" nodes without a run, colored borders once a run is selected. Deleting a task still referenced by a workflow is refused; remove the
-  node from the workflow first. Task, script and notify nodes can retry a failed attempt 0–10
-  times (`sync.etl.workflow-retry-delay-ms`, default 1 s); conditions are not retried. Success
+  node from the workflow first. Task, script, query, HTTP and notify nodes can retry a failed attempt 0–10
+  times (`sync.etl.workflow-retry-delay-ms`, default 1 s); conditions, set-variable and wait
+  nodes are not retried. Success
   continues, exhaustion fails the node and blocks its downstream. A retry reruns the whole
   action: UPSERT and idempotent scripts are safe, while APPEND-style writes or non-idempotent
   scripts may duplicate work.

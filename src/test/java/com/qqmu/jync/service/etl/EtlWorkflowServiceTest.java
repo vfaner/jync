@@ -1021,6 +1021,70 @@ class EtlWorkflowServiceTest {
     }
 
     @Test
+    void setVarSettingsArePersistedExportedAndImported() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("vars");
+        EtlWorkflowForm.Node set = new EtlWorkflowForm.Node();
+        set.setKey("s");
+        set.setKind("SET_VAR");
+        set.setVariableName("target");
+        set.setVariableValue("orders-${var.orderId}");
+        set.setRetry(5);
+        form.getNodes().add(set);
+
+        EtlWorkflow saved = service.save(form, AccessGuard.system());
+
+        ArgumentCaptor<EtlWorkflowNode> cap = ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes).save(cap.capture());
+        EtlWorkflowNode entity = cap.getValue();
+        assertThat(entity.getKind()).isEqualTo(EtlWorkflowNodeKind.SET_VAR);
+        assertThat(entity.getVarName()).isEqualTo("target");
+        assertThat(entity.getVarValue()).isEqualTo("orders-${var.orderId}");
+        assertThat(entity.getRetryCount()).isZero();
+        when(workflows.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(nodes.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of(entity));
+        when(edges.findByWorkflowIdOrderByIdAsc(saved.getId())).thenReturn(List.of());
+        assertThat(service.exportJson(saved.getId()))
+                .contains("\"kind\":\"SET_VAR\"")
+                .contains("\"variableName\":\"target\"")
+                .contains("\"variableValue\":\"orders-${var.orderId}\"");
+
+        String json = "{\"name\":\"imported-vars\",\"nodes\":[{\"key\":\"n1\","
+                + "\"kind\":\"SET_VAR\",\"x\":0,\"y\":0,\"retry\":0,"
+                + "\"variableName\":\"target\",\"variableValue\":\"${workflow}\"}],"
+                + "\"edges\":[]}";
+        service.importJson(json, AccessGuard.system());
+        ArgumentCaptor<EtlWorkflowNode> imported =
+                ArgumentCaptor.forClass(EtlWorkflowNode.class);
+        verify(nodes, times(2)).save(imported.capture());
+        assertThat(imported.getAllValues().get(1).getVarName()).isEqualTo("target");
+        assertThat(imported.getAllValues().get(1).getVarValue()).isEqualTo("${workflow}");
+    }
+
+    @Test
+    void aSetVarNodeRejectsInvalidNameOrBlankValue() {
+        EtlWorkflowForm form = new EtlWorkflowForm();
+        form.setName("bad-vars");
+        EtlWorkflowForm.Node set = new EtlWorkflowForm.Node();
+        set.setKey("s");
+        set.setKind("SET_VAR");
+        set.setVariableName("1bad");
+        set.setVariableValue("x");
+        form.getNodes().add(set);
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.var.name");
+
+        set.setVariableName("target");
+        set.setVariableValue("  ");
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.var.value");
+
+        set.setVariableValue("x".repeat(4_001));
+        assertThatThrownBy(() -> service.save(form, AccessGuard.system()))
+                .hasMessage("error.etl.workflow.var.tooLong");
+    }
+
+    @Test
     void anUnknownNodeKindIsRejectedInsteadOfBecomingATask() {
         EtlWorkflowForm form = new EtlWorkflowForm();
         form.setName("bad-kind");

@@ -146,4 +146,73 @@ class AlertCompletionNotifierTest {
         org.assertj.core.api.Assertions.assertThat(text.getValue())
                 .startsWith("[完成] alert.kind.completion ");
     }
+    @Test
+    void batchMemberEtlEventsAreNotSentAsStandaloneEtlNotices() {
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_RUN_FINISHED, "etl-task", 5L, 9L, true,
+                Map.of("batchRunId", "batch-1", "trigger", "SCHEDULE")));
+        verify(notifier, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void workflowNodeEtlEventsAreNotSentAsStandaloneEtlNotices() {
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_RUN_FINISHED, "etl-task", 5L, 9L, true,
+                Map.of("trigger", "WORKFLOW")));
+        verify(notifier, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void aTickedBatchCompletionSendsOneSummaryNotice() {
+        config.setCompletionEvents("ETL_BATCH_RUN_FINISHED");
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_BATCH_RUN_FINISHED, "etl-batch", 7L,
+                null, true, Map.of(
+                        "batchRunId", "batch-run-1",
+                        "members", 3, "ok", 3, "failed", 0, "skipped", 0,
+                        "rowsRead", 30, "rowsWritten", 30, "trigger", "MANUAL")));
+
+        verify(notifier).send(eq("https://hook.example/x"), eq(AlertWebhookFormat.DING_TALK),
+                eq(null), anyString());
+        verify(messages).getMessage(eq("alert.completion.batchSummary"), any(),
+                eq(java.util.Locale.SIMPLIFIED_CHINESE));
+    }
+
+    @Test
+    void distinctBatchRunsInsideTheWindowAreBothNotified() {
+        config.setCompletionEvents("ETL_BATCH_RUN_FINISHED");
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_BATCH_RUN_FINISHED, "etl-batch", 7L,
+                null, true, Map.of("batchRunId", "batch-run-1", "members", 1, "ok", 1,
+                "rowsRead", 2, "rowsWritten", 2)));
+        listener.on(new OpenApiEvent(OpenApiEvent.ETL_BATCH_RUN_FINISHED, "etl-batch", 7L,
+                null, true, Map.of("batchRunId", "batch-run-2", "members", 1, "ok", 1,
+                "rowsRead", 2, "rowsWritten", 2)));
+
+        verify(notifier, org.mockito.Mockito.times(2))
+                .send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void theCompletionTextRendersTheBatchSummaryFromEventData() {
+        org.springframework.context.support.ResourceBundleMessageSource source =
+                new org.springframework.context.support.ResourceBundleMessageSource();
+        source.setBasenames("i18n/messages");
+        source.setDefaultEncoding("UTF-8");
+        source.setFallbackToSystemLocale(false);
+        AlertCompletionNotifier real = new AlertCompletionNotifier(configService, notifier,
+                emailNotifier, source);
+        config.setCompletionEvents("ETL_BATCH_RUN_FINISHED");
+        config.setLanguage(AlertConfig.LANGUAGE_ZH_CN);
+
+        real.on(new OpenApiEvent(OpenApiEvent.ETL_BATCH_RUN_FINISHED, "etl-batch", 7L, null,
+                true, Map.of("batchRunId", "run-1", "members", 3, "ok", 3,
+                "failed", 0, "skipped", 0, "rowsRead", 120, "rowsWritten", 118)));
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(notifier).send(eq("https://hook.example/x"), eq(AlertWebhookFormat.DING_TALK),
+                eq(null), text.capture());
+        org.assertj.core.api.Assertions.assertThat(text.getValue())
+                .contains("ETL 批次完成")
+                .contains("3/3 个成员成功")
+                .contains("读取 120 行")
+                .contains("写入 118 行");
+    }
+
 }

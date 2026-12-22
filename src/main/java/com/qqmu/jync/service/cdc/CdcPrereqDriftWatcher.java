@@ -21,7 +21,8 @@ import lombok.extern.slf4j.Slf4j;
  * usually surfaces only later — at the next rotation, purge or restart — as a parked stream
  * with a purged/permission verdict. The connection-page probe already answers "can this
  * source serve CDC today"; running it again on a slow cadence against running projects turns
- * that answer into an early warning (alert category {@code CDC_PREREQ_DRIFT}).
+ * that answer into an early warning (alert category {@code CDC_PREREQ_DRIFT}; a failed
+ * binlog-retention check is split into {@code CDC_LOG_RETENTION} by the collector).
  *
  * <p>Cost is one pooled connection plus the probe's catalog queries per project per
  * {@code sync.cdc.prereq-drift-ms} (default 10 minutes, 0 disables). The probe that opens a
@@ -38,7 +39,16 @@ import lombok.extern.slf4j.Slf4j;
 public class CdcPrereqDriftWatcher {
 
     /** One running project whose source currently fails at least one prerequisite check. */
-    public record Drift(long projectId, String projectName, List<String> failedChecks) {
+    public record Drift(long projectId, String projectName, List<String> failedChecks,
+                        Map<String, String> failedDetails) {
+        public Drift {
+            failedChecks = failedChecks == null ? List.of() : List.copyOf(failedChecks);
+            failedDetails = failedDetails == null ? Map.of() : Map.copyOf(failedDetails);
+        }
+
+        public Drift(long projectId, String projectName, List<String> failedChecks) {
+            this(projectId, projectName, failedChecks, Map.of());
+        }
     }
 
     private static final Set<String> EXCLUDED = Set.of(CdcProbeResult.BINLOG_EVENT_READABLE);
@@ -140,15 +150,23 @@ public class CdcPrereqDriftWatcher {
                 if (checks == null) {
                     continue;
                 }
-                List<String> failed = checks.stream()
-                        .map(CdcProbeResult.Check::getName)
-                        .filter(name -> !EXCLUDED.contains(name))
+                List<CdcProbeResult.Check> failedChecks = checks.stream()
+                        .filter(check -> !check.isPassed())
+                        .filter(check -> !EXCLUDED.contains(check.getName()))
                         .toList();
-                if (failed.isEmpty()) {
+                if (failedChecks.isEmpty()) {
                     drift.remove(projectId);
                 } else {
-                    drift.put(projectId,
-                            new Drift(projectId, subject.projectName(), failed));
+                    List<String> failed = failedChecks.stream()
+                            .map(CdcProbeResult.Check::getName)
+                            .toList();
+                    Map<String, String> details = new java.util.LinkedHashMap<>();
+                    for (CdcProbeResult.Check check : failedChecks) {
+                        details.putIfAbsent(check.getName(),
+                                check.getDetail() == null ? "" : check.getDetail());
+                    }
+                    drift.put(projectId, new Drift(projectId, subject.projectName(), failed,
+                            details));
                 }
             } catch (Exception e) {
                 // Unreachable source or a probe that cannot answer: not a drift verdict.

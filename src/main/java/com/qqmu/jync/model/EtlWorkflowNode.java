@@ -135,6 +135,15 @@ public class EtlWorkflowNode {
     @Column(name = "http_body", length = Integer.MAX_VALUE)
     private String httpBody;
 
+    /** SET_VAR: variable name (same identifier rules as a query output variable). */
+    @Column(name = "var_name", length = 64)
+    private String varName;
+
+    /** SET_VAR: value template; supports workflow/run/status/var.* placeholders. */
+    @JdbcType(LongTextJdbcType.class)
+    @Column(name = "var_value", length = Integer.MAX_VALUE)
+    private String varValue;
+
     /** NOTIFY: message text; {@code ${workflow}}, {@code ${run}} and {@code ${status}} expand. */
     @JdbcType(LongTextJdbcType.class)
     @Column(name = "notify_message", length = Integer.MAX_VALUE)

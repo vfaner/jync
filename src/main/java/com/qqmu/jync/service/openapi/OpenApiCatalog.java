@@ -133,6 +133,7 @@ public final class OpenApiCatalog {
     public static final List<String> WEBHOOK_EVENTS = List.of(
             OpenApiEvent.PROJECT_RUN_FINISHED,
             OpenApiEvent.ETL_RUN_FINISHED,
+            OpenApiEvent.ETL_BATCH_RUN_FINISHED,
             OpenApiEvent.WORKFLOW_RUN_FINISHED,
             OpenApiEvent.BASELINE_DONE,
             OpenApiEvent.MIGRATION_RUN_FINISHED);

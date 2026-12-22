@@ -20,6 +20,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.qqmu.jync.dto.AlertConfigForm;
 import com.qqmu.jync.model.AlertCategory;
+import com.qqmu.jync.model.AlertCategoryGroup;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.AuditAction;
@@ -294,6 +295,22 @@ public class AlertSettingsController {
         model.addAttribute("form", form);
         model.addAttribute("activeTab", activeTab);
         model.addAttribute("categories", AlertCategory.values());
+        List<java.util.Map<String, Object>> categoryGroups = new ArrayList<>();
+        for (AlertCategoryGroup group : AlertCategoryGroup.values()) {
+            List<AlertCategory> members = new ArrayList<>();
+            for (AlertCategory category : AlertCategory.values()) {
+                if (category.group() == group) {
+                    members.add(category);
+                }
+            }
+            if (!members.isEmpty()) {
+                java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                entry.put("group", group);
+                entry.put("categories", members);
+                categoryGroups.add(entry);
+            }
+        }
+        model.addAttribute("categoryGroups", categoryGroups);
         model.addAttribute("formats", AlertWebhookFormat.values());
         model.addAttribute("securities", SmtpSecurity.values());
         String preview = webhookUrlPreview();

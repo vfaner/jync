@@ -95,6 +95,11 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
     @Autowired(required = false)
     private com.qqmu.jync.repository.EtlWorkflowRunRepository etlWorkflowRunRepository;
     @Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowNodeRunRepository etlWorkflowNodeRunRepository;
+    /** Optional so hand-built collector tests keep their constructor; production injects it. */
+    @Autowired(required = false)
+    private com.qqmu.jync.service.cdc.CdcBudgetEscalation cdcBudgetEscalation;
+    @Autowired(required = false)
     private com.qqmu.jync.repository.MigrationTaskRepository migrationTaskRepository;
     /** Optional so hand-built collector tests keep their constructor. */
     @Autowired(required = false)
@@ -138,6 +143,8 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
      * run and resets when that consumer restarts, so a decrease re-arms the rule.
      */
     private final Map<Long, Long> announcedDdlCount = new ConcurrentHashMap<>();
+    /** Cumulative in-process escalation counter already announced per project. */
+    private final Map<Long, Long> announcedTxBufferEscalations = new ConcurrentHashMap<>();
 
     @Autowired
     public DefaultAlertSignalCollector(ProjectRepository projectRepository,
@@ -200,12 +207,26 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
         }
         for (com.qqmu.jync.service.cdc.CdcPrereqDriftWatcher.Drift drift
                 : prereqDriftWatcher.currentDrift().values()) {
+            // MySQL binlog retention is a log-retention risk, not a format/privilege drift:
+            // report it under CDC_LOG_RETENTION and keep the prerequisite alert for the rest.
+            if (drift.failedChecks().contains(
+                    com.qqmu.jync.service.cdc.CdcProbeResult.BINLOG_RETENTION)) {
+                String raw = drift.failedDetails().getOrDefault(
+                        com.qqmu.jync.service.cdc.CdcProbeResult.BINLOG_RETENTION, "");
+                events.add(new AlertEvent(AlertCategory.CDC_LOG_RETENTION, drift.projectId(),
+                        drift.projectName(), "", "alert.detail.cdcLogRetentionBinlog",
+                        new Object[]{raw}, now));
+            }
             String checks = drift.failedChecks().stream()
+                    .filter(name -> !com.qqmu.jync.service.cdc.CdcProbeResult.BINLOG_RETENTION
+                            .equals(name))
                     .map(name -> messages.getMessage("cdc.check." + name, null, name, locale))
                     .collect(java.util.stream.Collectors.joining(", "));
-            events.add(new AlertEvent(AlertCategory.CDC_PREREQ_DRIFT, drift.projectId(),
-                    drift.projectName(), "", "alert.detail.cdcPrereqDrift",
-                    new Object[]{checks}, now));
+            if (!checks.isEmpty()) {
+                events.add(new AlertEvent(AlertCategory.CDC_PREREQ_DRIFT, drift.projectId(),
+                        drift.projectName(), "", "alert.detail.cdcPrereqDrift",
+                        new Object[]{checks}, now));
+            }
         }
     }
 
@@ -357,15 +378,34 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
      * first scheduled fire has simply not happened yet, and alerting at creation time would
      * make every new workflow look broken. The latest runs come from one grouped query, not
      * one per workflow.
+     *
+     * <p>Independently of schedule/outcome, a RUNNING run whose nodes have made no progress
+     * for longer than {@code sync.etl.workflow-stuck-ms} raises {@link AlertCategory#WORKFLOW_STUCK}.
      */
     private void collectWorkflowConditions(Instant now, List<AlertEvent> events) {
-        if (etlWorkflowRepository == null || etlWorkflowRunRepository == null) {
+        if (etlWorkflowRepository == null) {
+            return;
+        }
+        List<com.qqmu.jync.model.EtlWorkflow> workflows;
+        try {
+            workflows = etlWorkflowRepository.findAllByOrderByNameAsc();
+        } catch (RuntimeException e) {
+            log.debug("Cannot evaluate workflow alerts: {}", e.toString());
+            return;
+        }
+        if (workflows == null) {
+            workflows = List.of();
+        }
+        Map<Long, String> names = new LinkedHashMap<>();
+        for (com.qqmu.jync.model.EtlWorkflow workflow : workflows) {
+            names.put(workflow.getId(), workflow.getName());
+        }
+        collectStuckWorkflows(now, events, names);
+        if (etlWorkflowRunRepository == null) {
             return;
         }
         try {
             Duration staleWindow = Duration.ofHours(24);
-            List<com.qqmu.jync.model.EtlWorkflow> workflows =
-                    etlWorkflowRepository.findAllByOrderByNameAsc();
             List<com.qqmu.jync.model.EtlWorkflow> scheduled = new ArrayList<>();
             for (com.qqmu.jync.model.EtlWorkflow workflow : workflows) {
                 if (Boolean.TRUE.equals(workflow.getEnabled())
@@ -401,6 +441,71 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             }
         } catch (RuntimeException e) {
             log.debug("Cannot evaluate workflow alerts: {}", e.toString());
+        }
+    }
+
+    /** Default matches {@code sync.etl.workflow-stuck-ms}; used by hand-built collectors. */
+    static final long DEFAULT_WORKFLOW_STUCK_MS = 30 * 60_000L;
+
+    private void collectStuckWorkflows(Instant now, List<AlertEvent> events,
+                                       Map<Long, String> workflowNames) {
+        if (etlWorkflowRunRepository == null) {
+            return;
+        }
+        long stuckMs = properties == null ? DEFAULT_WORKFLOW_STUCK_MS
+                : properties.getEtl().getWorkflowStuckMs();
+        if (stuckMs <= 0) {
+            return;
+        }
+        List<com.qqmu.jync.model.EtlWorkflowRun> running;
+        try {
+            running = etlWorkflowRunRepository.findByStatus(
+                    com.qqmu.jync.model.EtlWorkflowRunStatus.RUNNING);
+        } catch (RuntimeException e) {
+            log.debug("Cannot list running workflows for alerting: {}", e.toString());
+            return;
+        }
+        if (running == null || running.isEmpty()) {
+            return;
+        }
+        Instant cutoff = now.minusMillis(stuckMs);
+        long thresholdMinutes = Math.max(1L, stuckMs / 60_000L);
+        for (com.qqmu.jync.model.EtlWorkflowRun run : running) {
+            if (run == null || run.getStartedAt() == null) {
+                continue;
+            }
+            Instant lastProgress = run.getStartedAt();
+            if (etlWorkflowNodeRunRepository != null) {
+                try {
+                    List<com.qqmu.jync.model.EtlWorkflowNodeRun> nodes =
+                            etlWorkflowNodeRunRepository.findByRunIdOrderByIdAsc(run.getId());
+                    if (nodes != null) {
+                        for (com.qqmu.jync.model.EtlWorkflowNodeRun node : nodes) {
+                            if (node.getStartedAt() != null
+                                    && node.getStartedAt().isAfter(lastProgress)) {
+                                lastProgress = node.getStartedAt();
+                            }
+                            if (node.getFinishedAt() != null
+                                    && node.getFinishedAt().isAfter(lastProgress)) {
+                                lastProgress = node.getFinishedAt();
+                            }
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    log.debug("Cannot read node progress for workflow run {}: {}",
+                            run.getId(), e.toString());
+                }
+            }
+            if (lastProgress.isAfter(cutoff)) {
+                continue;
+            }
+            long idleMinutes = Math.max(1L, Duration.between(lastProgress, now).toMinutes());
+            String name = workflowNames.getOrDefault(run.getWorkflowId(),
+                    "#" + run.getWorkflowId());
+            events.add(new AlertEvent(AlertCategory.WORKFLOW_STUCK, 0L, name,
+                    "etl-workflow:" + run.getWorkflowId() + ":run:" + run.getId(),
+                    "alert.detail.workflowStuck",
+                    new Object[]{run.getId(), idleMinutes, thresholdMinutes}, now));
         }
     }
 
@@ -603,8 +708,12 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
             // Not consumed on this node: it may be running elsewhere, so absence proves
             // nothing. The parked check above is the per-project verdict.
             disconnectStreak.remove(id);
+            announcedTxBufferEscalations.remove(id);
             return;
         }
+        collectLogRetention(project, stats, now, events);
+        collectTxBufferPressure(project, now, events);
+
         // A skipped DDL leaves the target behind the source: the next row carrying a new
         // column can fail the whole stream (MySQL 1054). Announce the growth of the counter,
         // not its value — the stats are cumulative for one consumer run and start at zero
@@ -636,6 +745,88 @@ public class DefaultAlertSignalCollector implements AlertSignalCollector {
                             stats.getRetainedWalBytes()}, now));
         }
         collectCdcLag(project, stats, parked, now, events);
+    }
+
+    /** SQL Server cleanup retention below this is a risk for an outage longer than a day. */
+    static final long MIN_SQLSERVER_CLEANUP_RETENTION_MINUTES = 24 * 60L;
+
+    /**
+     * Source log retention can silently remove the position the consumer still needs. The
+     * engines report what they already observe: LogMiner's archive floor, SQL Server's CDC
+     * cleanup retention plus watermark lag, and the MySQL binlog probe's retention verdict
+     * (read from the prerequisite watcher). PG slot backlog keeps its own category.
+     */
+    private void collectLogRetention(Project project, CdcRuntimeStats stats, Instant now,
+                                     List<AlertEvent> events) {
+        if (stats.isArchiveFloorWarning() && stats.getArchiveFloorScn() != null) {
+            boolean critical = stats.isArchiveFloorCritical();
+            events.add(new AlertEvent(AlertCategory.CDC_LOG_RETENTION, project.getId(),
+                    project.getName(), "",
+                    critical ? "alert.detail.cdcLogRetentionArchiveCritical"
+                            : "alert.detail.cdcLogRetentionArchiveWarn",
+                    new Object[]{stats.getArchiveFloorScn(), stats.getPositionScn()}, now));
+        }
+        Long cleanupMinutes = stats.getCdcCleanupRetentionMinutes();
+        if (cleanupMinutes != null && cleanupMinutes > 0) {
+            long retentionSeconds = cleanupMinutes * 60L;
+            long lagSeconds = stats.lagSeconds();
+            if (lagSeconds > 0 && retentionSeconds > 0
+                    && lagSeconds >= retentionSeconds * 4 / 5) {
+                events.add(new AlertEvent(AlertCategory.CDC_LOG_RETENTION, project.getId(),
+                        project.getName(), "", "alert.detail.cdcLogRetentionSqlServerLag",
+                        new Object[]{Math.max(1L, lagSeconds / 60L), cleanupMinutes}, now));
+            } else if (cleanupMinutes < MIN_SQLSERVER_CLEANUP_RETENTION_MINUTES) {
+                events.add(new AlertEvent(AlertCategory.CDC_LOG_RETENTION, project.getId(),
+                        project.getName(), "", "alert.detail.cdcLogRetentionSqlServerShort",
+                        new Object[]{cleanupMinutes,
+                                MIN_SQLSERVER_CLEANUP_RETENTION_MINUTES}, now));
+            }
+        }
+    }
+
+    /**
+     * A large source transaction that tripped the CDC buffer is replayed under a raised limit
+     * and the trip is logged before it can park. The escalation component keeps a cumulative
+     * per-project counter, so a quick successful replay is still announced once; a later
+     * transaction gets its own notice. When the ceiling is reached the consumer parks under
+     * CDC_STOPPED as before.
+     */
+    private void collectTxBufferPressure(Project project, Instant now,
+                                         List<AlertEvent> events) {
+        if (cdcBudgetEscalation == null || properties == null) {
+            return;
+        }
+        try {
+            Map<String, Object> status =
+                    cdcBudgetEscalation.statusFor(project.getId(), properties);
+            long total = longValue(status.get("totalEscalations"));
+            if (total <= 0) {
+                announcedTxBufferEscalations.remove(project.getId());
+                return;
+            }
+            Long previous = announcedTxBufferEscalations.get(project.getId());
+            long baseline = previous == null || total < previous ? 0L : previous;
+            if (total > baseline) {
+                events.add(new AlertEvent(AlertCategory.CDC_TX_BUFFER_PRESSURE,
+                        project.getId(), project.getName(), "",
+                        "alert.detail.cdcTxBufferPressure",
+                        new Object[]{status.get("effectiveRows"),
+                                status.get("effectiveBytesLabel"),
+                                status.get("configuredRows"),
+                                status.get("configuredBytesLabel"),
+                                total,
+                                status.get("maxEscalations"),
+                                status.get("autoEscalateMaxHeapPercent")}, now));
+            }
+            announcedTxBufferEscalations.put(project.getId(), total);
+        } catch (RuntimeException e) {
+            log.debug("Cannot evaluate CDC transaction-buffer pressure for project {}: {}",
+                    project.getId(), e.toString());
+        }
+    }
+
+    private static long longValue(Object value) {
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 
     /**

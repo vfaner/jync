@@ -415,9 +415,10 @@
         else if (row.dataset.result === 'failed') { failed++; }
         else if (row.dataset.result === 'cancelled') { cancelled++; }
       });
+      var checked = consistent + mismatch + failed + estimated + cancelled;
       if (summary) {
         var text = (modal.dataset.summary || '')
-            .replace('{0}', all.length)
+            .replace('{0}', checked)
             .replace('{1}', consistent)
             .replace('{2}', mismatch)
             .replace('{3}', failed);
