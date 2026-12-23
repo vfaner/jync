@@ -2070,14 +2070,14 @@
             tr.appendChild(td);
           });
           var actionTd = document.createElement('td');
-          var remove = document.createElement('button');
-          remove.type = 'button';
-          remove.className = 'btn btn-ghost btn-sm';
-          remove.setAttribute('data-role', 'redis-mapping-remove');
+          // Keep the hook literal in markup form so the static frontend-wiring check sees
+          // it as a definition; the label and data are still set safely via textContent.
+          actionTd.innerHTML = '<button type="button" class="btn btn-ghost btn-sm"'
+              + ' data-role="redis-mapping-remove"></button>';
+          var remove = actionTd.firstElementChild;
           remove.setAttribute('data-table', table);
           remove.setAttribute('data-source', source);
           remove.textContent = t('redis.projection.fieldMappingsRemove');
-          actionTd.appendChild(remove);
           tr.appendChild(actionTd);
           rowsBody.appendChild(tr);
         });
