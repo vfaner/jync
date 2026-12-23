@@ -374,10 +374,6 @@ public class LogMinerSession implements AutoCloseable {
         return null;
     }
 
-    private static boolean endsWithTerminator(CharSequence text) {
-        return terminatorEnd(text) >= 0;
-    }
-
     /** Index of the trailing statement terminator after whitespace, or -1. */
     private static int terminatorEnd(CharSequence text) {
         int end = text.length() - 1;

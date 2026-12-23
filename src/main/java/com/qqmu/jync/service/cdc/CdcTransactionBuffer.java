@@ -201,12 +201,56 @@ final class CdcTransactionBuffer {
         if (binding == null) {
             return;
         }
+        // A metadata refresh can rebind rows touched before a DDL to a new binding object;
+        // clear every binding for the same qualified table, not only this identity, or
+        // pre-ALTER rows would be applied after the TRUNCATE.
+        String table = binding.qualifiedName();
+        java.util.List<CdcTableBinding> sameTable = new java.util.ArrayList<>();
+        for (CdcTableBinding candidate : upserts.keySet()) {
+            if (candidate != binding && table.equalsIgnoreCase(candidate.qualifiedName())) {
+                sameTable.add(candidate);
+            }
+        }
+        for (CdcTableBinding candidate : deletes.keySet()) {
+            if (candidate != binding && !sameTable.contains(candidate)
+                    && table.equalsIgnoreCase(candidate.qualifiedName())) {
+                sameTable.add(candidate);
+            }
+        }
+        for (CdcTableBinding candidate : partialUpsertKeys.keySet()) {
+            if (candidate != binding && !sameTable.contains(candidate)
+                    && table.equalsIgnoreCase(candidate.qualifiedName())) {
+                sameTable.add(candidate);
+            }
+        }
+        if (beforeImages != null) {
+            for (CdcTableBinding candidate : beforeImages.keySet()) {
+                if (candidate != binding && !sameTable.contains(candidate)
+                        && table.equalsIgnoreCase(candidate.qualifiedName())) {
+                    sameTable.add(candidate);
+                }
+            }
+        }
+        for (CdcTableBinding candidate : truncates.keySet()) {
+            if (candidate != binding && !sameTable.contains(candidate)
+                    && table.equalsIgnoreCase(candidate.qualifiedName())) {
+                sameTable.add(candidate);
+            }
+        }
+        boolean restart = restartIdentity;
+        for (CdcTableBinding candidate : sameTable) {
+            upserts.remove(candidate);
+            deletes.remove(candidate);
+            partialUpsertKeys.remove(candidate);
+            dropBeforeBinding(candidate);
+            Boolean previous = truncates.remove(candidate);
+            restart = restart || Boolean.TRUE.equals(previous);
+        }
         upserts.remove(binding);
         deletes.remove(binding);
         partialUpsertKeys.remove(binding);
         dropBeforeBinding(binding);
-        Boolean previous = truncates.get(binding);
-        truncates.put(binding, Boolean.TRUE.equals(previous) || restartIdentity);
+        truncates.put(binding, restart || Boolean.TRUE.equals(truncates.get(binding)));
     }
 
     private void dropBeforeBinding(CdcTableBinding binding) {

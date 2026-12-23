@@ -2428,6 +2428,9 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
                     idleFlushLsn = null;
                 }
                 if (rowsThisCall == 0 && idleFlushLsn != null) {
+                    // Same partition-hierarchy pre-ack barrier as a committing transaction:
+                    // a leaf attached while idle must not have its rows acknowledged past.
+                    verifyPartitionHierarchyBeforeAck();
                     // Same invariant as the commit path: a node that lost the lease mid-
                     // drain must not move the shared slot (or the stored position) — the
                     // takeover node may still need the WAL this would release. A metadata
@@ -2915,6 +2918,7 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             if (hasPreparedTransactions(conn, projectId)) {
                 return;
             }
+            verifyPartitionHierarchyBeforeAck();
             ctx.requireLease();
             positionStore.advanceLsn(projectId, flushLsn);
             if (!positionStore.flushDurably(projectId)) {
@@ -4256,11 +4260,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
      * measurable overhead on the source.
      */
     private void sampleRetainedWal(Connection conn, String slotName,
-                                   PgLogicalDialect serverDialect) {
-        sampleRetainedWal(conn, slotName, serverDialect, false);
-    }
-
-    private void sampleRetainedWal(Connection conn, String slotName,
                                    PgLogicalDialect serverDialect,
                                    boolean allowDiagnostics) {
         if (!serverDialect.canMeasureRetainedWal()) {
@@ -5157,12 +5156,6 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
         String quotedTable = quotePgIdentifier(table);
         return schema == null || schema.isBlank() ? quotedTable
                 : quotePgIdentifier(schema) + "." + quotedTable;
-    }
-
-    /** Best-effort publication release; missing publications are ignored. */
-    private static void dropPublicationQuietly(Connection conn, long projectId,
-                                               SyncProperties properties) {
-        dropPublicationQuietly(conn, projectId, null, properties);
     }
 
     private static void dropPublicationQuietly(Connection conn, long projectId,

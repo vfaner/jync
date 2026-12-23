@@ -440,7 +440,13 @@ final class CdcEventDeserializers {
             // table. Cache the decision per table id until the next TABLE_MAP so the hot
             // path avoids Long boxing, the LRU lookup and includesTable's lowercase string
             // allocation on every row event.
-            long generation = filterState == null ? Long.MIN_VALUE : filterState.tableMapGeneration;
+            if (filterState == null) {
+                // No TABLE_MAP generation counter to invalidate the per-table cache: a reused
+                // table id would keep the old table's decision forever. Evaluate directly.
+                TableMapEventData map = tableMapEventByTableId.get(tableId);
+                return map != null && !filter.include(map.getDatabase(), map.getTable());
+            }
+            long generation = filterState.tableMapGeneration;
             if (generation == cachedGeneration && tableId == cachedTableId) {
                 return cachedFiltered;
             }

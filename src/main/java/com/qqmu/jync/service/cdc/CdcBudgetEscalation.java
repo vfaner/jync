@@ -404,10 +404,6 @@ public class CdcBudgetEscalation {
         return value > Long.MAX_VALUE / factor ? Long.MAX_VALUE : value * factor;
     }
 
-    private static long saturatingAdd(long left, long right) {
-        return left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
-    }
-
     /**
      * Turns the estimated extra buffer into the heap it will really cost: the estimate
      * underprices map entry overhead, and the trip already measured the real multiple.

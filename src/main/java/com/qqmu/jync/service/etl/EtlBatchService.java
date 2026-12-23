@@ -1957,12 +1957,12 @@ public class EtlBatchService {
      * Defensive on purpose: the caller is already reporting a crash, and a failing write must
      * not turn it into a second one.
      */
-    void recordCrash(Long batchId, String detail) {
-        recordCrash(batchId, detail, EtlRunTrigger.MANUAL);
+    boolean recordCrash(Long batchId, String detail) {
+        return recordCrash(batchId, detail, EtlRunTrigger.MANUAL);
     }
 
-    void recordCrash(Long batchId, String detail, EtlRunTrigger trigger) {
-        recordCrash(batchId, detail, trigger, null);
+    boolean recordCrash(Long batchId, String detail, EtlRunTrigger trigger) {
+        return recordCrash(batchId, detail, trigger, null);
     }
 
     /**
@@ -1972,14 +1972,25 @@ public class EtlBatchService {
      *              links to this recovered run instead of a phantom row; {@code null} mints
      *              a fresh one
      */
-    void recordCrash(Long batchId, String detail, EtlRunTrigger trigger, String runId) {
+    boolean recordCrash(Long batchId, String detail, EtlRunTrigger trigger, String runId) {
+        boolean[] historySaved = {false};
         try {
-            batchRepository.findById(batchId).ifPresent(batch -> {
+            java.util.Optional<EtlBatch> found = batchRepository.findById(batchId);
+            if (found.isEmpty()) {
+                return true;            // batch deleted; nothing left to record
+            }
+            found.ifPresent(batch -> {
                 Instant now = Instant.now();
                 batch.setLastRunTime(now);
                 batch.setLastRunSuccess(false);
                 batch.setLastRunResult("FAILED error=" + detail);
-                batchRepository.save(batch);
+                try {
+                    batchRepository.save(batch);
+                } catch (RuntimeException e) {
+                    // Keep trying to write the run history: the crash row is the durable record.
+                    log.warn("Could not update ETL batch {} after its crash: {}", batchId,
+                            e.getMessage());
+                }
 
                 // A crash before the member loop still has to appear in history and in the
                 // failure views; the batch row alone is not a run.
@@ -2010,6 +2021,7 @@ public class EtlBatchService {
                 run.setParallelism(1);
                 try {
                     batchRunRepository.save(run);
+                    historySaved[0] = true;
                 } catch (RuntimeException e) {
                     log.debug("Could not record the ETL batch {} crash history: {}",
                             batchId, e.getMessage());
@@ -2017,7 +2029,9 @@ public class EtlBatchService {
             });
         } catch (RuntimeException e) {
             log.warn("Could not record the ETL batch {} failure: {}", batchId, e.getMessage());
+            return false;
         }
+        return historySaved[0];
     }
 
     /** Resolved topic for duplicate detection; an invalid template is left to the precheck. */

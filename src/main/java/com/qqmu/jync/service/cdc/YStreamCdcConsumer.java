@@ -120,6 +120,9 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
     private YStreamPosition groupPosition;
     /** When the current group received its first transaction; 0 while empty. */
     private long groupStartedAtMs;
+    /** Shared budget charged by the currently open group window (released when it flushes). */
+    private long groupChargedRows;
+    private long groupChargedBytes;
     /** Replaced after an escalation so the replay uses the raised limit. */
     private CdcTransactionBudget budget;
     private final CdcChangeWindowLogger windowLogger;
@@ -814,12 +817,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             case XACT_ROLLBACK_TO_SAVEPOINT: {
                 YStreamTransactionAssembler.Rollback released =
                         tx.rollbackToSavepointDetailed(event.savepointSsn());
-                if (released.snapshotRows() > 0) {
-                    budget.releaseSavepointSnapshot(released.snapshotRows());
-                }
-                if (released.bufferedRows() > 0 || released.bufferedBytes() > 0) {
-                    budget.releaseRolledBackRows(released.bufferedRows(),
-                            released.bufferedBytes());
+                if (released.restoreBudget()) {
+                    // Restore the exact counters captured at the savepoint: identity-diff
+                    // refunds miss rows superseded by a later write inside the savepoint.
+                    budget.restore(released.budgetRows(), released.budgetBytes());
                 }
                 return 0;
             }
@@ -1180,6 +1181,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         }
         groupPosition = null;
         groupStartedAtMs = 0L;
+        groupChargedRows = 0L;
+        groupChargedBytes = 0L;
         budget.reset();
         transactionBudgetStartRows = 0L;
         transactionBudgetStartBytes = 0L;
@@ -1199,6 +1202,10 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
             return applyCommitted(committed, position);
         }
         groupWindow.add(committed);
+        // At a source COMMIT boundary no newer transaction has charged the shared budget
+        // yet, so the used counters are exactly this group's charge.
+        groupChargedRows = budget.usedRows();
+        groupChargedBytes = budget.usedBytes();
         if (groupStartedAtMs == 0L) {
             groupStartedAtMs = System.currentTimeMillis();
         }
@@ -1213,7 +1220,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
 
     /** Flushes a partial group when the configured quiet-period bound has elapsed. */
     private void flushGroupIfDue() throws SQLException {
-        if (groupWindow == null || !groupWindow.hasTransactions() || !tx.isEmpty()) {
+        if (groupWindow == null || !groupWindow.hasTransactions()) {
             return;
         }
         long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
@@ -1229,7 +1236,7 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
      * flush interval keeps its documented meaning (only at checkpoints).
      */
     private void flushGroupIfOverdue() throws SQLException {
-        if (groupWindow == null || !groupWindow.hasTransactions() || !tx.isEmpty()) {
+        if (groupWindow == null || !groupWindow.hasTransactions()) {
             return;
         }
         long flushMs = properties.getCdc().getYstream().getGroupCommitFlushMs();
@@ -1252,7 +1259,26 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
         groupStartedAtMs = 0L;
         YStreamPosition groupAt = groupPosition;
         groupPosition = null;
-        return applyCommitted(folded, groupAt);
+        long releaseRows = groupChargedRows;
+        long releaseBytes = groupChargedBytes;
+        groupChargedRows = 0L;
+        groupChargedBytes = 0L;
+        boolean openTransaction = !tx.isEmpty();
+        int applied = applyCommitted(folded, groupAt);
+        if (openTransaction) {
+            // The group committed while a newer source transaction is still open; release
+            // only the group's share of the shared transaction budget and shift the open
+            // transaction's baseline/savepoints by the same amount.
+            budget.releaseRolledBackRows(releaseRows, releaseBytes);
+            tx.discountBudgetFromSavepoints(releaseRows, releaseBytes);
+            transactionBudgetStartRows = Math.max(0L, transactionBudgetStartRows - releaseRows);
+            transactionBudgetStartBytes = Math.max(0L,
+                    transactionBudgetStartBytes - releaseBytes);
+        } else {
+            transactionBudgetStartRows = 0L;
+            transactionBudgetStartBytes = 0L;
+        }
+        return applied;
     }
 
     /** Commits one (possibly folded) buffer and advances to {@code position}. */

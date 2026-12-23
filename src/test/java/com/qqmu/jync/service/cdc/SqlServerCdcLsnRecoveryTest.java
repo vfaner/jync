@@ -64,6 +64,7 @@ class SqlServerCdcLsnRecoveryTest {
     /** Per-test: the discovered CI's start_lsn (canonical) and fn_cdc_get_min_lsn. */
     private final AtomicReference<String> ciStartLsn = new AtomicReference<>();
     private final AtomicReference<String> ciMinLsn = new AtomicReference<>();
+    private final AtomicReference<java.sql.Timestamp> ciCreatedAt = new AtomicReference<>();
     /** Per-test override for fn_cdc_get_max_lsn (a new CI can sit ABOVE it). */
     private final AtomicReference<String> maxLsn = new AtomicReference<>(MAX_LSN);
     private CdcRuntimeStats stats;
@@ -92,6 +93,7 @@ class SqlServerCdcLsnRecoveryTest {
             when(rs.getString(2)).thenReturn("orders");
             when(rs.getString(3)).thenReturn("dbo_orders");
             when(rs.getString(4)).thenAnswer(i -> ciStartLsn.get());
+            when(rs.getTimestamp(5)).thenAnswer(i -> ciCreatedAt.get());
             return rs;
         });
 
@@ -117,6 +119,13 @@ class SqlServerCdcLsnRecoveryTest {
         when(retentionRs.getLong(1)).thenReturn(4320L);
         when(retentionPs.executeQuery()).thenReturn(retentionRs);
 
+        PreparedStatement lsnTimePs = mock(PreparedStatement.class);
+        ResultSet lsnTimeRs = mock(ResultSet.class);
+        when(lsnTimeRs.next()).thenReturn(true);
+        when(lsnTimeRs.getTimestamp(1)).thenReturn(
+                java.sql.Timestamp.valueOf("2026-01-01 00:00:00"));
+        when(lsnTimePs.executeQuery()).thenReturn(lsnTimeRs);
+
         when(conn.prepareStatement(anyString())).thenAnswer(inv -> {
             String sql = inv.getArgument(0);
             if (sql.contains("fn_cdc_get_max_lsn")) return maxPs;
@@ -124,6 +133,7 @@ class SqlServerCdcLsnRecoveryTest {
             if (sql.contains("fn_cdc_get_min_lsn")) return minLsnPs;
             if (sql.contains("cdc.ddl_history")) return ddlPs;
             if (sql.contains("msdb.dbo.cdc_jobs")) return retentionPs;
+            if (sql.contains("cdc.lsn_time_mapping")) return lsnTimePs;
             if (sql.contains("fn_cdc_get_all_changes_")) {
                 // normal path wraps @from_lsn in fn_cdc_increment_lsn; the #2 clamp
                 // path binds min_lsn raw (inclusive) — distinguishable by that token.
@@ -263,6 +273,30 @@ class SqlServerCdcLsnRecoveryTest {
         java.util.Map<String, Long> empty =
                 (java.util.Map<String, Long>) field.get(consumer);
         empty.put("dbo_orders", System.currentTimeMillis() - 5L * 24 * 60 * 60_000L);
+        ciMinLsn.set("0x00000000000000000050");
+        when(normalChangesPs.executeQuery())
+                .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
+
+        assertThatThrownBy(() -> consumer.drain(conn, FROM_LSN))
+                .isInstanceOf(SQLException.class)
+                .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
+                        .isEqualTo(CdcFailureClassifier.Kind.PURGED));
+        verify(clampedChangesPs, never()).executeQuery();
+    }
+
+    @Test
+    void cleanupAdvancingStartLsnAndMinLsnParksInsteadOfClamping() throws Exception {
+        java.sql.Timestamp created = java.sql.Timestamp.valueOf("2025-01-01 00:00:00");
+        ciCreatedAt.set(created);
+        ciStartLsn.set("0x00000000000000000001"); // <= FROM_LSN
+        ciMinLsn.set("0x00000000000000000001");
+        ResultSet firstRs = emptyChangesRs();
+        when(normalChangesPs.executeQuery()).thenReturn(firstRs);
+        consumer.drain(conn, FROM_LSN);           // establishes the CI as observed
+
+        // The CDC cleanup job advances BOTH start_lsn and min_lsn past the watermark; the
+        // capture instance create_date is unchanged, so this is a purge, not a recreation.
+        ciStartLsn.set("0x00000000000000000050");
         ciMinLsn.set("0x00000000000000000050");
         when(normalChangesPs.executeQuery())
                 .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));

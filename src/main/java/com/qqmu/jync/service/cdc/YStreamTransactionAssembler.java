@@ -35,7 +35,8 @@ final class YStreamTransactionAssembler {
     }
 
     /** 一个 savepoint 快照及其 SSN；heldRows 用于回滚时退还预算。 */
-    private record Savepoint(long ssn, CdcTransactionBuffer snapshot, int heldRows) {
+    private record Savepoint(long ssn, CdcTransactionBuffer snapshot, int heldRows,
+                             long budgetRows, long budgetBytes) {
     }
 
     /**
@@ -76,13 +77,20 @@ final class YStreamTransactionAssembler {
 
     int savepoint(long ssn) {
         int heldRows = buffer.size();
-        savepoints.push(new Savepoint(ssn, buffer.copy(), heldRows));
+        long budgetRows = budget == null ? 0L : budget.usedRows();
+        long budgetBytes = budget == null ? 0L : budget.usedBytes();
+        savepoints.push(new Savepoint(ssn, buffer.copy(), heldRows, budgetRows, budgetBytes));
         return heldRows;
     }
 
     /** Budget released by a ROLLBACK TO SAVEPOINT. */
-    record Rollback(int snapshotRows, long bufferedRows, long bufferedBytes) {
-        static final Rollback NONE = new Rollback(0, 0L, 0L);
+    record Rollback(int snapshotRows, long bufferedRows, long bufferedBytes,
+                    boolean restoreBudget, long budgetRows, long budgetBytes) {
+        static final Rollback NONE = new Rollback(0, 0L, 0L, false, 0L, 0L);
+
+        Rollback(int snapshotRows, long bufferedRows, long bufferedBytes) {
+            this(snapshotRows, bufferedRows, bufferedBytes, false, 0L, 0L);
+        }
     }
 
     /** Restores the innermost savepoint; a stray rollback (no savepoint) is a no-op. */
@@ -118,7 +126,7 @@ final class YStreamTransactionAssembler {
             }
             long[] discarded = buffer.discardedAgainst(top.snapshot());
             buffer.restoreFrom(top.snapshot());
-            return new Rollback(0, discarded[0], discarded[1]);
+            return budgetRollback(0, discarded, top);
         }
         boolean found = false;
         for (Savepoint sp : savepoints) {
@@ -140,7 +148,7 @@ final class YStreamTransactionAssembler {
         Savepoint target = savepoints.peekFirst();
         long[] discarded = buffer.discardedAgainst(target.snapshot());
         buffer.restoreFrom(target.snapshot());
-        return new Rollback(releasedRows, discarded[0], discarded[1]);
+        return budgetRollback(releasedRows, discarded, target);
     }
 
     boolean isEmpty() {
@@ -165,6 +173,36 @@ final class YStreamTransactionAssembler {
         releaseSavepointSnapshotCharges();
         savepoints.clear();
         return taken;
+    }
+
+    private Rollback budgetRollback(int releasedRows, long[] discarded, Savepoint target) {
+        if (budget == null) {
+            return new Rollback(releasedRows, discarded[0], discarded[1]);
+        }
+        long rows = target.budgetRows() + budget.savepointChargeRows(target.heldRows());
+        long bytes = target.budgetBytes() + budget.savepointChargeBytes(target.heldRows());
+        return new Rollback(releasedRows, discarded[0], discarded[1], true, rows, bytes);
+    }
+
+    /**
+     * Removes a shared charge (a flushed group window) from every open savepoint's captured
+     * budget, so a later rollback to a savepoint created before that flush restores the
+     * remaining open-transaction charge instead of re-adding rows already committed.
+     */
+    void discountBudgetFromSavepoints(long rows, long bytes) {
+        if ((rows <= 0L && bytes <= 0L) || savepoints.isEmpty()) {
+            return;
+        }
+        java.util.List<Savepoint> adjusted = new java.util.ArrayList<>(savepoints.size());
+        for (Savepoint sp : savepoints) {
+            adjusted.add(new Savepoint(sp.ssn(), sp.snapshot(), sp.heldRows(),
+                    Math.max(0L, sp.budgetRows() - rows),
+                    Math.max(0L, sp.budgetBytes() - bytes)));
+        }
+        savepoints.clear();
+        for (int i = adjusted.size() - 1; i >= 0; i--) {
+            savepoints.push(adjusted.get(i));
+        }
     }
 
     /**

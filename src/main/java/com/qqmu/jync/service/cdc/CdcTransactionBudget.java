@@ -158,6 +158,17 @@ final class CdcTransactionBudget {
         }
     }
 
+    /** Row charge a savepoint snapshot of {@code heldRows} adds to this budget. */
+    long savepointChargeRows(long heldRows) {
+        return (maxRows == 0 && maxBytes == 0) ? 0L : Math.max(0L, heldRows);
+    }
+
+    /** Byte charge a savepoint snapshot of {@code heldRows} adds to this budget. */
+    long savepointChargeBytes(long heldRows) {
+        return (maxRows == 0 && maxBytes == 0) ? 0L
+                : Math.max(0L, heldRows) * SNAPSHOT_BYTES_PER_ROW;
+    }
+
     /**
      * Releases the copy charge of a savepoint snapshot that was replaced, released or
      * rolled back past. Original buffered rows stay charged (streamed rows are monotonic

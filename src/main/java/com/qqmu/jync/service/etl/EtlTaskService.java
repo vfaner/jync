@@ -708,17 +708,23 @@ public class EtlTaskService {
      * Records a failure the batch runner caught outside the copy loop, so a crashed member still
      * leaves a failed last-run and one failed history row rather than appearing never to have run.
      */
-    void recordFailure(Long taskId, String detail) {
-        recordFailure(taskId, detail, EtlRunTrigger.MANUAL, null);
+    boolean recordFailure(Long taskId, String detail) {
+        return recordFailure(taskId, detail, EtlRunTrigger.MANUAL, null);
     }
 
-    void recordFailure(Long taskId, String detail, EtlRunTrigger trigger, String batchRunId) {
+    /**
+     * @return true when the failed run was durably recorded (or the task no longer exists,
+     *         so there is nothing to record); false tells crash recovery to keep the
+     *         progress row and retry instead of silently losing the failure.
+     */
+    boolean recordFailure(Long taskId, String detail, EtlRunTrigger trigger, String batchRunId) {
         try {
-            record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail),
+            return record(taskId, EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM, detail),
                     Instant.now(), trigger, batchRunId);
         } catch (RuntimeException e) {
             // Bookkeeping must not turn one crash into two: the caller is already reporting it.
             log.warn("Could not record the ETL failure for task {}: {}", taskId, e.getMessage());
+            return false;
         }
     }
 
@@ -728,16 +734,12 @@ public class EtlTaskService {
      * and writing the pre-run snapshot back would then lose the edit or fail the merge — and the
      * caller's crash handler would report a run that copied every row as FAILED.
      */
-    private void record(Long taskId, EtlRunResult result) {
-        record(taskId, result, Instant.now(), EtlRunTrigger.MANUAL, null);
-    }
-
-    private void record(Long taskId, EtlRunResult result, Instant startedAt,
-                        EtlRunTrigger trigger, String batchRunId) {
+    private boolean record(Long taskId, EtlRunResult result, Instant startedAt,
+                           EtlRunTrigger trigger, String batchRunId) {
         EtlTask task = taskRepository.findById(taskId).orElse(null);
         if (task == null) {
             log.debug("ETL task {} was deleted during its run; nothing to record", taskId);
-            return;
+            return true;
         }
         Instant finishedAt = Instant.now();
 
@@ -755,13 +757,16 @@ public class EtlTaskService {
         run.setTriggerType((trigger == null ? EtlRunTrigger.MANUAL : trigger).name());
         run.setBatchRunId(batchRunId);
         run.setOccurredAt(finishedAt);
+        boolean historySaved = true;
         try {
             runRepository.save(run);
         } catch (RuntimeException e) {
+            historySaved = false;
             log.warn("Could not record the ETL run history for task {}: {}", task.getId(), e.getMessage());
         }
 
         applyOutcome(task, result, startedAt, finishedAt);
+        boolean taskSaved = true;
         try {
             taskRepository.save(task);
         } catch (RuntimeException first) {
@@ -775,6 +780,7 @@ public class EtlTaskService {
                 try {
                     taskRepository.save(fresh);
                 } catch (RuntimeException second) {
+                    taskSaved = false;
                     log.warn("Could not update ETL task {} after its run: {}",
                             taskId, second.getMessage());
                 }
@@ -790,6 +796,7 @@ public class EtlTaskService {
                             "trigger", (trigger == null ? EtlRunTrigger.MANUAL : trigger).name(),
                             "batchRunId", batchRunId == null ? "" : batchRunId)));
         }
+        return historySaved && taskSaved;
     }
 
     private static void applyOutcome(EtlTask task, EtlRunResult result, Instant startedAt,

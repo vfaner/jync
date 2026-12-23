@@ -168,6 +168,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             new java.util.concurrent.ConcurrentHashMap<>();
     /** Capture instance → start_lsn; a change means the instance was re-created. */
     private final Map<String, String> knownCaptureInstanceStarts = new HashMap<>();
+    /** Capture instance → immutable create_date; distinguishes cleanup advancement from recreation. */
+    private final Map<String, java.sql.Timestamp> knownCaptureInstanceCreated = new HashMap<>();
     /**
      * Capture instance → the missing-column description last warned about. A CI whose
      * change table lacks a binding column is skipped every cycle; without this the same
@@ -608,12 +610,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         if (e.getErrorCode() == 22054) {
             return true;
         }
-        if (e.getErrorCode() != 313) {
-            return false;
+        if (e.getErrorCode() == 313) {
+            // SQL Server localizes this message (and different builds word it differently);
+            // inside the capture-function query path error 313 always means the LSN range was
+            // rejected, so do not require the English "insufficient arguments" text.
+            return true;
         }
-        String message = e.getMessage();
-        return message != null && message.toLowerCase(Locale.ROOT)
-                .contains("insufficient number of arguments");
+        return false;
     }
 
     static boolean watermarkBeyondSource(String fromLsn, String maxLsn) {
@@ -826,10 +829,24 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                     boolean startsAboveWatermark = startCanonical != null
                             && fromCanonical != null
                             && startCanonical.compareTo(fromCanonical) > 0;
-                    boolean freshOrUnobserved = startCanonical != null
-                            && startsAboveWatermark;
+                    boolean established = observedCaptureInstances.contains(ci.captureInstance);
+                    // Compare the capture instance's immutable create_date with the commit
+                    // time of the stored watermark: an instance created before the watermark
+                    // whose start_lsn has moved above it was advanced by the CDC cleanup job
+                    // (purged), not re-created. Without this, cleanup advancement looks like
+                    // a fresh instance and clamping silently drops [watermark, min_lsn).
+                    Boolean createdAfterWatermark = null;
+                    if (ci.createdAt != null && fromCanonical != null) {
+                        java.sql.Timestamp watermarkTime = readLsnEndTime(conn, fromCanonical);
+                        if (watermarkTime != null) {
+                            createdAfterWatermark = ci.createdAt.after(watermarkTime);
+                        }
+                    }
+                    boolean freshOrUnobserved = !established
+                            && startsAboveWatermark
+                            && (createdAfterWatermark == null || createdAfterWatermark);
                     Long emptyObservedAt = knownEmptyCaptureInstances.get(ci.captureInstance);
-                    if (!freshOrUnobserved && startCanonical != null
+                    if (!freshOrUnobserved && !established && startCanonical != null
                             && emptyObservedAt != null) {
                         long retentionMs = cleanupRetentionMinutes(conn) * 60_000L;
                         long ageMs = Math.max(0L, System.currentTimeMillis() - emptyObservedAt);
@@ -1614,6 +1631,22 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
+    /** Commit time of a stored watermark LSN, or null when the mapping has no row yet. */
+    private java.sql.Timestamp readLsnEndTime(Connection conn, String lsn) {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT tran_end_time FROM cdc.lsn_time_mapping"
+                        + " WHERE start_lsn = CONVERT(binary(10), ?, 1)")) {
+            ps.setString(1, lsn);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getTimestamp(1) : null;
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not map SQL Server watermark {} to a commit time: {}", lsn,
+                    e.toString());
+            return null;
+        }
+    }
+
     /**
      * #2: canonical min valid LSN of one capture instance — the lower bound
      * fn_cdc_get_all_changes accepts for it — or NULL while its change table holds no
@@ -1678,7 +1711,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         // real discovery failed with "Invalid column name", so the consumer never saw a
         // capture instance. Found by the chunking container IT.)
         String sql = "SELECT OBJECT_SCHEMA_NAME(source_object_id), OBJECT_NAME(source_object_id),"
-                + " capture_instance, CONVERT(varchar(32), start_lsn, 1)"
+                + " capture_instance, CONVERT(varchar(32), start_lsn, 1), create_date"
                 + " FROM cdc.change_tables"
                 + " ORDER BY 1, 2, start_lsn";
         Map<String, List<CaptureInstance>> byTable = new LinkedHashMap<>();
@@ -1693,6 +1726,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 // a plain lexicographic compare: 'B' < 'b' made a new capture instance look
                 // older than the watermark, turning the self-heal into a bogus PURGED park.
                 String startLsn = canonicalLsn(rs.getString(4));
+                java.sql.Timestamp createdAt = rs.getTimestamp(5);
                 if (!matchesProjectTable(schema, table)) continue;
                 if (!isUsableCaptureInstanceName(ci)) {
                     // Only an empty or NUL-bearing name is unquotable; it cannot be a
@@ -1704,7 +1738,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                 }
                 String key = (schema + "." + table).toLowerCase(Locale.ROOT);
                 byTable.computeIfAbsent(key, k -> new ArrayList<>())
-                        .add(new CaptureInstance(schema, table, ci, startLsn));
+                        .add(new CaptureInstance(schema, table, ci, startLsn, createdAt));
             }
         }
         List<CaptureInstance> found = new ArrayList<>();
@@ -1731,6 +1765,11 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             found.add(ci.captureInstance);
             String previousStart =
                     knownCaptureInstanceStarts.put(ci.captureInstance, ci.startLsn);
+            java.sql.Timestamp previousCreated =
+                    knownCaptureInstanceCreated.get(ci.captureInstance);
+            if (ci.createdAt != null) {
+                knownCaptureInstanceCreated.put(ci.captureInstance, ci.createdAt);
+            }
             if (knownCaptureInstances.add(ci.captureInstance)) {
                 topologyChanged = true;
                 log.info("SQLServer CDC for project {} picked up capture instance {}"
@@ -1738,13 +1777,24 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                         project.getId(), ci.captureInstance, ci.schema, ci.table);
             } else if (previousStart != null && ci.startLsn != null
                     && !previousStart.equalsIgnoreCase(ci.startLsn)) {
-                topologyChanged = true;
-                observedCaptureInstances.remove(ci.captureInstance);
-                knownEmptyCaptureInstances.remove(ci.captureInstance);
-                rowReadersByInstance.remove(ci.captureInstance);
-                log.info("SQLServer CDC for project {}: capture instance {} was re-created"
-                        + " (start_lsn {} -> {}); refreshing column bindings",
-                        project.getId(), ci.captureInstance, previousStart, ci.startLsn);
+                boolean recreated = previousCreated == null || ci.createdAt == null
+                        || !previousCreated.equals(ci.createdAt);
+                if (recreated) {
+                    topologyChanged = true;
+                    observedCaptureInstances.remove(ci.captureInstance);
+                    knownEmptyCaptureInstances.remove(ci.captureInstance);
+                    rowReadersByInstance.remove(ci.captureInstance);
+                    log.info("SQLServer CDC for project {}: capture instance {} was re-created"
+                            + " (start_lsn {} -> {}); refreshing column bindings",
+                            project.getId(), ci.captureInstance, previousStart, ci.startLsn);
+                } else {
+                    // The CDC cleanup job advances start_lsn with min_lsn; the instance and
+                    // its schema did not change, so keep it marked observed and keep its
+                    // cached readers. A later rejection must park as PURGED, not clamp.
+                    log.debug("SQLServer CDC: capture instance {} start_lsn advanced by CDC"
+                            + " cleanup ({} -> {})", ci.captureInstance, previousStart,
+                            ci.startLsn);
+                }
             }
         }
         for (java.util.Iterator<String> it = knownCaptureInstances.iterator(); it.hasNext(); ) {
@@ -1752,6 +1802,7 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             if (!found.contains(name)) {
                 it.remove();
                 knownCaptureInstanceStarts.remove(name);
+                knownCaptureInstanceCreated.remove(name);
                 // A disabled instance that is later re-created under a NEW name would
                 // otherwise leave this instance's bindings and column metadata cached
                 // forever; a same-name recreation overwrites, but a renamed one does not.
@@ -2318,11 +2369,18 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
          * 20-lowercase-hex form is fixed-width, so String.compareTo == LSN order.
          */
         final String startLsn;
+        /** cdc.change_tables.create_date: immutable for the life of this capture instance. */
+        final java.sql.Timestamp createdAt;
         CaptureInstance(String schema, String table, String captureInstance, String startLsn) {
+            this(schema, table, captureInstance, startLsn, null);
+        }
+        CaptureInstance(String schema, String table, String captureInstance, String startLsn,
+                        java.sql.Timestamp createdAt) {
             this.schema = schema;
             this.table = table;
             this.captureInstance = captureInstance;
             this.startLsn = startLsn;
+            this.createdAt = createdAt;
         }
     }
 

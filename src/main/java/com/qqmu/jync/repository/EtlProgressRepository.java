@@ -122,6 +122,26 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
      * stale node finishing after a lease takeover must not delete the new owner's live row
      * (that row is also how a cross-node cancel reaches the new owner).
      */
+    /**
+     * Claims a stale progress row for crash recovery by refreshing its heartbeat atomically.
+     * Returns 1 only to the single caller that observed the stale heartbeat still present;
+     * the row stays in place until the crash history is durably recorded.
+     */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.heartbeatAt = :claimedAt where p.progressKey = :key "
+            + "and p.runToken = :runToken and (p.heartbeatAt is null or p.heartbeatAt < :cutoff)")
+    int claimStaleWithToken(@Param("key") String key, @Param("runToken") String runToken,
+                            @Param("cutoff") Instant cutoff, @Param("claimedAt") Instant claimedAt);
+
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update EtlProgress p set p.heartbeatAt = :claimedAt where p.progressKey = :key "
+            + "and (p.runToken is null or p.runToken = '') "
+            + "and (p.heartbeatAt is null or p.heartbeatAt < :cutoff)")
+    int claimStaleWithoutToken(@Param("key") String key, @Param("cutoff") Instant cutoff,
+                               @Param("claimedAt") Instant claimedAt);
+
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from EtlProgress p where p.progressKey = :key and p.runToken = :runToken")

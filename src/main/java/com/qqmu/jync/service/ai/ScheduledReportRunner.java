@@ -182,7 +182,9 @@ public class ScheduledReportRunner {
                 workers.submit(() -> {
                     try {
                         Result result = sendReport(report, false, now.toInstant(), zone);
-                        reports.recordResult(report.getId(), result.messageKey());
+                        if (!"ai.report.alreadySent".equals(result.messageKey())) {
+                            reports.recordResult(report.getId(), result.messageKey());
+                        }
                         if (!result.sent()) {
                             log.debug("Scheduled report {} not sent: {}", report.getId(),
                                     result.messageKey());

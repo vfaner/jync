@@ -5045,14 +5045,6 @@ public class DataSyncService {
             return text.toString();
         }
 
-        private String describeReason(java.util.function.Function<FullLoadPathStats.Reason, String>
-                                              reasonText) {
-            if (reason == null) {
-                return "";
-            }
-            String label = reasonText == null ? null : reasonText.apply(reason);
-            return label == null || label.isBlank() ? reason.code() : label;
-        }
     }
 
     private static String shortError(Throwable e) {
@@ -7212,7 +7204,11 @@ public class DataSyncService {
         if (plan == null) {
             return null;
         }
-        String projected = projectSelectStar(selectSql, plan.projection());
+        // Alias every projected source column to the target spelling: the Oracle/DM/Yashan
+        // MERGE branches reference s.<targetColumn>, and a source/target column mapping
+        // would otherwise make the fast path fail (and stay blocked for the guard TTL).
+        String projected = projectSelectStar(selectSql,
+                projectionWithTargetAliases(ctx, plan));
         if (projected == null) {
             pathChoice.skip(FullLoadPathStats.Reason.COPY_SQL_UNSUPPORTED, null);
             return null;
@@ -7484,6 +7480,13 @@ public class DataSyncService {
                     .append(projected).append(") AS s ON (").append(on).append(')');
             if (!updates.isEmpty()) {
                 batch.append(" WHEN MATCHED THEN UPDATE SET ").append(updates);
+            } else {
+                // A key-only table has no non-key column to update, but a MERGE without a
+                // WHEN MATCHED branch omits matched rows from OUTPUT. The page would then
+                // look empty (rows == 0), stopping the keyset walk before later keys.
+                String pk = targetDialect.quoteIdentifier(plan.pkTargetNames().get(0));
+                batch.append(" WHEN MATCHED THEN UPDATE SET t.").append(pk)
+                        .append(" = s.").append(pk);
             }
             batch.append(" WHEN NOT MATCHED THEN INSERT (").append(columnList)
                     .append(") VALUES (").append(insertValues).append(')');
@@ -7492,10 +7495,11 @@ public class DataSyncService {
         }
         batch.append("SELECT TOP (1) COUNT(*) OVER(), ").append(pkList).append(" FROM ")
                 .append(temp).append(" ORDER BY ").append(pkDescending).append(";\n");
-        batch.append("DROP TABLE ").append(temp).append(';');
+        batch.append("DROP TABLE ").append(temp).append(";\nSET NOCOUNT OFF;");
         String identityOff = null;
         Savepoint savepoint = null;
         boolean commitAttempted = false;
+        boolean noCountTouched = false;
         try {
             if (identityOn != null) {
                 try (Statement idStmt = targetConn.createStatement()) {
@@ -7513,6 +7517,7 @@ public class DataSyncService {
                 for (int i = 0; i < params.size(); i++) {
                     JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), targetDialect);
                 }
+                noCountTouched = true;
                 boolean hasRs = ps.execute();
                 boolean found = false;
                 while (true) {
@@ -7604,6 +7609,17 @@ public class DataSyncService {
             }
             throw new SQLException("same-instance server-side load failed: " + e, e);
         } finally {
+            if (noCountTouched) {
+                // SET NOCOUNT ON is session-level: an exception before the batch tail (or a
+                // pooled connection returned without reading all results) would otherwise
+                // leave later JDBC batch writers with zero update counts, misclassifying
+                // inserts/updates and corrupting emulated-upsert probes.
+                try (Statement noCountStmt = targetConn.createStatement()) {
+                    noCountStmt.execute("SET NOCOUNT OFF");
+                } catch (SQLException | RuntimeException e) {
+                    log.debug("Could not reset NOCOUNT for {}: {}", targetTable, e.toString());
+                }
+            }
             if (identityOff != null) {
                 try (Statement idStmt = targetConn.createStatement()) {
                     idStmt.execute(identityOff);

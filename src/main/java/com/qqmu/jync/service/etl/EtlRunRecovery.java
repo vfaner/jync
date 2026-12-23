@@ -82,30 +82,44 @@ public class EtlRunRecovery {
                     key);
             return;
         }
-        // Claim the stale row before recording anything: another node may have started a new
-        // run of the same task/batch since our scan, replacing the row with a fresh token.
-        // The token-scoped delete loses that race and returns 0, so a live run's progress row
-        // (its only cross-node cancel channel) and its history are never clobbered, and two
-        // nodes starting together cannot both record the same crash.
+        // Claim the stale row atomically (refresh its heartbeat) instead of deleting it
+        // first: a metadata-store failure while recording would otherwise drop the only
+        // evidence of the crash. A row replaced by a new run has a new token or fresh
+        // heartbeat, so the claim loses that race and returns 0.
         String runToken = progress.getRunToken();
-        if (runToken != null && !runToken.isBlank()) {
-            if (progressRepository.deleteByKeyAndToken(key, runToken) == 0) {
-                return;
-            }
-        } else {
-            progressRepository.deleteById(key);
+        boolean hasToken = runToken != null && !runToken.isBlank();
+        Instant claimedAt = Instant.now();
+        int claimed = hasToken
+                ? progressRepository.claimStaleWithToken(key, runToken, cutoff, claimedAt)
+                : progressRepository.claimStaleWithoutToken(key, cutoff, claimedAt);
+        if (claimed == 0) {
+            return;
         }
         boolean batchAggregate = key.startsWith("batch:") && progress.getBatchId() != null;
+        boolean recorded = true;
         if (batchAggregate) {
             // The killed process assigned a run id to its member progress rows but never
             // wrote the EtlBatchRun row (that happens at the end). Reuse that id for the
             // recovered run so the members' history links to it instead of a phantom.
-            batchService.recordCrash(progress.getBatchId(), DETAIL, trigger,
+            recorded = batchService.recordCrash(progress.getBatchId(), DETAIL, trigger,
                     interruptedRunId(progress.getBatchId(), rows, cutoff));
         } else if (progress.getTaskId() != null) {
             // 批次成员的进度行也走这里：成员自己的历史同样需要一条失败记录。
-            taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
+            recorded = taskService.recordFailure(progress.getTaskId(), DETAIL, trigger,
                     progress.getBatchRunId());
+        }
+        if (!recorded) {
+            // Keep the row: its refreshed heartbeat makes it stale again after STALE_AFTER,
+            // so the next sweep retries instead of losing the crashed run silently.
+            log.warn("Could not record interrupted ETL {} ({}) as FAILED; keeping progress"
+                    + " row for retry", batchAggregate ? "batch " + progress.getBatchId()
+                    : "progress " + key, key);
+            return;
+        }
+        if (hasToken) {
+            progressRepository.deleteByKeyAndToken(key, runToken);
+        } else {
+            progressRepository.deleteById(key);
         }
         log.warn("Recovered interrupted ETL {} ({}) as FAILED",
                 batchAggregate ? "batch " + progress.getBatchId() : "task " + progress.getTaskId(),

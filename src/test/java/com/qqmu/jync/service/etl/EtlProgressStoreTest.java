@@ -160,6 +160,20 @@ class EtlProgressStoreTest {
         assertThat(store.isBatchCancelRequested(5L, "run-2")).isFalse();
     }
 
+    @Test
+    void startingARunDoesNotDeleteStaleCrashRowsBeforeRecoveryCanRecordThem() {
+        EtlProgress stale = progress("task:9", "old-token", null);
+        stale.setHeartbeatAt(Instant.now().minus(EtlProgressStore.STALE_AFTER).minusSeconds(30));
+        when(repository.findByHeartbeatAtBefore(any())).thenReturn(List.of(stale));
+
+        store.startTask(7L, null, EtlRunTrigger.SCHEDULE, "run-1", Instant.now(), "token");
+        store.startBatch(5L, EtlRunTrigger.SCHEDULE, 1, Instant.now(), "token", "run-2");
+
+        verify(repository, never()).deleteByKeyAndToken(any(), any());
+        verify(repository, never()).deleteById(any());
+        verify(repository, never()).deleteByHeartbeatAtBefore(any());
+    }
+
     private static EtlProgress progress(String key, String token, Instant cancelAt) {
         EtlProgress progress = new EtlProgress();
         progress.setProgressKey(key);

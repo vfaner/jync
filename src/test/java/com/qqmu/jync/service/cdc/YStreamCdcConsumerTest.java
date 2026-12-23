@@ -30,6 +30,7 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -682,6 +683,57 @@ class YStreamCdcConsumerTest {
 
         assertThat(count("id=1")).isEqualTo(1);
         verify(positionStore, never()).advanceLsn(any(), anyString());
+    }
+
+    @Test
+    void groupCommitFlushesWhileAnotherSourceTransactionIsOpen() throws Exception {
+        SyncProperties grouped = new SyncProperties();
+        grouped.getCdc().getYstream().setGroupCommit(true);
+        grouped.getCdc().getYstream().setGroupCommitTransactions(5);
+        grouped.getCdc().getYstream().setGroupCommitFlushMs(1);
+        YStreamCdcConsumer consumer = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), grouped, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        consumer.handle(YStreamEvent.begin(pos(1)));
+        consumer.handle(insert("ORDERS", row(1, "a"), pos(1)));
+        assertThat(consumer.handle(YStreamEvent.commit(pos(2)))).isZero();
+        consumer.handle(YStreamEvent.begin(pos(3)));
+        consumer.handle(insert("ORDERS", row(2, "b"), pos(3)));
+        Thread.sleep(5L);
+
+        ReflectionTestUtils.invokeMethod(consumer, "flushGroupIfOverdue");
+
+        assertThat(count("id=1")).isEqualTo(1);   // group landed while tx 2 is still open
+        assertThat(count("id=2")).isZero();
+        consumer.handle(YStreamEvent.commit(pos(4)));
+        Thread.sleep(5L);
+        ReflectionTestUtils.invokeMethod(consumer, "flushGroupIfOverdue");
+        assertThat(count("1=1")).isEqualTo(2);
+    }
+
+    @Test
+    void aRollbackRefundsSupersededRowsInsideTheSavepoint() throws Exception {
+        SyncProperties small = new SyncProperties();
+        small.getCdc().setMaxTransactionRows(2);
+        small.getCdc().getYstream().setGroupCommit(false);
+        YStreamCdcConsumer budgeted = new YStreamCdcConsumer(project(), lock, ctx,
+                positionStore, baselineService, taskStore, mock(SyncStateWriter.class),
+                dataSourceManager, new CdcRuntimeStats(), small, clientFactory, lifecycle,
+                conn -> new FakeOps(serviceAdded));
+
+        budgeted.handle(YStreamEvent.begin(pos(1)));
+        budgeted.handle(YStreamEvent.savepoint(100L, pos(1)));
+        for (int i = 0; i < 3; i++) {
+            budgeted.handle(insert("ORDERS", row(1, "first"), pos(2)));
+            budgeted.handle(insert("ORDERS", row(1, "last"), pos(3)));
+            budgeted.handle(YStreamEvent.rollbackToSavepoint(100L, pos(4)));
+        }
+        budgeted.handle(insert("ORDERS", row(1, "kept"), pos(5)));
+        budgeted.handle(YStreamEvent.commit(pos(6)));
+
+        assertThat(count("id=1 AND name='kept'")).isEqualTo(1);
     }
 
     @Test

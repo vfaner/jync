@@ -34,6 +34,9 @@ class SqlServerCdcConsumerTest {
         assertThat(SqlServerCdcConsumer.lsnRejectedFault(new java.sql.SQLException(
                 "An insufficient number of arguments were supplied for the procedure",
                 "S0001", 313))).isTrue();
+        // SQL Server localizes this message; error 313 in the capture call is still an LSN rejection.
+        assertThat(SqlServerCdcConsumer.lsnRejectedFault(
+                new java.sql.SQLException("参数数目不足", "S0001", 313))).isTrue();
         assertThat(SqlServerCdcConsumer.lsnRejectedFault(
                 new java.sql.SQLException("Login failed", "S0001", 18456))).isFalse();
         assertThat(SqlServerCdcConsumer.lsnRejectedFault(null)).isFalse();

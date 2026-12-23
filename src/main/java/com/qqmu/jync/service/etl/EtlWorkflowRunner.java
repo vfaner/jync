@@ -1048,11 +1048,6 @@ public class EtlWorkflowRunner {
                     }
                     continue;
                 }
-                if (submitted) {
-                    // A direct executor (tests) completes nodes inline; loop again so their
-                    // successors become ready without waiting on a future that is already done.
-                    continue;
-                }
                 // Waiting nodes whose predecessors neither succeeded nor failed cannot
                 // exist in a validated DAG; bail out instead of spinning.
                 log.error("Workflow run {} stalled with waiting nodes; marking it failed",

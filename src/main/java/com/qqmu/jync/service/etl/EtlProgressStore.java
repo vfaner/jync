@@ -10,7 +10,6 @@ import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.model.EtlProgress;
@@ -20,8 +19,8 @@ import com.qqmu.jync.repository.EtlProgressRepository;
 /**
  * Best-effort live progress. A progress write is never allowed to fail the data copy: the
  * metadata store may be slow or briefly unavailable, while the target transaction is the work
- * that matters. Rows older than {@link #STALE_AFTER} are ignored by {@link #activeSince} and
- * removed when the next run starts.
+ * that matters. Rows older than {@link #STALE_AFTER} are ignored by {@link #activeSince};
+ * {@link EtlRunRecovery} records their interrupted failure before deleting them.
  */
 @Component
 public class EtlProgressStore {
@@ -66,7 +65,6 @@ public class EtlProgressStore {
 
     private void saveTask(Long taskId, Long batchId, EtlRunTrigger trigger, String batchRunId,
                           Instant startedAt, String runToken, String phase) {
-        cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
             progress.setProgressKey("task:" + taskId);
@@ -276,7 +274,6 @@ public class EtlProgressStore {
 
     private void saveBatch(Long batchId, EtlRunTrigger trigger, int members, Instant startedAt,
                            String runToken, String phase, String batchRunId) {
-        cleanupStale();
         try {
             EtlProgress progress = new EtlProgress();
             progress.setProgressKey("batch:" + batchId);
@@ -350,12 +347,6 @@ public class EtlProgressStore {
         }
     }
 
-    /** Cluster-wide housekeeping; startTask/startBatch also clean opportunistically. */
-    @Scheduled(initialDelay = 5 * 60_000L, fixedDelay = 10 * 60_000L)
-    public void pruneStale() {
-        cleanupStale();
-    }
-
     public List<EtlProgress> activeSince(Instant since) {
         try {
             List<EtlProgress> fresh = repository.findByHeartbeatAtAfterOrderByStartedAtAsc(since);
@@ -389,28 +380,6 @@ public class EtlProgressStore {
 
     private void save(EtlProgress progress) {
         repository.save(progress);
-    }
-
-    private void cleanupStale() {
-        try {
-            Instant cutoff = Instant.now().minus(STALE_AFTER);
-            for (EtlProgress progress : repository.findByHeartbeatAtBefore(cutoff)) {
-                if (progress == null || progress.getProgressKey() == null) {
-                    continue;
-                }
-                if (guard != null && guard.isLeasedOrUnknown(progress.getProgressKey())) {
-                    continue;
-                }
-                String token = progress.getRunToken();
-                if (token != null && !token.isBlank()) {
-                    repository.deleteByKeyAndToken(progress.getProgressKey(), token);
-                } else {
-                    repository.deleteById(progress.getProgressKey());
-                }
-            }
-        } catch (RuntimeException e) {
-            warn("clean stale", e);
-        }
     }
 
     private static boolean stale(EtlProgress progress) {

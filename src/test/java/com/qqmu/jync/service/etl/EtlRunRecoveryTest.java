@@ -30,7 +30,10 @@ class EtlRunRecoveryTest {
         EtlProgress progress = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
                 Instant.now().minus(Duration.ofMinutes(10)));
         when(repository.findAll()).thenReturn(List.of(progress));
-        when(repository.deleteByKeyAndToken("task:1", "token-1")).thenReturn(1);
+        when(repository.claimStaleWithToken(eq("task:1"), eq("token-1"), any(), any()))
+                .thenReturn(1);
+        when(tasks.recordFailure(eq(1L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), isNull())).thenReturn(true);
 
         recovery.recover();
 
@@ -44,7 +47,10 @@ class EtlRunRecoveryTest {
         EtlProgress progress = progress("batch:9", null, 9L, EtlRunTrigger.MANUAL,
                 Instant.now().minus(Duration.ofMinutes(5)));
         when(repository.findAll()).thenReturn(List.of(progress));
-        when(repository.deleteByKeyAndToken("batch:9", "token-1")).thenReturn(1);
+        when(repository.claimStaleWithToken(eq("batch:9"), eq("token-1"), any(), any()))
+                .thenReturn(1);
+        when(batches.recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), isNull())).thenReturn(true);
 
         recovery.recover();
 
@@ -66,7 +72,11 @@ class EtlRunRecoveryTest {
                 Instant.now().minus(Duration.ofMinutes(5)));
         member.setBatchRunId("run-9");
         when(repository.findAll()).thenReturn(List.of(aggregate, member));
-        when(repository.deleteByKeyAndToken(any(), any())).thenReturn(1);
+        when(repository.claimStaleWithToken(any(), any(), any(), any())).thenReturn(1);
+        when(batches.recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-9"))).thenReturn(true);
+        when(tasks.recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-9"))).thenReturn(true);
 
         recovery.recover();
 
@@ -82,7 +92,10 @@ class EtlRunRecoveryTest {
                 Instant.now().minus(Duration.ofMinutes(5)));
         progress.setBatchRunId("run-9");
         when(repository.findAll()).thenReturn(List.of(progress));
-        when(repository.deleteByKeyAndToken("task:2", "token-1")).thenReturn(1);
+        when(repository.claimStaleWithToken(eq("task:2"), eq("token-1"), any(), any()))
+                .thenReturn(1);
+        when(tasks.recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), eq("run-9"))).thenReturn(true);
 
         recovery.recover();
 
@@ -106,7 +119,11 @@ class EtlRunRecoveryTest {
                 Instant.now());
         freshMember.setBatchRunId("run-new");
         when(repository.findAll()).thenReturn(List.of(aggregate, staleMember, freshMember));
-        when(repository.deleteByKeyAndToken(any(), any())).thenReturn(1);
+        when(repository.claimStaleWithToken(any(), any(), any(), any())).thenReturn(1);
+        when(batches.recordCrash(eq(9L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-old"))).thenReturn(true);
+        when(tasks.recordFailure(eq(2L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.MANUAL), eq("run-old"))).thenReturn(true);
 
         recovery.recover();
 
@@ -135,11 +152,31 @@ class EtlRunRecoveryTest {
         EtlProgress stale = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
                 Instant.now().minus(Duration.ofMinutes(10)));
         when(repository.findAll()).thenReturn(List.of(stale));
-        when(repository.deleteByKeyAndToken("task:1", "token-1")).thenReturn(0);
+        when(repository.claimStaleWithToken(eq("task:1"), eq("token-1"), any(), any()))
+                .thenReturn(0);
 
         recovery.recover();
 
         verify(tasks, never()).recordFailure(any(), any(), any(), any());
+        verify(repository, never()).deleteById(any());
+        verify(repository, never()).deleteByKeyAndToken(any(), any());
+    }
+
+    @Test
+    void aFailedCrashRecordingKeepsTheProgressRowForTheNextSweep() {
+        EtlProgress progress = progress("task:1", 1L, null, EtlRunTrigger.SCHEDULE,
+                Instant.now().minus(Duration.ofMinutes(10)));
+        when(repository.findAll()).thenReturn(List.of(progress));
+        when(repository.claimStaleWithToken(eq("task:1"), eq("token-1"), any(), any()))
+                .thenReturn(1);
+        when(tasks.recordFailure(eq(1L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), isNull())).thenReturn(false);
+
+        recovery.recover();
+
+        verify(tasks).recordFailure(eq(1L), eq("error.etl.run.interruptedByRestart"),
+                eq(EtlRunTrigger.SCHEDULE), isNull());
+        verify(repository, never()).deleteByKeyAndToken(any(), any());
         verify(repository, never()).deleteById(any());
     }
 

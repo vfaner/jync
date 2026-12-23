@@ -32,30 +32,31 @@ public final class ErrorAdviceSuffixes {
     public static final String SPACE_SUFFIX =
             " (out of space — not a heap issue: check disk, tablespace and temporary space).";
     public static final String UNIQUE_CONFLICT_SUFFIX =
-            " (unique-constraint conflict: the written rows duplicate a target primary key or"
-                    + " unique constraint. Jync only upserts by primary key and cannot absorb a"
-                    + " unique constraint/index outside it; if the source table has no primary"
-                    + " key and one was added on the target, duplicate values in those columns"
-                    + " are the usual cause. Clean duplicate source rows or align the source/"
-                    + "target primary key and unique indexes, then retry; a full reload is"
-                    + " usually unnecessary when only the target constraint caused it)";
+            " (Primary key or unique-constraint conflict: written rows contain duplicate"
+                    + " values (within the batch or against existing target rows); this is usual"
+                    + " when the source has no primary key and one or a unique index was added on"
+                    + " the target. Jync only upserts by primary key and cannot absorb a unique"
+                    + " constraint/index outside the PK; clean duplicate rows or align source/"
+                    + "target keys and unique indexes, then retry; a full reload is usually"
+                    + " unnecessary when only the target constraint caused it)";
     public static final String PG_UNIQUE_CONFLICT_SUFFIX =
-            " (unique-constraint conflict: the written rows duplicate a target primary key or"
-                    + " unique constraint. Jync only upserts by primary key and cannot absorb a"
-                    + " unique constraint/index outside it; if the source table has no primary"
-                    + " key and one was added on the target, duplicate values in those columns"
-                    + " are the usual cause. On PostgreSQL/Kingbase also check partial UNIQUE"
-                    + " INDEX WHERE predicates. Clean duplicate source rows or align the source/"
-                    + "target primary key and unique indexes, then retry; a full reload is"
-                    + " usually unnecessary when only the target constraint caused it)";
+            " (Primary key or unique-constraint conflict: written rows contain duplicate"
+                    + " values (within the batch or against existing target rows); this is usual"
+                    + " when the source has no primary key and one or a unique index was added on"
+                    + " the target. Jync only upserts by primary key and cannot absorb a unique"
+                    + " constraint/index outside it; on PostgreSQL/Kingbase also check partial"
+                    + " UNIQUE INDEX WHERE predicates. Clean duplicate rows or align source/target"
+                    + " keys and unique indexes, then retry; a full reload is usually unnecessary"
+                    + " when only the target constraint caused it)";
     /** Older stored rows keep this exact suffix; localization maps it to the current wording. */
     public static final String LEGACY_UNIQUE_CONFLICT_SUFFIX =
-            " (unique-constraint conflict: Jync upserts by primary key only and cannot absorb a"
-                    + " unique constraint/index outside the primary key; compare the source and"
-                    + " target unique indexes — on PostgreSQL/Kingbase check partial UNIQUE INDEX"
-                    + " WHERE predicates — and look for duplicate rows with different primary"
-                    + " keys or source primary-key changes; align the indexes or clean the"
-                    + " conflicting rows, then retry or rebuild the baseline)";
+            " (Primary key or unique-constraint conflict: written rows contain duplicate"
+                    + " values (within the batch or against existing target rows); this is usual"
+                    + " when the source has no primary key and one or a unique index was added on"
+                    + " the target. Jync only upserts by primary key and cannot absorb a unique"
+                    + " constraint/index outside it; clean duplicate rows or align source/target"
+                    + " keys and unique indexes, then retry; a full reload is usually unnecessary"
+                    + " when only the target constraint caused it)";
     public static final String ETL_UNIQUE_CONFLICT_SUFFIX =
             " (ETL upsert key conflict: check that the configured upsert key columns match the"
                     + " target primary key/unique constraint named above; also check duplicate"
