@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -129,5 +130,19 @@ class UpdateProjectParamsToolTest {
 
         assertThatThrownBy(() -> tool.execute(args, ctx))
                 .hasMessage("error.support.param.strategy");
+    }
+
+    @Test
+    void descriptionAndSchemaExposeEveryAllowedTuningField() {
+        var tool = new UpdateProjectParamsTool(projects, actions);
+        assertThat(tool.description()).contains("incrementalParallelMinRows");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> properties = (Map<String, Object>) tool.parameters().get("properties");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> changes = (Map<String, Object>) properties.get("changes");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fields = (Map<String, Object>) changes.get("properties");
+        assertThat(fields).containsKeys("batchSize", "fullLoadParallelism",
+                "incrementalParallelMinRows", "pollIntervalMs", "cdcIdlePollMs");
     }
 }

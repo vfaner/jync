@@ -95,6 +95,7 @@ class SupportWidgetViewTest {
                 .contains("data-run-url=\"/api/support/runs\"")
                 .contains("data-tool-project_status=")
                 .contains("data-tool-etl_batch_status=")
+                .contains("data-tool-scheduled_reports=")
                 .contains("data-tool-project_table_status=")
                 .contains("data-tool-update_project_params=")
                 .contains("data-tool-update_project_cursor=")

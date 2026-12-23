@@ -36,18 +36,11 @@ public class SystemParamsTool implements ReadOnlyTool {
     }
 
     public String description() {
-        StringBuilder keys = new StringBuilder();
-        for (SystemTuningService.Tunable tunable : SystemTuningService.Tunable.values()) {
-            if (keys.length() > 0) {
-                keys.append(", ");
-            }
-            keys.append(tunable.property());
-        }
-        return "Administrator-only read of the editable system performance parameters ("
-                + SystemTuningService.Tunable.values().length + " keys): " + keys + ". "
-                + "Returns each key, effective value, application.yml base value, whether an "
-                + "override is active, and the allowed range. Call it before proposing a "
-                + "change. No write. Cheap.";
+        return "Administrator-only read of the editable system performance parameters (the closed "
+                + SystemTuningService.Tunable.values().length + "-key whitelist described by "
+                + "update_system_params). Returns each key, effective value, application.yml "
+                + "base value, whether an override is active, and the allowed range. Call it "
+                + "before proposing a change. No write. Cheap.";
     }
 
     public Map<String, Object> parameters() {

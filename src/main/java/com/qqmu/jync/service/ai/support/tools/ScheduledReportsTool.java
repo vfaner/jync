@@ -18,6 +18,7 @@ import com.qqmu.jync.model.ScheduledReportRun;
 import com.qqmu.jync.service.ai.ScheduledReportSchedule;
 import com.qqmu.jync.service.ai.ScheduledReportService;
 import com.qqmu.jync.service.ai.support.ReadOnlyTool;
+import com.qqmu.jync.service.ai.support.SupportArgs;
 import com.qqmu.jync.service.ai.support.ToolContext;
 
 import tools.jackson.databind.JsonNode;
@@ -69,9 +70,9 @@ public class ScheduledReportsTool implements ReadOnlyTool {
 
     @Override
     public Object execute(JsonNode args, ToolContext ctx) {
-        JsonNode idNode = args == null ? null : args.get("reportId");
-        if (idNode != null && !idNode.isNull()) {
-            long id = idNode.asLong();
+        Long parsedId = SupportArgs.optionalLong(args, "reportId");
+        if (parsedId != null) {
+            long id = parsedId;
             if (id <= 0) {
                 throw new IllegalArgumentException("error.report.notFound");
             }

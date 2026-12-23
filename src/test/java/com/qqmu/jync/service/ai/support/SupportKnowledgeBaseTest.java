@@ -354,4 +354,37 @@ class SupportKnowledgeBaseTest {
             assertThat(hit.body()).contains("DEST_ID").contains("FIRST_CHANGE#");
         });
     }
+
+    @Test
+    void scheduledReportKnowledgeIsRetrievableInBothLanguages() {
+        var zh = kb.search("zh", "定时报告 发送历史 重试 保留设置 预览模板", 3);
+        assertThat(zh).isNotEmpty();
+        assertThat(zh).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("定时报告");
+            assertThat(hit.body()).contains("scheduled_reports").contains("预览模板")
+                    .contains("ai.digest.report.last-sent");
+        });
+        var en = kb.search("en", "scheduled reports delivery history retry retention preview template", 3);
+        assertThat(en).isNotEmpty();
+        assertThat(en).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("Scheduled reports");
+            assertThat(hit.body()).contains("scheduled_reports").contains("Preview modal");
+        });
+    }
+
+    @Test
+    void recoveredAlertKnowledgeIsRetrievableInBothLanguages() {
+        var zh = kb.search("zh", "告警恢复日志 180 天 恢复记录 事件告警", 3);
+        assertThat(zh).isNotEmpty();
+        assertThat(zh).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("告警恢复日志");
+            assertThat(hit.body()).contains("180 天").contains("事件类告警");
+        });
+        var en = kb.search("en", "recovered alert log 180 days recovery record event alerts", 3);
+        assertThat(en).isNotEmpty();
+        assertThat(en).anySatisfy(hit -> {
+            assertThat(hit.title()).isEqualTo("Recovered alert log");
+            assertThat(hit.body()).contains("180 days").contains("Event alerts");
+        });
+    }
 }

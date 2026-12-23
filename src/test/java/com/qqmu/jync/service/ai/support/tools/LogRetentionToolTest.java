@@ -2,6 +2,7 @@ package com.qqmu.jync.service.ai.support.tools;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,7 +29,11 @@ class LogRetentionToolTest {
         MetricsProperties metrics = new MetricsProperties();
         metrics.setRetentionDays(7);
 
-        var tool = new LogRetentionTool(sync, metrics, 30, 180, 90, 60);
+        com.qqmu.jync.service.ai.ScheduledReportService reports =
+                mock(com.qqmu.jync.service.ai.ScheduledReportService.class);
+        when(reports.historyRetentionDays()).thenReturn(365);
+        when(reports.historyMaxRows()).thenReturn(250);
+        var tool = new LogRetentionTool(sync, metrics, 30, 180, 90, 60, reports);
         var out = mapper.readTree(mapper.writeValueAsString(
                 tool.execute(mapper.createObjectNode(), ctx)));
 
@@ -39,6 +44,9 @@ class LogRetentionToolTest {
         assertThat(out.path("etlHistoryDays").asInt()).isEqualTo(180);
         assertThat(out.path("etlWorkflowHistoryDays").asInt()).isEqualTo(90);
         assertThat(out.path("migrationHistoryDays").asInt()).isEqualTo(60);
+        assertThat(out.path("reportHistoryDays").asInt()).isEqualTo(365);
+        assertThat(out.path("reportHistoryMaxRows").asInt()).isEqualTo(250);
+        assertThat(out.path("alertRecoveryDays").asInt()).isEqualTo(180);
         assertThat(out.path("datePurgeAllowedOn").asString())
                 .contains("system log").contains("ETL batch runs");
         assertThat(tool.allowedKeys()).isEmpty();

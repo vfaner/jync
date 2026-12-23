@@ -29,11 +29,10 @@ public class SearchDocsTool implements ReadOnlyTool {
 
     public String description() {
         return "Search the bundled Jync documentation for how-to, parameters, prerequisites and "
-                + "limits. When the user references a database error, run "
-                + "search_instance_code first to decode the error code, then use search_docs "
-                + "for parameters and procedures. Prefer these excerpts; when they do not "
-                + "cover the question, use search_logs and general database/Java experience, "
-                + "labeling what is inference.";
+                + "limits. Prefer these excerpts; for a database/driver error, combine with "
+                + "search_logs and search_instance_code (to decode the deployed version's "
+                + "message), then fall back to general database/Java experience, labeling what "
+                + "is inference.";
     }
 
     public Map<String, Object> parameters() {

@@ -31,10 +31,10 @@ class SystemTuningToolsTest {
         var read = new SystemParamsTool(tuning);
         var update = new UpdateSystemParamsTool(tuning, actions);
         int count = SystemTuningService.Tunable.values().length;
-        assertThat(read.description()).contains(count + " keys");
+        assertThat(read.description()).contains(count + "-key whitelist")
+                .contains("update_system_params");
         assertThat(update.description()).contains("Allowed keys only (" + count + ")");
         for (SystemTuningService.Tunable tunable : SystemTuningService.Tunable.values()) {
-            assertThat(read.description()).contains(tunable.property());
             assertThat(update.description()).contains(tunable.property());
         }
         assertThat(update.description())

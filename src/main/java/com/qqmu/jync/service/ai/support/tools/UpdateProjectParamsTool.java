@@ -51,7 +51,9 @@ public class UpdateProjectParamsTool implements SupportTool {
     public String description() {
         return "Prepare a change to one project's performance/timing parameters, shown as a "
                 + "confirmation card. Allowed fields only: batchSize (1-20000), "
-                + "fullLoadParallelism (1-8), pollIntervalMs (>=200, polling/full-compare only), "
+                + "fullLoadParallelism (1-8), incrementalParallelMinRows (0-10000000, threshold "
+                + "to run incremental polling windows in parallel; 0 disables), "
+                + "pollIntervalMs (>=200, polling/full-compare only), "
                 + "cdcIdlePollMs (>=50 and <=86400000, CDC idle wait for LogMiner, PG logical "
                 + "pull mode, SQL Server CDC and YStream; PG streaming uses "
                 + "sync.cdc.pg.streaming-idle-ms instead). "
@@ -69,6 +71,8 @@ public class UpdateProjectParamsTool implements SupportTool {
                 "minimum", 1, "maximum", ProjectTuning.MAX_BATCH_SIZE));
         changeProps.put("fullLoadParallelism", Map.of("type", "integer",
                 "minimum", 1, "maximum", ProjectTuning.MAX_PARALLELISM));
+        changeProps.put("incrementalParallelMinRows", Map.of("type", "integer",
+                "minimum", 0, "maximum", ProjectTuning.MAX_INCREMENTAL_PARALLEL_MIN_ROWS));
         changeProps.put("pollIntervalMs", Map.of("type", "integer",
                 "minimum", ProjectTuning.MIN_POLL_INTERVAL_MS,
                 "maximum", ProjectTuning.MAX_POLL_INTERVAL_MS));

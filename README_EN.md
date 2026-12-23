@@ -71,36 +71,18 @@ decoding (including KingbaseES syslogical_output and GaussDB pgoutput), SQL Serv
   <a href="docs/images/topo-cluster.svg" target="_blank" rel="noopener"><img src="docs/images/topo-cluster.svg" alt="Multi-instance cluster, fan-out relay and tiered deployment topology" width="860"></a>
 </p>
 
-- **One-source-many-target fan-out (recommended)**: one primary target plus up to 19 extra
-  targets (configurable 2–100); each target keeps its own position, relay and progress, so one
-  failing target never blocks the others. Fits one source feeding several downstreams
-  (reporting, query, DR, sharded copies).
-- **Relay transport**: fan-out decouples source-side reading from target-side writing through a
-  relay (spool disk or Redis); a slow target accumulates and replays on its own without stalling
-  the source or other targets.
-- **Multi-instance cluster**: several instances share one external metadata database behind a
-  load balancer; database leases guarantee a single executor per project / task, and an expired
-  lease is taken over by another instance after a node failure. Compose examples and K8s
-  manifests: [multi-instance HA deployment](docs/deploy-cluster.md).
-- **Tiered deployment (intermediate database relay)**: every tier is an independent Jync
-  project; the intermediate database is the upper tier's target and the lower tier's source at
-  the same time. Jync nodes never exchange data directly — HTTPS serves each node's management
-  UI only. Each extra hop adds one level of end-to-end latency; fits headquarters / branch
-  tiered aggregation or distribution.
-- **Relay between two sites with no direct network**: put an intermediate database (a temporary
-  instance is enough) on a jump host both sites can reach; the source-side Jync writes it as a
-  target and the destination-side Jync reads it as a source — the intermediate database is the
-  only meeting point and the two hop instances never connect to each other. For example, when
-  Xi'an and Nanjing cannot reach each other but both reach the jump host, the chain becomes
-  Xi'an → jump-host intermediate DB → Nanjing (topology panel ④).
-- **A message queue works as the meeting point too**: put the broker in a zone both sites can
-  reach; the source-side Jync publishes log-CDC / ETL row events (UPSERT / DELETE / SNAPSHOT,
-  initial snapshot included) to Kafka / RocketMQ and the destination-side Jync consumes them as
-  an MQ source into a database or Redis. The second hop can auto-create tables from the first
-  event (pre-create the target table when native time / binary types matter), and consumer
-  offsets commit only after the target transaction (at-least-once). Compared with the
-  intermediate-database relay it saves you from running a database instance in the jump zone,
-  at the cost of carrying row events only — no indexes / views / procedures (topology panel ⑤).
+- **One-source-many-target fan-out**: one primary target plus up to 19 extra targets
+  (configurable 2–100), each with its own position, relay and progress; one failing target
+  never blocks the others.
+- **Relay transport**: source reads and target writes are decoupled through a spool-disk or
+  Redis relay, so a slow target accumulates and replays on its own without stalling the source.
+- **Multi-instance cluster**: instances share an external metadata store; database leases
+  guarantee a single executor per project / task and expire for takeover after a node failure.
+  Compose examples and K8s manifests: [multi-instance HA deployment](docs/deploy-cluster.md).
+- **Tiered and remote-site deployment**: an intermediate database or Kafka / RocketMQ can be
+  the only meeting point both sides reach; Jync nodes never exchange data directly and each
+  extra hop adds latency (the intermediate DB carries full structure, MQ only row events with
+  offsets committed after the target transaction).
 
 ## Screenshots
 
@@ -137,20 +119,16 @@ no outbound request, and `sync.ai.enabled=false` removes the feature entirely.
   </tr>
 </table>
 
-- **Ask instead of clicking**: task details, per-table progress, throughput, row counts,
-  database metrics, active alerts and the latest ETL result all have read-only tools; for a
-  stalled CDC stream it checks every prerequisite (connection, privileges, position, skip
-  counters) and answers evidence-first.
-- **Runtime changes stay on the page**: the agent prepares the action and its impact; execution
-  is started from the page button and re-checks role and ownership. It can tune project
-  parameters and a connection's JDBC extraParams on stopped tasks via confirmation cards; it
-  cannot run SQL, edit other configuration or delete tasks.
-- **Knowledge ships with the jar, any model plugs in**: parameters, prerequisites and known
-  limits come from the bundled documentation, never from the internet; OpenAI-compatible
-  (including self-hosted), Anthropic and Ollama keys are encrypted at rest and never echoed.
-- **Reports and chat robots**: an optional daily / weekly / monthly ops report can be pushed to the alert webhook
-  or email, and DingTalk / Feishu application robots answer read-only questions (signature
-  check, conversation whitelist, rate limit, read-only tools only). See
+- **Ask and diagnose**: task status, progress, row counts, database metrics, alerts, ETL
+  results and CDC buffer state all have read-only tools; a stalled stream is checked against
+  every prerequisite with evidence-first conclusions.
+- **Changes stay on the page**: the agent prepares actions and impact; execution is started
+  from the page button and re-checks role and ownership. It cannot run SQL, delete tasks or
+  edit configuration outside its allowlist.
+- **Bundled knowledge, any model**: usage and limits come from bundled docs, never the
+  internet; OpenAI-compatible, Anthropic and Ollama keys are encrypted and never echoed.
+- **Extra delivery**: optional daily / weekly / monthly ops reports via alert webhook or
+  email (AI summary falls back to facts), plus read-only DingTalk / Feishu robots; see
   [AI ops digest and DingTalk/Feishu robots](docs/ai-ops.md).
 
 ## Supported databases
@@ -214,12 +192,10 @@ mkdir -p /opt/jync && cd /opt/jync
 java -Xms512m -Xmx2g -Duser.timezone=Asia/Shanghai -jar jync.jar
 ```
 
-On Windows, set `-Xms512m -Xmx2g` explicitly as well (at least 1g). Without `-Xmx`, the JVM
-defaults the heap ceiling to one quarter of physical memory, and committed heap is not
-returned to the OS immediately after a task finishes, so Task Manager keeps showing a high
-resident size long after the work — easily mistaken for a leak. On small machines 1g–2g is
-enough; do not drop below 1g, and do not reduce full-load parallelism just to save memory
-(that directly lowers transfer throughput).
+On Windows, set `-Xms512m -Xmx2g` explicitly (at least 1g): without `-Xmx` the JVM caps the
+heap at one quarter of physical memory, and committed heap is not returned immediately, so
+Task Manager can keep showing a high resident size after a task finishes. Do not go below
+1g or reduce full-load parallelism to save memory — that directly lowers throughput.
 
 Upgrading: back up `data/` and replace `jync.jar`; see the matching release notes for details.
 

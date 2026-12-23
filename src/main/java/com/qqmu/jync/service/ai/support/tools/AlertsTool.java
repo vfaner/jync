@@ -95,7 +95,7 @@ public class AlertsTool implements ReadOnlyTool {
         channels.put("emailConfigured", config.getSmtpHost() != null
                 && !config.getSmtpHost().isBlank());
         channels.put("emailRecipientCount", config.getEmailRecipients() == null ? 0
-                : (int) java.util.Arrays.stream(config.getEmailRecipients().split(","))
+                : (int) java.util.Arrays.stream(config.getEmailRecipients().split("[,;\\s]+"))
                         .filter(s -> !s.isBlank()).count());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("channels", channels);

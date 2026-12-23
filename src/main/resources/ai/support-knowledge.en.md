@@ -1,7 +1,5 @@
 # Jync knowledge
 
-
-A new "Completion" tab (all off by default) notifies only actions with a definite end: baseline done, a successful ETL run, a successful workflow run, and a polling cycle with changes or errors that finished. Routine successful polling cycles are never notified (no spam), and failures stay with the alert categories. Completion notices reuse the same webhook/email channels, message template ({kind}=Completed) and signing secret. Signed-JSON subscriptions for programs remain under Open API → Webhook pushes and are independent of this page.
 ## Author and contact
 
 Jync is developed and maintained by 沐沐开源工坊 under the Apache License, 2.0. Official website:
@@ -810,24 +808,6 @@ shows each table's write mode and last result.
 - Target schema/table names are quoted by target dialect: backticks for MySQL, double quotes for PostgreSQL/Oracle/DM, brackets for SQL Server; Oracle family folds to upper case, PostgreSQL preserves the configured case.
 - A native MongoDB source infers target columns from a sample; a later unseen field aborts the run instead of being dropped. Oracle precheck ORA-00942 is only a warning: it can mean missing or invisible to the account.
 
-## ETL publishing to Kafka
-
-- An ETL task or batch can publish its extraction rows to a Kafka target: choose KAFKA as the
-  target kind on a new task. A Kafka batch supports only upsert members; each member can still
-  edit its extraction SQL.
-- Only append and upsert are accepted; both emit keyed `op=UPSERT` events. Key columns are
-  required and must appear in the query result. Overwrite/range overwrite, pre/post SQL, resume
-  keys and range conditions are rejected: Kafka has no target table to delete and no consumer
-  position to persist.
-- The task's "event table" feeds the `jync-table` header and the `{table}` placeholder of the
-  target's topic template; the concrete topic comes from the template, batch id / task id and
-  source schema. Headers also carry `jync-etl-task`.
-- Precheck probes the source query, key columns, topic-template resolution and the broker.
-  Delivery is at-least-once: a rerun after a failure republishes rows, so consumers key on the
-  record key.
-- Deleting a Kafka target still referenced by an ETL task or batch is refused; remove or stop
-  those references first.
-
 ## Schema sync
 
 Schema sync compares tables, indexes, views and routines, then shows the generated DDL for review
@@ -914,10 +894,8 @@ consume the JDBC pool.
   cannot be the fan-out primary. Each MQ target has its own worker, position and backlog.
   Editing a Kafka target's broker / topic / key mode / snapshot switch requires stopping the
   project; the next start re-baselines and clears stale transport events.
-- Limits: Jync does not create business topics (create them first when broker auto-create is
-  off); keyless tables are skipped by the baseline; no Schema Registry / Avro / Protobuf
-  integration; Kafka is not a source; the internal fan-out transport (local queue or Redis
-  Stream) and the Kafka business sink are separate layers.
+- ETL publishing: an ETL task or batch can publish extraction rows to Kafka (choose KAFKA as the target kind). A Kafka batch supports only upsert members; only append/upsert are accepted, both emit keyed `op=UPSERT` events, key columns are required and must appear in the result; overwrite/range overwrite, pre/post SQL, resume keys and range conditions are rejected. The task's event table feeds `jync-table` and `{table}`/`{schema}` template placeholders; precheck probes the query, key columns, topic template and broker; delivery is at-least-once. A Kafka target still referenced by an ETL task or batch cannot be deleted.
+- Limits: Jync does not create business topics (create them first when broker auto-create is off); keyless tables are skipped by the baseline; no Schema Registry / Avro / Protobuf integration; Kafka is not a source; the internal fan-out transport (local queue or Redis Stream) and the Kafka business sink are separate layers.
 - On the project detail page the message-queue target card's "sent / consumer" rows refresh
   every 5 seconds through the lightweight `/projects/<id>/mq-card` fragment endpoint, just like
   the CDC card; the health badge stays a once-per-page-load probe (server-cached for 60 s).
@@ -995,7 +973,7 @@ consume the JDBC pool.
 - Two cross-network relay shapes: (1) **middle-database relay** - put an intermediate database on a jump host both sites can reach (a temporary instance is enough); the source-side project writes it as a JDBC target and the destination-side project reads it as a source (CDC can even run against it). The middle database is the only meeting point; the two hop instances never connect to each other. (2) **message-queue relay** - put the broker in a zone both sites reach; the source side publishes row events (UPSERT / DELETE / SNAPSHOT, initial snapshot included) to Kafka / RocketMQ and the destination side consumes them as an MQ source into a database or Redis; the second hop auto-creates tables from the first event (pre-create the table when native time / binary types matter), at-least-once.
 - Tiered deployment is middle-database relay with more hops: every tier is an independent project and the middle database is the upper tier's target and the lower tier's source; each extra hop adds one level of end-to-end latency; HTTPS serves each node's management UI only - Jync nodes never exchange data directly.
 - The spool-disk / Redis relay inside fan-out is **intra-instance** buffering (source-side reading decoupled from target-side writing), not a cross-network relay; a slow target accumulates and replays on its own without stalling the source or the other targets.
-- Relay trade-offs (unchanged updates propagate linearly hop by hop, different `sync.cdc.server-id-offset` values when two hops share one MySQL instance, MQ relay carries row events only - no indexes / views / procedures) are documented in the bundled `docs/known-limitations.md` section 22.
+- Relay trade-offs (unchanged updates propagate linearly hop by hop, different `sync.cdc.server-id-offset` values when two hops share one MySQL instance, MQ relay carries row events only - no indexes / views / procedures) are documented in the bundled `docs/known-limitations.md` section 22; isolated-zone two-hop steps, troubleshooting and measured results are in `docs/relay-staging.md`.
 
 ## ETL workflows (DAG orchestration)
 
@@ -1096,11 +1074,11 @@ consume the JDBC pool.
 ## Same-family type fidelity (auto-created targets)
 
 - Same-family new tables copy the source declaration where the target supports it:
-  - MySQL: `COLUMN_TYPE` keeps ENUM/SET, BIT width, unsigned, spatial types and time precision.
+  - MySQL: `COLUMN_TYPE` keeps ENUM/SET, BIT width, unsigned, spatial types and time precision; BIT is written as a number and GEOMETRY as bytes.
   - SQL Server: MONEY, the DATETIME family, and lengthed char/binary types.
-  - PostgreSQL: uuid, interval, network types, xml/json, common arrays, text, unconstrained numeric, money, varbit and time precision; a timetz offset is written back as-is.
+  - PostgreSQL: uuid, interval, network types, xml/json, common arrays, text, unconstrained numeric, money, varbit and time precision; a timetz offset is written back as-is. Vastbase and OSCAR keep only JSON natively; arrays cover common scalar elements.
   - Oracle: NUMBER precision, NCHAR/NVARCHAR2, TIMESTAMP precision, XMLTYPE and float types.
-  - DB2: fractional-second precision for TIMESTAMP/TIME and DECFLOAT.
+  - DB2: fractional-second precision for TIMESTAMP/TIME and DECFLOAT; XML, GRAPHIC/VARGRAPHIC/DBCLOB still use the portable landing.
   - Oracle -> DM: DATE becomes TIMESTAMP so the time of day survives.
 - DM/Yashan targets use their own names (TINYINT/INT/BIGINT, VARCHAR, DECIMAL, CLOB/BLOB). Same-family keeps a native VARCHAR(n)'s length and CHAR/BYTE semantics; DM-to-DM also preserves native BIT, TIME and NVARCHAR(n). Only cross-family or past 1000 characters becomes CLOB. DM CHAR/NCHAR and bare VARCHAR(n) count bytes (even CHAR(10 CHAR) is treated as 10 bytes), so non-DM CHAR/NCHAR lands as VARCHAR(n CHAR)/NVARCHAR(n); existing target columns are not altered automatically. DM integer primary keys use AUTO_INCREMENT; Yashan keeps sequence+trigger.
 - Yashan -> Yashan keeps NUMBER/DATE/FLOAT/TIMESTAMP/floats. NCHAR, NVARCHAR2 and XMLTYPE fall back to CHAR/VARCHAR text because real-instance binds failed.
@@ -1459,33 +1437,21 @@ After editing Compose environment variables, run `docker compose up -d` to recre
 
 ## Notification settings (formerly "Alert notifications")
 
-The menu is now "Notification settings" (Settings → Notification settings). Alerts cover sync failures, stalled polling, idle projects, stopped CDC, drift, connection health,
-PG slot backlog, skipped DDL (a CDC statement that could not be applied automatically) and a
-repaired CDC target table. When a sync/CDC/ETL/migration error carries an out-of-space signal
-(Oracle `ORA-01653/01654/00257/19809`, MySQL `1114/1021`, SQL Server `1105/9002`, PostgreSQL `53100`, localised "tablespace full" wording), the alert body says so and points at freeing tablespace or disk on the source/target. There is no separate tablespace polling. The page groups its settings into three tabs — Alert categories, Webhook,
-Email — inside one form (a single save writes everything): the master switch, message language and
-repeat interval sit in the General card above the tabs and apply to both channels, the category
-switches flow into multiple columns on wide screens, and each channel's "send a test" button lives
-in its own tab. A repeat interval of 0 means first alert + recovery only; 5–1440 repeats, and a fault
-that lasts gets progressively wider intervals (doubling every eight base intervals, up to 16x and
-never more than 24 hours). Switching notifications off clears active condition states: turning it
-back on announces a still-broken fault afresh, and sends no stale recovery for one that already cleared. Generic JSON, DingTalk, WeCom and Feishu are supported, with cooldown and
-recovery notices. The webhook URL and signing secret are stored encrypted and echoed back at the configured connection-details level (masked hides everything after "?", strict shows only the scheme); a submitted mask counts as unchanged. Webhooks pointing at localhost or private
-networks are rejected by default (alert.webhook.allow-private=false); enable it for internal chat
-services. A separate **email channel** can run alongside the webhook or on its own: the alerts page
-takes an SMTP host, port (blank falls back to the security mode's conventional 25 / 465 / 587),
-transport security (none / SSL / STARTTLS — STARTTLS must succeed or the send fails), username,
-password or authorization code, a from address and up to 20 recipients; an anonymous intranet relay
-needs no credentials. The SMTP password is stored encrypted, never echoed; a blank field keeps the
-stored one and a checkbox clears it. "Send a test" uses the stored value whenever the field is blank
-or still shows the mask. Both channels deliver asynchronously
-and keep their own "last delivery" outcome — one being down never silences the other. Webhook/email
-deliveries retry transient failures (timeouts, connection errors, 5xx) twice, about 2 and 5 seconds
-later; 4xx, authentication failures and platform rejections (signature/keyword) are not retried.
-Each channel queue is capped at 128; overflow is dropped and shown in "last delivery". The "Send a
-test email" button validates the current draft immediately (using the stored password when the field
-is blank). The email body matches the webhook text with a fixed "[Jync] Alert" subject, in the
-configured alert language.
+Menu: Configuration -> Notification settings. One form with four tabs: Alert categories / Completion / Webhook / Email; the master switch, message language and repeat interval above the tabs apply to both channels. Repeat interval 0 means first alert + recovery only; 5-1440 minutes repeats with progressive backoff (doubling every eight base intervals, up to 16x and never more than 24 hours). Switching notifications off clears active condition states: re-enabling re-announces a still-broken fault and sends no stale recovery.
+Categories cover sync failures, stuck polling, idle projects/ETL/migration/workflows, CDC stopped/lagging/prerequisite drift/log retention/tx-buffer pressure, data drift, connection health, disk pressure, PG slot backlog, skipped DDL, repaired CDC targets, and ETL/workflow/migration failure, timeout or partial runs; out-of-space errors are explained in the alert body. Event alerts (data drift, skipped DDL, repaired CDC target, CDC tx-buffer escalation) do not recover automatically.
+Webhooks support generic JSON, DingTalk, WeCom and Feishu; URL and signing secret are encrypted and echoed at the configured connection-details level (submitting the mask counts as unchanged; a checkbox clears it). Localhost/private targets are refused by default (alert.webhook.allow-private=false); enable it for an internal chat service. The email channel is independent: SMTP host/port (blank uses the security mode's 25/465/587), transport security (none/SSL/STARTTLS), username, password or authorization code, from address and up to 20 recipients; the password is encrypted, never echoed, blank keeps it and a checkbox clears it. Both channels deliver asynchronously and keep their own last-delivery result; timeout/connection/5xx retry twice (~2s, 5s), 4xx/auth/platform rejection are not retried; each channel queue is capped at 128. Email subjects use built-in per-kind text (alert/recovery/completion/test) and share the same message template for the body.
+Completion notices (off by default) fire only for baseline done, standalone ETL success, ETL batch summary success, workflow success, polling cycles with landed changes, and dedicated migration success; batch members and workflow nodes are not duplicated, and failures stay with alert categories. Signed JSON subscriptions for programs remain under Open integration -> Webhook pushes.
+Message template (optional, shared by Webhook and email): `{kind}`, `{kindCode}`, `{category}`, `{categoryCode}`, `{group}`, `{projectId}`, `{subject}`, `{object}`, `{detail}`, `{time}`, `{timeIso}`; unknown placeholders stay untouched, blank uses built-in text, and alert/recovery/completion notices share the template.
+
+## Scheduled reports
+
+- Entry: Configuration -> Scheduled reports. Multiple independent reports support daily/weekly/monthly cadence, time of day, weekday or day 1-28, and an IANA time zone. Scope can be all projects, one sync project, ETL task, batch or workflow; sync, ETL and alert sections can be toggled.
+- Content: project overview, sync stats (changed objects, period/cumulative rows, success/failure, previous-period comparison, top failing objects), ETL task/batch/workflow stats (task comparison and top failing tasks), alert stats (open alerts and recovered count in period). The opening `{conclusion}` uses AI when enabled and available, otherwise the program derives it from non-zero findings only.
+- AI switch: usable only when AI is globally enabled and an AI provider is enabled; otherwise it is disabled with a hint. Reports always fall back to structured facts and the deterministic conclusion.
+- Channels and template: reuse the configured alert Webhook/email channels and share one report template. Variables: `{header}`, `{period}`, `{periodCode}`, `{range}`, `{conclusion}`, `{summary}`, `{facts}`, `{time}`, `{timeIso}` (`{summary}` is legacy-compatible: AI prose or facts). The form offers examples, variable help and a Preview modal (renders current settings/facts without sending or calling AI).
+- Deduplication and retries: a successful send writes the period marker `ai.digest.report.last-sent.<reportId>`; scheduled/retry failures retry at 5/15/30 minutes, at most 3 times per period. Manual send writes no marker, clears a pending retry on success and leaves the auto retry plan on failure; a queued/running report returns busy. Deleting a report removes its history and marker.
+- History and retention: list and history are paginated; history filters by success/failure and scheduled/retry/manual, keeps Webhook/SMTP failure detail and exports the filtered CSV. The list shows next send time and a Retry badge. History retention settings (top-right) control max rows per report (10-5000, default 100) and days (1-3650, default 180).
+- The legacy daily digest remains available via `sync.ai.digest-enabled` / `sync.ai.digest-cron`; new deployments should use Scheduled reports. The read-only assistant tool `scheduled_reports` reads report list, next send and recent history.
 
 ## Audit log
 
@@ -1509,8 +1475,13 @@ auto-prune, 0 disables); ETL run and batch history defaults to 180 days
 dedicated-migration runs also default to 180 days (sync.etl.workflow-retention-days /
 sync.migration.history-retention-days, daily prune, RUNNING rows are never removed). These values
 appear under Settings (sync defaults) and in the diagnostics bundle's
-config/sync-settings.json; system log rolls with a 30-day history
+config/sync-settings.json; scheduled-report history defaults to 100 rows / 180 days (configurable
+on the Scheduled reports page) and the recovered-alert log is fixed at 180 days; system log rolls with a 30-day history
 (logging.logback.rollingpolicy.max-history, plus 10MB per file and a 500MB total cap).
+
+## Recovered alert log
+
+Logs -> Recovered alert log records recovered condition alerts (category, subject, object, project and recovery time), paginated and kept for 180 days. Event alerts (data drift, skipped DDL, repaired CDC target, CDC tx-buffer escalation) have no recovery record; active states cleared when notifications are switched off are not backfilled. Scheduled reports count recovered alerts for their period in the alert section.
 
 ## Diagnostics bundle
 
@@ -1576,8 +1547,10 @@ name when asking for support.
 
 ## AI providers
 
-Settings → AI providers holds model endpoints; one is enabled at a time and keys are encrypted
-like database passwords. Uses: AI drafts for procedure conversion and the floating assistant.
+Configuration -> AI providers holds model endpoints; one is enabled at a time and keys are encrypted
+like database passwords. Uses: procedure-conversion drafts, the floating assistant, AI summaries for
+scheduled reports (the report AI switch is available only with an enabled provider), and the legacy
+daily digest.
 - Protocols: OpenAI-compatible, Anthropic, Ollama compatible and native.
 - Fields: base URL, model, max tokens (long procedures need room), timeout and reasoning (follow
   by default; local reasoning models may return no body). Max tokens and reasoning mainly govern
@@ -1596,6 +1569,7 @@ like database passwords. Uses: AI drafts for procedure conversion and the floati
 
 ## AI daily ops digest (pushed to the notification channels)
 
+- Legacy compatibility entry: new deployments should prefer Scheduled reports (Configuration -> Scheduled reports); this section documents the old `sync.ai.digest-enabled` schedule.
 - Switch: `sync.ai.digest-enabled` (off by default -- AI calls cost money); schedule: `sync.ai.digest-cron` (default 09:30 daily). Requires an AI provider configured and enabled on the AI settings page.
 - Content: last-24h project states (total / enabled / in error), change-log successes and failures with the most affected objects, open alerts and ETL failure count; the AI turns them into a short digest (verdict first, exceptions next, one suggestion last), prefixed with a header and pushed to the configured **Webhook / e-mail** channels using the notification settings' format and signing.
 - When the AI is unavailable or the call fails, the raw facts are sent instead. Delivery is confirmed synchronously: if both webhook and e-mail fail, the day is NOT marked as sent and the digest can be retried manually; with no channel configured it only logs and marks nothing.
@@ -1721,10 +1695,14 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   the field type or length?" questions; read-only and it never connects to a database.
 - It searches this knowledge base for how-to answers and drafts a new task from a description, which
   the user must review before it pre-fills the form.
-- It reads the effective retention windows for change-log, audit, system-log, metrics and ETL
-  run/batch history data (log_retention), so "how long are logs kept" and "why did old entries
-  disappear" are answered from the running configuration; deleting logs or history itself stays
-  a manual page action.
+- It reads the effective retention windows for change-log, audit, system-log, metrics, ETL
+  run/batch history, scheduled-report delivery history and alert-recovery data (log_retention), so
+  "how long are logs kept" and "why did old entries disappear" are answered from the running
+  configuration; deleting logs or history itself stays a manual page action.
+- It reads scheduled reports (`scheduled_reports`): without arguments up to 50 reports with
+  schedule, scope, channels, next send time, retry state and last result; with reportId the last
+  ten delivery attempts (trigger, period token, result and failure detail). Read-only; it does not
+  edit report definitions or trigger an immediate send.
 - The running version, newest published version and update state, plus whether this instance runs
   in a container (runtime_info), so "am I on the latest version", "how do I upgrade" and "Docker
   or jar" are answered from the installation; upgrading, pulling images and restarting remain
@@ -1767,8 +1745,9 @@ Conversion review lists a task's views, procedures and functions with a mechanic
   threads, retention, comparison/delete semantics, CDC transaction limits and
   TLS/authentication/keys remain closed.
 - Actions have a boundary: deletes, configuration changes beyond the fields above, connection
-  identity fields, system settings, external authentication, alerts, AI settings, users and audit
-  are outside the assistant's reach, and it cannot run SQL. Table selection, capture strategy,
+  identity fields, system settings, external authentication, notification settings, creating or
+  editing or immediately sending scheduled reports, AI settings, users and audit are outside the
+  assistant's reach, and it cannot run SQL. Table selection, capture strategy,
   sync deletes/truncate, column cleansing/masking, DDL overrides and application.yml properties
   (pool, chunk, timeouts, max-concurrent-tables) still cannot be changed through the assistant;
   those are advice plus the property name and a restart requirement. A change-log (CDC) project cannot "sync now"; it can only rebuild its
@@ -1933,25 +1912,6 @@ Users can paste a complete error into the AI assistant; there is no need to trim
 - Fix by restoring missing archives, or after confirming they are unnecessary run `CROSSCHECK` + `DELETE EXPIRED` to clear stale control-file rows, then rebuild. Logs that are truly gone cannot be recovered incrementally; re-run a full baseline and keep enough retention afterwards.
 - `LogMiner cannot add archive file '<path>' (missing, deleted or not locally accessible on the source)` names the exact file Jync tried to add. Check that path's `DEST_ID`/`STANDBY_DEST` (standby/remote copies are unreadable), `DELETED`/`STATUS` and local existence; a continuous SCN list in `V$ARCHIVED_LOG` is not sufficient if the selected destination is remote.
 
-## Same-family sync keeps native types
-
-Within one family the target keeps the source column's native type instead of falling back to a portable type; across families the portable mapping still applies (for example JSON becomes TEXT/CLOB when the target has no equivalent).
-
-- MySQL → MySQL: uses `COLUMN_TYPE`, keeping `UNSIGNED`, `ENUM/SET`, `BIT(n)`, `GEOMETRY`, time precision, `TEXT/BLOB` variants and `JSON`; `TIMESTAMP` lands as same-precision `DATETIME(p)`. BIT is written as a number and GEOMETRY as bytes.
-- PostgreSQL family: `JSON/JSONB` is kept on every PG-family product; `uuid`, `interval`, network types, `xml` and common arrays are kept on native PG, openGauss, GaussDB, Kingbase and HighGo. Same-family also keeps `text`, unconstrained `numeric`, `money`, `varbit`, `timetz` (with offset) and time precision; fixed `bit(n)` lands as `BOOLEAN`/integer. Vastbase and OSCAR keep only JSON natively; arrays cover common scalar elements.
-- Oracle → Oracle: `NUMBER/NUMERIC/DECIMAL`, `DATE`, `NCHAR/NVARCHAR2`, `FLOAT`, `TIMESTAMP` (with zone forms) and `XMLTYPE`.
-- Oracle → Dameng: `NUMBER/NCHAR/NVARCHAR2/FLOAT/TIMESTAMP/XMLTYPE`; source `DATE` becomes `TIMESTAMP` to keep the time of day. Same-family Dameng/Yashan native `VARCHAR(n)` keeps length and CHAR/BYTE semantics; only cross-family uses `VARCHAR(n CHAR)/CLOB`.
-- DB2 → DB2: `TIMESTAMP/TIME` fractional seconds and `DECFLOAT(16/34)`; `XML`, `GRAPHIC/VARGRAPHIC/DBCLOB` still use the portable landing.
-- SQL Server → SQL Server: `UNIQUEIDENTIFIER`, `MONEY/SMALLMONEY`, the `DATETIME` family, precision-bearing `DATETIME2/DATETIMEOFFSET/TIME`, lengthed `VARCHAR/NVARCHAR/VARBINARY`, fixed `CHAR/NCHAR/BINARY`, `TEXT/NTEXT/IMAGE`.
-- These rules apply to newly created targets only; existing columns are not altered automatically. After an upgrade, rebuild the target table and re-baseline if it still has the old type, rather than altering only part of it by hand.
-
-## Target identifier case and type precision
-
-- On Vastbase and other PG-family targets with `lower_case_column_names`, quoted columns may be stored lower-case. 2.4.5 reads the target catalog's actual spelling before writing.
-- For quoted lower-case Dameng tables/views/procedures, metadata lookups now try the reported spelling first and then fall back to upper case, so comments, view/procedure definitions and trigger-based auto-increment detection (DM ALL_TRIGGERS uses STATUS=Y and has no TRIGGER_TYPE) are not lost.
-- MySQL-to-MySQL keeps `DATETIME`/`TIME` precision and the original `TEXT`/`BLOB`/`JSON`/`BINARY` types; cross-family sources still widen to avoid truncation.
-- These rules apply to newly created targets only; existing columns are not altered automatically.
-
 ## Cross-schema rewrite for views and routines
 
 When the source and target schemas differ (for example `public` → `app`), schema sync rewrites the source schema qualifier in view, function, procedure and package bodies after automatic conversion, so the object references the tables in the target schema.
@@ -1981,19 +1941,6 @@ When the source and target schemas differ (for example `public` → `app`), sche
 - If Docker Hub is unreachable, use `ghcr.io/vfaner/jync:latest`. For fully offline hosts, `docker save` / `docker load` on another machine, or run `jync.jar` with a JDK 17 aarch64 build.
 - On Kylin or SELinux, use named volumes or add `:Z` to bind mounts so the container can write `/app/data` and `/app/logs`.
 - Default accounts are `admin / 123456` (plus `ops` and `view`); the first login forces a password change.
-
-## Two-hop relay across isolated zones
-
-When the source and target sit in two networks that cannot reach each other, two Jync instances can meet at a staging database in the DMZ:
-
-- Hop 1 (Jync A): source → staging, as an ordinary sync project using log-based capture on the source. Hop 2 (Jync B): staging → target, treating the staging database's own binlog/WAL as the source log. The staging database is a full copy of the data, not a queue and not Jync's metadata store.
-- Prerequisites: the staging database supports log-based capture; staging tables keep the source table names, column names and primary keys (so hop 2 can apply idempotent upserts); size the staging database for the full source; each Jync uses its own metadata database; source credentials stay in zone A and target credentials in zone B.
-- Start order: hop 1 baseline + CDC → verify staging → hop 2 baseline + CDC → verify the target → cut over. End-to-end lag is the sum of both hops.
-- Deletes and truncate must be enabled on both hops. Do column cleansing or masking on the last hop only; an irreversible mask on hop 1 turns the staging copy into a masked dataset.
-- DDL is two-phase: a hop-1 change-log todo → execute it on A into staging → staging's binlog carries the DDL → execute it on B into the target. Nullable `ADD COLUMN` can be auto-applied on both hops; do not run DDL manually from a client without a default schema, or the binlog event may carry no database name and hop 2 will skip it.
-- Monitor both hops separately; the staging binlog retention decides how long hop 2 can be down before it needs a re-baseline.
-- For multi-instance layouts, each zone can run its own cluster; the staging database becomes a shared cross-zone dependency and needs its own high availability. Each hop holds its own project lease.
-- Full steps, a troubleshooting table and the measured results are in `docs/relay-staging.md`.
 
 ## One source, many targets (fan-out)
 

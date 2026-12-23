@@ -10,8 +10,10 @@ import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.config.MetricsProperties;
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.service.ai.ScheduledReportService;
 import com.qqmu.jync.service.ai.support.ReadOnlyTool;
 import com.qqmu.jync.service.ai.support.ToolContext;
+import com.qqmu.jync.service.alert.AlertRecoveryService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -34,6 +36,7 @@ public class LogRetentionTool implements ReadOnlyTool {
     private final int etlHistoryDays;
     private final int etlWorkflowHistoryDays;
     private final int migrationHistoryDays;
+    private final ScheduledReportService reports;
 
     public LogRetentionTool(SyncProperties sync, MetricsProperties metrics,
                             @Value("${logging.logback.rollingpolicy.max-history:30}")
@@ -43,13 +46,15 @@ public class LogRetentionTool implements ReadOnlyTool {
                             @Value("${sync.etl.workflow-retention-days:180}")
                             int etlWorkflowHistoryDays,
                             @Value("${sync.migration.history-retention-days:180}")
-                            int migrationHistoryDays) {
+                            int migrationHistoryDays,
+                            ScheduledReportService reports) {
         this.sync = sync;
         this.metrics = metrics;
         this.logMaxHistoryDays = logMaxHistoryDays;
         this.etlHistoryDays = etlHistoryDays;
         this.etlWorkflowHistoryDays = etlWorkflowHistoryDays;
         this.migrationHistoryDays = migrationHistoryDays;
+        this.reports = reports;
     }
 
     public String name() {
@@ -62,11 +67,13 @@ public class LogRetentionTool implements ReadOnlyTool {
                 + "application-log days (logback max-history), metrics days "
                 + "(metrics.retention-days), ETL run/batch history days "
                 + "(sync.etl.history-retention-days), ETL workflow history days "
-                + "(sync.etl.workflow-retention-days) and migration history days "
-                + "(sync.migration.history-retention-days). Use when asked how long logs, "
-                + "metrics or run history are kept, why old entries disappeared, or whether a "
-                + "date purge is allowed. No arguments. Cheap; deleting logs itself is a "
-                + "manual action.";
+                + "(sync.etl.workflow-retention-days), migration history days "
+                + "(sync.migration.history-retention-days), scheduled-report delivery history "
+                + "days/rows (report.history-retention-days / report.history-max-rows), and the "
+                + "fixed alert-recovery window (180 days). Use when asked how long logs, "
+                + "metrics, reports or run history are kept, why old entries disappeared, or "
+                + "whether a date purge is allowed. No arguments. Cheap; deleting logs itself "
+                + "is a manual action.";
     }
 
     public Map<String, Object> parameters() {
@@ -86,6 +93,9 @@ public class LogRetentionTool implements ReadOnlyTool {
         out.put("etlHistoryDays", etlHistoryDays);
         out.put("etlWorkflowHistoryDays", etlWorkflowHistoryDays);
         out.put("migrationHistoryDays", migrationHistoryDays);
+        out.put("reportHistoryDays", reports == null ? 180 : reports.historyRetentionDays());
+        out.put("reportHistoryMaxRows", reports == null ? 100 : reports.historyMaxRows());
+        out.put("alertRecoveryDays", AlertRecoveryService.RETENTION_DAYS);
         out.put("datePurgeAllowedOn", "change log (sync / ETL task runs / ETL batch runs / "
                 + "dedicated migration), audit log and system log pages "
                 + "(up to the last completed day; today is never purgeable)");
