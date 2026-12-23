@@ -44,7 +44,7 @@
 
 Vastbase、RaseSQL、SeaboxSQL 的本轮扩展类型矩阵需要在可用实例/许可环境运行：`PgBinaryCopyExtendedMatrixIT` 已按同一套 `JYNC_PGBIN_IT_*` 环境变量支持它们；本机 Vastbase G100 镜像启动时许可证文件缺失，未计入本轮已跑结果，RaseSQL/SeaboxSQL 暂无公开可运行实例。
 
-运行时参数热生效（2026-12-23）：以真实 MySQL 8.4 为元数据库、PostgreSQL 16 双实例为源/目标，通过 `SystemTuningService.apply` 将 `sync.incremental-parallel-min-rows` 从 0 调到 1 后，同一进程下一轮增量由串行 COPY 切换为 2 worker 的 `PARALLEL_COPY`；`sync.etl.batch-parallelism` 改为 3 后属性立即生效，外部写入 4 后 `refresh()` 收敛为 4，`resetAll` 清除覆盖并恢复默认。
+运行时参数热生效（2026-12-23）：`HotTuningParallelIncrementalIT`（自动化容器：MySQL 8 元数据库 + PostgreSQL 16 源/目标）通过 `SystemTuningService.apply` 将 `sync.incremental-parallel-min-rows` 从 0 调到 1 后，同一进程下一轮增量由串行 COPY 切换为 `PARALLEL_COPY`；`sync.etl.batch-parallelism` 改为 3 后属性立即生效，外部写入 4 后 `refresh()` 收敛为 4，`resetAll` 清除覆盖并恢复默认；另于 2026-12-23 用本机 MySQL 8.4 元数据库 + 双 PostgreSQL 16 实例人工复核同场景通过。
 
 ## 元数据库（metadata-store）
 

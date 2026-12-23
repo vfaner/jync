@@ -54,7 +54,7 @@ class SqlServerCdcConsumerTest {
         String sql = SqlServerCdcConsumer.changesSql("dbo_orders_CT");
         assertThat(sql).contains("[cdc].[fn_cdc_get_all_changes_dbo_orders_CT]");
         assertThat(sql).contains("'all update old'");
-        assertThat(sql).contains("ORDER BY __$start_lsn, __$seqval");
+        assertThat(sql).contains("ORDER BY c.__$start_lsn, c.__$seqval, c.__$operation");
     }
 
     /**

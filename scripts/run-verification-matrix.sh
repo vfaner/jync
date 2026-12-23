@@ -70,6 +70,7 @@ fi
 # --- Default container suite (must work with Docker alone) ------------------
 run_test MariaDbPollingIT
 run_test ClickHouseSourceIT
+run_test HotTuningParallelIncrementalIT
 # SQL Server 2022 with SQL Server Agent: capture stream -> fold, and the bounded
 # (transaction-aligned) window scan. The second one is also what proved the
 # discovery SQL had been asking for columns cdc.change_tables does not have.

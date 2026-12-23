@@ -1382,11 +1382,14 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
      * is documented behavior, the ORDER BY is a guarantee.
      */
     static String changesSql(String captureInstance) {
+        // Qualify ORDER BY through the function alias: `SELECT __$operation, *` exposes two
+        // result columns named __$operation, and SQL Server rejects the bare ORDER BY name
+        // as ambiguous (Msg 209). c.__$operation resolves to the function's own column.
         return "SELECT CONVERT(varchar(32), __$start_lsn, 1), __$operation, *"
                 + " FROM " + captureFunction(captureInstance)
                 + "((SELECT sys.fn_cdc_increment_lsn(CONVERT(binary(10), ?, 1))),"
-                + " CONVERT(binary(10), ?, 1),'all update old')"
-                + " ORDER BY __$start_lsn, __$seqval, __$operation";
+                + " CONVERT(binary(10), ?, 1),'all update old') AS c"
+                + " ORDER BY c.__$start_lsn, c.__$seqval, c.__$operation";
     }
 
     /**
@@ -1400,8 +1403,8 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     static String changesSqlInclusive(String captureInstance) {
         return "SELECT CONVERT(varchar(32), __$start_lsn, 1), __$operation, *"
                 + " FROM " + captureFunction(captureInstance)
-                + "(CONVERT(binary(10), ?, 1), CONVERT(binary(10), ?, 1),'all update old')"
-                + " ORDER BY __$start_lsn, __$seqval, __$operation";
+                + "(CONVERT(binary(10), ?, 1), CONVERT(binary(10), ?, 1),'all update old') AS c"
+                + " ORDER BY c.__$start_lsn, c.__$seqval, c.__$operation";
     }
 
     /**

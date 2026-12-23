@@ -200,8 +200,9 @@ class ClickHouseSourceIT {
 
     /**
      * The target DDL must be valid for every ClickHouse type the source reports: Int64 →
-     * BIGINT, String → TEXT (the driver reports width 0), Decimal(10,2) → NUMERIC(10,2),
-     * DateTime64 → TIMESTAMP, Nullable(String) → nullable TEXT.
+     * BIGINT, String → unbounded VARCHAR (the driver reports width 0; PostgreSQL renders
+     * it as character varying), Decimal(10,2) → NUMERIC(10,2), DateTime64 → TIMESTAMP,
+     * Nullable(String) → nullable VARCHAR.
      */
     private void assertTargetShape() throws SQLException {
         Map<String, String> types = new LinkedHashMap<>();
@@ -220,10 +221,10 @@ class ClickHouseSourceIT {
             }
         }
         assertThat(types).containsEntry("ID", "bigint")
-                .containsEntry("NAME", "text")
+                .containsEntry("NAME", "character varying")
                 .containsEntry("AMOUNT", "numeric")
                 .containsEntry("UPDATED_AT", "timestamp without time zone")
-                .containsEntry("NOTE", "text");
+                .containsEntry("NOTE", "character varying");
         assertThat(nullable).containsEntry("NOTE", "YES").containsEntry("ID", "NO");
     }
 

@@ -41,7 +41,8 @@ import com.qqmu.jync.service.lob.LobValue;
  * The binlog buffer owns spilled values for exactly one transaction: files must exist when
  * the sink runs, be gone once the sink succeeds, and — because a failed sink keeps the
  * buffer for the replay that never re-reads the binlog image — stay until the handler is
- * released. Every other buffer-clearing path (DDL, XA ROLLBACK) deletes them immediately.
+ * released. An autonomous DDL first flushes the preceding transaction, and a rollback of
+ * an observed XA branch discards its spilled values immediately.
  */
 class CdcEventStreamHandlerLobSpillTest {
 
@@ -95,13 +96,15 @@ class CdcEventStreamHandlerLobSpillTest {
     }
 
     @Test
-    void ddlDiscardsTheBufferAndItsSpilledFiles() throws IOException {
+    void ddlFlushesTheBufferedRowsAndReleasesTheirSpilledFiles() throws IOException {
         CdcEventStreamHandler handler = handler((changes, mark) -> applied.addAll(changes));
 
         insert(handler, "d".repeat(200));
         query(handler, "ALTER TABLE docs ADD COLUMN extra INT");
 
-        assertThat(applied).isEmpty();
+        // MySQL commits any open transaction before an autonomous DDL, so rows buffered
+        // before the DDL must reach the sink before the buffer is cleared.
+        assertThat(applied).hasSize(1);
         assertThat(spillFiles()).isZero();
     }
 
@@ -109,6 +112,7 @@ class CdcEventStreamHandlerLobSpillTest {
     void xaRollbackDiscardsTheBufferAndItsSpilledFiles() throws IOException {
         CdcEventStreamHandler handler = handler((changes, mark) -> applied.addAll(changes));
 
+        query(handler, "XA START 'xid'");
         insert(handler, "r".repeat(200));
         query(handler, "XA ROLLBACK 'xid'");
 
