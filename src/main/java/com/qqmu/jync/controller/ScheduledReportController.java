@@ -210,7 +210,33 @@ public class ScheduledReportController {
         model.addAttribute("etlWorkflows", workflowOptions());
         model.addAttribute("reportVariables", List.of("header", "period", "periodCode",
                 "range", "summary", "facts", "time", "timeIso"));
-        model.addAttribute("defaultZone", properties.getAi().getDigestZone());
+        String time = form.getSendTime();
+        if (time == null || !time.matches("([01]\\d|2[0-3]):[0-5]\\d")) {
+            time = "09:00";
+        }
+        model.addAttribute("sendHour", time.substring(0, 2));
+        model.addAttribute("sendMinute", time.substring(3, 5));
+        List<String> hours = new ArrayList<>();
+        for (int i = 0; i < 24; i++) {
+            hours.add(String.format("%02d", i));
+        }
+        List<String> minutes = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            minutes.add(String.format("%02d", i));
+        }
+        model.addAttribute("hours", hours);
+        model.addAttribute("minutes", minutes);
+        String defaultZone = properties.getAi().getDigestZone();
+        java.util.TreeSet<String> zoneSet = new java.util.TreeSet<>(
+                java.time.ZoneId.getAvailableZoneIds());
+        if (defaultZone != null) {
+            zoneSet.add(defaultZone);
+        }
+        if (form.getZone() != null && !form.getZone().isBlank()) {
+            zoneSet.add(form.getZone().trim());
+        }
+        model.addAttribute("zones", new ArrayList<>(zoneSet));
+        model.addAttribute("defaultZone", defaultZone);
         model.addAttribute("webhookConfigured", safeWebhookConfigured());
         model.addAttribute("emailConfigured", safeEmailConfigured());
         return "scheduled-report-form";

@@ -2897,6 +2897,25 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 }
 .redis-mapping-add { display: flex; align-items: flex-end; padding-bottom: 0; }
 .redis-mapping-add .btn { white-space: nowrap; }
+
+/* Report schedule: segmented period and split hour/minute picker */
+.period-seg { display: flex; width: 100%; }
+.period-seg label.seg-btn {
+  flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+}
+.period-seg input[type="radio"] {
+  position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none;
+}
+.time-picker { display: flex; align-items: center; gap: 8px; }
+.time-picker .select { flex: 1; min-width: 0; }
+.time-sep { color: var(--ink-mute); font-weight: 600; }
+
+/* Scheduled report form: main configuration on the left, compact scope/channels on the right. */
+.report-form-cols { margin-top: 18px; }
+.report-form-main, .report-form-side { min-width: 0; }
+.report-schedule-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.report-scope-grid { display: grid; grid-template-columns: 1fr; gap: 0; }
+.report-form-actions { margin-top: 18px; }
 @media (max-width: 720px) {
   .redis-mapping-form { grid-template-columns: 1fr 1fr; }
   .redis-mapping-add { grid-column: 1 / -1; }
