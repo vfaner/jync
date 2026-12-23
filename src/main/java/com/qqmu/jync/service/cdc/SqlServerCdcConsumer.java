@@ -170,12 +170,6 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
     private final Map<String, String> knownCaptureInstanceStarts = new HashMap<>();
     /** Capture instance → immutable create_date; distinguishes cleanup advancement from recreation. */
     private final Map<String, java.sql.Timestamp> knownCaptureInstanceCreated = new HashMap<>();
-    /**
-     * Capture instance → the missing-column description last warned about. A CI whose
-     * change table lacks a binding column is skipped every cycle; without this the same
-     * WARN would repeat on every poll, and without the per-CI key two unhealthy instances
-     * would flap each other's single-throttle slot.
-     */
     /** #4: throttle for the "CDC disabled at DB level" warning (see drain()). */
     private long lastCdcOffWarnMs;
     /** Throttle for the "no capture instance for any selected table" warning. */

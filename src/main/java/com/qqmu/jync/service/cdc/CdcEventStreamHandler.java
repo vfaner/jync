@@ -2115,7 +2115,19 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
         if (name.isEmpty()) {
             return;
         }
-        // RELEASE drops the named savepoint and every savepoint created after it.
+        // RELEASE drops the named savepoint and every savepoint created after it. An
+        // unknown name (malformed/out-of-order binlog) is a no-op: popping the whole stack
+        // would silently discard valid earlier rollback snapshots and their budget.
+        boolean found = false;
+        for (BinlogSavepoint savepoint : savepoints) {
+            if (savepoint.name().equals(name)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return;
+        }
         while (!savepoints.isEmpty()) {
             BinlogSavepoint removed = savepoints.pop();
             budget.releaseSavepointSnapshot(removed.heldRows());

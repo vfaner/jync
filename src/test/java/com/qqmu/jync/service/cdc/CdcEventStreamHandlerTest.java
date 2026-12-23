@@ -877,6 +877,22 @@ class CdcEventStreamHandlerTest {
     }
 
     @Test
+    void releasingAnUnknownSavepointLeavesEarlierSnapshotsIntact() {
+        tableMap(11L, "app", "orders");
+        write(11L, row(1L, "a"));
+        query("SAVEPOINT s");
+        write(11L, row(2L, "b"));
+        query("RELEASE SAVEPOINT does_not_exist");
+        query("ROLLBACK TO SAVEPOINT s");
+        xid(504L);
+
+        assertThat(sink.changes).hasSize(1);
+        assertThat(sink.changes.get(0).upserts())
+                .extracting(row -> row.get("id"))
+                .containsExactly(1L);
+    }
+
+    @Test
     void administrativeStatementAdvancesPastOnlyUnmappableRows() {
         handler.onEmptyTransaction(mark -> sink.marks.add(mark));
         tableMap(11L, "app", "orders");
