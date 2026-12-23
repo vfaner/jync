@@ -102,6 +102,8 @@ class LogMinerSessionDmTest {
         when(archivesRs.getString(1)).thenReturn("/arch/a.log");
         when(archivesRs.getInt(2)).thenReturn(1);
         when(archivesRs.getLong(3)).thenReturn(7L);
+        when(st.executeQuery(Mockito.contains("V$TRX")))
+                .thenReturn(mock(ResultSet.class));
         when(st.execute(Mockito.contains("START_LOGMNR")))
                 .thenThrow(new SQLException("ORA-01291: missing log file"));
 
@@ -144,6 +146,8 @@ class LogMinerSessionDmTest {
                 .thenReturn(cursor);
         when(cursor.executeQuery()).thenReturn(rows);
         when(rows.next()).thenReturn(false);
+        when(st.executeQuery(Mockito.contains("V$TRX")))
+                .thenReturn(mock(ResultSet.class));
 
         LogMinerSession session = LogMinerSession.open(conn, 500L, 1000,
                 DmLogMinerDialect.INSTANCE);
@@ -177,6 +181,8 @@ class LogMinerSessionDmTest {
         when(archivesRs.next()).thenReturn(false);
         when(st.executeQuery(LogMinerSession.Q_CURRENT_REDO_MEMBERS)).thenReturn(redoRs);
         when(redoRs.next()).thenReturn(false);
+        when(st.executeQuery(Mockito.contains("V$TRANSACTION")))
+                .thenReturn(mock(ResultSet.class));
 
         try {
             LogMinerSession.open(conn, 500L, 1000, OracleLogMinerDialect.INSTANCE);

@@ -298,6 +298,20 @@ class EtlPrecheckServiceTest {
     }
 
     @Test
+    void aTargetWithOnlyGeneratedColumnsIsRejectedLikeTheRunnerDoes() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT)");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY)");
+
+        EtlPrecheckResult result = service.check(form("SELECT id FROM src", "dst",
+                EtlWriteMode.APPEND), source, target, connections);
+
+        assertThat(result.passed()).isFalse();
+        EtlPrecheckResult.Check none = check(result, "etl.precheck.target.columns.none");
+        assertThat(none.level()).isEqualTo(EtlPrecheckResult.Level.ERROR);
+        assertThat(none.detail()).containsIgnoringCase("ID");
+    }
+
+    @Test
     void aMissingTargetTableIsReportedAsCreatedOnFirstRun() throws SQLException {
         execute(SOURCE_URL, "CREATE TABLE src (id INT)");
 

@@ -33,64 +33,18 @@ operations assistant.
 
 ## Highlights
 
-- **One JAR**: Spring Boot monolith + Thymeleaf SSR + Quartz + embedded H2; no external services,
-  ready for air-gapped networks.
-- **Fast, safe full loads**: primary-key keyset chunks, per-table parallelism, streamed reads,
-  per-chunk commits and checkpoints; same-instance server-side direct writes with UUID key
-  passthrough, and batch copy protocols for large baselines (PG COPY, SQL Server BulkCopy,
-  Oracle APPEND_VALUES, falling back to batches on failure) — about 24 seconds for a 10M-row
-  table in our test with task parallelism.
-- **Light incremental sync**: polling reads only rows after the cursor, with key-range parallel
-  COPY/batch windows and automatic fallback/backoff; six engines support log CDC for
-  second-level latency.
-- **One source, many targets**: fan out one source to several targets, each with its own position
-  and transport; baseline, DDL and gap replay advance per target.
-- **Schema travels with data**: missing tables, indexes, views and routines are created; type
-  mapping and function conversion are built in.
-- **ETL**: run one SQL query into a JDBC or message-queue target with OVERWRITE, APPEND,
-  RANGE_OVERWRITE or UPSERT, variables, resumable runs, precheck and run history; batches share
-  a connection and schedule with per-batch parallelism and failed-member retry.
-- **ETL workflows (DAG)**: compose standalone ETL tasks and built-in nodes (condition, set
-  variable, script, query, wait, wait-until, HTTP, notify) into a directed acyclic graph with
-  parallel branches; edges can be success / failure / always, so a failure can run a
-  compensation or notification branch while unmet descendants show as Blocked. Drag canvas,
-  run monitor, JSON export/import, plus cross-node cancel and cleanup of runs left by a restart.
-- **Runtime tuning and observability**: adjust 26 performance parameters online in System
-  settings (including per-target threshold overrides), override the incremental parallel
-  threshold per project, and use bundled Prometheus metrics, performance regression baselines
-  and verification scripts.
-- **Redis cache projection**: project selected tables into Redis (key prefix, TTL, value format and per-table field naming/mapping configurable, including JavaBean-style camelCase names); CDC updates/deletes keep the cache in step.
-- **Message-queue event target (Kafka / RocketMQ)**: publish log CDC changes as per-row JSON
-  events (UPSERT / DELETE / SNAPSHOT), with a single topic or `{table}` / `{schema}` /
-  `{projectId}` templates, pk-only keys, tombstones for DELETE (Kafka), an initial snapshot
-  switch, SASL/SSL and producer tuning (Kafka), NameServer / producer group / namespace /
-  AK-SK / tags (RocketMQ). Kafka can also be an additional sink of a one-source-many-target
-  project, so one capture lands in a database and publishes to Kafka at the same time. The
-  same endpoint can also be a project source: it consumes those JSON events into JDBC or Redis
-  and commits the consumer-group offset only after the target transaction commits.
-- **Dedicated migrations**: Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB and
-  MongoDB → KingbaseES, with their own connection model, precheck, progress/cancel and run history.
-- **Security and HTTPS**: admin / operator / viewer with ownership isolation; BCrypt passwords,
-  encrypted connection passwords and webhook URLs, CSRF protection; in-app TLS 1.2/1.3 or a
-  reverse proxy; the metadata store can be MySQL / PostgreSQL / Oracle / DM8 / YashanDB /
-  KingbaseES / GaussDB (openGauss); offline-ready.
-- **Resumable by design**: stop, network loss or kill -9 all resume from checkpoints; writes are
-  idempotent and changes made while down are replayed on restart.
-- **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC
-  stalls/log-retention risk/transaction-buffer pressure and workflow stalls can be pushed to
-  DingTalk, WeCom, Feishu or a custom webhook; the notification settings also offer opt-in
-  completion notices (baseline done, successful ETL/batch/workflow runs).
-- **Open integration**: API tokens (read/run/write scopes, limited per token and per client) + `/open-api/v1` REST (read state,
-  trigger runs, create tasks) + webhook run events signed with HMAC-SHA256, for external
-  platforms. Connections are grouped into source / target tabs with name search; connections,
-  ETL tasks and sync tasks all support CSV template import.
-- **Optional AI agent**: natural-language status, per-table progress and diagnostics, pasted-log
-  analysis, task drafts and confirmation-card tuning. Two extra channels can be enabled: a
-  **scheduled ops report** (daily/weekly/monthly summary of project, change-log, alert and ETL state, optionally AI-written, pushed
-  through the alert webhook / e-mail; raw facts are sent when AI is unavailable) and a
-  **read-only DingTalk robot** (signed callback, allowlist that defaults to deny, per-conversation
-  rate limit, only read-only tools). Configuration and boundaries: [AI ops digest and DingTalk
-  robot](docs/ai-ops.md).
+- **Single JAR**: Spring Boot + Thymeleaf SSR + embedded H2; no external services, ready for air-gapped deployment.
+- **Fast, reliable full loads**: primary-key chunks, per-table parallelism, streamed reads, per-chunk commits and checkpoint resume with idempotent writes; same-instance direct writes and UUID key passthrough; bulk copy protocols (PG COPY, SQL Server BulkCopy, Oracle APPEND_VALUES) with automatic fallback.
+- **Light incremental sync and second-level CDC**: polling reads only rows after the cursor; parallel incremental ranges fall back on failure; six log-CDC engines cover MySQL binlog, Oracle / DM LogMiner, PostgreSQL-family logical decoding, SQL Server CDC and YashanDB YStream.
+- **Schema travels with data**: automatic table creation, indexes, views, routines, type mapping and function conversion.
+- **Multi-target and high availability**: one-source-many-target fan-out with independent positions and relays; spool / Redis / message-queue relays, multi-instance shared metadata store with lease takeover, and tiered deployment.
+- **ETL and workflows**: SQL extraction into JDBC / message queues with OVERWRITE, APPEND, RANGE_OVERWRITE or UPSERT, variables, precheck and resumable runs; batch parallelism and failed-member retry; DAG workflows with condition, set-variable, script, query, wait, API and notify nodes, success / failure / always branches, drag canvas and JSON import/export.
+- **Redis cache projection**: row-level JSON / HASH with key prefix, TTL, excluded columns, field naming strategy and per-table field mappings; CDC updates/deletes and rebuild support.
+- **Kafka / RocketMQ dual role**: event target (per-row JSON, topic templates, initial snapshot, SASL/SSL) and project source writing events back to JDBC / Redis, committing offsets after target commit.
+- **Dedicated migrations**: Elasticsearch / OpenSearch → Easysearch, MongoDB → MongoDB / KingbaseES, with precheck, progress and run history.
+- **Runtime tuning and observability**: 26 performance parameters tunable online, per-target threshold overrides and per-project incremental parallelism thresholds; Prometheus metrics, performance regression baselines, verification matrix and container scripts.
+- **Security and notifications**: three roles with ownership isolation, encrypted secrets, CSRF, in-app HTTPS, three connection-detail masking levels, SM4-GCM / SM3 crypto suite and level-3 protection support; swappable metadata store (H2, MySQL, PostgreSQL, Oracle, DM, YashanDB, KingbaseES, GaussDB); DingTalk / WeCom / Feishu / Webhook / email alerts, completion notices and multiple scheduled operations reports (daily / weekly / monthly, with scope, channels, templates and optional AI summary).
+- **Integration and AI**: API tokens, REST API and HMAC-signed webhooks; CSV batch import; optional AI operations assistant (status queries, CDC self-check, log analysis, task drafts) and read-only DingTalk / Feishu robots.
 
 ## Architecture and data paths
 
@@ -267,11 +221,7 @@ resident size long after the work — easily mistaken for a leak. On small machi
 enough; do not drop below 1g, and do not reduce full-load parallelism just to save memory
 (that directly lowers transfer throughput).
 
-Upgrading from an earlier release: back up `data/` and replace the jar. v2.8.0 removed the
-bundled H2 2.1 legacy engine and first-boot migrator: H2 2.3-format stores upgrade directly;
-a store still in H2 2.1 format (write format 2, the default through v2.7.1) must first be
-started once with v2.7.2–v2.7.6 to auto-migrate, or exported as a config package from the old
-release and imported into the new one.
+Upgrading: back up `data/` and replace `jync.jar`; see the matching release notes for details.
 
 Open `http://<host>:8080` and sign in with `admin / 123456`, `ops / 123456` or `view / 123456`; the first login forces a password change.
 

@@ -76,4 +76,39 @@ class ChangeLogFailureFilterDataTest {
         assertThat(failures.getContent()).isEmpty();
         assertThat(repository.countBySuccessFalse()).isZero();
     }
+
+    @Test
+    void scopedReportQueriesCountOnlyTableAndDataRows() {
+        Instant from = Instant.parse("2026-02-01T00:00:00Z");
+        Instant to = Instant.parse("2026-02-02T00:00:00Z");
+        ChangeLog orders = entry(1L, "orders", true, from.plusSeconds(10));
+        orders.setAffectedRows(5);
+        repository.save(orders);
+        ChangeLog ordersData = entry(1L, "orders", true, from.plusSeconds(20));
+        ordersData.setObjectType(ObjectType.DATA);
+        ordersData.setAffectedRows(3);
+        repository.save(ordersData);
+        ChangeLog customers = entry(1L, "customers", false, from.plusSeconds(30));
+        customers.setAffectedRows(0);
+        repository.save(customers);
+        ChangeLog projectLog = entry(1L, "project-notes", true, from.plusSeconds(40));
+        projectLog.setObjectType(ObjectType.PROJECT);
+        projectLog.setAffectedRows(100);
+        repository.save(projectLog);
+        entry(2L, "other-project", true, from.plusSeconds(50));
+
+        assertThat(repository.countBySuccessBetweenScoped(from, to, 1L))
+                .hasSize(2);
+        assertThat(repository.countDistinctObjectsBetweenScoped(from, to, 1L)).isEqualTo(2);
+        assertThat(repository.sumAffectedRowsBetweenScoped(from, to, 1L)).isEqualTo(8);
+        assertThat(repository.topFailuresBetweenScoped(from, to, 1L, PageRequest.of(0, 10)))
+                .extracting(ChangeLog::getObjectName)
+                .containsExactly("customers");
+        // The ALL scope passes no project id; the optional predicate must still work.
+        assertThat(repository.countDistinctObjectsBetweenScoped(from, to, null)).isEqualTo(3);
+        assertThat(repository.sumAffectedRowsBetweenScoped(from, to, null)).isEqualTo(8);
+        assertThat(repository.topFailuresBetweenScoped(from, to, null,
+                PageRequest.of(0, 10))).hasSize(1);
+    }
+
 }

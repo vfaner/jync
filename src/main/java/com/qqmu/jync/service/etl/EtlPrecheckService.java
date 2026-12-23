@@ -525,7 +525,12 @@ public class EtlPrecheckService {
                                        List<EtlPrecheckResult.Check> checks) {
         List<String> missing = new ArrayList<>();
         for (Map.Entry<String, String> entry : resultColumns.entrySet()) {
-            if (!targetColumns.containsKey(entry.getKey())) {
+            TargetColumn targetCol = targetColumns.get(entry.getKey());
+            // Generated/identity target columns satisfy the target metadata but are pruned
+            // from the write plan (the target fills them), so they cannot receive a source
+            // value. Treat them like absent columns so the precheck reports the same
+            // no-writable-columns failure the runner would raise.
+            if (targetCol == null || targetCol.generated()) {
                 missing.add(entry.getValue());
             }
         }

@@ -242,6 +242,57 @@ class EtlTaskServiceTest {
     }
 
     @Test
+    void editingPreSqlClearsTheCheckpoint() {
+        stubConnections(1L, 2L);
+        EtlTask existing = existing(5L, "SELECT id FROM src");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlTask edit = form(1L, 2L);
+        edit.setId(5L);
+        edit.setSourceSql("SELECT id FROM src");
+        edit.setPreSql("DELETE FROM dst");
+        service.save(edit, AccessGuard.system());
+
+        verify(checkpointStore).clear(5L);
+    }
+
+    @Test
+    void changingPreSqlOfARunningTaskIsRefused() {
+        stubConnections(1L, 2L);
+        EtlTask existing = existing(5L, "SELECT id FROM src");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        guard.tryAcquire(5L);
+
+        EtlTask edit = form(1L, 2L);
+        edit.setId(5L);
+        edit.setSourceSql("SELECT id FROM src");
+        edit.setPreSql("DELETE FROM dst");
+
+        assertThatThrownBy(() -> service.save(edit, AccessGuard.system()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("error.etl.running.extraction");
+        guard.release(5L);
+    }
+
+    @Test
+    void editingPostSqlKeepsTheCheckpointBecauseResumeStillRunsIt() {
+        stubConnections(1L, 2L);
+        EtlTask existing = existing(5L, "SELECT id FROM src");
+        existing.setPostSql("ANALYZE dst");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlTask edit = form(1L, 2L);
+        edit.setId(5L);
+        edit.setSourceSql("SELECT id FROM src");
+        edit.setPostSql("ANALYZE dst; ANALYZE dst");
+        service.save(edit, AccessGuard.system());
+
+        verify(checkpointStore, never()).clear(5L);
+    }
+
+    @Test
     void renamingATaskKeepsTheCheckpoint() {
         stubConnections(1L, 2L);
         EtlTask existing = existing(5L, "SELECT id FROM src");

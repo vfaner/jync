@@ -607,6 +607,35 @@ class DataSyncServiceParallelLoadTest {
     }
 
     /**
+     * An originally empty range is recorded as RANGE_DONE at chunk 0 with no chunk rows.
+     * If rows later appear inside that gap (at or below the attempt's watermark), trusting
+     * the empty marker would skip them forever; resume must re-count and reload the gap.
+     */
+    @Test
+    void anEmptyDoneRangeIsRevalidatedAndReloadedWhenRowsAppear() throws SQLException {
+        createItems(10);
+        exec(target, "INSERT INTO ITEMS VALUES (5,'e'), (6,'f'), (7,'g'), (8,'h'),"
+                + " (9,'i'), (10,'j')");
+        // Recorded split (0,4] (4,8] (8,10]: range 0 finished empty at chunk 0; range 1
+        // copied 5-6 (count 2 in (4,6]); range 2 copied 9-10 (count 2 in (8,10]).
+        when(checkpoints.findByProjectIdAndTableName(7L, "ITEMS")).thenReturn(List.of(
+                new ChunkCheckpoint(7L, "ITEMS", 0, 0, null, 0,
+                        ChunkCheckpoint.STATUS_RANGE_DONE, 0L, 4L),
+                new ChunkCheckpoint(7L, "ITEMS", 1, 1, "[6]", 2,
+                        ChunkCheckpoint.STATUS_CHUNK, 4L, 8L),
+                new ChunkCheckpoint(7L, "ITEMS", 2, 1, "[10]", 2,
+                        ChunkCheckpoint.STATUS_CHUNK, 8L, 10L)));
+
+        DataSyncService.TableSyncResult result = service(3, 2).syncTable(
+                source, target, itemsMeta(), IDENTITY, new SyncProgress(), ctx);
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(result.getRowsWritten()).isEqualTo(6);
+        assertThat(count(target, "ITEMS")).isEqualTo(10);
+        verify(checkpoints).deleteByProjectIdAndTableNameAndRangeIndex(7L, "ITEMS", 0);
+    }
+
+    /**
      * A range that wrote no checkpoint at all (an empty slice, or a worker the failed attempt
      * never got to) leaves a hole between its recorded neighbours. The hole is covered by one
      * fresh range instead of invalidating the whole layout.

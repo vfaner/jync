@@ -134,6 +134,73 @@ class CdcConsumerTest {
     }
 
     @Test
+    void leaseLostInTheStreamHandlerExitsQuietlyWithoutReconnectOrBackoff() throws Exception {
+        Project project = project(24L);
+        SyncLockService.LockHandle lock = mock(SyncLockService.LockHandle.class);
+        when(lock.renew()).thenReturn(true);
+        SyncContext ctx = SyncContext.builder()
+                .project(project).config(new SyncConfig()).build();
+        CdcPositionStore positionStore = mock(CdcPositionStore.class);
+        when(positionStore.find(24L))
+                .thenReturn(Optional.of(baselineDonePosition(24L, "mysql-bin.000004")));
+        doThrow(new LockLostException("lease lost during commit")).when(positionStore)
+                .advance(eq(24L), anyString(), anyLong(), anyString(), any(), anyBoolean());
+        BinlogClientFactory factory = mock(BinlogClientFactory.class);
+        BinaryLogClient client = mock(BinaryLogClient.class);
+        when(client.getGtidSet()).thenReturn(
+                "11111111-1111-1111-1111-111111111111:1-2");
+        AtomicBoolean connected = new AtomicBoolean();
+        AtomicInteger connects = new AtomicInteger();
+        AtomicReference<BinaryLogClient.EventListener> listener = new AtomicReference<>();
+        AtomicReference<BinaryLogClient.LifecycleListener> lifecycle = new AtomicReference<>();
+        doAnswer(inv -> {
+            listener.set(inv.getArgument(0));
+            return null;
+        }).when(client).registerEventListener(any());
+        doAnswer(inv -> {
+            lifecycle.set(inv.getArgument(0));
+            return null;
+        }).when(client).registerLifecycleListener(any());
+        when(client.isConnected()).thenAnswer(inv -> connected.get());
+        doAnswer(inv -> {
+            connects.incrementAndGet();
+            connected.set(true);
+            lifecycle.get().onConnect(client);
+            EventHeaderV4 header = new EventHeaderV4();
+            header.setEventType(EventType.XID);
+            header.setNextPosition(100L);
+            header.setTimestamp(0L);
+            try {
+                listener.get().onEvent(new Event(header, new XidEventData()));
+            } catch (RuntimeException swallowed) {
+                // the binlog client swallows listener exceptions too
+            }
+            connected.set(false);
+            return null;
+        }).when(client).connect(anyLong());
+        when(factory.createClient(any(), anyLong(), any())).thenReturn(client);
+        SyncTaskStore taskStore = mock(SyncTaskStore.class);
+        SyncStateWriter stateWriter = mock(SyncStateWriter.class);
+        SyncProperties props = new SyncProperties();
+        props.getCdc().setReconnectBackoffMs(1L);
+        props.getCdc().setReconnectBackoffMaxMs(2L);
+        CdcConsumer consumer = new CdcConsumer(project, lock, ctx, factory, positionStore,
+                mock(CdcBaselineService.class), taskStore, stateWriter,
+                mock(DataSourceManager.class), new CdcRuntimeStats(), props);
+
+        Thread thread = new Thread(consumer, "cdc-test-24");
+        thread.start();
+        thread.join(10_000);
+
+        assertThat(thread.isAlive()).isFalse();
+        assertThat(connects.get()).isEqualTo(1);
+        verify(taskStore, never()).recordCdcFailure(anyLong(), anyString());
+        verify(stateWriter).recordLog(24L, ObjectType.PROJECT, "cdc-24", ChangeType.INFO,
+                "CDC consumer stopped: lease lost", true, 0L);
+        verify(lock).close();
+    }
+
+    @Test
     void idleTargetCheckDetectsADroppedSelectedTableAndSkipsHealthyOnes() throws Exception {
         String url = "jdbc:h2:mem:cdc_idle_missing_" + System.nanoTime()
                 + ";DB_CLOSE_DELAY=-1;CASE_INSENSITIVE_IDENTIFIERS=TRUE";

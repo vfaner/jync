@@ -443,6 +443,26 @@ class ContentAuditServiceTest {
     }
 
     @Test
+    void budgetSuppressedAttemptDoesNotRefreshTheInterval() throws Exception {
+        insert(source, 1, "a", true);
+        insert(target, 1, "a", true);
+        properties.setContentAuditIntervalMs(50);
+        ContentAuditService.CycleBudget firstCycle = service.newCycleBudget();
+
+        assertThat(service.maybeAudit(source, target, table, IDENTITY, progress("1"), ctx,
+                firstCycle)).isNotNull();
+        Thread.sleep(80);
+        // Interval elapsed, but this cycle's single slot was already used by the first audit.
+        assertThat(service.maybeAudit(source, target, table, IDENTITY, progress("1"), ctx,
+                firstCycle)).isNull();
+        // The failed budget attempt must not leave its reservation behind; a fresh cycle
+        // can audit immediately instead of being suppressed for another interval.
+        ContentAuditService.CycleBudget nextCycle = service.newCycleBudget();
+        assertThat(service.maybeAudit(source, target, table, IDENTITY, progress("1"), ctx,
+                nextCycle)).isNotNull();
+    }
+
+    @Test
     void ineligibleTableDoesNotConsumeTheCycleSlotOrRefreshInterval() throws SQLException {
         insert(source, 1, "a", true);
         insert(target, 1, "a", true);

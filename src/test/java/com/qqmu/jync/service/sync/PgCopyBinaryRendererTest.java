@@ -73,6 +73,19 @@ class PgCopyBinaryRendererTest {
     }
 
     @Test
+    void aTargetSpellingThatDiffersOnlyInCaseResolvesTheSourceRow() throws Exception {
+        Integer[] types = {Types.BIGINT, Types.VARCHAR};
+        String[] names = {"int8", "text"};
+        ByteArrayOutputStream exact = new ByteArrayOutputStream();
+        PgCopyBinaryRenderer.writeRow(exact, Map.of("id", 1L, "name", "x"),
+                List.of("id", "name"), types, names);
+        ByteArrayOutputStream mixed = new ByteArrayOutputStream();
+        PgCopyBinaryRenderer.writeRow(mixed, Map.of("ID", 1L, "NAME", "x"),
+                List.of("id", "name"), types, names);
+        assertThat(mixed.toByteArray()).isEqualTo(exact.toByteArray());
+    }
+
+    @Test
     void booleanStringsAndByteArraysUseTheirRealTruthValue() throws Exception {
         byte[] encoded = PgCopyBinaryRenderer.renderRow(
                 new Object[]{"1", "t", "0", "false", new byte[]{0, 1}},

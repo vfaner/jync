@@ -83,12 +83,22 @@ public final class PgCopyRenderer {
                                  Integer[] types, StringBuilder line) {
         line.setLength(0);
         long bytes = 0L;
+        Map<String, Object> folded = null;
         for (int i = 0; i < bindOrder.size(); i++) {
             if (i > 0) {
                 line.append(',');
                 bytes++;
             }
-            bytes += appendField(line, row.get(bindOrder.get(i)), types[i]);
+            String column = bindOrder.get(i);
+            Object value = row.get(column);
+            if (value == null && !row.containsKey(column)) {
+                if (folded == null) {
+                    folded = JdbcRowMapper.foldedColumns(row);
+                }
+                value = folded.get(column == null ? null
+                        : column.toUpperCase(java.util.Locale.ROOT));
+            }
+            bytes += appendField(line, value, types[i]);
         }
         line.append('\n');
         return bytes + 1L;

@@ -110,6 +110,17 @@ class PgCopyRendererTest {
     }
 
     @Test
+    void aTargetSpellingThatDiffersOnlyInCaseStillReadsTheSourceRow() {
+        // Vastbase lower-cases quoted target columns, so the COPY column list can differ in
+        // case from the ResultSet-keyed row map while the values are still the same columns.
+        String line = new String(PgCopyRenderer.renderRow(
+                Map.of("ID", 7, "NAME", "widget"), List.of("id", "name"),
+                Map.of("id", Types.INTEGER, "name", Types.VARCHAR)),
+                StandardCharsets.UTF_8);
+        assertThat(line).isEqualTo("7,widget\n");
+    }
+
+    @Test
     void aStreamedLobValueFailsInsteadOfWritingItsObjectIdentity() {
         // The COPY gate excludes tables whose values can stream; if a plan/value mismatch
         // ever slips through, fail the segment rather than write "OneShotLobValue@1a2b"

@@ -3218,6 +3218,41 @@ public class DataSyncService {
     }
 
     /**
+     * Column rules that transform the cursor column or a primary key make the source's raw
+     * values incomparable with what the target stores. The content audit already skips such
+     * tables; the row-count audit and targeted key repair must do the same instead of
+     * reporting a deficit every interval or comparing raw keys against cleansed ones.
+     */
+    private static boolean cleansesColumn(SyncContext ctx, TableMeta table, String column) {
+        if (ctx == null || table == null || column == null) {
+            return false;
+        }
+        ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), table.getName());
+        if (cleanser.isNoOp()) {
+            return false;
+        }
+        for (String transformed : cleanser.columns()) {
+            if (column.equalsIgnoreCase(transformed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean cleansesAnyColumn(SyncContext ctx, TableMeta table,
+                                             List<String> columns) {
+        if (columns == null) {
+            return false;
+        }
+        for (String column : columns) {
+            if (cleansesColumn(ctx, table, column)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Counts rows on both sides at or below the persisted cursor, to check that everything the
      * cursor claims to have delivered is really in the target.
      *
@@ -3243,6 +3278,10 @@ public class DataSyncService {
         // column to bound the comparison with, so the bounded audit cannot run for it.
         if (!strategy.isIncremental() || strategy.getColumn() == null
                 || strategy.isPseudoColumn()) {
+            return null;
+        }
+        if (cleansesColumn(ctx, table, strategy.getColumn())
+                || cleansesAnyColumn(ctx, table, table.getPrimaryKeys())) {
             return null;
         }
         Object cursor = parseCursor(progress.getLastSyncValue(), strategy);
@@ -3384,6 +3423,14 @@ public class DataSyncService {
             return RowDriftRepair.unhandled(
                     "the table has no primary key, so the missing rows cannot be named");
         }
+        if (cleansesAnyColumn(ctx, table, pkColumns)) {
+            return RowDriftRepair.unhandled("a column rule transforms a primary key column, so"
+                    + " source and target keys cannot be compared");
+        }
+        if (cleansesColumn(ctx, table, strategy.getColumn())) {
+            return RowDriftRepair.unhandled("a column rule transforms the cursor column, so"
+                    + " the audited range cannot be compared");
+        }
         long missing = audit.getSourceRows() - audit.getTargetRows();
         int ceiling = properties.getRowCountRepairMaxRows();
         if (ceiling <= 0 || missing > ceiling) {
@@ -3506,8 +3553,9 @@ public class DataSyncService {
     /**
      * Walks one key range page by page and records every source key the target lacks.
      *
-     * <p>Only keys cross the wire — never row bodies — and the target's page read is bounded
-     * by the same window as the source's page, so the two lists describe the same rows.
+     * <p>Only keys cross the wire — never row bodies. The target is read page by page over
+     * the source page's key window until the window is exhausted (or every source key is
+     * found), so target-only surplus keys cannot hide a source key on a later page.
      */
     private void collectMissingKeys(Connection sourceConn, Connection targetConn,
                                     SqlDialect sourceDialect, SqlDialect targetDialect,
@@ -3532,14 +3580,37 @@ public class DataSyncService {
                 return;
             }
             List<Object> pageEnd = sourceKeys.get(sourceKeys.size() - 1);
-            List<Object> targetParams = new ArrayList<>();
-            String targetSql = KeysetChunker.keyPageSql(targetDialect, targetSchema, targetTable,
-                    targetPkColumns, lastPk, pageEnd, targetStrategy, bound, pageSize,
-                    targetParams, pkTypeNames);
+            Set<String> sourcePageKeys = new HashSet<>();
+            for (List<Object> key : sourceKeys) {
+                sourcePageKeys.add(normalizedKey(key));
+            }
             Set<String> present = new HashSet<>();
-            for (List<Object> key : readKeys(targetConn, targetDialect, targetSql, targetParams,
-                    pkColumns.size(), targetType)) {
-                present.add(normalizedKey(key));
+            // The target window can hold more keys than the source window (rows deleted at
+            // the source, or target-only extras). Page through the whole target window
+            // instead of reading only its first page, or source keys past that page would
+            // be reported missing and needlessly repaired.
+            List<Object> targetLastPk = lastPk;
+            int found = 0;
+            while (true) {
+                List<Object> targetParams = new ArrayList<>();
+                String targetSql = KeysetChunker.keyPageSql(targetDialect, targetSchema,
+                        targetTable, targetPkColumns, targetLastPk, pageEnd, targetStrategy,
+                        bound, pageSize, targetParams, pkTypeNames);
+                List<List<Object>> targetKeys = readKeys(targetConn, targetDialect, targetSql,
+                        targetParams, pkColumns.size(), targetType);
+                if (targetKeys.isEmpty()) {
+                    break;
+                }
+                for (List<Object> key : targetKeys) {
+                    String normalized = normalizedKey(key);
+                    if (present.add(normalized) && sourcePageKeys.contains(normalized)) {
+                        found++;
+                    }
+                }
+                if (found >= sourcePageKeys.size() || targetKeys.size() < pageSize) {
+                    break;
+                }
+                targetLastPk = targetKeys.get(targetKeys.size() - 1);
             }
             for (List<Object> key : sourceKeys) {
                 if (!present.contains(normalizedKey(key))) {
@@ -10516,12 +10587,21 @@ public class DataSyncService {
                     char[] chars = new char[512];
                     for (Map<String, Object> bufferedRow : buffered) {
                         line.setLength(0);
+                        Map<String, Object> folded = null;
                         for (int i = 0; i < bindOrder.size(); i++) {
                             if (i > 0) {
                                 line.append('\t');
                             }
-                            appendMySqlField(line, bufferedRow.get(bindOrder.get(i)),
-                                    fieldTypes[i]);
+                            String column = bindOrder.get(i);
+                            Object cell = bufferedRow.get(column);
+                            if (cell == null && !bufferedRow.containsKey(column)) {
+                                if (folded == null) {
+                                    folded = JdbcRowMapper.foldedColumns(bufferedRow);
+                                }
+                                cell = folded.get(column == null ? null
+                                        : column.toUpperCase(java.util.Locale.ROOT));
+                            }
+                            appendMySqlField(line, cell, fieldTypes[i]);
                         }
                         line.append('\n');
                         int length = line.length();
@@ -10887,8 +10967,27 @@ public class DataSyncService {
     static boolean materializeCopyLobs(Map<String, Object> row, List<String> columns,
                                        long maxBytes, Path spillDir) throws SQLException {
         boolean allMaterialized = true;
+        Map<String, String> actualKeys = null;
         for (String column : columns) {
+            String actualKey = column;
             Object value = row.get(column);
+            if (value == null && !row.containsKey(column)) {
+                if (actualKeys == null) {
+                    actualKeys = new java.util.HashMap<>(Math.max(16, row.size() * 2));
+                    for (String key : row.keySet()) {
+                        if (key != null) {
+                            actualKeys.putIfAbsent(
+                                    key.toUpperCase(java.util.Locale.ROOT), key);
+                        }
+                    }
+                }
+                actualKey = actualKeys.get(column == null ? null
+                        : column.toUpperCase(java.util.Locale.ROOT));
+                if (actualKey == null) {
+                    continue;
+                }
+                value = row.get(actualKey);
+            }
             if (!(value instanceof LobValue lob)) {
                 continue;
             }
@@ -10909,10 +11008,10 @@ public class DataSyncService {
                     }
                     Object materialized = readLobFully(lob);
                     lob.release();
-                    row.put(column, materialized);
+                    row.put(actualKey, materialized);
                 } else {
                     Object materialized = readOrSpillLob(lob, maxBytes, spillDir);
-                    row.put(column, materialized);
+                    row.put(actualKey, materialized);
                     if (materialized instanceof LobValue) {
                         allMaterialized = false;
                     }
@@ -12021,10 +12120,12 @@ public class DataSyncService {
             List<ChunkCheckpoint> rangeCheckpoints = entry.getValue();
             KeyRange range = ranges.get(rangeIndex);
             boolean done = false;
+            ChunkCheckpoint doneMarker = null;
             List<ChunkCheckpoint> chunks = new ArrayList<>();
             for (ChunkCheckpoint checkpoint : rangeCheckpoints) {
                 if (ChunkCheckpoint.STATUS_RANGE_DONE.equals(checkpoint.getStatus())) {
                     done = true;
+                    doneMarker = checkpoint;
                     continue;
                 }
                 if (checkpoint.getChunkIndex() == null
@@ -12034,8 +12135,18 @@ public class DataSyncService {
                 chunks.add(checkpoint);
             }
             if (chunks.isEmpty()) {
-                // Old/synthetic RANGE_DONE rows carry rowsCopied=0 and no chunk rows;
-                // there is no recorded row count to compare against the source.
+                // A freshly finished empty range stores RANGE_DONE at chunk 0 with no chunk
+                // rows. Re-count the source window at its watermark: rows inserted into the
+                // gap after the first attempt (at or below that watermark) would otherwise
+                // be skipped forever. Old/synthetic RANGE_DONE rows (chunk > 0) carry no
+                // recorded row count and stay trusted for compatibility.
+                if (done && doneMarker != null
+                        && Integer.valueOf(0).equals(doneMarker.getChunkIndex())) {
+                    Object doneBound = doneMarker.getWatermark() == null || strategy == null
+                            ? null : parseCursor(doneMarker.getWatermark(), strategy);
+                    validateResumeSegment(sourceConn, table, rangeIndex, range.lower, range.upper,
+                            strategy, doneBound, 0L, invalid, ctx);
+                }
                 continue;
             }
             chunks.sort(java.util.Comparator.comparingInt(ChunkCheckpoint::getChunkIndex));

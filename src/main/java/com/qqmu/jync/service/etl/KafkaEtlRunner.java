@@ -142,10 +142,9 @@ public class KafkaEtlRunner {
                 Map<String, Object> row = new LinkedHashMap<>();
                 try {
                 while (true) {
-                    stage = EtlRunResult.Side.SOURCE;
-                    if (!cursor.next()) {
-                        break;
-                    }
+                    // Check ownership/cancel before reading the next row too: an empty
+                    // result or a cancel arriving before the first row must not be reported
+                    // as a successful run, and the row we would have fetched is not needed.
                     stage = EtlRunResult.Side.TARGET;
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
                         throw new EtlProgramException("error.etl.leaseLost");
@@ -155,6 +154,11 @@ public class KafkaEtlRunner {
                         cancelReason = control.cancelReason();
                         break;
                     }
+                    stage = EtlRunResult.Side.SOURCE;
+                    if (!cursor.next()) {
+                        break;
+                    }
+                    stage = EtlRunResult.Side.TARGET;
                     rowsRead++;
                     row.clear();
                     for (int i = 0; i < columns.size(); i++) {
@@ -306,10 +310,6 @@ public class KafkaEtlRunner {
                 String taskProperty = String.valueOf(taskId(resolved));
                 Map<String, Object> row = new LinkedHashMap<>();
                 while (true) {
-                    stage = EtlRunResult.Side.SOURCE;
-                    if (!cursor.next()) {
-                        break;
-                    }
                     stage = EtlRunResult.Side.TARGET;
                     if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
                         barrierDone = true;
@@ -326,6 +326,11 @@ public class KafkaEtlRunner {
                         return EtlRunResult.canceled(rowsRead,
                                 landed(rowsWritten, sendFailures), control.cancelReason());
                     }
+                    stage = EtlRunResult.Side.SOURCE;
+                    if (!cursor.next()) {
+                        break;
+                    }
+                    stage = EtlRunResult.Side.TARGET;
                     rowsRead++;
                     row.clear();
                     for (int i = 0; i < columns.size(); i++) {

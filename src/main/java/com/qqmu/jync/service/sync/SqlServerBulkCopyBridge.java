@@ -231,8 +231,17 @@ public final class SqlServerBulkCopyBridge {
                         return false;
                     }
                     Map<String, Object> row = iterator.next();
+                    Map<String, Object> folded = null;
                     for (int i = 0; i < columns.size(); i++) {
-                        Object value = row.get(columns.get(i));
+                        String column = columns.get(i);
+                        Object value = row.get(column);
+                        if (value == null && !row.containsKey(column)) {
+                            if (folded == null) {
+                                folded = JdbcRowMapper.foldedColumns(row);
+                            }
+                            value = folded.get(column == null ? null
+                                    : column.toUpperCase(java.util.Locale.ROOT));
+                        }
                         if (value instanceof byte[] bytes) {
                             // MySQL BIT(n>1) bytes into the integer column the metadata
                             // maps them to; BulkCopy has no bind conversion, and a raw

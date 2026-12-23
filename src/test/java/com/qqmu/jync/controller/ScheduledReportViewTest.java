@@ -73,6 +73,8 @@ class ScheduledReportViewTest {
         r.setSendTime("09:00");
         r.setWebhookEnabled(true);
         r.setEmailEnabled(false);
+        r.setLastSentAt(java.time.Instant.parse("2026-12-21T01:00:00Z"));
+        r.setLastResult("ai.report.dispatchFailed");
         when(reports.findAll()).thenReturn(List.of(r));
 
         String page = mvc.perform(get("/scheduled-reports").header("Accept-Language", "zh-CN")
@@ -80,7 +82,8 @@ class ScheduledReportViewTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(page).contains("生产日报", "每天汇总", "每天 09:00", "新增报告")
+        assertThat(page).contains("生产日报", "每天汇总", "每天 09:00", "新增报告",
+                        "报告投递失败")
                 .contains("/scheduled-reports/new")
                 .doesNotContain("??report.", "??alert.");
     }

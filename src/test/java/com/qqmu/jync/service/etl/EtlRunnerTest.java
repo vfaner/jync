@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.DatabaseConfig;
 import com.qqmu.jync.model.DatabaseType;
 import com.qqmu.jync.model.EtlTask;
@@ -316,6 +318,120 @@ class EtlRunnerTest {
                     .containsExactly("1");
             assertThat(checkpoints.load(7L)).as("no newer checkpoint was recorded").isNull();
         }
+    }
+
+    @Test
+    void aLeaseLostBeforeInlineCommitRollsBackTheBatchAndSavesNoCheckpoint()
+            throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a'), (2, 'b')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.APPEND);
+        task.setResumeKeyColumn("id");
+        AtomicInteger checks = new AtomicInteger();
+
+        EtlRunResult result = runnerWithBatchSize(2).run(task, source, target, connections,
+                (read, written) -> { }, null, () -> checks.incrementAndGet() <= 2);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("error.etl.leaseLost");
+        assertThat(result.rowsWritten()).isZero();
+        assertThat(rows("SELECT id FROM dst")).isEmpty();
+        assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    @Test
+    void aLeaseLostBeforeTrailingCommitRollsBackTheLastBatch() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.APPEND);
+        task.setResumeKeyColumn("id");
+        AtomicInteger checks = new AtomicInteger();
+
+        EtlRunResult result = runnerWithBatchSize(10).run(task, source, target, connections,
+                (read, written) -> { }, null, () -> checks.incrementAndGet() <= 1);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("error.etl.leaseLost");
+        assertThat(result.rowsWritten()).isZero();
+        assertThat(rows("SELECT id FROM dst")).isEmpty();
+        assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    @Test
+    void aLeaseLostBeforeEmptySourceCommitRollsBackTheWriteModeDelete() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO dst VALUES (99, 'keep')");
+        AtomicInteger checks = new AtomicInteger();
+
+        EtlRunResult result = runnerWithBatchSize(10).run(
+                task("SELECT id, name FROM src", "dst", EtlWriteMode.OVERWRITE),
+                source, target, connections, (read, written) -> { }, null,
+                () -> checks.incrementAndGet() <= 1);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("error.etl.leaseLost");
+        assertThat(rows("SELECT id FROM dst")).containsExactly("99");
+    }
+
+    @Test
+    void cancellationDuringFlushRollsBackTheBatchInsteadOfCommittingIt() throws SQLException {
+        execute(SOURCE_URL, "CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(20))",
+                "INSERT INTO src VALUES (1, 'a')");
+        execute(TARGET_URL, "CREATE TABLE dst (id INT PRIMARY KEY, name VARCHAR(20))");
+        EtlTask task = task("SELECT id, name FROM src", "dst", EtlWriteMode.APPEND);
+        task.setResumeKeyColumn("id");
+        EtlRunControl control = new EtlRunControl(0);
+        EtlRunControl.Handle handle = control.registerTask(7L, null);
+        EtlConnectionProvider cancelOnFlush = config -> {
+            Connection real = DriverManager.getConnection(urlOf(config), "sa", "");
+            if (config.getId() != null && config.getId() == 1L) {
+                return real;
+            }
+            return (Connection) Proxy.newProxyInstance(
+                    EtlRunnerTest.class.getClassLoader(),
+                    new Class<?>[]{Connection.class},
+                    (proxy, method, args) -> {
+                        Object result = BatchCounter.invoke(method, real, args);
+                        if (result instanceof PreparedStatement statement
+                                && args != null && args.length > 0
+                                && args[0] instanceof String sql
+                                && sql.stripLeading().toLowerCase(Locale.ROOT)
+                                        .startsWith("insert")) {
+                            return Proxy.newProxyInstance(
+                                    EtlRunnerTest.class.getClassLoader(),
+                                    new Class<?>[]{PreparedStatement.class},
+                                    (p, m, a) -> {
+                                        Object out = BatchCounter.invoke(m, statement, a);
+                                        if ("executeBatch".equals(m.getName())) {
+                                            control.cancelTask(7L);
+                                        }
+                                        return out;
+                                    });
+                        }
+                        return result;
+                    });
+        };
+
+        EtlRunResult result = runnerWithBatchSize(10).run(task, source, target, cancelOnFlush,
+                (read, written) -> { }, handle);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.canceled()).isTrue();
+        assertThat(result.rowsWritten()).isZero();
+        assertThat(rows("SELECT id FROM dst")).isEmpty();
+        assertThat(checkpoints.load(7L)).isNull();
+    }
+
+    private EtlRunner runnerWithBatchSize(int batchSize) {
+        SyncProperties properties = new SyncProperties();
+        properties.setBatchSize(batchSize);
+        return new EtlRunner(new SqlDialectFactory(List.of(), new GenericSqlDialect()),
+                checkpoints,
+                (config, conns) -> new JdbcEtlSource(conns.open(config), config),
+                properties, Clock.systemDefaultZone());
     }
 
     @Test

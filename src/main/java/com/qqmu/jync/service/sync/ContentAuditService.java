@@ -64,8 +64,12 @@ public class ContentAuditService {
     private final SyncStateWriter stateWriter;
     private final SyncProperties properties;
 
-    /** projectId -> epoch millis of the last audit scheduled for it. */
-    private final Map<Long, Long> lastAuditAt = new ConcurrentHashMap<>();
+    /** projectId -> reserved/timed audit slot of the project. */
+    private final Map<Long, AuditSlot> lastAuditAt = new ConcurrentHashMap<>();
+
+    /** One scheduled audit slot; token makes a failed budget attempt remove only its own. */
+    private record AuditSlot(long at, Object token) {
+    }
     /** "projectId:table" -> fingerprint of the mismatch last recorded for it. */
     private final Map<String, String> lastFingerprint = new ConcurrentHashMap<>();
 
@@ -100,14 +104,32 @@ public class ContentAuditService {
         }
         Long projectId = projectKey(ctx);
         long now = System.currentTimeMillis();
-        Long previous = lastAuditAt.get(projectId);
-        if (previous != null && now - previous < properties.getContentAuditIntervalMs()) {
+        long interval = properties.getContentAuditIntervalMs();
+        AuditSlot previous = lastAuditAt.get(projectId);
+        if (previous != null && now - previous.at() < interval) {
+            return null;
+        }
+        // Reserve the project's interval slot atomically: concurrent table workers of the
+        // same project would otherwise both pass the check above and both audit (or each
+        // overwrite the other's timestamp).
+        AuditSlot reserved = new AuditSlot(now, new Object());
+        AuditSlot[] won = {null};
+        lastAuditAt.compute(projectId, (key, previousSlot) -> {
+            if (previousSlot != null && now - previousSlot.at() < interval) {
+                return previousSlot;
+            }
+            won[0] = reserved;
+            return reserved;
+        });
+        if (won[0] == null) {
             return null;
         }
         if (budget != null && !budget.tryAcquire()) {
+            // Do not let a budget-suppressed attempt refresh the interval. Remove only our
+            // own reservation; another worker that reserved in the meantime keeps its slot.
+            lastAuditAt.remove(projectId, reserved);
             return null;
         }
-        lastAuditAt.put(projectId, now);
         return auditNow(sourceConn, targetConn, table, strategy, progress, ctx);
     }
 

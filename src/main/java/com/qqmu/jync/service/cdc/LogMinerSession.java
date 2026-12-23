@@ -920,7 +920,15 @@ public class LogMinerSession implements AutoCloseable {
             // A hand-built/mock dialect may not implement the query; do not advance blindly.
             activeKnown = false;
             log.warn("LogMiner cannot read V$TRANSACTION ({}); holding the resume SCN {}"
-                    + " instead of advancing to {}", e.getMessage(), startScn, highWaterScn);
+                    + " and skipping this mining cycle instead of advancing to {}",
+                    e.getMessage(), startScn, highWaterScn);
+        }
+        if (!activeKnown) {
+            // Mining the window anyway would apply its rows and then hold the persisted
+            // position at startScn (safeResumeScn), so the next poll would mine and re-apply
+            // the same rows forever. Stay idle at the anchor until the probe recovers.
+            return new LogMinerSession(source, startScn, startScn, startScn, null, null,
+                    dialect, activeFloor, false);
         }
         Long liveUpperBound = null;
         if (activeKnown) {

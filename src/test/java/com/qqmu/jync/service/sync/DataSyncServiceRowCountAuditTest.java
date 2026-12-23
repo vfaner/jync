@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.dto.ColumnRule;
+import com.qqmu.jync.dto.ColumnRuleType;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.SyncProgress;
@@ -174,6 +176,26 @@ class DataSyncServiceRowCountAuditTest {
         assertThat(audit.getSourceRows()).isZero();
         assertThat(audit.getTargetRows()).isZero();
         assertThat(audit.isTargetShort()).isFalse();
+    }
+
+    @Test
+    void declinesToAuditWhenTheCursorOrPrimaryKeyIsCleansed() throws SQLException {
+        insert(source, 1, 2, 3);
+        insert(target, 1, 2, 3);
+
+        ColumnRule name = new ColumnRule();
+        name.setTable("ITEMS");
+        name.setColumn("NAME");
+        name.setType(ColumnRuleType.TRIM);
+        ctx.getConfig().getColumnRules().add(name);
+        assertThat(audit("3")).isNotNull();   // non-key cleansing does not block counting
+
+        ColumnRule key = new ColumnRule();
+        key.setTable("ITEMS");
+        key.setColumn("ID");
+        key.setType(ColumnRuleType.TRIM);
+        ctx.getConfig().getColumnRules().add(key);
+        assertThat(audit("3")).isNull();
     }
 
     @Test

@@ -71,6 +71,22 @@ class SqlServerBulkCopyRowSourceTest {
     }
 
     @Test
+    void aTargetSpellingThatDiffersOnlyInCaseResolvesTheSourceRow() throws Exception {
+        SqlServerBulkCopyBridge.RowSource source = new SqlServerBulkCopyBridge.RowSource(
+                List.of("id", "name"),
+                Map.of("id", Types.BIGINT, "name", Types.NVARCHAR),
+                Map.of(),
+                List.of(Map.of("ID", 7L, "NAME", "x")));
+
+        Method next = ISQLServerBulkData.class.getMethod("next");
+        assertThat(source.invoke(null, next, new Object[0])).isEqualTo(true);
+        Method rowData = ISQLServerBulkData.class.getMethod("getRowData");
+        Object[] row = (Object[]) source.invoke(null, rowData, new Object[0]);
+        assertThat(row[0]).isEqualTo(7L);
+        assertThat(row[1]).isEqualTo("x");
+    }
+
+    @Test
     void aNullMapIsTolerated() throws Exception {
         SqlServerBulkCopyBridge.RowSource source = new SqlServerBulkCopyBridge.RowSource(
                 List.of("name"),

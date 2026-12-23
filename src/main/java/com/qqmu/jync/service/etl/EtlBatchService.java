@@ -1093,10 +1093,13 @@ public class EtlBatchService {
                 }
             }
         }
-        // A canceled batch stops before queued members start; those members have no EtlRun
-        // row at all. Include every current member that did not succeed when retrying a
-        // canceled run, otherwise the retry would silently skip the queued tables.
-        if (Boolean.TRUE.equals(source.getCanceled())) {
+        // A non-successful batch can stop before queued members start, whether it was
+        // canceled, lost its lease, was interrupted, or the worker died; those members have
+        // no EtlRun row at all. Include every current member that did not succeed whenever
+        // the source run is not successful, otherwise a retry would silently skip the
+        // queued tables.
+        if (Boolean.TRUE.equals(source.getCanceled())
+                || !Boolean.TRUE.equals(source.getSuccess())) {
             for (Long taskId : currentIds) {
                 if (!succeededIds.contains(taskId)) {
                     failedIds.add(taskId);

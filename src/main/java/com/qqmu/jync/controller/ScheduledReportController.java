@@ -150,7 +150,12 @@ public class ScheduledReportController {
                 LocaleContextHolder.getLocale());
         String name = (source.getName() == null ? "" : source.getName()) + suffix;
         form.setName(name.length() > 128 ? name.substring(0, 128) : name);
-        reports.save(form);
+        try {
+            reports.save(form);
+        } catch (IllegalArgumentException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+            return "redirect:/scheduled-reports";
+        }
         flash.addFlashAttribute("message", "report.msg.saved");
         return "redirect:/scheduled-reports";
     }

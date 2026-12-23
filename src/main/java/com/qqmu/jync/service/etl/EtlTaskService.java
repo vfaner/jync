@@ -198,6 +198,7 @@ public class EtlTaskService {
 
         EtlTask entity;
         boolean extractionChanged = true;
+        boolean preSqlChanged = false;
         EtlExecutionGuard.MutationLease extractionLease = null;
         if (form.getId() == null) {
             entity = new EtlTask();
@@ -208,10 +209,14 @@ public class EtlTaskService {
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
             actor.requireEditable(entity.getOwnerUsername());
             extractionChanged = extractionChanged(entity, form);
-            if (extractionChanged) {
+            preSqlChanged = !Objects.equals(trimToNull(entity.getPreSql()),
+                    trimToNull(form.getPreSql()));
+            if (extractionChanged || preSqlChanged) {
                 // The runner read its SQL, target and resume key when it started. Clearing the
                 // checkpoint now would be undone by the old query's next checkpoint write, and
                 // the next run could resume from a watermark the new query never produced.
+                // Pre-SQL is skipped on a continuation, so a changed pre-SQL must also
+                // invalidate the checkpoint; otherwise the edited setup never runs.
                 // The lease is held until this transaction commits, so a run cannot start
                 // between the check and the moment the edit becomes visible.
                 extractionLease = guard.lockForMutation(form.getId());
@@ -352,8 +357,9 @@ public class EtlTaskService {
         }
 
         EtlTask saved = taskRepository.save(entity);
-        if (saved.getId() != null && extractionChanged) {
-            // A resume position only means something for the SQL/table it was produced by.
+        if (saved.getId() != null && (extractionChanged || preSqlChanged)) {
+            // A resume position only means something for the SQL/table it was produced by,
+            // and a continuation skips pre-SQL, so a changed pre-SQL needs a fresh run too.
             checkpointStore.clear(saved.getId());
         }
         events.publishEvent(new EtlTaskChangedEvent(saved.getId(), false));

@@ -785,6 +785,25 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void anUnreadableActiveTransactionViewSkipsMiningInsteadOfReplayingForever()
+            throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        when(dialect.oldestActiveTransactionScn(conn))
+                .thenThrow(new IllegalStateException("probe shape mismatch"));
+
+        LogMinerSession session = LogMinerSession.open(conn, 1_000L, 100, dialect);
+
+        assertThat(session.isIdle()).isTrue();
+        assertThat(session.activeTransactionKnown()).isFalse();
+        assertThat(session.safeResumeScn()).isEqualTo(1_000L);
+        verify(dialect, never()).prepareSession(conn);
+        verify(dialect, never()).startMining(any(), any(), anyLong(), anyLong());
+        session.close();
+    }
+
+    @Test
     void aPollWithNoNewScnSkipsLogMinerStartupEntirely() throws SQLException {
         Connection conn = mock(Connection.class);
         MiningDialect dialect = mock(MiningDialect.class);

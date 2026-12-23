@@ -612,6 +612,35 @@ class EtlBatchRunTest {
     }
 
     @Test
+    void retryOfAFailedRunIncludesQueuedMembersThatHaveNoRunRow() throws Exception {
+        stubSubmitBatch(List.of(member(1L), member(2L), member(3L)));
+        EtlBatchRun source = new EtlBatchRun();
+        source.setRunId("run-failed");
+        source.setBatchId(5L);
+        source.setSuccess(false);
+        when(batchRunRepository.findById("run-failed")).thenReturn(Optional.of(source));
+        when(taskService.runsForBatchRun("run-failed")).thenReturn(List.of(
+                run(1L, true, false, false),
+                run(2L, false, false, false)));
+        when(taskService.executeWithin(anyLong(), any(), any(), any()))
+                .thenReturn(EtlRunResult.success(1, 1));
+
+        assertThat(service.retryableMemberCount(5L, source)).isEqualTo(2);
+        assertThat(service.submitRetryFailed(5L, "run-failed")).isTrue();
+
+        ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).execute(queued.capture());
+        queued.getValue().run();
+        verify(taskService, never()).executeWithin(eq(1L), any(), any(), any());
+        verify(taskService).executeWithin(eq(2L), any(), any(), any());
+        verify(taskService).executeWithin(eq(3L), any(), any(), any());
+        ArgumentCaptor<EtlBatchRun> history = ArgumentCaptor.forClass(EtlBatchRun.class);
+        verify(batchRunRepository).save(history.capture());
+        assertThat(history.getValue().getMembers()).isEqualTo(2);
+        assertThat(history.getValue().getOkCount()).isEqualTo(2);
+    }
+
+    @Test
     void retryableMemberCountMatchesTheCanceledRetrySelection() {
         stubSubmitBatch(List.of(member(1L), member(2L), member(3L)));
         EtlBatchRun source = new EtlBatchRun();

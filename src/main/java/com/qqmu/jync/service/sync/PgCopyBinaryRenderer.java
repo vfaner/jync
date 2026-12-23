@@ -234,10 +234,20 @@ public final class PgCopyBinaryRenderer {
         }
         int before = out.size();
         writeShort(out, columns.size());
+        Map<String, Object> folded = null;
         for (int i = 0; i < columns.size(); i++) {
             String typeName = typeNames != null && i < typeNames.length
                     ? typeNames[i] : null;
-            writeField(out, row.get(columns.get(i)), types[i], typeName, i + 1);
+            String column = columns.get(i);
+            Object value = row.get(column);
+            if (value == null && !row.containsKey(column)) {
+                if (folded == null) {
+                    folded = JdbcRowMapper.foldedColumns(row);
+                }
+                value = folded.get(column == null ? null
+                        : column.toUpperCase(java.util.Locale.ROOT));
+            }
+            writeField(out, value, types[i], typeName, i + 1);
         }
         return out.size() - before;
     }

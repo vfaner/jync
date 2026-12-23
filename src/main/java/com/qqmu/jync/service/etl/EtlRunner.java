@@ -958,6 +958,24 @@ public class EtlRunner {
                             } else {
                                 insert.executeBatch();
                             }
+                            // A slow batch can outlive its lease: another node may already
+                            // have claimed the task and be copying from the same checkpoint.
+                            // Committing now would duplicate the batch (and a checkpoint
+                            // saved after it would move the shared resume position twice),
+                            // so give up the transaction instead.
+                            if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                                safeRollback(target);
+                                return recordEtlPath(task, pathSelection, runStartedNanos,
+                                        rowsRead, rowsWritten, EtlRunResult.failure(rowsRead,
+                                                rowsWritten, Side.PROGRAM,
+                                                "error.etl.leaseLost"));
+                            }
+                            if (control != null && control.isCancelled()) {
+                                safeRollback(target);
+                                return recordEtlPath(task, pathSelection, runStartedNanos,
+                                        rowsRead, rowsWritten, EtlRunResult.canceled(rowsRead,
+                                                rowsWritten, control.cancelReason()));
+                            }
                             target.commit();
                             deleteCommitted = true;
                             lobTracker.releaseAll();
@@ -1025,6 +1043,20 @@ public class EtlRunner {
                         } else {
                             insert.executeBatch();
                         }
+                        // Same lease/cancel recheck as the inline flush: never commit a
+                        // trailing batch after ownership was lost or cancellation arrived.
+                        if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                            safeRollback(target);
+                            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                                    rowsWritten, EtlRunResult.failure(rowsRead, rowsWritten,
+                                            Side.PROGRAM, "error.etl.leaseLost"));
+                        }
+                        if (control != null && control.isCancelled()) {
+                            safeRollback(target);
+                            return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                                    rowsWritten, EtlRunResult.canceled(rowsRead, rowsWritten,
+                                            control.cancelReason()));
+                        }
                         target.commit();
                         deleteCommitted = true;
                         lobTracker.releaseAll();
@@ -1055,6 +1087,18 @@ public class EtlRunner {
                 // commit, so commit the DELETE here; otherwise OVERWRITE of an empty
                 // source would leave the old rows in place after the connection closes.
                 stage = Side.TARGET;
+                if (leaseAlive != null && !leaseAlive.getAsBoolean()) {
+                    safeRollback(target);
+                    return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                            rowsWritten, EtlRunResult.failure(rowsRead, rowsWritten,
+                                    Side.PROGRAM, "error.etl.leaseLost"));
+                }
+                if (control != null && control.isCancelled()) {
+                    safeRollback(target);
+                    return recordEtlPath(task, pathSelection, runStartedNanos, rowsRead,
+                            rowsWritten, EtlRunResult.canceled(rowsRead, rowsWritten,
+                                    control.cancelReason()));
+                }
                 target.commit();
             }
             log.info("ETL task {} copied {} rows into {} ({} read)",

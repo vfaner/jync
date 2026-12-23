@@ -125,6 +125,8 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
     @org.springframework.data.jpa.repository.Query(
             "select r.success, count(r) from ChangeLog r"
                     + " where r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and r.objectType in (com.qqmu.jync.model.ObjectType.TABLE,"
+                    + " com.qqmu.jync.model.ObjectType.DATA)"
                     + " and (:projectId is null or r.projectId = :projectId) group by r.success")
     java.util.List<Object[]> countBySuccessBetweenScoped(
             @org.springframework.data.repository.query.Param("since") Instant since,
@@ -146,6 +148,8 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
     @org.springframework.data.jpa.repository.Query(
             "select coalesce(sum(r.affectedRows), 0) from ChangeLog r"
                     + " where r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and r.objectType in (com.qqmu.jync.model.ObjectType.TABLE,"
+                    + " com.qqmu.jync.model.ObjectType.DATA)"
                     + " and (:projectId is null or r.projectId = :projectId)")
     long sumAffectedRowsBetweenScoped(
             @org.springframework.data.repository.query.Param("since") Instant since,
@@ -155,6 +159,8 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
     @org.springframework.data.jpa.repository.Query(
             "select r from ChangeLog r where r.success = false"
                     + " and r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and r.objectType in (com.qqmu.jync.model.ObjectType.TABLE,"
+                    + " com.qqmu.jync.model.ObjectType.DATA)"
                     + " and (:projectId is null or r.projectId = :projectId)"
                     + " order by r.occurredAt desc")
     java.util.List<ChangeLog> topFailuresBetweenScoped(

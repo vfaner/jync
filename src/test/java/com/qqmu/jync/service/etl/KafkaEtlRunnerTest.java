@@ -163,6 +163,61 @@ class KafkaEtlRunnerTest {
     }
 
     @Test
+    void aRunCanceledBeforeReadingReturnsCanceledEvenForAnEmptySource() throws Exception {
+        EtlTask task = task(EtlWriteMode.UPSERT);
+        DatabaseConfig source = source();
+        KafkaTarget target = target("etl.orders");
+        when(kafkaTargets.find(10L)).thenReturn(Optional.of(target));
+        EtlSource etlSource = mock(EtlSource.class);
+        EtlSourceCursor cursor = mock(EtlSourceCursor.class);
+        when(sourceFactory.open(eq(source), any())).thenReturn(etlSource);
+        when(etlSource.query(any(), any())).thenReturn(cursor);
+        when(cursor.columns()).thenReturn(List.of(
+                new EtlSourceColumn("id", Types.INTEGER, "INTEGER", null, null, false)));
+        when(cursor.next()).thenReturn(false);
+        @SuppressWarnings("unchecked")
+        Producer<String, String> producer = mock(Producer.class);
+        when(kafkaClients.producer(target)).thenReturn(producer);
+        EtlRunControl control = new EtlRunControl(0L);
+        EtlRunControl.Handle handle = control.registerTask(9L, null);
+        control.cancelTask(9L);
+
+        EtlRunResult result = runner.run(task, source, 10L,
+                mock(EtlConnectionProvider.class), null, handle);
+
+        assertThat(result.canceled()).isTrue();
+        assertThat(result.rowsRead()).isZero();
+        assertThat(result.rowsWritten()).isZero();
+        verify(cursor, never()).next();
+    }
+
+    @Test
+    void aLostLeaseBeforeReadingFailsEvenForAnEmptySource() throws Exception {
+        EtlTask task = task(EtlWriteMode.UPSERT);
+        DatabaseConfig source = source();
+        KafkaTarget target = target("etl.orders");
+        when(kafkaTargets.find(10L)).thenReturn(Optional.of(target));
+        EtlSource etlSource = mock(EtlSource.class);
+        EtlSourceCursor cursor = mock(EtlSourceCursor.class);
+        when(sourceFactory.open(eq(source), any())).thenReturn(etlSource);
+        when(etlSource.query(any(), any())).thenReturn(cursor);
+        when(cursor.columns()).thenReturn(List.of(
+                new EtlSourceColumn("id", Types.INTEGER, "INTEGER", null, null, false)));
+        when(cursor.next()).thenReturn(false);
+        @SuppressWarnings("unchecked")
+        Producer<String, String> producer = mock(Producer.class);
+        when(kafkaClients.producer(target)).thenReturn(producer);
+
+        EtlRunResult result = runner.run(task, source, 10L,
+                mock(EtlConnectionProvider.class), null, null, () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("error.etl.leaseLost");
+        assertThat(result.rowsRead()).isZero();
+        verify(cursor, never()).next();
+    }
+
+    @Test
     void aDatabaseOnlyWriteModeNeverOpensTheSource() throws Exception {
         EtlTask task = task(EtlWriteMode.OVERWRITE);
         when(kafkaTargets.find(10L)).thenReturn(Optional.of(target("etl.orders")));

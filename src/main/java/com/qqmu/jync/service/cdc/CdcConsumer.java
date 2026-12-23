@@ -31,6 +31,7 @@ import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.lob.LobSpillStore;
 import com.qqmu.jync.service.metadata.MetadataReader;
 import com.qqmu.jync.service.sync.LockLostException;
+import com.qqmu.jync.service.sync.StopRequestedException;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
 import com.qqmu.jync.service.task.SyncLockService;
@@ -384,6 +385,25 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 // counter to zero).
                 Throwable handlerFailure = handler.takeFailure();
                 boolean fromTarget = targetFailure.getAndSet(false);
+                Throwable failure = handlerFailure != null ? handlerFailure : lastFailure.get();
+                // Lease-loss/stop unwinds are control flow, not transient stream or apply
+                // failures: exit immediately instead of counting strikes and sleeping through
+                // the reconnect backoff while another node already owns the position.
+                if (failure instanceof LockLostException
+                        || failure instanceof StopRequestedException) {
+                    stats.setConnected(false);
+                    if (failure instanceof LockLostException) {
+                        log.info("CDC consumer for project {} stopping: lease lost during the"
+                                + " stream ({})", projectId, failure.toString());
+                        stateWriter.recordLog(projectId, ObjectType.PROJECT,
+                                project.getName(), ChangeType.INFO,
+                                "CDC consumer stopped: lease lost", true, 0L);
+                    } else {
+                        log.info("CDC consumer for project {} stopped by request during the"
+                                + " stream ({})", projectId, failure.toString());
+                    }
+                    break;
+                }
                 // Only an unclassified handler failure can be a decode failure: genuine
                 // deserialization failures are also counted by the lifecycle listener, and
                 // a target apply failure already spent its own budget inside the sink.
@@ -392,7 +412,6 @@ public final class CdcConsumer implements ManagedCdcConsumer {
                 if (countsAsDeserialization(handlerFailure, fromTarget)) {
                     deserializationFailures.incrementAndGet();
                 }
-                Throwable failure = handlerFailure != null ? handlerFailure : lastFailure.get();
                 CdcFailureClassifier.Kind kind = failure == null
                         ? CdcFailureClassifier.Kind.TRANSIENT
                         : CdcFailureClassifier.classify(failure);

@@ -136,6 +136,16 @@ class DataSyncServiceCopyLobTest {
     }
 
     @Test
+    void aColumnSpellingThatDiffersOnlyInCaseStillMaterializesTheValue() throws Exception {
+        Map<String, Object> row = row("V", LobValues.text("hello"));
+
+        assertThat(DataSyncService.materializeCopyLobs(
+                row, List.of("v"), 1024, spillDir)).isTrue();
+        assertThat(row.get("V")).isEqualTo("hello");
+        assertThat(row).doesNotContainKey("v");
+    }
+
+    @Test
     void nonLobValuesAreLeftUntouched() throws Exception {
         Map<String, Object> row = row("v", "plain");
 

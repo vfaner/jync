@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.dto.ColumnRule;
+import com.qqmu.jync.dto.ColumnRuleType;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.model.SyncProgress;
@@ -147,6 +149,45 @@ class DataSyncServiceRowDriftRepairTest {
     }
 
     @Test
+    void targetOnlyKeysOnTheFirstPageDoNotHideMissingSourceKeys() throws SQLException {
+        // A range short overall can still have surplus target-only keys below the first
+        // source page. The old single-page target read stopped among those extras and
+        // reported source keys 1 and 2 missing (overwriting rows that already matched).
+        sourceRows(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        exec(target, "INSERT INTO ITEMS VALUES "
+                + "(-4, TIMESTAMP '2026-01-01 00:00:01', 'target--4'),"
+                + " (-3, TIMESTAMP '2026-01-01 00:00:01', 'target--3'),"
+                + " (-2, TIMESTAMP '2026-01-01 00:00:01', 'target--2'),"
+                + " (-1, TIMESTAMP '2026-01-01 00:00:01', 'target--1')");
+        targetRows("target", 1, 2, 3, 4, 5);
+
+        SyncProperties properties = new SyncProperties();
+        properties.setChunkSize(2);
+        service = new DataSyncService(properties);
+        SyncContext noWindowCtx = ctx.toBuilder()
+                .sourceDialect(new GenericSqlDialect() {
+                    @Override
+                    public boolean supportsWindowFunctions() {
+                        return false;
+                    }
+                })
+                .build();
+        SyncProgress progress = progress();
+
+        DataSyncService.RowDriftRepair repair =
+                service.repairMissingRows(source, target, table, BY_UPDATED, progress,
+                        audit(progress), noWindowCtx);
+
+        assertThat(repair.isHandled()).isTrue();
+        assertThat(repair.getRepairedRows()).isEqualTo(5);
+        // Rows 1..5 were already present and must not be rewritten by the repair.
+        assertThat(name(target, 1)).isEqualTo("target-1");
+        assertThat(name(target, 5)).isEqualTo("target-5");
+        assertThat(name(target, 6)).isEqualTo("src-6");
+        assertThat(name(target, 10)).isEqualTo("src-10");
+    }
+
+    @Test
     void aKeylessTableLeavesTheRepairToTheFullReload() throws SQLException {
         // Without a key there is no way to name the missing rows, and an offset walk says
         // nothing about which rows the target already holds.
@@ -161,6 +202,27 @@ class DataSyncServiceRowDriftRepairTest {
 
         assertThat(repair.isHandled()).isFalse();
         assertThat(repair.getReason()).contains("primary key");
+        assertThat(count(target)).isEqualTo(2);
+    }
+
+    @Test
+    void aCleansedKeyLeavesTheRepairToTheFullReload() throws SQLException {
+        sourceRows(1, 2, 3);
+        targetRows("target", 1, 2);
+        SyncProgress progress = progress();
+        DataSyncService.RowCountAudit audit = audit(progress);
+        assertThat(audit.isTargetShort()).isTrue();
+        ColumnRule rule = new ColumnRule();
+        rule.setTable("ITEMS");
+        rule.setColumn("ID");
+        rule.setType(ColumnRuleType.TRIM);
+        ctx.getConfig().getColumnRules().add(rule);
+
+        DataSyncService.RowDriftRepair repair = service.repairMissingRows(source, target, table,
+                BY_UPDATED, progress, audit, ctx);
+
+        assertThat(repair.isHandled()).isFalse();
+        assertThat(repair.getReason()).contains("column rule");
         assertThat(count(target)).isEqualTo(2);
     }
 

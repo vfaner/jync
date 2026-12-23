@@ -603,6 +603,22 @@ public final class JdbcRowMapper {
     }
 
     /**
+     * Case-folded view of a row map, keyed by upper-cased column name. Used when a target
+     * spells a column differently from the source result metadata (Vastbase, DM, ...), so
+     * every writer resolves values identically instead of silently reading null.
+     */
+    static Map<String, Object> foldedColumns(Map<String, Object> row) {
+        Map<String, Object> folded = new java.util.HashMap<>(Math.max(16, row.size() * 2));
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey() != null) {
+                folded.putIfAbsent(entry.getKey().toUpperCase(java.util.Locale.ROOT),
+                        entry.getValue());
+            }
+        }
+        return folded;
+    }
+
+    /**
      * As the 5-arg form, collecting any temporary LOB the target dialect must create so the
      * caller can free it once the batch has executed.
      */
@@ -637,14 +653,7 @@ public final class JdbcRowMapper {
                 // folded view once per row: scanning the row for every missed bind was
                 // O(columns^2) on exactly the tables where every binding misses.
                 if (folded == null) {
-                    folded = new java.util.HashMap<>(Math.max(16, row.size() * 2));
-                    for (Map.Entry<String, Object> entry : row.entrySet()) {
-                        if (entry.getKey() != null) {
-                            folded.putIfAbsent(
-                                    entry.getKey().toUpperCase(java.util.Locale.ROOT),
-                                    entry.getValue());
-                        }
-                    }
+                    folded = foldedColumns(row);
                 }
                 value = folded.get(column == null ? null
                         : column.toUpperCase(java.util.Locale.ROOT));

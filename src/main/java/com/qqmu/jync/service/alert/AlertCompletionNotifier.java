@@ -123,9 +123,11 @@ public class AlertCompletionNotifier {
             String category = messages.getMessage(completionLabelKey(kind), null, locale);
             String subject = entityName(event);
             String detail = detail(event, kind, locale);
+            String projectId = "PROJECT".equalsIgnoreCase(event.entityType())
+                    && event.entityId() != null ? String.valueOf(event.entityId()) : "";
             String custom = AlertMessageTemplates.render(config.getWebhookMessageTemplate(),
                     messages.getMessage("alert.kind.completion", null, locale),
-                    "COMPLETION", category, kind.name(), "", "", subject, "", detail,
+                    "COMPLETION", category, kind.name(), "", projectId, subject, "", detail,
                     Instant.now(), ZoneId.systemDefault());
             String text = custom != null ? custom
                     : messages.getMessage("alert.webhook.completion",

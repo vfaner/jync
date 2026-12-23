@@ -4,6 +4,7 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -526,8 +527,11 @@ public class CdcPositionStore {
                     // stale schema signatures persisted until a later advance.
                     boolean changed = false;
                     if (gtidSet != null && !gtidSet.equals(pending.gtidSet)) {
-                        pending.gtidSet = gtidSet;
-                        changed = true;
+                        String newest = newerGtidSet(pending.gtidSet, gtidSet);
+                        if (!newest.equals(pending.gtidSet)) {
+                            pending.gtidSet = newest;
+                            changed = true;
+                        }
                     }
                     if (replaceLayouts || (layoutSignatures != null
                             && !layoutSignatures.isEmpty())) {
@@ -735,7 +739,8 @@ public class CdcPositionStore {
                 position.setBinlogFile(pending.file);
                 position.setBinlogPos(pending.pos);
                 if (pending.gtidSet != null) {
-                    position.setGtidSet(pending.gtidSet);
+                    position.setGtidSet(
+                            newerGtidSet(position.getGtidSet(), pending.gtidSet));
                 }
                 changed = true;
             } else {
@@ -752,7 +757,8 @@ public class CdcPositionStore {
                     position.setBinlogFile(pending.file);
                     position.setBinlogPos(pending.pos);
                     if (pending.gtidSet != null) {
-                        position.setGtidSet(pending.gtidSet);
+                        position.setGtidSet(
+                                newerGtidSet(position.getGtidSet(), pending.gtidSet));
                     }
                     changed = true;
                 }
@@ -764,8 +770,11 @@ public class CdcPositionStore {
         // the stale set and a restart resumed from an older GTID set.
         if (!rewound && pending.gtidSet != null
                 && !pending.gtidSet.equals(position.getGtidSet())) {
-            position.setGtidSet(pending.gtidSet);
-            changed = true;
+            String newest = newerGtidSet(position.getGtidSet(), pending.gtidSet);
+            if (!newest.equals(position.getGtidSet())) {
+                position.setGtidSet(newest);
+                changed = true;
+            }
         }
         if (pending.scn != null) {
             Long stored = position.getScn();
@@ -1257,6 +1266,46 @@ public class CdcPositionStore {
      * forward — or undecidable (unparseable file names), which callers must treat as
      * forward because a wrong rejection stalls the position.
      */
+    /**
+     * Chooses the newer of two GTID sets. The binlog reader's GTID cache can lag a live
+     * {@code getGtidSet()} by up to a second, so a same-anchor or next cycle update may
+     * carry a strict subset of what is already buffered/stored; adopting it would make a
+     * restart replay transactions that were already anchored. A superset replaces the old
+     * value; incomparable sets (failover/new server UUID) keep the incoming set unchanged.
+     */
+    static String newerGtidSet(String current, String incoming) {
+        if (incoming == null) {
+            return current;
+        }
+        if (current == null || current.equals(incoming)) {
+            return incoming;
+        }
+        Map<String, List<long[]>> currentSet = null;
+        Map<String, List<long[]>> incomingSet = null;
+        try {
+            currentSet = MysqlGtidSet.parse(current);
+        } catch (IllegalArgumentException ignored) {
+            // Non-MySQL or legacy format: fall back to incoming below.
+        }
+        try {
+            incomingSet = MysqlGtidSet.parse(incoming);
+        } catch (IllegalArgumentException ignored) {
+            // Malformed incoming must not replace a parseable stored set.
+        }
+        if (currentSet != null && incomingSet == null) {
+            return current;
+        }
+        if (currentSet != null && incomingSet != null) {
+            if (MysqlGtidSet.containsAll(currentSet, incomingSet)) {
+                return current;
+            }
+            if (MysqlGtidSet.containsAll(incomingSet, currentSet)) {
+                return incoming;
+            }
+        }
+        return incoming;
+    }
+
     static int compareBinlog(String oldFile, long oldPos, String newFile, long newPos) {
         if (oldFile != null && oldFile.equals(newFile)) {
             return Long.compare(newPos, oldPos);
