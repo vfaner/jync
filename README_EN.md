@@ -36,22 +36,29 @@ operations assistant.
 - **One JAR**: Spring Boot monolith + Thymeleaf SSR + Quartz + embedded H2; no external services,
   ready for air-gapped networks.
 - **Fast, safe full loads**: primary-key keyset chunks, per-table parallelism, streamed reads,
-  per-chunk commits and checkpoints; large baselines use batch copy protocols (PG COPY,
-  SQL Server BulkCopy, Oracle APPEND_VALUES, falling back to batches on failure) — about
-  24 seconds for a 10M-row table in our test with task parallelism.
-- **Light incremental sync**: polling reads only rows after the cursor; six engines support log
-  CDC for second-level latency.
+  per-chunk commits and checkpoints; same-instance server-side direct writes with UUID key
+  passthrough, and batch copy protocols for large baselines (PG COPY, SQL Server BulkCopy,
+  Oracle APPEND_VALUES, falling back to batches on failure) — about 24 seconds for a 10M-row
+  table in our test with task parallelism.
+- **Light incremental sync**: polling reads only rows after the cursor, with key-range parallel
+  COPY/batch windows and automatic fallback/backoff; six engines support log CDC for
+  second-level latency.
 - **One source, many targets**: fan out one source to several targets, each with its own position
   and transport; baseline, DDL and gap replay advance per target.
 - **Schema travels with data**: missing tables, indexes, views and routines are created; type
   mapping and function conversion are built in.
 - **ETL**: run one SQL query into a JDBC or message-queue target with OVERWRITE, APPEND,
   RANGE_OVERWRITE or UPSERT, variables, resumable runs, precheck and run history; batches share
-  a connection and schedule.
-- **ETL workflows (DAG)**: compose standalone ETL tasks into a directed acyclic graph with
+  a connection and schedule with per-batch parallelism and failed-member retry.
+- **ETL workflows (DAG)**: compose standalone ETL tasks and built-in nodes (condition, set
+  variable, script, query, wait, wait-until, HTTP, notify) into a directed acyclic graph with
   parallel branches; edges can be success / failure / always, so a failure can run a
   compensation or notification branch while unmet descendants show as Blocked. Drag canvas,
   run monitor, JSON export/import, plus cross-node cancel and cleanup of runs left by a restart.
+- **Runtime tuning and observability**: adjust 26 performance parameters online in System
+  settings (including per-target threshold overrides), override the incremental parallel
+  threshold per project, and use bundled Prometheus metrics, performance regression baselines
+  and verification scripts.
 - **Redis cache projection**: project selected tables into Redis (key prefix, TTL and value
   format), with CDC updates and deletes applied.
 - **Message-queue event target (Kafka / RocketMQ)**: publish log CDC changes as per-row JSON
@@ -70,9 +77,10 @@ operations assistant.
   KingbaseES / GaussDB (openGauss); offline-ready.
 - **Resumable by design**: stop, network loss or kill -9 all resume from checkpoints; writes are
   idempotent and changes made while down are replayed on restart.
-- **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC stalls
-  and drift can be pushed to DingTalk, WeCom, Feishu or a custom webhook; the notification
-  settings also offer opt-in completion notices (baseline done, successful ETL/workflow runs).
+- **Roles and alerts**: admin / operator / viewer with ownership isolation; failures, CDC
+  stalls/log-retention risk/transaction-buffer pressure and workflow stalls can be pushed to
+  DingTalk, WeCom, Feishu or a custom webhook; the notification settings also offer opt-in
+  completion notices (baseline done, successful ETL/batch/workflow runs).
 - **Open integration**: API tokens (read/run/write scopes, limited per token and per client) + `/open-api/v1` REST (read state,
   trigger runs, create tasks) + webhook run events signed with HMAC-SHA256, for external
   platforms. Connections are grouped into source / target tabs with name search; connections,
@@ -101,7 +109,7 @@ operations assistant.
 | ETL task / workflow / batch | SQL-driven | per schedule | reporting extracts, cross-db fetch, DAG orchestration |
 
 Six log-CDC engines: MySQL binlog, Oracle LogMiner, DM LogMiner, PostgreSQL-family logical
-decoding, SQL Server CDC and YashanDB YStream; prerequisites are listed under
+decoding (including KingbaseES syslogical_output and GaussDB pgoutput), SQL Server CDC and YashanDB YStream; prerequisites are listed under
 [CDC prerequisites](#cdc-prerequisites-checked-by-the-task-page-self-check).
 
 ## Multi-target, cluster and relay
@@ -200,7 +208,7 @@ and the separate dedicated-migration chains.
 [![Database capability map](docs/images/jync_dbmaps.png)](https://jync.qqmu.com/database.html)
 
 - **Six log CDC engines**: MySQL binlog, Oracle LogMiner, DM LogMiner, PostgreSQL logical
-  decoding, SQL Server CDC, YashanDB YStream.
+  decoding (including KingbaseES syslogical_output and GaussDB pgoutput), SQL Server CDC, YashanDB YStream.
 - **Source-only for real-time sync**: Doris, ClickHouse, Hive, Impala, TDengine, Apache IoTDB
   (2.0 table model), Elasticsearch and MongoDB have no log CDC — polling or full comparison only.
   TDengine and Apache IoTDB can also be ETL targets (IoTDB is APPEND-only in this version and
@@ -364,10 +372,11 @@ com.qqmu.jync
 - **Container deployment**: [docs/deploy-container.md](docs/deploy-container.md)
 - **Security and data boundary**: [docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **Known limitations**: [docs/known-limitations.md](docs/known-limitations.md)
+- **Performance regression baseline**: [docs/performance-regression.md](docs/performance-regression.md)
 - **Verification matrix**: [docs/verification-matrix.md](docs/verification-matrix.md)
 - **Release notes**: [docs/release-notes/](docs/release-notes/)
 
-`mvn test` runs the full unit suite (8,900+ cases) covering dialect and SQL rewriting, full
+`mvn test` runs the full unit suite covering dialect and SQL rewriting, full
 loads and resume, the six CDC engines, Redis projection, Kafka / RocketMQ event targets and
 sources, ETL and workflows, open integration, dedicated migration, alerts, ownership, the AI
 assistant and security.

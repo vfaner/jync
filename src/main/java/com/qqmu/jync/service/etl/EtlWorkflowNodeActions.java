@@ -655,11 +655,13 @@ public class EtlWorkflowNodeActions {
             } catch (SQLException | RuntimeException ignored) {
                 // Some drivers reject read-only mode; the SQL shape check still applies.
             }
-            statement.setMaxRows(1);
-            if (nodeRunId != null) {
-                running.put(nodeRunId, statement);
-            }
             try {
+                // Setup that can throw stays inside the try whose finally restores the
+                // connection's read-only/auto-commit state and clears the cancel maps.
+                statement.setMaxRows(1);
+                if (nodeRunId != null) {
+                    running.put(nodeRunId, statement);
+                }
                 if (nodeRunId != null && sqlCancelRequested.contains(nodeRunId)) {
                     throw new IllegalStateException("error.etl.workflow.canceled");
                 }

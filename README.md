@@ -26,15 +26,16 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 ## 核心亮点
 
 - **一个 JAR 就够**：Spring Boot 单体 + Thymeleaf SSR + 内嵌 H2，零外部依赖，内网离线可用。
-- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；大表基线走批量拷贝协议（PG COPY / SQL Server BulkCopy / Oracle APPEND_VALUES，失败自动回落批量）；实测 1000 万行约 24 秒（开启任务并行）；停机、断网、进程被杀都可从检查点续传，写入幂等；单笔源事务超限时按观测行数/字节包络自动抬升上限并重放（仅另一维度会成为瓶颈时联动，有界），到硬顶才停车并给出建议值。
-- **增量很轻**：轮询只读游标之后的变化；六类源库可切换日志 CDC，秒级延迟。
+- **全量快而稳**：主键 keyset 分块、单表并行、流式读取、逐块提交与检查点；同实例支持服务端直写与 UUID 主键直通，大表基线走批量拷贝协议（PG COPY / SQL Server BulkCopy / Oracle APPEND_VALUES，失败自动回落批量）；实测 1000 万行约 24 秒（开启任务并行）；停机、断网、进程被杀都可从检查点续传，写入幂等；单笔源事务超限时按观测行数/字节包络自动抬升上限并重放（有界），到硬顶才停车并给出建议值。
+- **增量很轻**：轮询只读游标之后的变化，大窗口按主键范围并行 COPY/批量写入并自动回退退避；六类源库可切换日志 CDC，秒级延迟。
 - **结构与数据一起走**：缺表自动建表、索引、视图与存储过程，内置各方言类型映射与函数转换。
 - **一源多目标**：一份源数据分发到多个目标，各自独立位点与补数。
-- **ETL 与工作流**：按 SQL 取数写入 JDBC / 消息队列（覆盖 / 追加 / 区间覆盖 / UPSERT，断点续跑与预检）；任务可编排成 DAG，按成功 / 失败 / 始终分流，提供拖拽画布、运行监控与 JSON 导入导出。源和目标可以是同一个库——清洗旧表写新表直接可用，只有「源 SQL 读取了要写入的那张表」才会被拒绝（防止自我覆盖），跨实例同名表、不同 schema、同机不同端口都放行。
+- **ETL 与工作流**：按 SQL 取数写入 JDBC / 消息队列（覆盖 / 追加 / 区间覆盖 / UPSERT，断点续跑与预检），批次支持并行度与成员级失败重试；任务可编排成 DAG（条件 / 设置变量 / 脚本 / 查询 / 等待 / 等待条件 / API / 通知等内置节点），按成功 / 失败 / 始终分流，提供拖拽画布、运行监控与 JSON 导入导出。源和目标可以是同一个库——清洗旧表写新表直接可用，只有「源 SQL 读取了要写入的那张表」才会被拒绝（防止自我覆盖），跨实例同名表、不同 schema、同机不同端口都放行。
 - **Redis 缓存投影**：选中的表投影为 Redis 缓存（前缀、TTL、值格式可选），CDC 变更同步更新或删除。
 - **消息队列双角色**：Kafka / RocketMQ 既是事件目标（按行 JSON、主题模板、初始快照），也可作为项目源把事件写回 JDBC / Redis。
 - **专属迁移**：Elasticsearch / OpenSearch → Easysearch、MongoDB → MongoDB / KingbaseES，带预检、进度与运行记录。
-- **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；连接地址可按**三档脱敏**（完整 / 脱敏 / 严格）展示，viewer 角色始终只看到脱敏值，「暂时显示」写审计；存储加密与签名支持**国密套件**（SM4-GCM / SM3，系统配置可切换，默认 AES-256-GCM / SHA-256，存量数据无需迁移）；提供等保三级技术支撑（口令策略、TOTP、审计哈希链与推荐基线自检）；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败与 CDC 停摆可推送钉钉 / 企业微信 / 飞书 / Webhook / 邮件（SMTP）；「通知设置」另提供按需开启的**完成通知**（基线完成、ETL/工作流运行成功等）。
+- **运行时调优与观测**：系统设置页可在线调整 26 项性能参数并支持按目标库阈值覆盖，项目进度页可设置单个任务的增量并行阈值；Prometheus 指标、性能回归基线与验证脚本随包提供。
+- **安全、角色与告警**：三角色与资源归属、口令与密钥加密存储、CSRF、应用内 HTTPS；连接地址可按**三档脱敏**（完整 / 脱敏 / 严格）展示，viewer 角色始终只看到脱敏值，「暂时显示」写审计；存储加密与签名支持**国密套件**（SM4-GCM / SM3，系统配置可切换，默认 AES-256-GCM / SHA-256，存量数据无需迁移）；提供等保三级技术支撑（口令策略、TOTP、审计哈希链与推荐基线自检）；元数据库可换 MySQL / PostgreSQL / Oracle / 达梦 DM8 / 崖山 YashanDB / 人大金仓 KingbaseES / GaussDB；同步失败、CDC 停摆/日志保留风险/事务缓冲压力、工作流卡死等可推送钉钉 / 企业微信 / 飞书 / Webhook / 邮件（SMTP）；「通知设置」另提供按需开启的**完成通知**（基线完成、ETL/批次/工作流运行成功等）。
 - **集成与 AI**：开放集成（API 令牌 + REST + Webhook 签名）与 CSV 批量导入；可选 AI 运维助手自然语言查状态、断流自检与任务草稿；可开启**每日运维摘要**（AI 汇总 24h 状态与告警后推送 Webhook / 邮件）与**钉钉/飞书机器人只读问答**（验签/解密回调 + 白名单 + 限流，写入类操作不执行）。
 
 ## 架构与数据通路
@@ -52,7 +53,7 @@ Jync 是面向**信创迁移与异构数据集成**的开源同步工具：单�
 | 消息队列双角色 | Kafka / RocketMQ 可选 | 秒级 | 事件分发下游、跨系统事件回写 |
 | ETL 任务 / 工作流 / 批次 | 按 SQL 取数 | 按调度 | 报表加工、跨库取数、DAG 编排与批量执行 |
 
-六类日志 CDC：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream；前提清单见下文 [CDC 前提](#cdc-前提任务页自检逐项检查)。
+六类日志 CDC：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码（含金仓 syslogical_output、GaussDB pgoutput）、SQL Server CDC、崖山 YStream；前提清单见下文 [CDC 前提](#cdc-前提任务页自检逐项检查)。
 
 ## 多目标、集群与中继
 
@@ -109,7 +110,7 @@ AI 只做**助手**，不参与同步链路：未启用供应商时不产生任�
 
 [![数据库能力地图与专属迁移链路](docs/images/jync_dbmaps.png)](https://jync.qqmu.com/database.html)
 
-- **六类日志 CDC**：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码、SQL Server CDC、崖山 YStream。
+- **六类日志 CDC**：MySQL binlog、Oracle LogMiner、达梦 LogMiner、PostgreSQL 系逻辑解码（含金仓 syslogical_output、GaussDB pgoutput）、SQL Server CDC、崖山 YStream。
 - **实时同步只作源的引擎**：Doris、ClickHouse、Hive、Impala、TDengine、Apache IoTDB（2.0 表模型）、Elasticsearch、MongoDB 没有日志 CDC，走轮询或全表比对；其中 TDengine、Apache IoTDB 可在 ETL 中作为目标（Apache IoTDB 本版仅 APPEND，目标表须预先存在）。
 - **Redis 是同步目标**：把每一行按 CDC 投影为 JSON / HASH 缓存，支持 TTL、前缀清扫与基线重建。
 - **Kafka / RocketMQ 是事件目标，也可以作为源**：日志 CDC / ETL 按行发布 JSON 事件；MQ 源消费同样的 JSON 事件写入数据库或 Redis，目标提交后才提交消费组位点（at-least-once）。MQ → MQ 会被拒绝。
@@ -241,10 +242,11 @@ com.qqmu.jync
 - **容器部署**：[docs/deploy-container.md](docs/deploy-container.md)
 - **安全与数据边界**：[docs/security-data-boundary.md](docs/security-data-boundary.md)
 - **已知限制**：[docs/known-limitations.md](docs/known-limitations.md)
+- **性能回归基准**：[docs/performance-regression.md](docs/performance-regression.md)
 - **真库验证矩阵**：[docs/verification-matrix.md](docs/verification-matrix.md)
 - **发布说明**：[docs/release-notes/](docs/release-notes/)
 
-`mvn test` 运行全量单元测试（8,900+ 用例），覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka / RocketMQ 事件目标与源、ETL 与工作流、开放集成、专属迁移、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
+`mvn test` 运行全量单元测试，覆盖方言与 SQL 改写、全量与续传、六类 CDC、Redis 投影、Kafka / RocketMQ 事件目标与源、ETL 与工作流、开放集成、专属迁移、告警、角色归属、AI 助手与安全。真库集成测试（`*IT`）需 Docker，命令见验证矩阵。
 
 ## 参与贡献
 

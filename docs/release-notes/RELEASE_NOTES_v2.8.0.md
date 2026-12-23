@@ -1,36 +1,43 @@
-# Jync v2.8.0 · 同实例直写、并行增量与 ETL 批次并行增强
+# Jync v2.8.0 · 同实例直写、并行增量与运行时调优
 
 ## 本版概要
 
-本版扩展同实例服务端直写与同族 COPY 快路径，新增并行增量窗口、ETL 批次并行/失败重试、GaussDB pgoutput CDC、跨产品 BINARY COPY 扩展类型/数组矩阵，以及运行时性能参数页面、Prometheus 指标与性能回归基线。
+本版扩展同实例全量直写与并行增量快路径，新增 ETL 批次并行与重试、运行时性能参数、GaussDB pgoutput CDC、ETL 工作流设置变量节点及性能回归工具。
 
 ## 新增
 
-- **同实例服务端直写扩展**：PostgreSQL/Kingbase/openGauss/GaussDB/MySQL/MariaDB/Oracle/达梦/崖山/SQL Server 等支持空目标与非空目标同实例服务端 INSERT/SELECT/ON CONFLICT/MERGE/OUTPUT 直写；支持原生与字符串 UUID 主键分块边界直通。
-- **增量多路径优化**：PG 族 COPY OUT→COPY IN 直通与 staging merge、按主键范围并行 COPY/批量增量、staging bulk load、并行失败回退单流与表级退避、阶段耗时与窗口行数观测、阈值建议。
-- **ETL 批次并行与重试**：支持全局/批次级并行度覆盖、有界在途窗口与动态并发门控、取消/失败隔离、只重试失败/跳过/取消成员（含取消后未启动的排队成员）、成员级实时进度与并行度历史。
-- **GaussDB CDC 与跨产品 BINARY COPY**：GaussDB 支持 pgoutput 拉取式 CDC（publication 自动刷新、`confirmed_flush` 槽位兼容、扩展类型重放）；PG 族 BINARY COPY 支持 uuid/json/jsonb/time/timetz/timestamptz、常见一维数组及 json/jsonb 数组、特殊数值/时间 infinity、目标列目录驱动编码与 UUID/JSON 文本桥接。
-- **运行时性能参数**：系统配置页新增运行时可调性能参数卡片（19 项白名单 + 按目标库阈值覆盖、分类展示、审计、清空恢复默认），项目进度页支持项目级并行阈值覆盖；配置包导入后立即刷新当前实例。
-- **可观测性与基准**：Prometheus 新增运行时参数、按目标/项目生效阈值、ETL 批次并行度/覆盖批次数等指标；新增 `scripts/performance-regression.sh` + 基线 JSON 自动对比、并行/ETL 真实库故障矩阵、并发长稳套件、跨产品矩阵及 GitHub Actions CI。
+- **同实例服务端直写**：支持 PostgreSQL/Kingbase/openGauss/GaussDB/MySQL/MariaDB/Oracle/达梦/崖山/SQL Server 等空目标与非空目标同实例服务端直写，并支持原生与字符串 UUID 主键分块边界直通。
+- **并行增量与同族 COPY**：PG 族新增 COPY OUT→COPY IN 直通与 staging merge，增量按主键范围并行 COPY/批量写入并支持 staging bulk load、路径耗时观测与失败回退。
+- **ETL 批次并行与重试**：支持全局/批次并行度覆盖、有界在途窗口与动态并发门控，成员失败隔离并可按失败/跳过/取消成员重试（含取消后未启动的排队成员）。
+- **运行时性能参数**：系统设置页新增性能参数卡片（26 项白名单、按目标库阈值覆盖、编辑/重置/参数说明，修改持久化到元数据库并按节点刷新且随配置包导入导出），项目进度页支持单个任务的增量并行阈值覆盖。
+- **GaussDB CDC 与 BINARY COPY 扩展**：GaussDB 支持 pgoutput 拉取式 CDC（publication 自动刷新、槽位兼容、扩展类型重放），PG 族 BINARY COPY 支持 uuid/json/jsonb/time/timetz/timestamptz、常见一维数组及 infinity 等特殊值。
+- **ETL 工作流与变量增强**：ETL 工作流新增设置变量节点（SET_VAR），ETL 变量新增日期时间区间、上次成功时间、时间戳等内置值并支持自定义变量覆盖同名内置值。
+- **告警与完成通知增强**：新增 CDC 日志保留风险、CDC 事务缓冲压力、工作流卡死告警与 ETL 批次完成通知，告警设置按同步/CDC/ETL/迁移/基础设施分组展示。
+- **可观测性与性能回归**：Prometheus 新增运行时参数、按目标/项目阈值、ETL 批次并行度等指标，提供性能回归基线与并发/故障/跨产品验证脚本及 GitHub Actions CI。
 
-## 优化
+## 更新与优化
 
-- PG 族/信创产品同族 COPY 与同实例直写覆盖更多目标类型；非空目标暂存表合并与并行增量窗口减少逐行写入开销。
-- 增量小窗口按每 worker 约 5000 行收敛有效并行度，降低范围拆分、连接借用与线程初始化开销；连续失败自动回退并退避。
-- ETL 批次并行连接池按并行度分配、成员队列等待与并行运行计数可见；批次失败重试沿用检查点，避免重复写入。
-- 运行时调优改为元数据库持久化并按节点刷新，避免改配置重启；配置包导入导出覆盖标量与目标库覆盖。
+- 增量小窗口按每 worker 约 5000 行收敛有效并行度，降低范围拆分、连接借用与线程初始化开销，连续失败后自动回退单流并进入表级退避。
+- NULL 光标行增量探测在刷新间隔内缓存单行探针，无 NULL 行时不再附带 `OR cursor IS NULL` 查询。
+- CDC 大事务自动抬升按观测行数/字节包络联动提升，仅在另一维度会成为瓶颈时同步扩大，降低无效缓冲占用。
+- 优化 PostgreSQL 文本读取与随机主键全量加载，降低全量阶段回表与等待开销。
 
 ## 修复
 
-- 修复跨产品 BINARY COPY 目标类型映射导致的 jsonb 版本字节、openGauss `DATE[]` 元数据报告、PG `TIMETZ` ETL 偏移丢失及多维/H2 数组回退问题。
-- 修复取消 ETL 批次后重试遗漏未启动排队成员的问题；补充成员查询超时隔离与节点崩溃恢复历史。
-- 加固同实例直写触发器/连接中断回退、并行 COPY 断连/租约丢失/取消与 staging 清理，补充真实库故障注入回归。
-- 修正 H2 源 ETL 时间精度、运行日志/审计与配置包运行时参数往返问题。
+- 修复跨产品 BINARY COPY 的 jsonb 版本字节、openGauss `DATE[]` 元数据、PG `TIMETZ` ETL 偏移丢失及多维/H2 数组回退问题。
+- 修复 PostgreSQL 逻辑 CDC 解码失败静默跳过与 pgoutput PostGIS 类型解析问题。
+- 修复 Oracle LogMiner 将无 CURRENT redo 的非活动 RAC thread 误判为 PURGED、在线 redo 覆盖判断未校验 RESETLOGS/CURRENT_SCN，以及 MySQL 生成列误判与包超限误判为连接错误的问题。
+- 修复 SQL Server moved-key before-image 配对、空捕获实例过保留期误钳位，以及 PostgreSQL 流式事务 stall 超时、YStream 预算重置、MySQL binlog 记账与 CDC TRUNCATE 边界问题。
+- 修复取消 ETL 批次后重试遗漏未启动排队成员，以及成员查询超时隔离与节点崩溃恢复历史问题。
+- 修复同实例直写触发器/连接中断回退、并行 COPY 断连/租约丢失/取消与 staging 清理问题。
+- 修复目标表大小写变体未按实际表名复用，以及并行增量失败并发回退、失败表游标泄漏与进度污染问题。
+- 修复 ETL 工作流只读 SQL 方言校验、取消时脚本/查询注册竞态、等待条件瞬时轮询错误直接失败及历史运行误关联问题。
+- 修复 H2 源 ETL 时间精度与配置包运行时参数往返问题。
 
 ## 升级
 
-- `etl_batch.parallelism`、`etl_batch_run.parallelism/retry_of_run_id` 等新列由 `ddl-auto=update` 自动追加，无需手工改表；升级前仍建议备份 `data/` 后替换 `jync.jar` 重启。
-- 内嵌 H2 元数据库为 2.3.232，本版起移除 H2 2.1 旧引擎与首启自动迁移器；仍为 2.1 格式（写格式 2）的存量库请先用 v2.7.x 启动完成自动迁移，或从旧版本导出配置包后导入。
-- 新运行时参数与批次并行度默认保持旧行为（全局批次并行度默认 1，增量并行阈值默认 0 关闭）；可在系统设置页按需调整。
-- GaussDB CDC 需源库 `wal_level=logical` 并使用内置 `pgoutput`；不支持 `START_REPLICATION` 时按轮询拉取运行。
-- 容器拉取 `vfaner/jync:2.8.0` / `latest`（GitHub/Gitee/Docker Hub 对应版本）后重建；性能回归与验证矩阵命令见 `docs/performance-regression.md`、`docs/verification-matrix.md`。
+- `etl_batch.parallelism`、`etl_batch_run.parallelism/retry_of_run_id`、`etl_workflow_node.var_name/var_value` 等新列由 `ddl-auto=update` 自动追加，无需手工改表，升级前建议备份 `data/` 后替换 `jync.jar` 重启。
+- 内嵌 H2 元数据库为 2.3.232，本版起移除 H2 2.1 旧引擎与首启自动迁移器；仍为 2.1 格式（写格式 2）的存量库请先用 v2.7.2–v2.7.6 启动完成自动迁移，或从旧版本导出配置包后导入。
+- 新运行时参数与批次并行度默认保持旧行为（全局批次并行度默认 1、增量并行阈值默认 0 关闭、工作流卡死告警默认 30 分钟），可在系统设置页按需调整。
+- GaussDB CDC 需源库 `wal_level=logical` 并使用内置 `pgoutput`，不支持 `START_REPLICATION` 时按轮询拉取运行。
+- 容器拉取 `vfaner/jync:2.8.0` / `latest`（GitHub/Gitee/Docker Hub 对应版本）后重建，性能回归与验证矩阵命令见 `docs/performance-regression.md`、`docs/verification-matrix.md`。
