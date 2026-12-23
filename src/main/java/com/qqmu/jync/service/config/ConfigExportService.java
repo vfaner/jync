@@ -499,7 +499,8 @@ public class ConfigExportService {
                 r.getDescription(), r.getEnabled(), r.periodOrDefault(), r.sendTimeOrDefault(),
                 r.weekdayOrDefault(), r.monthDayOrDefault(), r.getZone(), r.scopeTypeOrDefault(),
                 r.getScopeId(), r.webhookEnabledOrFalse(), r.emailEnabledOrFalse(),
-                r.aiEnabledOrFalse(), r.getMessageTemplate());
+                r.aiEnabledOrFalse(), r.getMessageTemplate(), r.includeSyncOrTrue(),
+                r.includeEtlOrTrue(), r.includeAlertsOrTrue());
     }
 
     /** An installation that never opened the alerting page still exports a usable default. */

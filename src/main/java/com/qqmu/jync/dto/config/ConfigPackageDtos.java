@@ -308,7 +308,10 @@ public final class ConfigPackageDtos {
                                      Boolean webhookEnabled,
                                      Boolean emailEnabled,
                                      Boolean aiEnabled,
-                                     String messageTemplate) {
+                                     String messageTemplate,
+                                     Boolean includeSync,
+                                     Boolean includeEtl,
+                                     Boolean includeAlerts) {
     }
 
     public record SyncProgressDto(Long projectId,

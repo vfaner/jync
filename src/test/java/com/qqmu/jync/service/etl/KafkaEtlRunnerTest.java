@@ -213,6 +213,7 @@ class KafkaEtlRunnerTest {
 
         assertThat(result.success()).isFalse();
         assertThat(result.errorMessage()).isEqualTo("error.etl.leaseLost");
+        assertThat(result.failureSide()).isEqualTo(EtlRunResult.Side.PROGRAM);
         assertThat(result.rowsRead()).isZero();
         verify(cursor, never()).next();
     }

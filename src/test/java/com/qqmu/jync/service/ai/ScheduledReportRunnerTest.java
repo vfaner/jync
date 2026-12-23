@@ -17,6 +17,9 @@ import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +32,7 @@ import org.springframework.context.MessageSource;
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertWebhookFormat;
+import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.model.ScheduledReport;
 import com.qqmu.jync.model.SmtpSecurity;
 import com.qqmu.jync.repository.AlertStateRepository;
@@ -45,6 +49,7 @@ import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SyncTaskRepository;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.alert.AlertRecoveryService;
 import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
 import com.qqmu.jync.service.alert.SmtpSettings;
@@ -66,6 +71,7 @@ class ScheduledReportRunnerTest {
     @Mock ChangeLogRepository changeLogs;
     @Mock SyncProgressRepository syncProgress;
     @Mock AlertStateRepository alertStates;
+    @Mock AlertRecoveryService alertRecoveryService;
     @Mock EtlRunRepository etlRuns;
     @Mock EtlBatchRunRepository batchRuns;
     @Mock EtlWorkflowRunRepository workflowRuns;
@@ -81,7 +87,7 @@ class ScheduledReportRunnerTest {
         runner = new ScheduledReportRunner(reports, alertConfig, notifier, emailNotifier,
                 providers, chat, settings, messages, new SyncProperties(), projects, syncTasks,
                 changeLogs, syncProgress, alertStates, etlRuns, batchRuns, workflowRuns,
-                etlTasks, etlBatches, etlWorkflows);
+                etlTasks, etlBatches, etlWorkflows, alertRecoveryService);
         config = new AlertConfig();
         config.setFormat(AlertWebhookFormat.GENERIC);
         config.setLanguage("zh_CN");
@@ -113,6 +119,8 @@ class ScheduledReportRunnerTest {
                 .thenReturn(List.of());
         lenient().when(alertStates.findByActiveTrueOrderByFirstSeenAtDesc()).thenReturn(List.of());
         lenient().when(projects.findAllById(any())).thenReturn(List.of());
+        lenient().when(alertRecoveryService.countBetween(any(), any(), nullable(Long.class)))
+                .thenReturn(0L);
         lenient().when(notifier.deliverQuiet(anyString(), any(), any(), anyString()))
                 .thenReturn(new AlertNotifier.Delivery(Instant.now(), true, null));
         lenient().when(emailNotifier.deliverQuiet(any(), anyString(), anyString()))
@@ -163,7 +171,8 @@ class ScheduledReportRunnerTest {
         assertThat(text.getValue()).startsWith("CUSTOM ")
                 .contains("WEEKLY").contains("ai.report.sync.summary");
         verify(settings).putValue(eq("ai.digest.report.last-sent.7"), anyString());
-        verify(reports).recordResult(7L, "ai.report.sent");
+        verify(reports).recordOutcome(eq(7L), eq("MANUAL"), eq("WEEKLY"), anyString(),
+                any(), eq(true), eq("ai.report.sent"), any());
         verify(emailNotifier, never()).deliverQuiet(any(), anyString(), anyString());
     }
 
@@ -233,4 +242,139 @@ class ScheduledReportRunnerTest {
         assertThat(result.sent()).isTrue();
         verifyNoInteractions(chat);
     }
+
+    @Test
+    void retryIsOnlyDueForTheSamePeriodAndWithinTheAttemptLimit() {
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        ZonedDateTime now = ZonedDateTime.of(2026, 12, 21, 9, 10, 0, 0, zone);
+        ScheduledReport r = report();
+        r.setNextRetryAt(Instant.parse("2026-12-21T01:05:00Z"));
+        r.setRetryToken("2026-W52");
+        r.setRetryCount(1);
+
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-W52", now)).isTrue();
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-W51", now)).isFalse();
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-W52",
+                now.minusMinutes(10))).isFalse();
+        r.setRetryCount(ScheduledReportService.MAX_RETRIES + 1);
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-W52", now)).isFalse();
+    }
+
+
+    @Test
+    void previewRendersTheTemplateWithoutSending() {
+        ScheduledReport r = report();
+        r.setMessageTemplate("PREVIEW {period} {range} {summary}");
+
+        String preview = runner.previewReport(r);
+
+        assertThat(preview).startsWith("PREVIEW ")
+                .contains("ai.report.period.weekly").contains("ai.report.sync.summary");
+        verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
+        verify(emailNotifier, never()).deliverQuiet(any(), anyString(), anyString());
+    }
+
+    @Test
+    void sectionSwitchesCanOmitSyncEtlAndAlertSections() {
+        ScheduledReport r = report();
+        r.setIncludeSync(false);
+        r.setIncludeEtl(false);
+        r.setIncludeAlerts(false);
+        Instant until = Instant.parse("2026-12-21T02:00:00Z");
+
+        String facts = runner.reportFacts(r, Locale.SIMPLIFIED_CHINESE, "WEEKLY",
+                until.minusSeconds(7 * 86400), until);
+
+        assertThat(facts).contains("ai.report.scope.all", "ai.digest.projects")
+                .doesNotContain("ai.report.sync.summary")
+                .doesNotContain("ai.report.etlTasks.summary")
+                .doesNotContain("ai.digest.alerts");
+    }
+
+    @Test
+    void enhancedFactsIncludeComparisonFailedTasksAndRecoveredAlerts() {
+        Instant until = Instant.parse("2026-12-21T02:00:00Z");
+        Instant since = until.minusSeconds(7 * 86400);
+        Instant prevSince = since.minusSeconds(7 * 86400);
+        when(etlRuns.summaryBetween(nullable(Long.class), eq(since), eq(until)))
+                .thenReturn(new EtlRunSummary(4L, 3L, 100L));
+        when(etlRuns.summaryBetween(nullable(Long.class), eq(prevSince), eq(since)))
+                .thenReturn(new EtlRunSummary(5L, 2L, 80L));
+        when(etlRuns.topFailedTasksBetween(nullable(Long.class), eq(since), eq(until), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{9L, 2L}));
+        when(etlTasks.findNameOptionsByIdIn(List.of(9L)))
+                .thenReturn(List.of(new EtlTaskRepository.NameOption() {
+                    @Override public Long getId() { return 9L; }
+                    @Override public String getName() { return "orders"; }
+                }));
+        when(alertRecoveryService.countBetween(since, until, null)).thenReturn(3L);
+
+        String facts = runner.reportFacts(report(), Locale.SIMPLIFIED_CHINESE, "WEEKLY",
+                since, until, prevSince, since);
+
+        assertThat(facts).contains("ai.report.sync.compare", "ai.report.etlTasks.compare",
+                "ai.report.etlFailedTasks", "ai.report.alerts.recovered");
+    }
+
+
+    @Test
+    void defaultPreviewUsesDeterministicConclusionAndCategorizedFacts() {
+        String preview = runner.previewReport(report());
+
+        assertThat(preview).contains("ai.report.conclusion.ok")
+                .contains("ai.report.section.projects", "ai.report.section.sync",
+                        "ai.report.section.etl", "ai.report.section.alerts",
+                        "ai.report.sync.summary");
+    }
+
+    @Test
+    void conclusionCountsEtlBatchAndWorkflowFailures() {
+        when(batchRuns.summaryBetween(nullable(Long.class), any(), any()))
+                .thenReturn(new EtlBatchSummary(2L, 1L, 10L));
+
+        String preview = runner.previewReport(report());
+
+        assertThat(preview).contains("ai.report.conclusion.issues")
+                .doesNotContain("ai.report.conclusion.ok");
+    }
+
+    @Test
+    void conclusionCountsEtlWorkflowFailures() {
+        when(workflowRuns.countByStatusBetween(nullable(Long.class), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{EtlWorkflowRunStatus.FAILED, 1L}));
+
+        String preview = runner.previewReport(report());
+
+        assertThat(preview).contains("ai.report.conclusion.issues")
+                .doesNotContain("ai.report.conclusion.ok");
+    }
+
+    @Test
+    void aDueScheduleQueuesBehindAnInFlightManualSend() throws Exception {
+        ScheduledReport r = report();
+        when(reports.findById(7L)).thenReturn(Optional.of(r));
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        when(notifier.deliverQuiet(anyString(), any(), any(), anyString())).thenAnswer(inv -> {
+            if (calls.incrementAndGet() == 1) {
+                firstEntered.countDown();
+                release.await(5, TimeUnit.SECONDS);
+            } else {
+                secondEntered.countDown();
+            }
+            return new AlertNotifier.Delivery(Instant.now(), true, null);
+        });
+
+        assertThat(runner.queueReport(r)).isTrue();
+        assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        runner.enqueueScheduled(r, "SCHEDULE", "WEEKLY", "2026-W52", now, zone);
+        release.countDown();
+
+        assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
 }

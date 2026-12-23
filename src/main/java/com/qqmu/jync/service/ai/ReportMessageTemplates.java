@@ -20,7 +20,7 @@ public final class ReportMessageTemplates {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter ISO_TIME = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
     private static final Pattern TOKEN = Pattern.compile(
-            "\\{(header|period|periodCode|range|summary|facts|time|timeIso)\\}");
+            "\\{(header|period|periodCode|range|conclusion|summary|facts|time|timeIso)\\}");
 
     private ReportMessageTemplates() {
     }
@@ -28,6 +28,13 @@ public final class ReportMessageTemplates {
     public static String render(String template, String header, String period, String periodCode,
                                 String range, String summary, String facts, Instant at,
                                 ZoneId zone) {
+        return render(template, header, period, periodCode, range, summary, summary, facts,
+                at, zone);
+    }
+
+    public static String render(String template, String header, String period, String periodCode,
+                                String range, String conclusion, String summary, String facts,
+                                Instant at, ZoneId zone) {
         if (template == null || template.isBlank()) {
             return null;
         }
@@ -43,6 +50,7 @@ public final class ReportMessageTemplates {
                 case "period" -> safe(period);
                 case "periodCode" -> safe(periodCode);
                 case "range" -> safe(range);
+                case "conclusion" -> safe(conclusion);
                 case "summary" -> safe(summary);
                 case "facts" -> safe(facts);
                 case "timeIso" -> timeIso;

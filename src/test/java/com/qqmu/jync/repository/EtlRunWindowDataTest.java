@@ -79,6 +79,51 @@ class EtlRunWindowDataTest {
     }
 
     @Test
+    void reportSummariesIgnoreSkippedTriggersThatNeverStarted() {
+        Instant from = Instant.parse("2026-01-01T00:00:00Z");
+        Instant to = Instant.parse("2026-01-02T00:00:00Z");
+        run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
+        EtlRun skipped = run(Instant.parse("2026-01-01T10:40:00Z"), 0, false);
+        skipped.setSkipped(true);
+        repository.save(skipped);
+
+        EtlRunSummary tasks = repository.summaryBetween(null, from, to);
+        assertThat(tasks.count()).isEqualTo(1L);
+        assertThat(tasks.success()).isEqualTo(1L);
+        assertThat(tasks.rowsWritten()).isEqualTo(5L);
+        assertThat(repository.topFailedTasksBetween(null, from, to,
+                PageRequest.of(0, 5))).isEmpty();
+
+        EtlBatchRun normal = batchRun("normal-run", false, true);
+        batchRunRepository.save(normal);
+        EtlBatchRun skippedBatch = batchRun("skipped-run", true, false);
+        batchRunRepository.save(skippedBatch);
+        EtlBatchSummary batches = batchRunRepository.summaryBetween(5L, from, to);
+        assertThat(batches.count()).isEqualTo(1L);
+        assertThat(batches.success()).isEqualTo(1L);
+        assertThat(batches.rowsWritten()).isEqualTo(1L);
+    }
+
+    private EtlBatchRun batchRun(String runId, boolean skipped, boolean success) {
+        EtlBatchRun run = new EtlBatchRun();
+        run.setRunId(runId);
+        run.setBatchId(5L);
+        run.setStartedAt(Instant.parse("2026-01-01T10:00:00Z"));
+        run.setFinishedAt(Instant.parse("2026-01-01T10:01:00Z"));
+        run.setDurationMs(60_000L);
+        run.setTriggerType("MANUAL");
+        run.setSkipped(skipped);
+        run.setSuccess(success);
+        run.setMembers(skipped ? 0 : 1);
+        run.setOkCount(skipped ? 0 : 1);
+        run.setFailedCount(skipped ? 0 : 0);
+        run.setSkippedCount(0);
+        run.setRowsRead(1L);
+        run.setRowsWritten(skipped ? 0L : 1L);
+        return run;
+    }
+
+    @Test
     void taskHistorySearchSupportsNullAndSpecificFilters() {
         run(Instant.parse("2026-01-01T10:30:00Z"), 5, true);
 

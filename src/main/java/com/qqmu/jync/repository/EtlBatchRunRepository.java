@@ -63,6 +63,7 @@ public interface EtlBatchRunRepository extends JpaRepository<EtlBatchRun, String
             + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
             + "coalesce(sum(r.rowsWritten), 0)) from EtlBatchRun r "
             + "where r.finishedAt >= :from and r.finishedAt < :to "
+            + "and (r.skipped is null or r.skipped = false) "
             + "and (:batchId is null or r.batchId = :batchId)")
     EtlBatchSummary summaryBetween(@Param("batchId") Long batchId,
                                    @Param("from") java.time.Instant from,

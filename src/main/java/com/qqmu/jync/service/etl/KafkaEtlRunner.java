@@ -221,9 +221,13 @@ public class KafkaEtlRunner {
             }
         } catch (EtlProgramException e) {
             // Key/encode failures happen after earlier rows were already published; blame
-            // the target contract then, not the extraction SQL.
-            return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
-                    rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM,
+            // the target contract then, not the extraction SQL. A lost task lease is a
+            // coordination abort, not a target write failure (same side as EtlRunner).
+            boolean leaseLost = "error.etl.leaseLost".equals(e.getMessage());
+            EtlRunResult.Side side = leaseLost
+                    ? EtlRunResult.Side.PROGRAM
+                    : rowsWritten > 0 ? EtlRunResult.Side.TARGET : EtlRunResult.Side.PROGRAM;
+            return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures), side,
                     e.getMessage());
         } catch (EtlSourceException e) {
             return EtlRunResult.failure(rowsRead, landed(rowsWritten, sendFailures),
@@ -315,7 +319,7 @@ public class KafkaEtlRunner {
                         barrierDone = true;
                         awaitInFlight(inFlight);
                         return EtlRunResult.failure(rowsRead,
-                                landed(rowsWritten, sendFailures), stage,
+                                landed(rowsWritten, sendFailures), EtlRunResult.Side.PROGRAM,
                                 "error.etl.leaseLost");
                     }
                     if (control != null && control.isCancelled()) {

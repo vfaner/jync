@@ -6,7 +6,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.time.temporal.IsoFields;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +48,7 @@ import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SyncTaskRepository;
 import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.alert.AlertRecoveryService;
 import com.qqmu.jync.service.alert.AlertEmailNotifier;
 import com.qqmu.jync.service.alert.AlertNotifier;
 import com.qqmu.jync.service.alert.SmtpSettings;
@@ -69,7 +70,10 @@ public class ScheduledReportRunner {
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
-    public record Result(boolean sent, String messageKey) {
+    public record Result(boolean sent, String messageKey, String detail) {
+        public Result(boolean sent, String messageKey) {
+            this(sent, messageKey, null);
+        }
     }
 
     private final ScheduledReportService reports;
@@ -92,13 +96,20 @@ public class ScheduledReportRunner {
     private final EtlTaskRepository etlTasks;
     private final EtlBatchRepository etlBatches;
     private final EtlWorkflowRepository etlWorkflows;
+    private final AlertRecoveryService alertRecoveryService;
 
     private final ExecutorService workers = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "jync-scheduled-report");
         thread.setDaemon(true);
         return thread;
     });
-    private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
+    /**
+     * Active (queued or running) workers per report. Manual sends acquire only when no task is
+     * active; a due schedule is allowed to queue behind a manual send so clicking "send now"
+     * just before the scheduled minute cannot make the scheduled delivery miss its window.
+     */
+    private final ConcurrentHashMap<Long, Integer> activeTasks = new ConcurrentHashMap<>();
+    private final Set<Long> scheduledQueued = ConcurrentHashMap.newKeySet();
 
     public ScheduledReportRunner(ScheduledReportService reports,
                                  AlertConfigService alertConfig,
@@ -119,7 +130,8 @@ public class ScheduledReportRunner {
                                  EtlWorkflowRunRepository workflowRuns,
                                  EtlTaskRepository etlTasks,
                                  EtlBatchRepository etlBatches,
-                                 EtlWorkflowRepository etlWorkflows) {
+                                 EtlWorkflowRepository etlWorkflows,
+                                 AlertRecoveryService alertRecoveryService) {
         this.reports = reports;
         this.alertConfig = alertConfig;
         this.notifier = notifier;
@@ -140,6 +152,7 @@ public class ScheduledReportRunner {
         this.etlTasks = etlTasks;
         this.etlBatches = etlBatches;
         this.etlWorkflows = etlWorkflows;
+        this.alertRecoveryService = alertRecoveryService;
     }
 
     @jakarta.annotation.PreDestroy
@@ -149,7 +162,9 @@ public class ScheduledReportRunner {
 
     /**
      * Once-a-minute dispatcher for all enabled report definitions. The marker is written only
-     * after delivery; a report in flight is skipped so a slow AI call cannot be queued twice.
+     * after delivery; a report already queued as due scheduled work is not queued twice. A
+     * manual send in flight does not swallow the scheduled minute: the scheduled task queues
+     * behind it and runs as soon as the worker is free.
      */
     @Scheduled(cron = "0 * * * * *", zone = "UTC")
     public void checkScheduledReports() {
@@ -157,6 +172,7 @@ public class ScheduledReportRunner {
         try {
             enabled = reports.findEnabled();
         } catch (RuntimeException e) {
+            log.debug("Scheduled reports could not be loaded: {}", e.toString());
             return;
         }
         if (enabled == null || enabled.isEmpty()) {
@@ -166,40 +182,170 @@ public class ScheduledReportRunner {
             if (report == null || report.getId() == null) {
                 continue;
             }
+            Long id = report.getId();
             ZoneId zone = reportZone(report);
             ZonedDateTime now = ZonedDateTime.now(zone);
-            if (!reportDue(report, now)) {
-                continue;
-            }
-            String token = reportToken(report.periodOrDefault(), now, zone);
-            if (settings.findValue(markerKey(report.getId())).map(token::equals).orElse(false)) {
-                continue;
-            }
-            if (!inFlight.add(report.getId())) {
-                continue;
-            }
+            String period = report.periodOrDefault();
+            String token = reportToken(period, now, zone);
+            boolean markerSet;
             try {
-                workers.submit(() -> {
-                    try {
-                        Result result = sendReport(report, false, now.toInstant(), zone);
-                        if (!"ai.report.alreadySent".equals(result.messageKey())) {
-                            reports.recordResult(report.getId(), result.messageKey());
-                        }
-                        if (!result.sent()) {
-                            log.debug("Scheduled report {} not sent: {}", report.getId(),
-                                    result.messageKey());
-                        }
-                    } catch (RuntimeException e) {
-                        log.warn("Scheduled report {} failed: {}", report.getId(), e.toString());
-                        reports.recordResult(report.getId(), "ai.report.dispatchFailed");
-                    } finally {
-                        inFlight.remove(report.getId());
-                    }
-                });
-            } catch (RejectedExecutionException e) {
-                inFlight.remove(report.getId());
-                log.warn("Scheduled report {} skipped: worker unavailable", report.getId());
+                markerSet = settings.findValue(markerKey(id)).map(token::equals).orElse(false);
+            } catch (RuntimeException e) {
+                log.debug("Scheduled report {} marker could not be read: {}", id, e.toString());
+                continue;
             }
+            if (markerSet) {
+                continue;
+            }
+            boolean due = reportDue(report, now);
+            boolean retryDue = retryDue(report, token, now);
+            if (!due && !retryDue) {
+                continue;
+            }
+            String trigger = retryDue && !due ? "RETRY" : "SCHEDULE";
+            enqueueScheduled(report, trigger, period, token, now, zone);
+        }
+    }
+
+    /**
+     * Queues one due scheduled attempt. A separate guard from {@link #activeTasks} lets a due
+     * schedule queue behind an in-flight manual send while still refusing duplicate schedule
+     * ticks for the same report.
+     */
+    void enqueueScheduled(ScheduledReport report, String trigger, String period, String token,
+                          ZonedDateTime now, ZoneId zone) {
+        Long id = report.getId();
+        if (id == null || !scheduledQueued.add(id)) {
+            return;
+        }
+        acquireTask(id);
+        try {
+            workers.submit(() -> {
+                Instant started = Instant.now();
+                try {
+                    Result result;
+                    try {
+                        if (reports.findById(id).isEmpty()) {
+                            log.debug("Scheduled report {} was deleted before dispatch", id);
+                            return;
+                        }
+                        result = sendReport(report, false, now.toInstant(), zone);
+                    } catch (RuntimeException e) {
+                        log.warn("Scheduled report {} failed: {}", id, e.toString());
+                        recordOutcomeQuietly(id, trigger, period, token, started, false,
+                                "ai.report.dispatchFailed", safeDetail(e.getMessage()));
+                        return;
+                    }
+                    if (!"ai.report.alreadySent".equals(result.messageKey())) {
+                        recordOutcomeQuietly(id, trigger, period, token, started,
+                                result.sent(), result.messageKey(), result.detail());
+                    }
+                    if (!result.sent()) {
+                        log.debug("Scheduled report {} not sent: {}", id,
+                                result.messageKey());
+                    }
+                } finally {
+                    releaseTask(id);
+                    scheduledQueued.remove(id);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            releaseTask(id);
+            scheduledQueued.remove(id);
+            log.warn("Scheduled report {} skipped: worker unavailable", id);
+        }
+    }
+
+    /** Daily retention cleanup for scheduled report history and alert recovery records. */
+    @Scheduled(cron = "0 20 3 * * *", zone = "UTC")
+    public void pruneReportHistory() {
+        int days = 180;
+        try {
+            days = reports.historyRetentionDays();
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            reports.pruneHistory(Instant.now().minus(days, ChronoUnit.DAYS));
+        } catch (RuntimeException e) {
+            log.debug("Scheduled report history pruning failed: {}", e.toString());
+        }
+        if (alertRecoveryService != null) {
+            try {
+                alertRecoveryService.pruneBefore(Instant.now().minus(
+                        AlertRecoveryService.RETENTION_DAYS, ChronoUnit.DAYS));
+            } catch (RuntimeException e) {
+                log.debug("Alert recovery history pruning failed: {}", e.toString());
+            }
+        }
+    }
+
+    /**
+     * Queues a manual send on the report worker and returns immediately. Returns false when
+     * the report is not persisted or any send for it is already queued/running.
+     */
+    public boolean queueReport(ScheduledReport report) {
+        if (report == null || report.getId() == null) {
+            return false;
+        }
+        Long id = report.getId();
+        if (!tryAcquireManual(id)) {
+            return false;
+        }
+        ZoneId zone = reportZone(report);
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        String period = report.periodOrDefault();
+        String token = reportToken(period, now, zone);
+        try {
+            workers.submit(() -> {
+                Instant started = Instant.now();
+                try {
+                    Result result;
+                    try {
+                        if (reports.findById(id).isEmpty()) {
+                            log.debug("Manual scheduled report {} was deleted before dispatch", id);
+                            return;
+                        }
+                        result = sendReport(report, true, now.toInstant(), zone);
+                    } catch (RuntimeException e) {
+                        log.warn("Manual scheduled report {} failed: {}", id, e.toString());
+                        recordOutcomeQuietly(id, "MANUAL", period, token, started, false,
+                                "ai.report.dispatchFailed", safeDetail(e.getMessage()));
+                        return;
+                    }
+                    recordOutcomeQuietly(id, "MANUAL", period, token, started,
+                            result.sent(), result.messageKey(), result.detail());
+                } finally {
+                    releaseTask(id);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException e) {
+            releaseTask(id);
+            log.warn("Manual scheduled report {} skipped: worker unavailable", id);
+            return false;
+        }
+    }
+
+    private void acquireTask(Long id) {
+        activeTasks.merge(id, 1, Integer::sum);
+    }
+
+    private boolean tryAcquireManual(Long id) {
+        return activeTasks.putIfAbsent(id, 1) == null;
+    }
+
+    private void releaseTask(Long id) {
+        activeTasks.computeIfPresent(id, (key, count) -> count <= 1 ? null : count - 1);
+    }
+
+    private void recordOutcomeQuietly(Long id, String trigger, String period, String token,
+                                      Instant startedAt, boolean success, String resultKey,
+                                      String detail) {
+        try {
+            reports.recordOutcome(id, trigger, period, token, startedAt, success, resultKey,
+                    detail);
+        } catch (RuntimeException e) {
+            log.warn("Scheduled report {} outcome could not be recorded: {}", id, e.toString());
         }
     }
 
@@ -210,9 +356,12 @@ public class ScheduledReportRunner {
         }
         ZoneId zone = reportZone(report);
         ZonedDateTime now = ZonedDateTime.now(zone);
+        Instant started = Instant.now();
         Result result = sendReport(report, force, now.toInstant(), zone);
         if (report.getId() != null) {
-            reports.recordResult(report.getId(), result.messageKey());
+            reports.recordOutcome(report.getId(), "MANUAL", report.periodOrDefault(),
+                    reportToken(report.periodOrDefault(), now, zone), started,
+                    result.sent(), result.messageKey(), result.detail());
         }
         return result;
     }
@@ -231,19 +380,19 @@ public class ScheduledReportRunner {
         };
     }
 
+    static boolean retryDue(ScheduledReport report, String token, ZonedDateTime now) {
+        return report != null && report.getNextRetryAt() != null
+                && now != null && !now.toInstant().isBefore(report.getNextRetryAt())
+                && token != null && token.equals(report.getRetryToken())
+                && report.retryCountOrDefault() <= ScheduledReportService.MAX_RETRIES;
+    }
+
     static String markerKey(Long reportId) {
         return MARKER_PREFIX + reportId;
     }
 
     static String reportToken(String period, ZonedDateTime now, ZoneId zone) {
-        ZonedDateTime local = now.withZoneSameInstant(zone);
-        return switch (period == null ? "DAILY" : period.toUpperCase(Locale.ROOT)) {
-            case "WEEKLY" -> String.format(Locale.ROOT, "%04d-W%02d",
-                    local.get(IsoFields.WEEK_BASED_YEAR),
-                    local.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR));
-            case "MONTHLY" -> YearMonth.from(local).minusMonths(1).toString();
-            default -> DATE.format(local);
-        };
+        return ScheduledReportSchedule.token(period, now, zone);
     }
 
     private Result sendReport(ScheduledReport report, boolean force, Instant nowInstant,
@@ -260,11 +409,13 @@ public class ScheduledReportRunner {
         Locale locale = config.alertLocale();
 
         String url = report.webhookEnabledOrFalse() ? safeWebhookUrl() : null;
-        String signSecret;
-        try {
-            signSecret = alertConfig.webhookSignSecretOrNull();
-        } catch (RuntimeException e) {
-            signSecret = null;
+        String signSecret = null;
+        if (url != null) {
+            try {
+                signSecret = alertConfig.webhookSignSecretOrNull();
+            } catch (RuntimeException e) {
+                signSecret = null;
+            }
         }
         SmtpSettings email = null;
         if (report.emailEnabledOrFalse()) {
@@ -278,47 +429,55 @@ public class ScheduledReportRunner {
             return new Result(false, "ai.report.noChannel");
         }
 
-        Instant until = "MONTHLY".equals(period)
-                ? YearMonth.from(nowInstant.atZone(zone)).atDay(1)
-                        .atStartOfDay(zone).toInstant()
-                : nowInstant;
-        Instant since = switch (period) {
-            case "WEEKLY" -> until.minus(7, ChronoUnit.DAYS);
-            case "MONTHLY" -> YearMonth.from(until.atZone(zone)).minusMonths(1)
-                    .atDay(1).atStartOfDay(zone).toInstant();
-            default -> until.minus(24, ChronoUnit.HOURS);
-        };
-        String range = reportRange(period, since, until, zone);
+        Window window = reportWindow(period, nowInstant, zone);
+        String range = window.range();
         String periodLabel = messages.getMessage(periodLabelKey(period), null, locale);
         String header = messages.getMessage("ai.report.header",
                 new Object[]{periodLabel}, locale);
-        String facts = reportFacts(report, locale, period, since, until);
-        String summary = reportBody(report.aiEnabledOrFalse(), locale, periodLabel, facts);
-        String defaultText = header + " · " + range + "\n" + summary;
+        ReportContent content = reportContent(report, locale, period, window.since(),
+                window.until(), window.previousSince(), window.previousUntil());
+        String facts = content.facts();
+        String aiProse = aiTextOrNull(report.aiEnabledOrFalse(), locale, periodLabel, facts);
+        String conclusion = aiProse != null ? aiProse
+                : deterministicConclusion(content.data(), locale);
+        String summary = aiProse != null ? aiProse : facts;
+        String defaultText = header + " · " + range + "\n" + conclusion + "\n\n" + facts;
         String messageText = applyTemplate(report.getMessageTemplate(), header, periodLabel,
-                periodCode, range, summary, facts, nowInstant, zone, defaultText);
+                periodCode, range, conclusion, summary, facts, nowInstant, zone, defaultText);
         String webhookText = messageText;
         String emailSubject = header;
         String emailBody = messageText;
 
         boolean delivered = false;
+        java.util.List<String> failures = new java.util.ArrayList<>();
         if (url != null) {
             try {
-                delivered |= notifier.deliverQuiet(url, config.formatOrDefault(), signSecret,
-                        webhookText).ok();
+                AlertNotifier.Delivery d = notifier.deliverQuiet(url, config.formatOrDefault(),
+                        signSecret, webhookText);
+                delivered |= d.ok();
+                if (!d.ok()) {
+                    failures.add("Webhook: " + safeDetail(d.detail()));
+                }
             } catch (RuntimeException e) {
+                failures.add("Webhook: " + safeDetail(e.getMessage()));
                 log.warn("Scheduled report webhook dispatch failed: {}", e.toString());
             }
         }
         if (email != null) {
             try {
-                delivered |= emailNotifier.deliverQuiet(email, emailSubject, emailBody).ok();
+                AlertEmailNotifier.Delivery d = emailNotifier.deliverQuiet(email, emailSubject,
+                        emailBody);
+                delivered |= d.ok();
+                if (!d.ok()) {
+                    failures.add("Email: " + safeDetail(d.detail()));
+                }
             } catch (RuntimeException e) {
+                failures.add("Email: " + safeDetail(e.getMessage()));
                 log.warn("Scheduled report e-mail dispatch failed: {}", e.toString());
             }
         }
         if (!delivered) {
-            return new Result(false, "ai.report.dispatchFailed");
+            return new Result(false, "ai.report.dispatchFailed", joinDetail(failures));
         }
         if (!force && marker != null) {
             settings.putValue(marker, token);
@@ -326,84 +485,237 @@ public class ScheduledReportRunner {
         return new Result(true, "ai.report.sent");
     }
 
+    /** Renders the current form settings using structured facts without sending or calling AI. */
+    public String previewReport(ScheduledReport report) {
+        if (report == null) {
+            return "";
+        }
+        ZoneId zone = reportZone(report);
+        Instant now = Instant.now();
+        String period = report.periodOrDefault();
+        Window window = reportWindow(period, now, zone);
+        AlertConfig config = alertConfig.load();
+        Locale locale = config.alertLocale();
+        String periodLabel = messages.getMessage(periodLabelKey(period), null, locale);
+        String header = messages.getMessage("ai.report.header",
+                new Object[]{periodLabel}, locale);
+        ReportContent content = reportContent(report, locale, period, window.since(),
+                window.until(), window.previousSince(), window.previousUntil());
+        String facts = content.facts();
+        String conclusion = deterministicConclusion(content.data(), locale);
+        String defaultText = header + " · " + window.range() + "\n" + conclusion + "\n\n"
+                + facts;
+        return applyTemplate(report.getMessageTemplate(), header, periodLabel, period,
+                window.range(), conclusion, facts, facts, now, zone, defaultText);
+    }
+
+    private record Window(Instant since, Instant until, Instant previousSince,
+                          Instant previousUntil, String range) {
+    }
+
+    private Window reportWindow(String period, Instant nowInstant, ZoneId zone) {
+        String p = period == null ? "DAILY" : period.toUpperCase(Locale.ROOT);
+        Instant until = "MONTHLY".equals(p)
+                ? YearMonth.from(nowInstant.atZone(zone)).atDay(1)
+                        .atStartOfDay(zone).toInstant()
+                : nowInstant;
+        Instant since = switch (p) {
+            case "WEEKLY" -> until.minus(7, ChronoUnit.DAYS);
+            case "MONTHLY" -> YearMonth.from(until.atZone(zone)).minusMonths(1)
+                    .atDay(1).atStartOfDay(zone).toInstant();
+            default -> until.minus(24, ChronoUnit.HOURS);
+        };
+        Instant previousUntil = since;
+        Instant previousSince = "MONTHLY".equals(p)
+                ? YearMonth.from(since.atZone(zone)).minusMonths(1)
+                        .atDay(1).atStartOfDay(zone).toInstant()
+                : since.minus(java.time.Duration.between(since, until));
+        return new Window(since, until, previousSince, previousUntil,
+                reportRange(p, since, until, zone));
+    }
+
     private String applyTemplate(String template, String header, String periodLabel,
-                                 String periodCode, String range, String summary, String facts,
-                                 Instant nowInstant, ZoneId zone, String fallback) {
+                                 String periodCode, String range, String conclusion,
+                                 String summary, String facts, Instant nowInstant, ZoneId zone,
+                                 String fallback) {
         String rendered = ReportMessageTemplates.render(template, header, periodLabel,
-                periodCode, range, summary, facts, nowInstant, zone);
+                periodCode, range, conclusion, summary, facts, nowInstant, zone);
         return rendered == null ? fallback : rendered;
     }
 
-    private String reportBody(boolean useAi, Locale locale, String periodLabel, String facts) {
+    private String aiTextOrNull(boolean useAi, Locale locale, String periodLabel, String facts) {
         if (!useAi) {
-            return facts;
+            return null;
         }
         AiProvider provider = providers.activeProvider().orElse(null);
         if (provider == null) {
-            return facts;
+            return null;
         }
         String key = providers.decryptKey(provider);
         if (key == null) {
-            return facts;
+            return null;
         }
         AiChatClient.ChatResult result = chat.complete(provider, key,
                 messages.getMessage("ai.report.system", new Object[]{periodLabel}, locale),
                 messages.getMessage("ai.digest.ask", null, locale) + "\n\n" + facts, 700);
         if (result == null || !result.isSuccess()
                 || result.getText() == null || result.getText().isBlank()) {
-            return facts;
+            return null;
         }
         return result.getText().trim();
     }
 
+    private String deterministicConclusion(ConclusionData data, Locale locale) {
+        if (data.errorProjects == 0 && data.syncFailed == 0 && data.etlTaskFailed == 0
+                && data.etlBatchFailed == 0 && data.etlWorkflowFailed == 0
+                && data.openAlerts == 0) {
+            return messages.getMessage("ai.report.conclusion.ok", null, locale);
+        }
+        // Only mention the categories that actually have findings, so a scoped ETL report
+        // does not read as "0 projects in error, 0 sync failures, ...".
+        List<String> parts = new ArrayList<>();
+        if (data.errorProjects > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.projects",
+                    new Object[]{data.errorProjects}, locale));
+        }
+        if (data.syncFailed > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.sync",
+                    new Object[]{data.syncFailed}, locale));
+        }
+        if (data.etlTaskFailed > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.etlTasks",
+                    new Object[]{data.etlTaskFailed}, locale));
+        }
+        if (data.etlBatchFailed > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.etlBatches",
+                    new Object[]{data.etlBatchFailed}, locale));
+        }
+        if (data.etlWorkflowFailed > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.etlWorkflows",
+                    new Object[]{data.etlWorkflowFailed}, locale));
+        }
+        if (data.openAlerts > 0) {
+            parts.add(messages.getMessage("ai.report.conclusion.alerts",
+                    new Object[]{data.openAlerts}, locale));
+        }
+        String separator = "zh".equals(locale.getLanguage()) ? "、" : ", ";
+        return messages.getMessage("ai.report.conclusion.issues",
+                new Object[]{String.join(separator, parts)}, locale);
+    }
+
+    private static final class ConclusionData {
+        int errorProjects;
+        long syncFailed;
+        long etlTaskFailed;
+        long etlBatchFailed;
+        long etlWorkflowFailed;
+        long openAlerts;
+    }
+
+    private record ReportContent(String facts, ConclusionData data) {
+    }
+
     String reportFacts(ScheduledReport report, Locale locale, String period, Instant since,
                        Instant until) {
+        return reportFacts(report, locale, period, since, until, null, null);
+    }
+
+    String reportFacts(ScheduledReport report, Locale locale, String period, Instant since,
+                       Instant until, Instant previousSince, Instant previousUntil) {
+        return reportContent(report, locale, period, since, until, previousSince, previousUntil)
+                .facts();
+    }
+
+    private ReportContent reportContent(ScheduledReport report, Locale locale, String period,
+                                        Instant since, Instant until, Instant previousSince,
+                                        Instant previousUntil) {
         String scope = report.scopeTypeOrDefault();
         Long scopeId = report.getScopeId();
+        boolean sync = report.includeSyncOrTrue();
+        boolean etl = report.includeEtlOrTrue();
+        boolean alerts = report.includeAlertsOrTrue();
+        ConclusionData data = new ConclusionData();
         StringBuilder sb = new StringBuilder();
         switch (scope) {
             case "PROJECT" -> {
                 String name = projectName(scopeId);
                 sb.append(messages.getMessage("ai.report.scope.project",
                         new Object[]{name + " (#" + scopeId + ")"}, locale)).append('\n');
-                appendSyncFacts(sb, locale, scopeId, since, until);
-                appendAlerts(sb, locale, scopeId);
+                if (sync) {
+                    section(sb, "ai.report.section.sync", locale);
+                    appendSyncFacts(sb, locale, scopeId, since, until,
+                            previousSince, previousUntil, data);
+                }
+                if (alerts) {
+                    section(sb, "ai.report.section.alerts", locale);
+                    appendAlerts(sb, locale, scopeId, since, until, data);
+                }
             }
             case "ETL_TASK" -> {
                 sb.append(messages.getMessage("ai.report.scope.etlTask",
                         new Object[]{etlTaskName(scopeId) + " (#" + scopeId + ")"}, locale))
                         .append('\n');
-                appendEtlTaskFacts(sb, locale, scopeId, since, until);
+                if (etl) {
+                    section(sb, "ai.report.section.etl", locale);
+                    appendEtlTaskFacts(sb, locale, scopeId, since, until,
+                            previousSince, previousUntil, data);
+                }
             }
             case "ETL_BATCH" -> {
                 sb.append(messages.getMessage("ai.report.scope.etlBatch",
                         new Object[]{etlBatchName(scopeId) + " (#" + scopeId + ")"}, locale))
                         .append('\n');
-                appendEtlBatchFacts(sb, locale, scopeId, since, until);
+                if (etl) {
+                    section(sb, "ai.report.section.etl", locale);
+                    appendEtlBatchFacts(sb, locale, scopeId, since, until, data);
+                }
             }
             case "ETL_WORKFLOW" -> {
                 sb.append(messages.getMessage("ai.report.scope.etlWorkflow",
                         new Object[]{etlWorkflowName(scopeId) + " (#" + scopeId + ")"}, locale))
                         .append('\n');
-                appendEtlWorkflowFacts(sb, locale, scopeId, since, until);
+                if (etl) {
+                    section(sb, "ai.report.section.etl", locale);
+                    appendEtlWorkflowFacts(sb, locale, scopeId, since, until, data);
+                }
             }
             default -> {
                 sb.append(messages.getMessage("ai.report.scope.all", null, locale)).append('\n');
-                appendProjectOverview(sb, locale);
-                appendSyncFacts(sb, locale, null, since, until);
-                appendEtlTaskFacts(sb, locale, null, since, until);
-                appendEtlBatchFacts(sb, locale, null, since, until);
-                appendEtlWorkflowFacts(sb, locale, null, since, until);
-                appendAlerts(sb, locale, null);
+                section(sb, "ai.report.section.projects", locale);
+                appendProjectOverview(sb, locale, data);
+                if (sync) {
+                    section(sb, "ai.report.section.sync", locale);
+                    appendSyncFacts(sb, locale, null, since, until,
+                            previousSince, previousUntil, data);
+                }
+                if (etl) {
+                    section(sb, "ai.report.section.etl", locale);
+                    appendEtlTaskFacts(sb, locale, null, since, until,
+                            previousSince, previousUntil, data);
+                    appendEtlBatchFacts(sb, locale, null, since, until, data);
+                    appendEtlWorkflowFacts(sb, locale, null, since, until, data);
+                }
+                if (alerts) {
+                    section(sb, "ai.report.section.alerts", locale);
+                    appendAlerts(sb, locale, null, since, until, data);
+                }
             }
         }
-        return sb.toString().trim();
+        return new ReportContent(sb.toString().trim(), data);
     }
 
-    private void appendProjectOverview(StringBuilder sb, Locale locale) {
+    private void section(StringBuilder sb, String key, Locale locale) {
+        if (sb.length() > 0) {
+            sb.append('\n');
+        }
+        sb.append(messages.getMessage(key, null, locale)).append('\n');
+    }
+
+    private void appendProjectOverview(StringBuilder sb, Locale locale, ConclusionData data) {
         long total = projects.count();
         long enabled = projects.countByEnabledTrue();
         List<SyncTask> errors = syncTasks.findByStatus(TaskStatus.ERROR);
+        data.errorProjects = errors.size();
         sb.append(messages.getMessage("ai.digest.projects",
                 new Object[]{total, enabled, errors.size()}, locale)).append('\n');
         if (!errors.isEmpty()) {
@@ -420,7 +732,8 @@ public class ScheduledReportRunner {
     }
 
     private void appendSyncFacts(StringBuilder sb, Locale locale, Long projectId, Instant since,
-                                 Instant until) {
+                                 Instant until, Instant previousSince, Instant previousUntil,
+                                 ConclusionData data) {
         long ok = 0;
         long failed = 0;
         for (Object[] row : changeLogs.countBySuccessBetweenScoped(since, until, projectId)) {
@@ -434,9 +747,24 @@ public class ScheduledReportRunner {
         long changedObjects = changeLogs.countDistinctObjectsBetweenScoped(since, until, projectId);
         long periodRows = changeLogs.sumAffectedRowsBetweenScoped(since, until, projectId);
         long cumulativeRows = syncProgress.sumRowsSyncedScoped(projectId);
+        data.syncFailed += failed;
         sb.append(messages.getMessage("ai.report.sync.summary",
                 new Object[]{changedObjects, periodRows, cumulativeRows, ok, failed}, locale))
                 .append('\n');
+        if (previousSince != null && previousUntil != null) {
+            long previousFailed = 0;
+            for (Object[] row : changeLogs.countBySuccessBetweenScoped(
+                    previousSince, previousUntil, projectId)) {
+                if (!Boolean.TRUE.equals(row[0])) {
+                    previousFailed += ((Number) row[1]).longValue();
+                }
+            }
+            long previousRows = changeLogs.sumAffectedRowsBetweenScoped(
+                    previousSince, previousUntil, projectId);
+            sb.append(messages.getMessage("ai.report.sync.compare",
+                    new Object[]{periodRows, previousRows, failed, previousFailed}, locale))
+                    .append('\n');
+        }
         List<ChangeLog> failures = changeLogs.topFailuresBetweenScoped(since, until, projectId,
                 PageRequest.of(0, 20));
         if (failures != null && !failures.isEmpty()) {
@@ -456,29 +784,59 @@ public class ScheduledReportRunner {
     }
 
     private void appendEtlTaskFacts(StringBuilder sb, Locale locale, Long taskId, Instant since,
-                                    Instant until) {
+                                    Instant until, Instant previousSince, Instant previousUntil,
+                                    ConclusionData data) {
         EtlRunSummary summary = etlRuns.summaryBetween(taskId, since, until);
         long total = summary == null || summary.count() == null ? 0 : summary.count();
         long success = summary == null || summary.success() == null ? 0 : summary.success();
         long rows = summary == null || summary.rowsWritten() == null ? 0 : summary.rowsWritten();
+        long failed = Math.max(0, total - success);
+        data.etlTaskFailed += failed;
         sb.append(messages.getMessage("ai.report.etlTasks.summary",
-                new Object[]{total, success, Math.max(0, total - success), rows}, locale))
-                .append('\n');
+                new Object[]{total, success, failed, rows}, locale)).append('\n');
+        if (previousSince != null && previousUntil != null) {
+            EtlRunSummary previous = etlRuns.summaryBetween(taskId, previousSince, previousUntil);
+            long previousTotal = previous == null || previous.count() == null
+                    ? 0 : previous.count();
+            long previousSuccess = previous == null || previous.success() == null
+                    ? 0 : previous.success();
+            sb.append(messages.getMessage("ai.report.etlTasks.compare",
+                    new Object[]{total, previousTotal, failed,
+                            Math.max(0, previousTotal - previousSuccess)}, locale))
+                    .append('\n');
+        }
+        if (failed > 0) {
+            List<Object[]> topFailed = etlRuns.topFailedTasksBetween(taskId, since, until,
+                    PageRequest.of(0, TOP_LIST));
+            if (topFailed != null && !topFailed.isEmpty()) {
+                String list = topFailed.stream().map(row -> {
+                    Long id = row[0] instanceof Number n ? n.longValue() : null;
+                    long count = row[1] instanceof Number n ? n.longValue() : 0;
+                    return etlTaskName(id) + " x" + count;
+                }).reduce((a, b) -> a + ", " + b).orElse("");
+                if (!list.isEmpty()) {
+                    sb.append(messages.getMessage("ai.report.etlFailedTasks",
+                            new Object[]{list}, locale)).append('\n');
+                }
+            }
+        }
     }
 
     private void appendEtlBatchFacts(StringBuilder sb, Locale locale, Long batchId, Instant since,
-                                     Instant until) {
+                                     Instant until, ConclusionData data) {
         EtlBatchSummary summary = batchRuns.summaryBetween(batchId, since, until);
         long total = summary == null || summary.count() == null ? 0 : summary.count();
         long success = summary == null || summary.success() == null ? 0 : summary.success();
         long rows = summary == null || summary.rowsWritten() == null ? 0 : summary.rowsWritten();
+        long failed = Math.max(0, total - success);
+        data.etlBatchFailed += failed;
         sb.append(messages.getMessage("ai.report.etlBatches.summary",
-                new Object[]{total, success, Math.max(0, total - success), rows}, locale))
+                new Object[]{total, success, failed, rows}, locale))
                 .append('\n');
     }
 
     private void appendEtlWorkflowFacts(StringBuilder sb, Locale locale, Long workflowId,
-                                        Instant since, Instant until) {
+                                        Instant since, Instant until, ConclusionData data) {
         long success = 0;
         long failed = 0;
         long canceled = 0;
@@ -491,16 +849,19 @@ public class ScheduledReportRunner {
             else if (status == EtlWorkflowRunStatus.CANCELED) canceled += count;
             else if (status == EtlWorkflowRunStatus.RUNNING) running += count;
         }
+        data.etlWorkflowFailed += failed;
         sb.append(messages.getMessage("ai.report.etlWorkflows.summary",
                 new Object[]{success + failed + canceled + running, success, failed, canceled,
                         running}, locale)).append('\n');
     }
 
-    private void appendAlerts(StringBuilder sb, Locale locale, Long projectId) {
+    private void appendAlerts(StringBuilder sb, Locale locale, Long projectId, Instant since,
+                              Instant until, ConclusionData data) {
         List<AlertState> open = alertStates.findByActiveTrueOrderByFirstSeenAtDesc();
         if (projectId != null) {
             open = open.stream().filter(a -> projectId.equals(a.getProjectId())).toList();
         }
+        data.openAlerts = open.size();
         sb.append(messages.getMessage("ai.digest.alerts",
                 new Object[]{open.size()}, locale)).append('\n');
         if (!open.isEmpty()) {
@@ -512,6 +873,16 @@ public class ScheduledReportRunner {
             sb.append(messages.getMessage("ai.digest.alertList",
                     new Object[]{list}, locale)).append('\n');
         }
+        long recovered = 0;
+        if (alertRecoveryService != null) {
+            try {
+                recovered = alertRecoveryService.countBetween(since, until, projectId);
+            } catch (RuntimeException e) {
+                log.debug("Alert recovery count failed: {}", e.toString());
+            }
+        }
+        sb.append(messages.getMessage("ai.report.alerts.recovered",
+                new Object[]{recovered}, locale)).append('\n');
     }
 
     private String projectName(Long id) {
@@ -569,10 +940,30 @@ public class ScheduledReportRunner {
         }
     }
 
+    private static String safeDetail(String detail) {
+        if (detail == null) {
+            return "delivery failed";
+        }
+        String clean = detail.replaceAll("[\\r\\n]+", " ").trim();
+        if (clean.length() > 400) {
+            clean = clean.substring(0, 400) + "…";
+        }
+        return clean.isEmpty() ? "delivery failed" : clean;
+    }
+
+    private static String joinDetail(java.util.List<String> failures) {
+        if (failures == null || failures.isEmpty()) {
+            return null;
+        }
+        String joined = String.join("; ", failures);
+        return joined.length() > 800 ? joined.substring(0, 800) + "…" : joined;
+    }
+
     private String safeWebhookUrl() {
         try {
             return alertConfig.webhookUrlOrNull();
-        } catch (IllegalStateException e) {
+        } catch (RuntimeException e) {
+            log.warn("Scheduled report: stored webhook URL cannot be read: {}", e.toString());
             return null;
         }
     }

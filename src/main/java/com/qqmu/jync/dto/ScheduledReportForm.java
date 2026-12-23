@@ -25,4 +25,7 @@ public class ScheduledReportForm {
     private boolean emailEnabled;
     private boolean aiEnabled;
     private String messageTemplate;
+    private boolean includeSync = true;
+    private boolean includeEtl = true;
+    private boolean includeAlerts = true;
 }

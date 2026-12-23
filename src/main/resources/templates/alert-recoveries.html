@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'recoveries', 'alert.recoveries.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div>
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{alert.recoveries.title}">Recovered alerts</h1>
+            <p class="sub" th:text="#{alert.recoveries.subtitle}">Alerts that recovered recently.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/alert-settings}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
+                <span th:text="#{nav.alerts}">Alert notifications</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/scheduled-reports}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
+                <span th:text="#{nav.reports}">Scheduled reports</span>
+            </a>
+        </div>
+    </div>
+    <div class="card" th:with="pagerBase=@{/alert-recoveries}">
+        <div class="card-body tight">
+            <div th:if="${#lists.isEmpty(rows)}" class="empty">
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></div>
+                <h3 th:text="#{alert.recoveries.empty}">No recovered alerts yet</h3>
+            </div>
+            <div th:unless="${#lists.isEmpty(rows)}" class="tbl-wrap">
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{report.col.time}">Time</th>
+                        <th th:text="#{alert.recoveries.category}">Category</th>
+                        <th th:text="#{alert.recoveries.subject}">Subject</th>
+                        <th th:text="#{alert.recoveries.object}">Object</th>
+                        <th th:text="#{alert.recoveries.project}">Project</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="row : ${rows}">
+                        <td class="mono small" th:text="${row.recoveredAt}">time</td>
+                        <td th:text="${row.category}">category</td>
+                        <td th:text="${row.subject}">subject</td>
+                        <td class="mono small" th:text="${row.object}">object</td>
+                        <td th:text="${row.project}">project</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

@@ -2,9 +2,12 @@ package com.qqmu.jync.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
@@ -12,6 +15,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -61,6 +65,8 @@ class ScheduledReportViewTest {
     @org.junit.jupiter.api.BeforeEach
     void stubProperties() {
         when(properties.getAi()).thenReturn(new SyncProperties.Ai());
+        org.mockito.Mockito.lenient().when(reports.historyMaxRows()).thenReturn(100);
+        org.mockito.Mockito.lenient().when(reports.historyRetentionDays()).thenReturn(180);
     }
 
     @Test
@@ -73,9 +79,15 @@ class ScheduledReportViewTest {
         r.setSendTime("09:00");
         r.setWebhookEnabled(true);
         r.setEmailEnabled(false);
+        r.setZone("UTC");
         r.setLastSentAt(java.time.Instant.parse("2026-12-21T01:00:00Z"));
         r.setLastResult("ai.report.dispatchFailed");
-        when(reports.findAll()).thenReturn(List.of(r));
+        java.time.ZonedDateTime now = java.time.ZonedDateTime.now(java.time.ZoneId.of("UTC"));
+        r.setNextRetryAt(now.plusMinutes(5).toInstant());
+        r.setRetryToken(com.qqmu.jync.service.ai.ScheduledReportSchedule.token("DAILY", now,
+                java.time.ZoneId.of("UTC")));
+        r.setRetryCount(1);
+        when(reports.page(eq(""), any())).thenReturn(new PageImpl<>(List.of(r)));
 
         String page = mvc.perform(get("/scheduled-reports").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -83,9 +95,9 @@ class ScheduledReportViewTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(page).contains("生产日报", "每天汇总", "每天 09:00", "新增报告",
-                        "报告投递失败")
+                        "报告投递失败", "下次发送", "失败重试")
                 .contains("/scheduled-reports/new")
-                .doesNotContain("??report.", "??alert.");
+                .doesNotContain("window.confirm", "??report.", "??alert.");
     }
 
     @Test
@@ -111,4 +123,96 @@ class ScheduledReportViewTest {
                         "id=\"report-variable-help\"", "periodCode")
                 .doesNotContain("??report.", "??alert.");
     }
+
+    @Test
+    void theHistoryPageShowsScheduledRetryAndManualAttempts() throws Exception {
+        ScheduledReport r = new ScheduledReport();
+        r.setId(3L);
+        r.setName("生产日报");
+        r.setPeriod("DAILY");
+        when(reports.findById(3L)).thenReturn(java.util.Optional.of(r));
+        com.qqmu.jync.model.ScheduledReportRun run = new com.qqmu.jync.model.ScheduledReportRun();
+        run.setReportId(3L);
+        run.setReportName("生产日报");
+        run.setPeriod("DAILY");
+        run.setToken("2026-12-23");
+        run.setTriggerType("RETRY");
+        run.setStartedAt(java.time.Instant.parse("2026-12-23T01:05:00Z"));
+        run.setFinishedAt(java.time.Instant.parse("2026-12-23T01:05:01Z"));
+        run.setSuccess(true);
+        run.setResultKey("ai.report.sent");
+        when(reports.historyPage(eq(3L), eq(null), eq(null), any()))
+                .thenReturn(new PageImpl<>(List.of(run)));
+
+        String page = mvc.perform(get("/scheduled-reports/3/history")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("发送历史", "生产日报", "失败重试", "2026-12-23", "日报")
+                .doesNotContain("??report.", "??alert.");
+    }
+
+
+    @Test
+    void previewRequiresATargetForScopedReportsInsteadOfAggregatingEverything() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+
+        String page = mvc.perform(post("/scheduled-reports/preview")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()).with(csrf())
+                        .param("name", "x").param("scopeType", "ETL_TASK"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("请选择报告范围内的具体对象")
+                .doesNotContain("class=\"report-preview-card\"");
+        org.mockito.Mockito.verifyNoInteractions(runner);
+    }
+
+    @Test
+    void manualSendQueuesAsynchronouslyAndReturnsToList() throws Exception {
+        ScheduledReport r = new ScheduledReport();
+        r.setId(3L);
+        r.setName("生产日报");
+        when(reports.findById(3L)).thenReturn(java.util.Optional.of(r));
+        when(runner.queueReport(r)).thenReturn(true);
+
+        mvc.perform(post("/scheduled-reports/3/send").with(asAdmin()).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .redirectedUrl("/scheduled-reports"));
+    }
+
+
+    @Test
+    void historyCanBeExportedAsCsvWithFiltersAndDetails() throws Exception {
+        ScheduledReport r = new ScheduledReport();
+        r.setId(3L);
+        r.setName("生产日报");
+        when(reports.findById(3L)).thenReturn(java.util.Optional.of(r));
+        com.qqmu.jync.model.ScheduledReportRun run = new com.qqmu.jync.model.ScheduledReportRun();
+        run.setTriggerType("RETRY");
+        run.setToken("2026-12-23");
+        run.setStartedAt(java.time.Instant.parse("2026-12-23T01:05:00Z"));
+        run.setSuccess(false);
+        run.setResultKey("ai.report.dispatchFailed");
+        run.setResultDetail("Webhook: HTTP 500, \"busy\"");
+        when(reports.history(3L, Boolean.FALSE, "RETRY")).thenReturn(List.of(run));
+
+        String csv = mvc.perform(get("/scheduled-reports/3/history.csv")
+                        .param("result", "failed").param("trigger", "retry")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(csv).contains("时间", "触发方式", "失败详情", "失败重试",
+                "2026-12-23T01:05:00Z".substring(0, 10),
+                "Webhook: HTTP 500, \"\"busy\"\"");
+    }
+
 }

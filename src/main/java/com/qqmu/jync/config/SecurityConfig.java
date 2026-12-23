@@ -111,6 +111,7 @@ public class SecurityConfig {
             // that changes it is admin-only anyway, so the GET is locked with them.
             "/alert-settings",
             "/scheduled-reports", "/scheduled-reports/**",
+            "/alert-recoveries", "/alert-recoveries/**",
             // System settings writes the metadata-database test, the transport-security switch,
             // the AI switch and the configuration package — every one of them an administrative
             // action, and every POST is admin-only by the rules below.

@@ -60,9 +60,20 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long>,
             + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
             + "coalesce(sum(r.affectedRows), 0)) from EtlRun r "
             + "where r.occurredAt >= :from and r.occurredAt < :to "
+            + "and (r.skipped is null or r.skipped = false) "
             + "and (:taskId is null or r.etlTaskId = :taskId)")
     EtlRunSummary summaryBetween(@Param("taskId") Long taskId,
                                   @Param("from") Instant from, @Param("to") Instant to);
+
+    @Query("select r.etlTaskId, count(r) from EtlRun r "
+            + "where r.success = false and r.occurredAt >= :from and r.occurredAt < :to "
+            + "and (r.skipped is null or r.skipped = false) "
+            + "and (:taskId is null or r.etlTaskId = :taskId) "
+            + "group by r.etlTaskId order by count(r) desc")
+    List<Object[]> topFailedTasksBetween(@Param("taskId") Long taskId,
+                                          @Param("from") Instant from,
+                                          @Param("to") Instant to,
+                                          org.springframework.data.domain.Pageable pageable);
 
     /**
      * One task's run history for the AI diagnosis, newest first.

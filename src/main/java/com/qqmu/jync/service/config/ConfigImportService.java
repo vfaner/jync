@@ -1451,6 +1451,9 @@ public class ConfigImportService {
             form.setEmailEnabled(Boolean.TRUE.equals(dto.emailEnabled()));
             form.setAiEnabled(Boolean.TRUE.equals(dto.aiEnabled()));
             form.setMessageTemplate(dto.messageTemplate());
+            form.setIncludeSync(!Boolean.FALSE.equals(dto.includeSync()));
+            form.setIncludeEtl(!Boolean.FALSE.equals(dto.includeEtl()));
+            form.setIncludeAlerts(!Boolean.FALSE.equals(dto.includeAlerts()));
             try {
                 scheduledReportService.save(form);
             } catch (IllegalArgumentException e) {

@@ -78,12 +78,34 @@ public class ScheduledReport {
     @Column(name = "message_template", length = 2000)
     private String messageTemplate;
 
+    /** Optional report sections; all included by default. */
+    @Column(name = "include_sync")
+    private Boolean includeSync = true;
+
+    @Column(name = "include_etl")
+    private Boolean includeEtl = true;
+
+    @Column(name = "include_alerts")
+    private Boolean includeAlerts = true;
+
     @Column(name = "last_sent_at")
     private Instant lastSentAt;
 
     /** Last delivery result as an i18n key, e.g. ai.report.sent / ai.report.dispatchFailed. */
     @Column(name = "last_result", length = 64)
     private String lastResult;
+
+    /** Number of retry attempts already scheduled for the current period token. */
+    @Column(name = "retry_count")
+    private Integer retryCount = 0;
+
+    /** When the next automatic retry is allowed; null means no pending retry. */
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
+    /** Period token the retry counter belongs to (date / ISO week / previous month). */
+    @Column(name = "retry_token", length = 32)
+    private String retryToken;
 
     @Column(name = "created_at")
     private Instant createdAt;
@@ -144,5 +166,28 @@ public class ScheduledReport {
 
     public String scopeTypeOrDefault() {
         return scopeType == null || scopeType.isBlank() ? "ALL" : scopeType.trim().toUpperCase();
+    }
+
+    public boolean includeSyncOrTrue() {
+        return !Boolean.FALSE.equals(includeSync);
+    }
+
+    public boolean includeEtlOrTrue() {
+        return !Boolean.FALSE.equals(includeEtl);
+    }
+
+    public boolean includeAlertsOrTrue() {
+        return !Boolean.FALSE.equals(includeAlerts);
+    }
+
+    public int retryCountOrDefault() {
+        return retryCount == null || retryCount < 0 ? 0 : retryCount;
+    }
+
+    /** Clears pending retry state after a successful send or a new period. */
+    public void clearRetry() {
+        retryCount = 0;
+        nextRetryAt = null;
+        retryToken = null;
     }
 }

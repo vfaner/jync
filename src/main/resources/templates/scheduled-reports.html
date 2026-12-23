@@ -14,6 +14,11 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
                 <span th:text="#{report.list.add}">New report</span>
             </a>
+            <button type="button" class="btn btn-ghost btn-sm"
+                    data-open-modal="report-history-settings-modal">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
+                <span th:text="#{report.history.settingsTitle}">History retention</span>
+            </button>
             <a class="btn btn-ghost btn-sm" th:href="@{/alert-settings}">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
                 <span th:text="#{nav.alerts}">Alert notifications</span>
@@ -28,7 +33,14 @@
         <div class="alert-body" th:text="${#messages.msg(error)}">Error</div>
     </div>
 
-    <div class="card">
+    <form method="get" class="list-filter-bar" style="margin-bottom:12px"
+          th:action="@{/scheduled-reports}">
+        <input type="search" class="input" name="q" th:value="${query}"
+               th:placeholder="#{common.filter.name}" th:attr="aria-label=#{common.filter.name}">
+        <button type="submit" class="btn btn-ghost btn-sm" th:text="#{common.filter}">Filter</button>
+    </form>
+
+    <div class="card" th:with="pagerBase=@{/scheduled-reports(q=${query})}">
         <div class="card-body tight">
             <div th:if="${#lists.isEmpty(rows)}" class="empty">
                 <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg></div>
@@ -48,6 +60,7 @@
                         <th th:text="#{report.col.scope}">Scope</th>
                         <th th:text="#{report.col.schedule}">Schedule</th>
                         <th th:text="#{report.col.channels}">Channels</th>
+                        <th th:text="#{report.col.nextRun}">Next send</th>
                         <th th:text="#{report.col.status}">Status</th>
                         <th th:text="#{report.col.lastRun}">Last sent</th>
                         <th th:text="#{report.col.actions}">Actions</th>
@@ -71,13 +84,21 @@
                         </td>
                         <td th:text="${row.channelsText}">Webhook</td>
                         <td>
+                            <th:block th:if="${row.nextSendText != null}">
+                                <div class="mono small" th:text="${row.nextSendText}">time</div>
+                                <span class="badge badge-warn" th:if="${row.nextIsRetry}"
+                                      th:text="#{report.next.retry}">Retry</span>
+                            </th:block>
+                            <span class="small muted" th:if="${row.nextSendText == null}">—</span>
+                        </td>
+                        <td>
                             <span class="badge" th:classappend="${r.enabledOrFalse()} ? 'badge-ok' : 'badge-mute'"
                                   th:text="${r.enabledOrFalse()} ? #{report.status.enabled} : #{report.status.disabled}">Enabled</span>
                         </td>
                         <td>
                             <span class="small muted" th:if="${r.lastSentAt == null}" th:text="#{report.last.never}">Never</span>
                             <th:block th:if="${r.lastSentAt != null}">
-                                <div class="small" th:text="${#temporals.format(r.lastSentAt, 'yyyy-MM-dd HH:mm')}">time</div>
+                                <div class="small" th:text="${row.lastSentText}">time</div>
                                 <span class="badge"
                                       th:classappend="${r.lastResult == 'ai.report.sent'} ? 'badge-ok' : 'badge-danger'"
                                       th:text="${r.lastResult == 'ai.report.sent'} ? #{ai.report.sent} : ${#messages.msgOrNull(r.lastResult) ?: r.lastResult}">sent</span>
@@ -90,10 +111,12 @@
                                 </form>
                                 <a class="btn btn-ghost btn-xs" th:href="@{/scheduled-reports/{id}/edit(id=${r.id})}"
                                    th:text="#{report.action.edit}">Edit</a>
+                                <a class="btn btn-ghost btn-xs" th:href="@{/scheduled-reports/{id}/history(id=${r.id})}"
+                                   th:text="#{report.action.history}">History</a>
                                 <form method="post" th:action="@{/scheduled-reports/{id}/copy(id=${r.id})}" style="display:inline">
                                     <button type="submit" class="btn btn-ghost btn-xs" th:text="#{report.action.copy}">Copy</button>
                                 </form>
-                                <form method="post" class="report-delete-form" style="display:inline"
+                                <form method="post" style="display:inline"
                                       th:action="@{/scheduled-reports/{id}/delete(id=${r.id})}"
                                       th:attr="data-confirm=#{report.action.deleteConfirm}">
                                     <button type="submit" class="btn btn-ghost btn-xs" th:text="#{report.action.delete}">Delete</button>
@@ -105,20 +128,44 @@
                 </table>
             </div>
         </div>
+        <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+    </div>
+
+    <div class="modal" id="report-history-settings-modal" aria-hidden="true" role="dialog" aria-modal="true"
+         th:attr="aria-label=#{report.history.settingsTitle}">
+        <div class="modal-mask" data-close-modal="report-history-settings-modal"></div>
+        <div class="modal-dialog" style="max-width:520px;text-align:left">
+            <button type="button" class="modal-close" data-close-modal="report-history-settings-modal"
+                    th:attr="aria-label=#{common.close}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+            </button>
+            <div class="modal-head">
+                <h3 th:text="#{report.history.settingsTitle}">History retention</h3>
+                <p class="small muted" th:text="#{report.history.settingsHelp}">Applies to scheduled report delivery history.</p>
+            </div>
+            <form method="post" th:action="@{/scheduled-reports/history-settings}" class="report-history-settings">
+                <div class="field">
+                    <label for="historyMaxRows" th:text="#{report.history.maxRows}">Max rows per report</label>
+                    <input type="number" class="input" id="historyMaxRows" name="maxRows"
+                           min="10" max="5000" required th:value="${historyMaxRows}">
+                </div>
+                <div class="field">
+                    <label for="historyRetentionDays" th:text="#{report.history.retentionDays}">Keep days</label>
+                    <input type="number" class="input" id="historyRetentionDays" name="retentionDays"
+                           min="1" max="3650" required th:value="${historyRetentionDays}">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            data-close-modal="report-history-settings-modal"
+                            th:text="#{common.cancel}">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm"
+                            th:text="#{report.history.saveSettings}">Save</button>
+                </div>
+            </form>
+        </div>
     </div>
 </div>
 </th:block>
-<th:block th:fragment="scripts" th:remove="tag">
-<script>
-    (function () {
-        document.querySelectorAll('.report-delete-form').forEach(function (form) {
-            form.addEventListener('submit', function (event) {
-                var msg = form.getAttribute('data-confirm');
-                if (msg && !window.confirm(msg)) event.preventDefault();
-            });
-        });
-    })();
-</script>
-</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
 </body>
 </html>

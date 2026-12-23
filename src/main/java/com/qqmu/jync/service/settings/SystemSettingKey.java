@@ -43,7 +43,13 @@ public enum SystemSettingKey {
      * skipped. Excluded from configuration packages — it is machine state, not configuration.
      * Every {@code seed.*} key shares that rule.
      */
-    LOCAL_OPS_SEEDED("seed.local-ops");
+    LOCAL_OPS_SEEDED("seed.local-ops"),
+
+    /** Scheduled report history kept per report (10–5000, default 100). */
+    REPORT_HISTORY_MAX_ROWS("report.history-max-rows"),
+
+    /** Scheduled report history retention in days (1–3650, default 180). */
+    REPORT_HISTORY_RETENTION_DAYS("report.history-retention-days");
 
     private final String key;
 

@@ -1,5 +1,8 @@
 package com.qqmu.jync.controller;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,7 +11,13 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.context.MessageSource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,9 +25,11 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.dto.Pager;
 import com.qqmu.jync.dto.ScheduledReportForm;
 import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlWorkflow;
@@ -28,6 +39,7 @@ import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.service.ai.ScheduledReportRunner;
+import com.qqmu.jync.service.ai.ScheduledReportSchedule;
 import com.qqmu.jync.service.ai.ScheduledReportService;
 import com.qqmu.jync.service.alert.AlertConfigService;
 
@@ -35,6 +47,14 @@ import com.qqmu.jync.service.alert.AlertConfigService;
 @Controller
 @RequestMapping("/scheduled-reports")
 public class ScheduledReportController {
+
+    private static final DateTimeFormatter LIST_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter HISTORY_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final List<String> TRIGGERS = List.of("SCHEDULE", "RETRY", "MANUAL");
+    private static final List<String> SCOPES = List.of(
+            "ALL", "PROJECT", "ETL_TASK", "ETL_BATCH", "ETL_WORKFLOW");
 
     private final ScheduledReportService reports;
     private final ScheduledReportRunner runner;
@@ -67,8 +87,14 @@ public class ScheduledReportController {
     }
 
     @GetMapping
-    public String list(Model model) {
+    public String list(@RequestParam(value = "page", required = false) Integer page,
+                       @RequestParam(value = "size", required = false) Integer size,
+                       @RequestParam(value = "spanL", required = false) Integer spanL,
+                       @RequestParam(value = "spanR", required = false) Integer spanR,
+                       @RequestParam(value = "q", required = false) String q,
+                       Model model) {
         Locale locale = LocaleContextHolder.getLocale();
+        String query = q == null ? "" : q.trim();
         Map<Long, String> projectNames = new LinkedHashMap<>();
         projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
         Map<Long, String> taskNames = new LinkedHashMap<>();
@@ -84,8 +110,18 @@ public class ScheduledReportController {
         Map<Long, String> workflowNames = new LinkedHashMap<>();
         etlWorkflows.findAllByOrderByNameAsc().forEach(w -> workflowNames.put(w.getId(), w.getName()));
 
+        int requestedSize = size != null && Pager.SIZES.contains(size)
+                ? size : Pager.DEFAULT_SIZE;
+        int requestedPage = page == null ? 1 : Math.max(1, page);
+        Page<ScheduledReport> data = reports.page(query,
+                PageRequest.of(requestedPage - 1, requestedSize));
+        Pager pager = Pager.of(data.getNumber() + 1, data.getSize(),
+                data.getTotalElements(), spanL, spanR);
+        if (pager.getPage() - 1 != data.getNumber()) {
+            data = reports.page(query, PageRequest.of(pager.getPage() - 1, pager.getSize()));
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (ScheduledReport report : reports.findAll()) {
+        for (ScheduledReport report : data.getContent()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("report", report);
             row.put("periodKey", "ai.report.period."
@@ -96,9 +132,18 @@ public class ScheduledReportController {
                     workflowNames));
             row.put("scheduleText", scheduleText(report, locale));
             row.put("channelsText", channelsText(report, locale));
+            row.put("nextIsRetry", ScheduledReportSchedule.retryPending(report,
+                    properties.getAi().getDigestZone()));
+            row.put("nextSendText", nextSendText(report));
+            row.put("lastSentText", report.getLastSentAt() == null ? null
+                    : LIST_TIME.format(report.getLastSentAt().atZone(reportZone(report))));
             rows.add(row);
         }
         model.addAttribute("rows", rows);
+        model.addAttribute("pager", pager);
+        model.addAttribute("query", query);
+        model.addAttribute("historyMaxRows", reports.historyMaxRows());
+        model.addAttribute("historyRetentionDays", reports.historyRetentionDays());
         return "scheduled-reports";
     }
 
@@ -120,6 +165,170 @@ public class ScheduledReportController {
             return "redirect:/scheduled-reports";
         }
         return formPage(model, toForm(found.get()), true);
+    }
+
+    @GetMapping("/{id}/history")
+    public String history(@PathVariable Long id,
+                          @RequestParam(value = "result", required = false) String result,
+                          @RequestParam(value = "trigger", required = false) String trigger,
+                          @RequestParam(value = "page", required = false) Integer page,
+                          @RequestParam(value = "size", required = false) Integer size,
+                          @RequestParam(value = "spanL", required = false) Integer spanL,
+                          @RequestParam(value = "spanR", required = false) Integer spanR,
+                          Model model, RedirectAttributes flash) {
+        Optional<ScheduledReport> found = reports.findById(id);
+        if (found.isEmpty()) {
+            flash.addFlashAttribute("error", "error.report.notFound");
+            return "redirect:/scheduled-reports";
+        }
+        ScheduledReport report = found.get();
+        Boolean success = parseHistoryResult(result);
+        String trig = parseHistoryTrigger(trigger);
+        model.addAttribute("report", report);
+        model.addAttribute("periodKey", "ai.report.period."
+                + report.periodOrDefault().toLowerCase(Locale.ROOT));
+        int requestedSize = size != null && Pager.SIZES.contains(size)
+                ? size : Pager.DEFAULT_SIZE;
+        int requestedPage = page == null ? 1 : Math.max(1, page);
+        Page<com.qqmu.jync.model.ScheduledReportRun> data = reports.historyPage(id,
+                success, trig, PageRequest.of(requestedPage - 1, requestedSize));
+        Pager pager = Pager.of(data.getNumber() + 1, data.getSize(),
+                data.getTotalElements(), spanL, spanR);
+        if (pager.getPage() - 1 != data.getNumber()) {
+            data = reports.historyPage(id, success, trig,
+                    PageRequest.of(pager.getPage() - 1, pager.getSize()));
+        }
+        ZoneId zone = reportZone(report);
+        List<Map<String, Object>> runRows = new ArrayList<>();
+        for (com.qqmu.jync.model.ScheduledReportRun run : data.getContent()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("run", run);
+            row.put("startedText", HISTORY_TIME.format((run.getStartedAt() == null
+                    ? Instant.now() : run.getStartedAt()).atZone(zone)));
+            runRows.add(row);
+        }
+        model.addAttribute("historyResult", success == null ? "" : success ? "success" : "failed");
+        model.addAttribute("historyTrigger", trig == null ? "" : trig);
+        model.addAttribute("runs", runRows);
+        model.addAttribute("pager", pager);
+        return "scheduled-report-history";
+    }
+
+    @PostMapping("/history-settings")
+    public String saveHistorySettings(@RequestParam(value = "maxRows", required = false) Integer maxRows,
+                                      @RequestParam(value = "retentionDays", required = false) Integer retentionDays,
+                                      RedirectAttributes flash) {
+        try {
+            reports.saveHistorySettings(maxRows, retentionDays);
+            flash.addFlashAttribute("message", "report.history.settingsSaved");
+        } catch (IllegalArgumentException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/scheduled-reports";
+    }
+
+    @GetMapping("/{id}/history.csv")
+    public ResponseEntity<byte[]> exportHistory(@PathVariable Long id,
+                                                @RequestParam(value = "result", required = false) String result,
+                                                @RequestParam(value = "trigger", required = false) String trigger) {
+        Optional<ScheduledReport> found = reports.findById(id);
+        if (found.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        ScheduledReport report = found.get();
+        Boolean success = parseHistoryResult(result);
+        String trig = parseHistoryTrigger(trigger);
+        Locale locale = LocaleContextHolder.getLocale();
+        ZoneId zone = reportZone(report);
+        StringBuilder csv = new StringBuilder("\uFEFF");
+        csv.append(csvRow(
+                messages.getMessage("report.col.time", null, locale),
+                messages.getMessage("report.col.trigger", null, locale),
+                messages.getMessage("report.col.result", null, locale),
+                messages.getMessage("report.history.detail", null, locale),
+                messages.getMessage("report.col.token", null, locale)));
+        for (com.qqmu.jync.model.ScheduledReportRun run : reports.history(id, success, trig)) {
+            String triggerLabel = messages.getMessage(
+                    "report.trigger." + run.getTriggerType(), null, run.getTriggerType(), locale);
+            String resultLabel;
+            if (Boolean.TRUE.equals(run.getSuccess())) {
+                resultLabel = messages.getMessage("ai.report.sent", null, locale);
+            } else {
+                String key = run.getResultKey() == null ? "ai.report.dispatchFailed"
+                        : run.getResultKey();
+                resultLabel = messages.getMessage(key, null, key, locale);
+            }
+            csv.append(csvRow(
+                    HISTORY_TIME.format((run.getStartedAt() == null
+                            ? Instant.now() : run.getStartedAt()).atZone(zone)),
+                    triggerLabel, resultLabel,
+                    run.getResultDetail() == null ? "" : run.getResultDetail(),
+                    run.getToken() == null ? "" : run.getToken()));
+        }
+        byte[] bytes = csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("jync-scheduled-report-" + id + "-history.csv",
+                                java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(bytes);
+    }
+
+    private static String csvRow(String... values) {
+        StringBuilder row = new StringBuilder();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) row.append(',');
+            row.append(csvCell(values[i]));
+        }
+        return row.append('\r').append('\n').toString();
+    }
+
+    private static String csvCell(String value) {
+        if (value == null) {
+            return "";
+        }
+        String v = value;
+        if (!v.isEmpty() && "=+-@\t\r".indexOf(v.charAt(0)) >= 0) {
+            v = "'" + v;
+        }
+        if (v.indexOf(',') >= 0 || v.indexOf('"') >= 0 || v.indexOf('\n') >= 0
+                || v.indexOf('\r') >= 0) {
+            return '"' + v.replace("\"", "\"\"") + '"';
+        }
+        return v;
+    }
+
+    @PostMapping("/preview")
+    public String preview(@ModelAttribute("form") ScheduledReportForm form, Model model) {
+        applyScopeTarget(form);
+        String scope = form.getScopeType() == null ? "ALL"
+                : form.getScopeType().trim().toUpperCase(Locale.ROOT);
+        if (!SCOPES.contains(scope)) {
+            model.addAttribute("formError", "error.report.scope");
+            return formPage(model, form, form.getId() != null);
+        }
+        form.setScopeType(scope);
+        if (!"ALL".equals(scope) && form.getScopeId() == null) {
+            model.addAttribute("formError", "error.report.scopeId");
+            return formPage(model, form, form.getId() != null);
+        }
+        ScheduledReport report = new ScheduledReport();
+        report.setName(form.getName());
+        report.setDescription(form.getDescription());
+        report.setPeriod(form.getPeriod());
+        report.setSendTime(form.getSendTime());
+        report.setWeekday(form.getWeekday());
+        report.setMonthDay(form.getMonthDay());
+        report.setZone(form.getZone());
+        report.setScopeType(form.getScopeType());
+        report.setScopeId(form.getScopeId());
+        report.setMessageTemplate(form.getMessageTemplate());
+        report.setIncludeSync(form.isIncludeSync());
+        report.setIncludeEtl(form.isIncludeEtl());
+        report.setIncludeAlerts(form.isIncludeAlerts());
+        report.setAiEnabled(false);
+        model.addAttribute("previewText", runner.previewReport(report));
+        return formPage(model, form, form.getId() != null);
     }
 
     @PostMapping("/save")
@@ -174,8 +383,9 @@ public class ScheduledReportController {
             flash.addFlashAttribute("error", "error.report.notFound");
             return "redirect:/scheduled-reports";
         }
-        ScheduledReportRunner.Result result = runner.sendReport(found.get(), true);
-        flash.addFlashAttribute(result.sent() ? "message" : "error", result.messageKey());
+        boolean queued = runner.queueReport(found.get());
+        flash.addFlashAttribute(queued ? "message" : "error",
+                queued ? "report.msg.sendQueued" : "report.msg.sendBusy");
         return "redirect:/scheduled-reports";
     }
 
@@ -209,7 +419,7 @@ public class ScheduledReportController {
         model.addAttribute("etlBatches", batchOptions());
         model.addAttribute("etlWorkflows", workflowOptions());
         model.addAttribute("reportVariables", List.of("header", "period", "periodCode",
-                "range", "summary", "facts", "time", "timeIso"));
+                "range", "conclusion", "summary", "facts", "time", "timeIso"));
         String time = form.getSendTime();
         if (time == null || !time.matches("([01]\\d|2[0-3]):[0-5]\\d")) {
             time = "09:00";
@@ -306,6 +516,9 @@ public class ScheduledReportController {
         form.setEmailEnabled(r.emailEnabledOrFalse());
         form.setAiEnabled(r.aiEnabledOrFalse());
         form.setMessageTemplate(r.getMessageTemplate());
+        form.setIncludeSync(r.includeSyncOrTrue());
+        form.setIncludeEtl(r.includeEtlOrTrue());
+        form.setIncludeAlerts(r.includeAlertsOrTrue());
         return form;
     }
 
@@ -325,6 +538,36 @@ public class ScheduledReportController {
             default -> null;
         };
         return name == null ? "#" + id : name;
+    }
+
+    private String nextSendText(ScheduledReport r) {
+        return ScheduledReportSchedule.nextSendText(r, properties.getAi().getDigestZone());
+    }
+
+    private ZoneId reportZone(ScheduledReport r) {
+        return ScheduledReportSchedule.zone(r, properties.getAi().getDigestZone());
+    }
+
+    private static Boolean parseHistoryResult(String result) {
+        if (result == null) {
+            return null;
+        }
+        String value = result.trim();
+        if ("success".equalsIgnoreCase(value)) {
+            return Boolean.TRUE;
+        }
+        if ("failed".equalsIgnoreCase(value)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static String parseHistoryTrigger(String trigger) {
+        if (trigger == null) {
+            return null;
+        }
+        String value = trigger.trim().toUpperCase(Locale.ROOT);
+        return TRIGGERS.contains(value) ? value : null;
     }
 
     private String scheduleText(ScheduledReport r, Locale locale) {

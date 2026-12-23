@@ -57,7 +57,10 @@ class JavaKeyLiteralsExistInBothBundlesTest {
             "ai.feishu-bridge", "ai.feishu-bridge.enabled", "ai.feishu-bridge.app-id",
             "ai.feishu-bridge.app-secret", "ai.feishu-bridge.verification-token",
             "ai.feishu-bridge.encrypt-key", "ai.feishu-bridge.allowed-conversations",
-            "ai.feishu-bridge.rate-limit-per-minute");
+            "ai.feishu-bridge.rate-limit-per-minute",
+            // Scheduled report history limits stored in system_setting; their page labels use
+            // the report.history.* namespace (different shape), so these are storage keys.
+            "report.history-max-rows", "report.history-retention-days");
 
     /**
      * Spring configuration property names, not message keys: the shared boolean-switch parse

@@ -32,4 +32,13 @@ class ReportMessageTemplatesTest {
         assertThat(ReportMessageTemplates.render("  ", "h", "p", "DAILY", "r", "s", "f",
                 AT, ZONE)).isNull();
     }
+
+    @Test
+    void conclusionRendersIndependentlyFromFacts() {
+        String text = ReportMessageTemplates.render(
+                "🎯 {conclusion}\n📊 {facts}", "H", "日报", "DAILY", "2026-12-24",
+                "总结正文", "旧版摘要", "分类明细", AT, ZONE);
+        assertThat(text).isEqualTo("🎯 总结正文\n📊 分类明细");
+    }
+
 }

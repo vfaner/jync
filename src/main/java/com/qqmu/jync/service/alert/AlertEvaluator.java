@@ -212,7 +212,7 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        String messageText = message(event, locale);
+        String messageText = message(event, config, locale, now);
         dispatch(config, channels, messageText, alertEmailSubject(event, locale));
     }
 
@@ -275,7 +275,7 @@ public class AlertEvaluator {
             }
             state.setLastNotifiedAt(now);
         }
-        String messageText = message(event, locale);
+        String messageText = message(event, config, locale, now);
         dispatch(config, channels, messageText, alertEmailSubject(event, locale));
     }
 
@@ -284,6 +284,10 @@ public class AlertEvaluator {
         return messages.getMessage("alert.email.subject",
                 new Object[]{categoryLabel(event.category(), locale), event.subject()}, locale);
     }
+
+    /** Optional so existing unit tests construct without a recovery-history repository. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.AlertRecoveryRepository alertRecoveryRepository;
 
     private void clearance(AlertState state, Set<AlertCategory> enabled, Channels channels,
                            AlertConfig config, Instant now) {
@@ -295,6 +299,7 @@ public class AlertEvaluator {
         if (!enabled.contains(state.getCategory()) || state.getCategory().isEvent()) {
             return;
         }
+        recordRecovery(state, now);
         Locale locale = config.alertLocale();
         String recoveryText;
         if (config.getWebhookMessageTemplate() != null
@@ -308,7 +313,7 @@ public class AlertEvaluator {
                     state.getProjectId() != null && state.getProjectId() > 0
                             ? String.valueOf(state.getProjectId()) : "",
                     state.getSubject() == null ? "-" : state.getSubject(),
-                    display(state.getObjectKey()), "", Instant.now(),
+                    display(state.getObjectKey()), "", now,
                     java.time.ZoneId.systemDefault());
         } else {
             recoveryText = messages.getMessage("alert.webhook.recovery",
@@ -324,8 +329,26 @@ public class AlertEvaluator {
                         locale));
     }
 
-    private String message(AlertEvent event, Locale locale) {
-        String template = loadedTemplate();
+    private void recordRecovery(AlertState state, Instant at) {
+        if (alertRecoveryRepository == null) {
+            return;
+        }
+        try {
+            com.qqmu.jync.model.AlertRecovery recovery = new com.qqmu.jync.model.AlertRecovery();
+            recovery.setCategory(state.getCategory() == null ? "UNKNOWN"
+                    : state.getCategory().name());
+            recovery.setProjectId(state.getProjectId() == null ? 0L : state.getProjectId());
+            recovery.setObjectKey(state.getObjectKey() == null ? "" : state.getObjectKey());
+            recovery.setSubject(state.getSubject());
+            recovery.setRecoveredAt(at == null ? Instant.now() : at);
+            alertRecoveryRepository.save(recovery);
+        } catch (RuntimeException e) {
+            log.debug("Alert recovery history could not be saved: {}", e.toString());
+        }
+    }
+
+    private String message(AlertEvent event, AlertConfig config, Locale locale, Instant at) {
+        String template = config.getWebhookMessageTemplate();
         String detail = render(event.detailKey(), event.detailArgs(), locale);
         if (template != null && !template.isBlank()) {
             return AlertMessageTemplates.render(template,
@@ -335,22 +358,13 @@ public class AlertEvaluator {
                     event.category().name(),
                     event.category().group().name(),
                     event.projectId() > 0 ? String.valueOf(event.projectId()) : "",
-                    event.subject(), display(event.object()), detail, Instant.now(),
+                    event.subject(), display(event.object()), detail, at,
                     java.time.ZoneId.systemDefault());
         }
         return messages.getMessage("alert.webhook.message",
                 new Object[]{categoryLabel(event.category(), locale), event.subject(),
                         display(event.object()), detail},
                 locale);
-    }
-
-    /** Re-reads the template per message: evaluation runs on a scheduler with a fresh config. */
-    private String loadedTemplate() {
-        try {
-            return configService.load().getWebhookMessageTemplate();
-        } catch (RuntimeException e) {
-            return null;
-        }
     }
 
     private String categoryLabel(AlertCategory category, Locale locale) {

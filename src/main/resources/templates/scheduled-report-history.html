@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'reports', 'report.history.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div>
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{report.history.title}">Delivery history</h1>
+            <p class="sub" th:text="#{report.history.subtitle}">Latest delivery attempts.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/scheduled-reports}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
+                <span th:text="#{report.history.back}">Back</span>
+            </a>
+            <a class="btn btn-ghost btn-sm"
+               th:href="@{/scheduled-reports/{id}/history.csv(id=${report.id}, result=${historyResult}, trigger=${historyTrigger})}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#download'"/></svg>
+                <span th:text="#{report.history.export}">Export CSV</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/scheduled-reports/{id}/edit(id=${report.id})}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
+                <span th:text="#{report.action.edit}">Edit</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="card"
+         th:with="pagerBase=@{/scheduled-reports/{id}/history(id=${report.id}, result=${historyResult}, trigger=${historyTrigger})}">
+        <div class="card-head">
+            <h2>
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
+                <span th:text="${report.name}">Report</span>
+            </h2>
+            <span class="badge badge-info" th:text="${#messages.msg(periodKey)}">Daily</span>
+        </div>
+        <div class="card-body tight">
+            <div th:if="${#lists.isEmpty(runs)}" class="empty">
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg></div>
+                <h3 th:text="#{report.history.empty}">No history yet</h3>
+            </div>
+            <form method="get" class="list-filter-bar" style="padding:12px 20px 0"
+                  th:action="@{/scheduled-reports/{id}/history(id=${report.id})}">
+                <select class="select" name="result" th:attr="aria-label=#{report.history.filter.result}">
+                    <option value="" th:selected="${historyResult == ''}"
+                            th:text="#{report.history.filter.allResults}">All results</option>
+                    <option value="success" th:selected="${historyResult == 'success'}"
+                            th:text="#{report.history.filter.success}">Success</option>
+                    <option value="failed" th:selected="${historyResult == 'failed'}"
+                            th:text="#{report.history.filter.failed}">Failed</option>
+                </select>
+                <select class="select" name="trigger" th:attr="aria-label=#{report.history.filter.trigger}">
+                    <option value="" th:selected="${historyTrigger == ''}"
+                            th:text="#{report.history.filter.allTriggers}">All triggers</option>
+                    <option value="SCHEDULE" th:selected="${historyTrigger == 'SCHEDULE'}"
+                            th:text="#{report.trigger.SCHEDULE}">Scheduled</option>
+                    <option value="RETRY" th:selected="${historyTrigger == 'RETRY'}"
+                            th:text="#{report.trigger.RETRY}">Retry</option>
+                    <option value="MANUAL" th:selected="${historyTrigger == 'MANUAL'}"
+                            th:text="#{report.trigger.MANUAL}">Manual</option>
+                </select>
+                <button type="submit" class="btn btn-ghost btn-sm"
+                        th:text="#{report.history.filter.apply}">Filter</button>
+            </form>
+            <div th:unless="${#lists.isEmpty(runs)}" class="tbl-wrap">
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{report.col.time}">Time</th>
+                        <th th:text="#{report.col.trigger}">Trigger</th>
+                        <th th:text="#{report.col.token}">Period token</th>
+                        <th th:text="#{report.col.result}">Result</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="row : ${runs}" th:with="run=${row.run}">
+                        <td class="mono small" th:text="${row.startedText}">time</td>
+                        <td th:text="#{'report.trigger.' + ${run.triggerType}}">Scheduled</td>
+                        <td class="mono small" th:text="${run.token}">token</td>
+                        <td>
+                            <span class="badge" th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
+                                  th:text="${run.success} ? #{ai.report.sent} : (${#messages.msgOrNull(run.resultKey)} ?: run.resultKey)">sent</span>
+                            <div class="small muted mono" style="margin-top:4px;white-space:pre-wrap"
+                                 th:if="${run.resultDetail != null and !run.success}"
+                                 th:text="${run.resultDetail}">detail</div>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div th:replace="~{fragments/pager :: pager(${pager}, ${pagerBase})}"></div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag"></th:block>
+</body>
+</html>

@@ -160,6 +160,10 @@
                                         th:text="#{alert.report.example.fillMonthly}">Monthly</button>
                                 <button type="button" class="btn btn-ghost btn-xs" data-open-modal="report-variable-help"
                                         th:text="#{template.variables.button}">Variables</button>
+                                <button type="submit" class="btn btn-ghost btn-xs"
+                                        formnovalidate="true"
+                                        th:formaction="@{/scheduled-reports/preview}"
+                                        th:text="#{report.preview.button}">Preview</button>
                             </div>
                             <div class="help" th:text="#{alert.report.templateHelp}">Template help</div>
                         </div>
@@ -209,6 +213,37 @@
 
                 <div class="card">
                     <div class="card-head">
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list'"/></svg>
+                            <span th:text="#{report.sections.title}">Sections</span></h2>
+                    </div>
+                    <div class="card-body">
+                        <div class="field">
+                            <label class="switch">
+                                <input type="checkbox" id="includeSync" th:field="*{includeSync}">
+                                <span class="track"></span>
+                                <span class="switch-text"><strong th:text="#{report.sections.sync}">Sync stats</strong></span>
+                            </label>
+                        </div>
+                        <div class="field">
+                            <label class="switch">
+                                <input type="checkbox" id="includeEtl" th:field="*{includeEtl}">
+                                <span class="track"></span>
+                                <span class="switch-text"><strong th:text="#{report.sections.etl}">ETL stats</strong></span>
+                            </label>
+                        </div>
+                        <div class="field">
+                            <label class="switch">
+                                <input type="checkbox" id="includeAlerts" th:field="*{includeAlerts}">
+                                <span class="track"></span>
+                                <span class="switch-text"><strong th:text="#{report.sections.alerts}">Alert stats</strong></span>
+                            </label>
+                        </div>
+                        <div class="help" th:text="#{report.sections.help}">Choose which sections appear in the report.</div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-head">
                         <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
                             <span th:text="#{report.form.channels}">Channels</span></h2>
                     </div>
@@ -251,6 +286,17 @@
             </div>
         </div>
     </form>
+
+    <div class="card report-preview-card" th:if="${previewText != null}">
+        <div class="card-head">
+            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
+                <span th:text="#{report.preview.title}">Report preview</span></h2>
+        </div>
+        <div class="card-body">
+            <p class="small muted" th:text="#{report.preview.hint}">Uses current settings and facts without sending or calling AI.</p>
+            <pre class="report-preview-text" th:text="${previewText}">preview</pre>
+        </div>
+    </div>
 
     <div class="modal" id="report-variable-help" aria-hidden="true" role="dialog" aria-modal="true"
          th:attr="aria-label=#{template.variables.title}">
