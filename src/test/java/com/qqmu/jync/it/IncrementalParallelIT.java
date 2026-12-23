@@ -40,7 +40,8 @@ import com.qqmu.jync.util.CryptoUtil;
         "sync.small-table-fast-path-rows=0", "sync.chunk-size=100",
         "sync.bulk-merge-min-rows=0", "sync.incremental-bulk-min-rows=0",
         "sync.incremental-pg-copy-min-rows=0", "sync.incremental-parallel-min-rows=1",
-        "sync.full-load-parallelism=2"
+        "sync.full-load-parallelism=2",
+        "sync.same-instance-server-baseline=false"
 })
 class IncrementalParallelIT {
     static {

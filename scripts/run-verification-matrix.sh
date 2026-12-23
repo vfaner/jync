@@ -116,12 +116,19 @@ fi
 
 # --- Parallel/ETL fault injection and cross-product BINARY COPY matrix ---
 if require_env "Parallel/ETL fault injection suite" JYNC_PG_INC_SRC_URL JYNC_PG_INC_PASSWORD; then
+    run_test IncrementalParallelPgCopyIT
+    run_test IncrementalPgCopyIT
+    run_test IncrementalBulkStagingIT
     run_test IncrementalParallelPgCopyFallbackIT
     run_test ParallelCopyFaultInjectionIT
     run_test IncrementalParallelDirectBatchFaultIT
     run_test EtlBatchParallelRealFaultIT
     run_test EtlBatchParallelFaultMatrixIT
     run_test ConcurrencySoakIT
+fi
+
+if require_env IncrementalParallelIT JYNC_MYSQL_INC_SRC_URL JYNC_MYSQL_INC_PASSWORD; then
+    run_test IncrementalParallelIT
 fi
 
 if require_env PgSameInstanceDirectFallbackIT JYNC_PG_FALLBACK_IT_URL JYNC_PG_FALLBACK_IT_PASSWORD; then
