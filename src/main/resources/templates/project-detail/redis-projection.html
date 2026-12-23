@@ -5,7 +5,13 @@
        表单字段名与 SyncConfigForm 的扁平字段一一对应，服务端按目标类型决定是否落库；
        取值来自已保存的 SyncConfig.redisProjection，没有时留空由服务端填默认值。 */-->
 <div class="card" style="margin-top:0" th:fragment="card"
-     th:with="projection=${config.redisProjection}">
+     th:with="projection=${config.redisProjection},
+              advancedOpen=${config.redisProjection != null and (
+                  (config.redisProjection.fieldNamingStrategy != null and config.redisProjection.fieldNamingStrategy.name() != 'NONE')
+                  or (redisFieldMappingCount != null and redisFieldMappingCount > 0)
+                  or (config.redisProjection.excludedColumns != null and !config.redisProjection.excludedColumns.isEmpty())
+                  or config.redisProjection.maxValueBytes != 1048576
+                  or config.redisProjection.maxCommandsPerTransaction != 10000)}">
     <div class="card-head">
         <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#database'"/></svg> <span th:text="#{redis.projection.title}">Cache projection</span></h2>
     </div>
@@ -40,6 +46,20 @@
         </div>
 
         <div class="field">
+            <label for="ttlSeconds" th:text="#{redis.projection.ttl}">TTL (seconds)</label>
+            <input type="number" class="input" id="ttlSeconds" name="ttlSeconds" min="0"
+                   th:value="${projection != null ? projection.ttlSeconds : 0}">
+            <div class="help" th:text="#{redis.projection.ttlHelp}">help</div>
+        </div>
+
+        <details class="redis-advanced" th:open="${advancedOpen}">
+            <summary>
+                <span th:text="#{redis.projection.advanced}">Advanced settings</span>
+                <span class="badge badge-info" th:if="${advancedOpen}"
+                      th:text="#{redis.projection.advanced.customized}">Customized</span>
+            </summary>
+            <div class="redis-advanced-body">
+        <div class="field">
             <label for="fieldNamingStrategy" th:text="#{redis.projection.fieldNaming}">Field naming</label>
             <select class="select" id="fieldNamingStrategy" name="fieldNamingStrategy">
                 <option value="NONE"
@@ -71,13 +91,6 @@
         </div>
 
         <div class="field">
-            <label for="ttlSeconds" th:text="#{redis.projection.ttl}">TTL (seconds)</label>
-            <input type="number" class="input" id="ttlSeconds" name="ttlSeconds" min="0"
-                   th:value="${projection != null ? projection.ttlSeconds : 0}">
-            <div class="help" th:text="#{redis.projection.ttlHelp}">help</div>
-        </div>
-
-        <div class="field">
             <label for="excludedColumns" th:text="#{redis.projection.excludedColumns}">Excluded columns</label>
             <input type="text" class="input mono" id="excludedColumns" name="excludedColumns"
                    th:value="${projection != null ? #strings.listJoin(#lists.toList(projection.excludedColumns), ', ') : ''}">
@@ -99,6 +112,8 @@
             </div>
         </div>
         <div class="help" th:text="#{redis.projection.limitsHelp}">help</div>
+            </div>
+        </details>
     </div>
 </div>
 
@@ -106,7 +121,9 @@
 <div class="modal" id="redis-field-mapping-modal" aria-hidden="true" role="dialog"
      aria-modal="true" data-role="redis-mapping-modal"
      th:if="${access != null and access.canEdit(project.ownerUsername)}"
-     th:attr="aria-label=#{redis.projection.fieldMappingsModalTitle}">
+     th:attr="aria-label=#{redis.projection.fieldMappingsModalTitle},
+              data-columns-url=@{/api/projects/{id}/columns(id=${project.id})},
+              data-mq-source=${isKafkaSource}">
     <div class="modal-mask" data-close-modal="redis-field-mapping-modal"></div>
     <div class="modal-dialog" style="max-width:760px">
         <button type="button" class="modal-close" data-close-modal="redis-field-mapping-modal"
@@ -117,34 +134,48 @@
             <h3 th:text="#{redis.projection.fieldMappingsModalTitle}">Field mapping</h3>
             <p class="small muted" th:text="#{redis.projection.fieldMappingsModalHint}">Hint</p>
         </div>
-        <div class="preview-body">
-            <div class="field">
-                <label for="redisMappingTable" th:text="#{redis.projection.fieldMappingsTable}">Table</label>
-                <input type="text" class="input mono" id="redisMappingTable"
-                       list="redis-mapping-tables" maxlength="128"
-                       th:placeholder="#{redis.projection.fieldMappingsTablePlaceholder}">
-                <datalist id="redis-mapping-tables">
-                    <option th:each="t : ${sourceObjects != null and !#lists.isEmpty(sourceObjects.tables) ? sourceObjects.tables : config.tables}"
-                            th:value="${t}"></option>
-                </datalist>
-            </div>
-            <div class="grid-2">
+        <div class="preview-body redis-mapping-body">
+            <div class="redis-mapping-form">
+                <div class="field">
+                    <label for="redisMappingTable" th:text="#{redis.projection.fieldMappingsTable}">Table</label>
+                    <div class="table-picker">
+                        <input type="text" class="input mono" id="redisMappingTable"
+                               maxlength="128" autocomplete="off"
+                               role="combobox" aria-expanded="false"
+                               aria-controls="redisMappingTablePanel"
+                               th:placeholder="#{redis.projection.fieldMappingsTablePlaceholder}">
+                        <div class="table-picker-panel" id="redisMappingTablePanel"
+                             data-role="redis-mapping-table-panel" role="listbox" hidden></div>
+                    </div>
+                    <datalist id="redis-mapping-tables" hidden>
+                        <option th:each="t : ${sourceObjects != null and !#lists.isEmpty(sourceObjects.tables) ? sourceObjects.tables : config.tables}"
+                                th:value="${t}"></option>
+                    </datalist>
+                </div>
                 <div class="field">
                     <label for="redisMappingSource" th:text="#{redis.projection.fieldMappingsSource}">Source column</label>
-                    <input type="text" class="input mono" id="redisMappingSource" maxlength="128">
+                    <div class="table-picker">
+                        <input type="text" class="input mono" id="redisMappingSource"
+                               maxlength="128" autocomplete="off"
+                               role="combobox" aria-expanded="false"
+                               aria-controls="redisMappingSourcePanel"
+                               th:placeholder="#{redis.projection.fieldMappingsSourcePlaceholder}">
+                        <div class="table-picker-panel" id="redisMappingSourcePanel"
+                             data-role="redis-mapping-source-panel" role="listbox" hidden></div>
+                    </div>
                 </div>
                 <div class="field">
                     <label for="redisMappingTarget" th:text="#{redis.projection.fieldMappingsTarget}">Target field</label>
                     <input type="text" class="input mono" id="redisMappingTarget" maxlength="128"
                            th:placeholder="#{redis.projection.fieldMappingsTargetPlaceholder}">
                 </div>
+                <div class="redis-mapping-add">
+                    <button type="button" class="btn btn-ghost btn-sm" data-role="redis-mapping-add">
+                        <span th:text="#{redis.projection.fieldMappingsAdd}">Add</span>
+                    </button>
+                </div>
             </div>
             <div class="alert alert-danger is-hidden" data-role="redis-mapping-error"></div>
-            <div class="field-mapping-actions">
-                <button type="button" class="btn btn-ghost btn-sm" data-role="redis-mapping-add">
-                    <span th:text="#{redis.projection.fieldMappingsAdd}">Add</span>
-                </button>
-            </div>
             <div class="tbl-wrap">
                 <table class="tbl dense">
                     <thead>

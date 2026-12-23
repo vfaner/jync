@@ -4,7 +4,7 @@
 <th:block th:fragment="block" th:remove="tag">
 <!-- 各表进度与游标策略 -->
 <div class="card" id="progress-card"
-     th:if="${project == null or project.targetKindOrDefault.name() != 'KAFKA'}">
+     th:if="${project == null or (project.targetKindOrDefault.name() != 'KAFKA' and project.targetKindOrDefault.name() != 'REDIS')}">
     <div class="card-head">
         <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#graph-up'"/></svg> <span th:text="#{project.progress}">Progress</span></h2>
         <div class="card-head-tools">

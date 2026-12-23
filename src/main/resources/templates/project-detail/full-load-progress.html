@@ -8,6 +8,7 @@
 <div th:fragment="missing"></div>
 
 <div id="full-load-card" th:fragment="data"
+     th:if="${project == null or project.targetKindOrDefault.name() != 'REDIS'}"
      th:attr="data-refresh-url=@{/projects/{id}/full-load-card(id=${project.id})},
               data-full-load-active=${tableStatusInProgress > 0 or tableStatusQueued > 0},
               data-project-active=${project.enabled and tableStatuses != null and !#lists.isEmpty(tableStatuses)},

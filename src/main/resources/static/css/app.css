@@ -2863,6 +2863,45 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .cat-group .cat-grid { margin-top: 8px; }
 .field-mapping-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 
+/* Redis 缓存投影把低频的字段命名/映射/排除列/上限收进折叠区，基础项保持在上方；
+   已有非默认配置时模板默认展开，避免保存后的设置被藏起来。 */
+.redis-advanced {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.redis-advanced > summary {
+  display: flex; align-items: center; gap: 8px; cursor: pointer;
+  list-style: none; font-weight: 600; color: var(--ink-soft);
+}
+.redis-advanced > summary::-webkit-details-marker { display: none; }
+.redis-advanced > summary::before {
+  content: '▸'; color: var(--ink-mute); font-size: 12px; line-height: 1;
+}
+.redis-advanced[open] > summary::before { content: '▾'; }
+.redis-advanced-body { margin-top: 12px; }
+
+/* 字段映射编辑行：表 / 源列 / 目标字段 / 添加按钮同排，窄屏再折成两列。 */
+.redis-mapping-form {
+  display: grid; grid-template-columns: 1.05fr 1.05fr 1.05fr auto;
+  gap: 10px; align-items: end; margin-bottom: 12px;
+}
+.redis-mapping-form .field { margin-bottom: 0; min-width: 0; }
+.redis-mapping-form .table-picker { min-width: 0; }
+.redis-mapping-form .input { min-width: 0; }
+/* The picker panel is absolutely positioned below the field: it must escape the body's
+   scroll box, otherwise opening a list clips it and adds modal scrollbars. */
+.redis-mapping-body { overflow: visible; max-height: none; }
+/* Fixed positioning escapes both .preview-body and .modal-dialog scroll clipping; the
+   picker script positions the panel under (or above) the input and follows scroll/resize. */
+.redis-mapping-form .table-picker-panel {
+  position: fixed; left: auto; right: auto; top: auto; max-height: 220px; z-index: 1060;
+}
+.redis-mapping-add { display: flex; align-items: flex-end; padding-bottom: 0; }
+.redis-mapping-add .btn { white-space: nowrap; }
+@media (max-width: 720px) {
+  .redis-mapping-form { grid-template-columns: 1fr 1fr; }
+  .redis-mapping-add { grid-column: 1 / -1; }
+}
+
 /* 实时活动流：固定高度，超出的条目靠轮播循环；上下边缘做淡出，切边不显得生硬。
    align-self:start 是关键 —— 默认按整行拉伸时，卡片高度由最高的一列决定，而活动流
    条目越多卡片越高，列表于是永远正好铺满自己撑出来的高度，底下没有任何一行是

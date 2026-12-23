@@ -85,6 +85,8 @@
     </form>
 
     <th:block th:replace="~{project-detail/column-rules :: card}"/>
+    <!--/* Redis 是缓存投影，不写 JDBC 的 SyncProgress/SyncFullLoad 表：进度卡按表读不到任何数据，
+           只会显示整页「未开始」。Redis 自己不记录逐表进度，进度卡在模块内不渲染，只保留变更日志入口。 */-->
     <th:block th:if="${!isKafkaTarget}"
               th:replace="~{project-detail/progress :: block}"/>
     <th:block th:if="${isRedisTarget}"

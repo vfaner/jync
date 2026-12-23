@@ -147,11 +147,23 @@ class ProjectRedisViewTest {
         assertThat(page).contains("name=\"ttlSeconds\"");
         assertThat(page).contains("cache-1");
         assertThat(page).contains("redis-1.local:6379");
+        // Low-frequency projection fields sit in a collapsible advanced group, and the
+        // mapping modal can fetch source columns for the selected table.
+        assertThat(page).contains("class=\"redis-advanced\"");
+        assertThat(page).contains("class=\"redis-mapping-form\"");
+        assertThat(page).contains("id=\"redisMappingTablePanel\"");
+        assertThat(page).contains("id=\"redisMappingSourcePanel\"");
+        assertThat(page).contains("data-columns-url=\"/api/projects/1/columns\"");
 
         // Only CDC strategies are offered; polling and full compare are not.
         assertThat(page).contains("value=\"BINLOG_CDC\"");
         assertThat(page).doesNotContain("value=\"POLLING\"");
         assertThat(page).doesNotContain("value=\"FULL_COMPARE\"");
+
+        // Per-table JDBC progress is not recorded for a cache projection, so the card is
+        // not rendered at all instead of showing every table as "not started".
+        assertThat(page).doesNotContain("id=\"progress-card\"");
+        assertThat(page).doesNotContain("id=\"full-load-card\"");
 
         // JDBC-only sections are gone, not merely disabled.
         assertThat(page).doesNotContain("name=\"syncStructure\"");

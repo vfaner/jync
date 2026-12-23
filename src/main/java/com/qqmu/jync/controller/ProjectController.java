@@ -1106,7 +1106,9 @@ public class ProjectController {
         Map<String, ProjectService.FullLoadProgress> fullLoad = filterFullLoadToSelection(
                 projectService.findFullLoadProgress(id), config);
         model.addAttribute("statusFragmentData", false);
-        addTableStatuses(project, config, fullLoad, model);
+        if (!isRedisTarget) {
+            addTableStatuses(project, config, fullLoad, model);
+        }
         model.addAttribute("incrementalPaths", IncrementalPathStats.snapshot(id));
         model.addAttribute("copyPhaseTotals", IncrementalPathStats.copyPhaseTotals());
         DatabaseType targetType = project.getTargetDbId() == null ? null

@@ -522,6 +522,7 @@ class ProjectFormViewTest {
                 .contains("name=\"fieldNamingStrategy\"")
                 .contains("name=\"fieldMappingsJson\"")
                 .contains("value=\"SNAKE_TO_CAMEL\"")
+                .contains("data-mq-source=\"true\"")
                 .contains("cache-1")
                 .doesNotContain("??project.", "??redis.");
 

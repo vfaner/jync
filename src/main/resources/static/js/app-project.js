@@ -1995,6 +1995,11 @@
     var empty = modal.querySelector('[data-role="redis-mapping-empty"]');
     var errorBox = modal.querySelector('[data-role="redis-mapping-error"]');
     var summary = document.querySelector('[data-role="redis-field-mapping-summary"]');
+    var tablePanel = modal.querySelector('[data-role="redis-mapping-table-panel"]');
+    var sourcePanel = modal.querySelector('[data-role="redis-mapping-source-panel"]');
+    var tableOptionsList = modal.querySelector('#redis-mapping-tables');
+    var columnsUrl = modal.getAttribute('data-columns-url') || '';
+    var mqSource = modal.getAttribute('data-mq-source') === 'true';
     if (!tableInput || !sourceInput || !targetInput || !addBtn || !rowsBody) { return; }
 
     var data = {};
@@ -2085,16 +2090,249 @@
       if (empty) { empty.classList.toggle('is-hidden', total > 0); }
       updateSummary();
     }
-    function addMapping() {
-      clearError();
-      var table = (tableInput.value || '').trim();
-      var source = (sourceInput.value || '').trim();
-      var target = (targetInput.value || '').trim();
-      if (!table || !source || !target
-          || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(target)) {
-        showError('error.project.redis.fieldMapping.invalid');
-        return;
+    /* Source columns follow the selected table: fetch once per table, cache by lower-case
+       name, and render a custom searchable listbox. Native datalist rebuilds its open popup
+       whenever options change, which made the list flash and close on click. MQ sources have
+       no source table metadata and keep free text. */
+    var tableNames = [];
+    if (tableOptionsList) {
+      Array.prototype.forEach.call(tableOptionsList.options || [], function (opt) {
+        if (opt.value) { tableNames.push(opt.value); }
+      });
+    }
+    var columnCache = {};
+    var columnRequests = {};
+
+    function currentTableValue() {
+      return (tableInput.value || '').trim();
+    }
+    function matchesQuery(value, query) {
+      var text = String(value).toLowerCase();
+      var tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+      for (var i = 0; i < tokens.length; i++) {
+        if (text.indexOf(tokens[i]) < 0) { return false; }
       }
+      return true;
+    }
+    function ensureColumns(table) {
+      var key = table.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(columnCache, key)) {
+        return Promise.resolve(columnCache[key]);
+      }
+      if (mqSource || !columnsUrl) { return Promise.resolve(null); }
+      if (!columnRequests[key]) {
+        columnRequests[key] = getJson(columnsUrl + '?table=' + encodeURIComponent(table))
+          .then(function (data) {
+            delete columnRequests[key];
+            var columns = data && data.success && Array.isArray(data.columns)
+                ? data.columns : null;
+            columnCache[key] = columns;
+            if (sourcePicker && sourcePicker.isOpen()) { sourcePicker.repaint(); }
+            return columns;
+          })
+          .catch(function () {
+            delete columnRequests[key];
+            columnCache[key] = null;
+            if (sourcePicker && sourcePicker.isOpen()) { sourcePicker.repaint(); }
+            return null;
+          });
+      }
+      return columnRequests[key];
+    }
+
+    function bindPicker(input, panel, hooks) {
+      var active = -1;
+
+      function optionButtons() {
+        return panel ? panel.querySelectorAll('.table-picker-option') : [];
+      }
+      function hide() {
+        if (!panel) { return; }
+        panel.hidden = true;
+        panel.textContent = '';
+        active = -1;
+        input.setAttribute('aria-expanded', 'false');
+      }
+      function highlight(index) {
+        var items = optionButtons();
+        if (!items.length) { return; }
+        if (index >= items.length) { index = 0; }
+        if (index < 0) { index = items.length - 1; }
+        for (var i = 0; i < items.length; i++) {
+          items[i].setAttribute('aria-selected', i === index ? 'true' : 'false');
+        }
+        active = index;
+        if (items[index].scrollIntoView) {
+          items[index].scrollIntoView({ block: 'nearest' });
+        }
+      }
+      function positionPanel() {
+        if (!panel || panel.hidden) { return; }
+        var rect = input.getBoundingClientRect();
+        var gap = 6;
+        var spaceBelow = window.innerHeight - rect.bottom - gap;
+        var spaceAbove = rect.top - gap;
+        var wanted = Math.min(220, panel.scrollHeight || 220);
+        if (spaceBelow < wanted && spaceAbove > spaceBelow) {
+          panel.style.top = 'auto';
+          panel.style.bottom = (window.innerHeight - rect.top + gap) + 'px';
+          panel.style.maxHeight = Math.max(80, Math.min(220, spaceAbove)) + 'px';
+        } else {
+          panel.style.bottom = 'auto';
+          panel.style.top = (rect.bottom + gap) + 'px';
+          panel.style.maxHeight = Math.max(80, Math.min(220, spaceBelow)) + 'px';
+        }
+        panel.style.left = rect.left + 'px';
+        panel.style.width = rect.width + 'px';
+      }
+      function paint() {
+        if (!panel) { return; }
+        var state = hooks.render() || { items: [], emptyKey: '' };
+        panel.textContent = '';
+        active = -1;
+        if (!state.items.length) {
+          var empty = document.createElement('div');
+          empty.className = 'table-picker-empty muted';
+          empty.textContent = state.emptyKey ? t(state.emptyKey) : '';
+          panel.appendChild(empty);
+        } else {
+          var fragment = document.createDocumentFragment();
+          state.items.forEach(function (item) {
+            var option = document.createElement('button');
+            option.type = 'button';
+            option.className = 'table-picker-option';
+            option.setAttribute('role', 'option');
+            option.setAttribute('aria-selected', 'false');
+            option.textContent = item;
+            option.addEventListener('mousedown', function (event) {
+              event.preventDefault();
+              hide();
+              hooks.choose(item);
+            });
+            fragment.appendChild(option);
+          });
+          panel.appendChild(fragment);
+        }
+        panel.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        positionPanel();
+        if (state.items.length) { highlight(0); }
+      }
+      function open() {
+        if (hooks.enabled && !hooks.enabled()) { return; }
+        if (hooks.prefetch) { hooks.prefetch(); }
+        paint();
+      }
+
+      input.addEventListener('focus', open);
+      input.addEventListener('click', function () {
+        if (!panel || panel.hidden) { open(); }
+      });
+      window.addEventListener('resize', positionPanel);
+      window.addEventListener('scroll', positionPanel, true);
+      input.addEventListener('input', function () {
+        if (hooks.enabled && !hooks.enabled()) { return; }
+        if (hooks.prefetch) { hooks.prefetch(); }
+        if (!panel || !panel.hidden) { paint(); }
+      });
+      input.addEventListener('blur', hide);
+      input.addEventListener('keydown', function (event) {
+        if (hooks.enabled && !hooks.enabled()) { return; }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (panel.hidden) { open(); return; }
+          highlight(active + (event.key === 'ArrowDown' ? 1 : -1));
+        } else if (event.key === 'Enter' && panel && !panel.hidden) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          var items = optionButtons();
+          if (active >= 0 && items[active]) {
+            var value = items[active].textContent;
+            hide();
+            hooks.choose(value);
+          } else {
+            hide();
+          }
+        } else if (event.key === 'Escape' && panel && !panel.hidden) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          hide();
+        }
+      });
+      return {
+        hide: hide,
+        repaint: function () { if (panel && !panel.hidden) { paint(); } },
+        isOpen: function () { return !!(panel && !panel.hidden); }
+      };
+    }
+
+    var sourcePicker = bindPicker(sourceInput, sourcePanel, {
+      enabled: function () { return !mqSource; },
+      prefetch: function () {
+        var table = currentTableValue();
+        if (table) { ensureColumns(table); }
+      },
+      render: function () {
+        var table = currentTableValue();
+        if (!table) {
+          return { items: [], emptyKey: 'redis.projection.fieldMappingsColumnsChooseTable' };
+        }
+        var key = table.toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(columnCache, key)) {
+          ensureColumns(table);
+          return { items: [], emptyKey: 'redis.projection.fieldMappingsColumnsLoading' };
+        }
+        var columns = columnCache[key];
+        if (!Array.isArray(columns) || !columns.length) {
+          return { items: [], emptyKey: 'redis.projection.fieldMappingsColumnsEmpty' };
+        }
+        var matches = columns.filter(function (col) {
+          return matchesQuery(col, sourceInput.value || '');
+        });
+        return {
+          items: matches,
+          emptyKey: 'redis.projection.fieldMappingsColumnsNoMatch'
+        };
+      },
+      choose: function (value) {
+        sourceInput.value = value;
+        sourcePicker.hide();
+        targetInput.focus();
+      }
+    });
+
+    var tablePicker = bindPicker(tableInput, tablePanel, {
+      render: function () {
+        if (!tableNames.length) {
+          return { items: [], emptyKey: 'redis.projection.fieldMappingsTablesEmpty' };
+        }
+        var matches = tableNames.filter(function (name) {
+          return matchesQuery(name, tableInput.value);
+        });
+        return {
+          items: matches,
+          emptyKey: 'redis.projection.fieldMappingsTablesNoMatch'
+        };
+      },
+      choose: function (value) {
+        var previous = currentTableValue();
+        tableInput.value = value;
+        tablePicker.hide();
+        if (previous.toLowerCase() !== value.toLowerCase()) {
+          sourceInput.value = '';
+          sourcePicker.hide();
+        }
+        ensureColumns(value);
+        sourceInput.focus();
+      }
+    });
+    tableInput.addEventListener('change', function () {
+      if (currentTableValue()) { ensureColumns(currentTableValue()); }
+      if (sourcePicker.isOpen()) { sourcePicker.repaint(); }
+    });
+
+    function commitMapping(table, source, target) {
       var existingTable = findKey(data, table);
       var tableKey = existingTable || table;
       if (!data[tableKey]) { data[tableKey] = {}; }
@@ -2112,13 +2350,52 @@
           showError('error.project.redis.fieldMapping.conflict');
           return;
         }
-        var sourceKey = source;
-        data[tableKey][sourceKey] = target;
+        data[tableKey][source] = target;
       }
       sourceInput.value = '';
       targetInput.value = '';
       commit();
       sourceInput.focus();
+    }
+
+    var adding = false;
+    function addMapping() {
+      if (adding) { return; }
+      clearError();
+      var table = currentTableValue();
+      var source = (sourceInput.value || '').trim();
+      var target = (targetInput.value || '').trim();
+      if (!table || !source || !target
+          || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(target)) {
+        showError('error.project.redis.fieldMapping.invalid');
+        return;
+      }
+      if (mqSource || !columnsUrl) {
+        commitMapping(table, source, target);
+        return;
+      }
+      adding = true;
+      addBtn.disabled = true;
+      ensureColumns(table).then(function (columns) {
+        adding = false;
+        addBtn.disabled = false;
+        if (Array.isArray(columns)) {
+          var match = null;
+          for (var i = 0; i < columns.length; i++) {
+            if (String(columns[i]).toLowerCase() === source.toLowerCase()) {
+              match = String(columns[i]);
+              break;
+            }
+          }
+          if (!match) {
+            showError('error.project.redis.fieldMapping.unknownColumn');
+            sourceInput.focus();
+            return;
+          }
+          source = match;
+        }
+        commitMapping(table, source, target);
+      });
     }
 
     addBtn.addEventListener('click', addMapping);
