@@ -1979,6 +1979,170 @@
   /* 取数脚本：选中 .sql 文件后把内容填进文本框。文件本身不随表单提交 ——
      表单是普通 urlencoded POST，服务端不会按 multipart 解析。 */
 
+  /**
+   * Redis 字段映射弹窗：维护隐藏 JSON 字段（表 -> 源列 -> 目标字段）。
+   * 不引入任意脚本/模板，只做声明式表名、源列、JavaBean 字段名三列的增删；
+   * 提交仍走主配置表单，服务端再统一做冲突与契约校验。
+   */
+  function bindRedisFieldMappings(modal) {
+    var hidden = document.getElementById('redisFieldMappingsJson');
+    if (!modal || !hidden) { return; }
+    var tableInput = modal.querySelector('#redisMappingTable');
+    var sourceInput = modal.querySelector('#redisMappingSource');
+    var targetInput = modal.querySelector('#redisMappingTarget');
+    var addBtn = modal.querySelector('[data-role="redis-mapping-add"]');
+    var rowsBody = modal.querySelector('[data-role="redis-mapping-rows"]');
+    var empty = modal.querySelector('[data-role="redis-mapping-empty"]');
+    var errorBox = modal.querySelector('[data-role="redis-mapping-error"]');
+    var summary = document.querySelector('[data-role="redis-field-mapping-summary"]');
+    if (!tableInput || !sourceInput || !targetInput || !addBtn || !rowsBody) { return; }
+
+    var data = {};
+    try {
+      var parsed = JSON.parse(hidden.value || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        Object.keys(parsed).forEach(function (table) {
+          var inner = parsed[table];
+          if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+            var clean = {};
+            Object.keys(inner).forEach(function (source) {
+              if (typeof inner[source] === 'string' && inner[source].trim()) {
+                clean[source] = inner[source].trim();
+              }
+            });
+            if (Object.keys(clean).length) { data[table] = clean; }
+          }
+        });
+      }
+    } catch (ignored) { data = {}; }
+
+    function showError(key) {
+      if (!errorBox) { return; }
+      errorBox.textContent = t(key);
+      errorBox.classList.remove('is-hidden');
+    }
+    function clearError() {
+      if (!errorBox) { return; }
+      errorBox.textContent = '';
+      errorBox.classList.add('is-hidden');
+    }
+    function findKey(map, wanted) {
+      var lower = wanted.toLowerCase();
+      var keys = Object.keys(map || {});
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i].toLowerCase() === lower) { return keys[i]; }
+      }
+      return null;
+    }
+    function countMappings() {
+      var n = 0;
+      Object.keys(data).forEach(function (table) {
+        n += Object.keys(data[table] || {}).length;
+      });
+      return n;
+    }
+    function updateSummary() {
+      var n = countMappings();
+      if (summary) {
+        var template = summary.getAttribute('data-template') || '{0}';
+        summary.textContent = template.replace('{0}', String(n));
+      }
+    }
+    function commit() {
+      Object.keys(data).forEach(function (table) {
+        if (!Object.keys(data[table] || {}).length) { delete data[table]; }
+      });
+      hidden.value = JSON.stringify(data);
+      hidden.dispatchEvent(new Event('change', { bubbles: true }));
+      render();
+    }
+    function render() {
+      rowsBody.textContent = '';
+      var total = 0;
+      Object.keys(data).forEach(function (table) {
+        Object.keys(data[table] || {}).forEach(function (source) {
+          total++;
+          var tr = document.createElement('tr');
+          [table, source, data[table][source]].forEach(function (text) {
+            var td = document.createElement('td');
+            td.className = 'mono';
+            td.textContent = text;
+            tr.appendChild(td);
+          });
+          var actionTd = document.createElement('td');
+          var remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'btn btn-ghost btn-sm';
+          remove.setAttribute('data-role', 'redis-mapping-remove');
+          remove.setAttribute('data-table', table);
+          remove.setAttribute('data-source', source);
+          remove.textContent = t('redis.projection.fieldMappingsRemove');
+          actionTd.appendChild(remove);
+          tr.appendChild(actionTd);
+          rowsBody.appendChild(tr);
+        });
+      });
+      if (empty) { empty.classList.toggle('is-hidden', total > 0); }
+      updateSummary();
+    }
+    function addMapping() {
+      clearError();
+      var table = (tableInput.value || '').trim();
+      var source = (sourceInput.value || '').trim();
+      var target = (targetInput.value || '').trim();
+      if (!table || !source || !target
+          || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(target)) {
+        showError('error.project.redis.fieldMapping.invalid');
+        return;
+      }
+      var existingTable = findKey(data, table);
+      var tableKey = existingTable || table;
+      if (!data[tableKey]) { data[tableKey] = {}; }
+      var existingSource = findKey(data[tableKey], source);
+      if (existingSource) {
+        if (data[tableKey][existingSource] !== target) {
+          showError('error.project.redis.fieldMapping.conflict');
+          return;
+        }
+      } else {
+        var conflict = Object.keys(data[tableKey]).some(function (key) {
+          return data[tableKey][key].toLowerCase() === target.toLowerCase();
+        });
+        if (conflict) {
+          showError('error.project.redis.fieldMapping.conflict');
+          return;
+        }
+        var sourceKey = source;
+        data[tableKey][sourceKey] = target;
+      }
+      sourceInput.value = '';
+      targetInput.value = '';
+      commit();
+      sourceInput.focus();
+    }
+
+    addBtn.addEventListener('click', addMapping);
+    [tableInput, sourceInput, targetInput].forEach(function (input) {
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); addMapping(); }
+      });
+    });
+    rowsBody.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest
+          ? e.target.closest('[data-role="redis-mapping-remove"]') : null;
+      if (!btn) { return; }
+      var table = btn.getAttribute('data-table');
+      var source = btn.getAttribute('data-source');
+      var tableKey = findKey(data, table);
+      var sourceKey = tableKey ? findKey(data[tableKey], source) : null;
+      if (tableKey && sourceKey) {
+        delete data[tableKey][sourceKey];
+        commit();
+      }
+    });
+    render();
+  }
+
   /* ─── 注册到 window.Jync，供后续拆分文件与 app-init.js 引用 ─── */
   Jync.STALE_CONFIG_REFUSAL = STALE_CONFIG_REFUSAL;
   Jync.bindActionButton = bindActionButton;
@@ -2022,6 +2186,7 @@
   Jync.bindExternalScopeBackfill = bindExternalScopeBackfill;
   Jync.bindExternalBaselineReverify = bindExternalBaselineReverify;
   Jync.bindCopyText = bindCopyText;
+  Jync.bindRedisFieldMappings = bindRedisFieldMappings;
   Jync.LOG_CDC_STRATEGIES = LOG_CDC_STRATEGIES;
   Jync.isLogCdcStrategy = isLogCdcStrategy;
 })();

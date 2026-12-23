@@ -13,6 +13,8 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.RedisProjectionConfig;
+
 class RedisRowSerializerJsonTest {
 
     private final RedisRowSerializer serializer =
@@ -128,6 +130,56 @@ class RedisRowSerializerJsonTest {
         RedisRowSerializer expiring = new RedisRowSerializerJson(Set.of(), 1_048_576, 30);
 
         assertThat(expiring.upsert("k", row("id", 1)).ttlSeconds()).isEqualTo(30);
+    }
+
+
+    @Test
+    @DisplayName("field mappings and the naming strategy rename JSON keys, not values")
+    void fieldMappingRenamesKeys() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        projection.setFieldMappings(Map.of("orders", Map.of("status_code", "state")));
+        RedisRowSerializer mapped = new RedisRowSerializerJson(Set.of(), 1_048_576, 0,
+                RedisFieldNameResolver.forTable(projection, "orders"));
+
+        RedisMutation mutation = mapped.upsert("k", row(
+                "user_name", "alice", "status_code", "OPEN", "id", 1));
+
+        assertThat(mutation.jsonValue())
+                .isEqualTo("{\"userName\":\"alice\",\"state\":\"OPEN\",\"id\":1}");
+    }
+
+    @Test
+    @DisplayName("explicit mapping is ignored for an excluded source column")
+    void mappedExcludedColumnStaysOut() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldMappings(Map.of("orders", Map.of("secret_pin", "pin")));
+        RedisRowSerializer mapped = new RedisRowSerializerJson(Set.of("SECRET_PIN"),
+                1_048_576, 0, RedisFieldNameResolver.forTable(projection, "orders"));
+
+        assertThat(mapped.upsert("k", row("id", 1, "secret_pin", "1234")).jsonValue())
+                .isEqualTo("{\"id\":1}");
+    }
+
+    @Test
+    @DisplayName("two source columns collapsing onto one target skip the row")
+    void mappingCollisionSkipsRow() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        RedisRowSerializer mapped = new RedisRowSerializerJson(Set.of(), 1_048_576, 0,
+                RedisFieldNameResolver.forTable(projection, "orders"));
+
+        assertThat(mapped.upsert("k", row("user_name", "a", "userName", "b"))).isNull();
+    }
+
+
+    @Test
+    @DisplayName("default projection keeps case-distinct source columns unchanged")
+    void defaultNoMappingKeepsCaseDistinctColumns() {
+        RedisMutation mutation = serializer.upsert("k", row("userName", "a", "username", "b"));
+
+        assertThat(mutation.jsonValue())
+                .contains("\"userName\":\"a\"", "\"username\":\"b\"");
     }
 
     private static Map<String, Object> row(Object... pairs) {

@@ -24,6 +24,8 @@ import io.lettuce.core.cluster.RedisClusterClient;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * Keeps one reusable Lettuce connection per Redis target.
  *
@@ -34,6 +36,7 @@ import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
  * connection-wide; the contention it adds is irrelevant next to a per-transaction handshake.
  */
 @Component
+@Slf4j
 public class RedisClients implements AutoCloseable {
 
     private final CryptoUtil cryptoUtil;
@@ -54,14 +57,24 @@ public class RedisClients implements AutoCloseable {
         }
         Holder holder = cache.remove(targetId);
         if (holder != null) {
-            holder.close();
+            closeQuietly(holder, "evict target " + targetId);
         }
     }
 
     @Override
     public void close() {
-        cache.values().forEach(Holder::close);
+        for (Holder holder : cache.values()) {
+            closeQuietly(holder, "shutdown");
+        }
         cache.clear();
+    }
+
+    private static void closeQuietly(Holder holder, String reason) {
+        try {
+            holder.close();
+        } catch (RuntimeException e) {
+            log.warn("Could not close Redis client ({}): {}", reason, e.toString());
+        }
     }
 
     private Holder holder(RedisTarget target) {
@@ -75,7 +88,7 @@ public class RedisClients implements AutoCloseable {
                 return existing;
             }
             if (existing != null) {
-                existing.close();
+                closeQuietly(existing, "replace target " + target.getId());
             }
             return create(target);
         });
@@ -247,8 +260,24 @@ public class RedisClients implements AutoCloseable {
                     return;
                 }
                 closed = true;
-                connection.close();
-                closer.run();
+                RuntimeException failure = null;
+                try {
+                    connection.close();
+                } catch (RuntimeException e) {
+                    failure = e;
+                }
+                try {
+                    closer.run();
+                } catch (RuntimeException e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
+                if (failure != null) {
+                    throw failure;
+                }
             } finally {
                 lock.unlock();
             }

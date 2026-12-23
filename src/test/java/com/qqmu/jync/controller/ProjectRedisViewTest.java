@@ -100,6 +100,9 @@ class ProjectRedisViewTest {
         RedisProjectionConfig projection = new RedisProjectionConfig();
         projection.setKeyPrefix("jync:1:");
         projection.setValueFormat(RedisValueFormat.HASH);
+        projection.setFieldNamingStrategy(
+                com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        projection.setFieldMappings(Map.of("orders", Map.of("user_name", "userName")));
         projection.setTtlSeconds(3600);
         config.setRedisProjection(projection);
         when(projectService.loadConfig(project)).thenReturn(config);
@@ -137,6 +140,10 @@ class ProjectRedisViewTest {
         assertThat(page).contains("name=\"keyPrefix\"");
         assertThat(page).contains("value=\"jync:1:\"");
         assertThat(page).contains("name=\"valueFormat\"");
+        assertThat(page).contains("name=\"fieldNamingStrategy\"");
+        assertThat(page).contains("value=\"SNAKE_TO_CAMEL\"");
+        assertThat(page).contains("name=\"fieldMappingsJson\"");
+        assertThat(page).contains("userName");
         assertThat(page).contains("name=\"ttlSeconds\"");
         assertThat(page).contains("cache-1");
         assertThat(page).contains("redis-1.local:6379");
@@ -260,4 +267,77 @@ class ProjectRedisViewTest {
         assertThat(page).contains("value=\"POLLING\"");
         assertThat(page).contains("name=\"syncStructure\"");
     }
+    @Test
+    void savingRedisFieldMappingsPersistsStrategyAndMapping() throws Exception {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("cache-proj");
+        project.setSourceDbId(2L);
+        project.setTargetKind(SyncTargetKind.REDIS);
+        project.setTargetRedisId(9L);
+        project.setEnabled(false);
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+
+        SyncConfig stored = new SyncConfig();
+        stored.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        stored.setRedisProjection(RedisProjectionConfig.defaultFor(1L));
+        when(projectService.loadConfig(project)).thenReturn(stored);
+
+        mvc.perform(post("/projects/1/config").with(asAdmin()).with(csrf())
+                        .param("tables", "orders")
+                        .param("objectSelectionExplicit", "true")
+                        .param("captureStrategy", "BINLOG_CDC")
+                        .param("fieldNamingStrategy", "SNAKE_TO_CAMEL")
+                        .param("fieldMappingsJson",
+                                "{\"orders\":{\"user_name\":\"userName\"}}"))
+                .andExpect(status().is3xxRedirection());
+
+        org.mockito.ArgumentCaptor<SyncConfig> captor =
+                org.mockito.ArgumentCaptor.forClass(SyncConfig.class);
+        verify(projectService).saveConfig(eq(1L), captor.capture(), eq("BINLOG_CDC"), any());
+        RedisProjectionConfig saved = captor.getValue().getRedisProjection();
+        assertThat(saved.getFieldNamingStrategy())
+                .isEqualTo(com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy
+                        .SNAKE_TO_CAMEL);
+        assertThat(saved.getFieldMappings().get("orders"))
+                .containsEntry("user_name", "userName");
+    }
+
+    @Test
+    void aPartialSaveKeepsStoredRedisFieldMappings() throws Exception {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("cache-proj");
+        project.setSourceDbId(2L);
+        project.setTargetKind(SyncTargetKind.REDIS);
+        project.setTargetRedisId(9L);
+        project.setEnabled(false);
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+
+        SyncConfig stored = new SyncConfig();
+        stored.setCaptureStrategy(CaptureStrategy.BINLOG_CDC);
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldNamingStrategy(
+                com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        projection.setFieldMappings(Map.of("orders", Map.of("user_name", "userName")));
+        stored.setRedisProjection(projection);
+        when(projectService.loadConfig(project)).thenReturn(stored);
+
+        mvc.perform(post("/projects/1/config").with(asAdmin()).with(csrf())
+                        .param("tables", "orders")
+                        .param("objectSelectionExplicit", "true")
+                        .param("captureStrategy", "BINLOG_CDC"))
+                .andExpect(status().is3xxRedirection());
+
+        org.mockito.ArgumentCaptor<SyncConfig> captor =
+                org.mockito.ArgumentCaptor.forClass(SyncConfig.class);
+        verify(projectService).saveConfig(eq(1L), captor.capture(), eq("BINLOG_CDC"), any());
+        RedisProjectionConfig saved = captor.getValue().getRedisProjection();
+        assertThat(saved.getFieldNamingStrategy())
+                .isEqualTo(com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy
+                        .SNAKE_TO_CAMEL);
+        assertThat(saved.getFieldMappings().get("orders"))
+                .containsEntry("user_name", "userName");
+    }
+
 }

@@ -81,7 +81,6 @@ public class RedisBaselineService {
         RedisProjectionConfig projection = requireProjection(ctx);
         RedisTarget target = requireTarget(project);
         RedisKeyBuilder keys = new RedisKeyBuilder(projection.getKeyPrefix());
-        RedisRowSerializer serializer = serializer(projection);
         int pageSize = ctx.getBatchSize() > 0 ? ctx.getBatchSize() : DEFAULT_PAGE_SIZE;
         long startedAt = System.currentTimeMillis();
 
@@ -103,7 +102,7 @@ public class RedisBaselineService {
                             table.getName(), projectId);
                     continue;
                 }
-                written += projectTable(ctx, conn, target, table, keys, serializer, pageSize,
+                written += projectTable(ctx, conn, target, table, keys, projection, pageSize,
                         lockRenewer);
                 projected++;
             }
@@ -132,9 +131,10 @@ public class RedisBaselineService {
 
     private long projectTable(SyncContext ctx, Connection conn, RedisTarget target,
                               TableMeta table, RedisKeyBuilder keys,
-                              RedisRowSerializer serializer, int pageSize,
+                              RedisProjectionConfig projection, int pageSize,
                               BooleanSupplier lockRenewer) throws SQLException {
         String sourceName = table.getName();
+        RedisRowSerializer serializer = RedisRowSerializers.forTable(projection, sourceName);
         String targetName = ctx.getConfig().explicitTargetTableName(sourceName);
         List<String> pkColumns = table.getPrimaryKeys();
         List<String> pkTypeNames = new ArrayList<>(pkColumns.size());
@@ -144,86 +144,108 @@ public class RedisBaselineService {
         ColumnCleanser cleanser = ColumnCleanser.forTable(ctx.getConfig(), sourceName);
         List<Object> lastPk = null;
         long written = 0;
+        SkipSummary skips = new SkipSummary();
 
-        while (true) {
-            List<Object> params = new ArrayList<>();
-            String sql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
-                    sourceName, pkColumns, lastPk, null, null, null, pageSize, params,
-                    pkTypeNames);
-            List<RedisMutation> page = new ArrayList<>(pageSize);
-            List<Object> lastRawKey = null;
-            int rowsRead = 0;
+        try {
+            while (true) {
+                List<Object> params = new ArrayList<>();
+                String sql = KeysetChunker.pageSql(ctx.getSourceDialect(), ctx.getSourceSchema(),
+                        sourceName, pkColumns, lastPk, null, null, null, pageSize, params,
+                        pkTypeNames);
+                List<RedisMutation> page = new ArrayList<>(pageSize);
+                List<Object> lastRawKey = null;
+                int rowsRead = 0;
 
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                for (int i = 0; i < params.size(); i++) {
-                    JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
-                }
-                try (ResultSet rs = ps.executeQuery()) {
-                    ResultSetMetaData md = rs.getMetaData();
-                    List<String> columns = JdbcRowMapper.columnNames(md);
-                    List<Integer> types = JdbcRowMapper.columnTypes(md);
-                    List<String> typeNames = JdbcRowMapper.columnTypeNames(md);
-                    JdbcRowMapper.RowReader reader = JdbcRowMapper.reader(
-                            columns, types, typeNames, ctx.effectiveSourceType());
-                    while (rs.next()) {
-                        Map<String, Object> row = reader.read(rs);
-                        // The next page's keyset predicate binds against the RAW source keys,
-                        // so the boundary is captured before the cleanser rewrites them. A
-                        // rule on a key column (LOWER on an uppercase key, say) otherwise
-                        // advances the cursor to a value the source ordering never reaches,
-                        // silently skipping every remaining row.
-                        lastRawKey = keyValues(pkColumns, row);
-                        cleanser.apply(row);
-                        rowsRead++;
-                        RedisMutation mutation = mutation(keys, serializer, targetName,
-                                pkColumns, row);
-                        if (mutation != null) {
-                            page.add(mutation);
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    for (int i = 0; i < params.size(); i++) {
+                        JdbcRowMapper.bindParameter(ps, i + 1, params.get(i), ctx.getSourceDialect());
+                    }
+                    try (ResultSet rs = ps.executeQuery()) {
+                        ResultSetMetaData md = rs.getMetaData();
+                        List<String> columns = JdbcRowMapper.columnNames(md);
+                        List<Integer> types = JdbcRowMapper.columnTypes(md);
+                        List<String> typeNames = JdbcRowMapper.columnTypeNames(md);
+                        JdbcRowMapper.RowReader reader = JdbcRowMapper.reader(
+                                columns, types, typeNames, ctx.effectiveSourceType());
+                        while (rs.next()) {
+                            Map<String, Object> row = reader.read(rs);
+                            // The next page's keyset predicate binds against the RAW source keys,
+                            // so the boundary is captured before the cleanser rewrites them. A
+                            // rule on a key column (LOWER on an uppercase key, say) otherwise
+                            // advances the cursor to a value the source ordering never reaches,
+                            // silently skipping every remaining row.
+                            lastRawKey = keyValues(pkColumns, row);
+                            cleanser.apply(row);
+                            rowsRead++;
+                            RedisMutation mutation = mutation(keys, serializer, targetName,
+                                    pkColumns, row, skips);
+                            if (mutation != null) {
+                                page.add(mutation);
+                            }
                         }
                     }
                 }
-            }
 
-            if (!page.isEmpty()) {
-                writer.apply(target, page);
-                written += page.size();
+                if (!page.isEmpty()) {
+                    writer.apply(target, page);
+                    written += page.size();
+                }
+                if (rowsRead < pageSize) {
+                    return written;
+                }
+                // A full page: the next one starts after its last row's raw key. A row skipped
+                // above still advances the cursor, or the page would be read again forever.
+                lastPk = lastRawKey;
+                if (!lockRenewer.getAsBoolean()) {
+                    throw new LockLostException("Redis baseline of project "
+                            + ctx.getProject().getId() + " lost its lease mid-copy; it stays not-done"
+                            + " and the instance that took over reruns it");
+                }
             }
-            if (rowsRead < pageSize) {
-                return written;
-            }
-            // A full page: the next one starts after its last row's raw key. A row skipped
-            // above still advances the cursor, or the page would be read again forever.
-            lastPk = lastRawKey;
-            if (!lockRenewer.getAsBoolean()) {
-                throw new LockLostException("Redis baseline of project "
-                        + ctx.getProject().getId() + " lost its lease mid-copy; it stays not-done"
-                        + " and the instance that took over reruns it");
+        } finally {
+            if (skips.count > 0) {
+                log.warn("Redis baseline for table {} skipped {} row(s): {}",
+                        sourceName, skips.count, skips.firstReason);
             }
         }
     }
 
     private static RedisMutation mutation(RedisKeyBuilder keys, RedisRowSerializer serializer,
                                           String table, List<String> pkColumns,
-                                          Map<String, Object> row) {
+                                          Map<String, Object> row, SkipSummary skips) {
         String key;
         try {
             key = keys.key(table, pkColumns, row);
         } catch (IllegalArgumentException e) {
-            log.warn("Skipping a row in the Redis baseline: {}", e.getMessage());
+            skips.record(e.getMessage());
             return null;
         }
         RedisMutation mutation;
         try {
             mutation = serializer.upsert(key, row);
         } catch (RuntimeException e) {
-            log.warn("Skipping row {} in the Redis baseline: {}", key, e.getMessage());
+            skips.record("row " + key + ": "
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
             return null;
         }
         if (mutation == null) {
-            log.warn("Skipping row {} in the Redis baseline: its value could not be projected"
-                    + " within the configured limits", key);
+            skips.record("row " + key + ": value could not be projected"
+                    + " (field mapping conflict, unsupported type or size limit)");
         }
         return mutation;
+    }
+
+    /** Per-table skip tally; one summary warning instead of one line per skipped row. */
+    private static final class SkipSummary {
+        long count;
+        String firstReason;
+
+        void record(String reason) {
+            count++;
+            if (firstReason == null) {
+                firstReason = reason;
+            }
+        }
     }
 
     private static List<Object> keyValues(List<String> pkColumns, Map<String, Object> row) {
@@ -255,14 +277,6 @@ public class RedisBaselineService {
             return List.of();
         }
         return meta.getTables();
-    }
-
-    private static RedisRowSerializer serializer(RedisProjectionConfig projection) {
-        return projection.getValueFormat() == RedisValueFormat.HASH
-                ? new RedisRowSerializerHash(projection.getExcludedColumns(),
-                        projection.getMaxValueBytes(), projection.getTtlSeconds())
-                : new RedisRowSerializerJson(projection.getExcludedColumns(),
-                        projection.getMaxValueBytes(), projection.getTtlSeconds());
     }
 
     private RedisTarget requireTarget(Project project) {

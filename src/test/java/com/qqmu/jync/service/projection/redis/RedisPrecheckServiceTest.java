@@ -612,4 +612,38 @@ class RedisPrecheckServiceTest {
         assertThat(service().precheck(project, target, config).stream()
                 .anyMatch(c -> c.severity() == PrecheckReport.Severity.ERROR)).isTrue();
     }
+    @Test
+    void fieldMappingChecksCoverValidUnknownAndCollidingMappings() {
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        PrecheckReport.Check ok = check(checks(), "redis.fieldMappings");
+        assertThat(ok.severity()).isEqualTo(PrecheckReport.Severity.OK);
+
+        projection.setFieldMappings(Map.of("ORDERS", Map.of("MISSING_COL", "missingCol")));
+        PrecheckReport.Check unknown = check(checks(), "redis.fieldMappings");
+        assertThat(unknown.severity()).isEqualTo(PrecheckReport.Severity.WARN);
+        assertThat(unknown.detail()).contains("MISSING_COL");
+
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.NONE);
+        projection.setFieldMappings(Map.of("ORDERS", Map.of("ID", "NAME")));
+        PrecheckReport.Check conflict = check(checks(), "redis.fieldMappings");
+        assertThat(conflict.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(conflict.detail()).contains("NAME");
+    }
+
+    @Test
+    void namingStrategyResultMustBeAJavaIdentifier() throws Exception {
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        TableMeta table = orders(true);
+        table.setColumns(List.of(
+                column("ID", Types.INTEGER, "INT"),
+                column("FULL NAME", Types.VARCHAR, "VARCHAR")));
+        sourceWith(table);
+
+        PrecheckReport.Check check = check(checks(), "redis.fieldMappings");
+
+        assertThat(check.severity()).isEqualTo(PrecheckReport.Severity.ERROR);
+        assertThat(check.messageKey()).isEqualTo("precheck.redis.fieldMappings.invalidTarget");
+        assertThat(check.detail()).contains("FULL NAME");
+    }
+
 }

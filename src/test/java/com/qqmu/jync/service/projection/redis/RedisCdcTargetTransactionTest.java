@@ -312,6 +312,32 @@ class RedisCdcTargetTransactionTest {
 
     // —— helpers ——
 
+
+    @Test
+    void aRunScopedSerializerCacheIsReusedAcrossTransactions() {
+        java.util.Map<String, RedisRowSerializer> shared =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        RedisCdcTargetTransaction first = new RedisCdcTargetTransaction(context(), target,
+                writer, stats, new java.util.concurrent.ConcurrentHashMap<>(),
+                new java.util.concurrent.ConcurrentHashMap<>(),
+                new java.util.concurrent.ConcurrentHashMap<>(), shared);
+        first.applyUpserts(binding("id", "name"), List.of(row("id", 1L, "name", "a")));
+        first.commit();
+        first.close();
+        RedisRowSerializer cached = shared.get("orders");
+        assertThat(cached).isNotNull();
+
+        RedisCdcTargetTransaction second = new RedisCdcTargetTransaction(context(), target,
+                writer, stats, new java.util.concurrent.ConcurrentHashMap<>(),
+                new java.util.concurrent.ConcurrentHashMap<>(),
+                new java.util.concurrent.ConcurrentHashMap<>(), shared);
+        second.applyUpserts(binding("id", "name"), List.of(row("id", 2L, "name", "b")));
+        second.commit();
+        second.close();
+
+        assertThat(shared.get("orders")).isSameAs(cached);
+    }
+
     private RedisCdcTargetTransaction transaction() {
         return new RedisCdcTargetTransaction(context(), targetService, writer, stats);
     }
@@ -356,4 +382,19 @@ class RedisCdcTargetTransactionTest {
         }
         return row;
     }
+    @Test
+    void fieldMappingsRenameCdcFieldsBeforeSerialization() {
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        projection.setFieldMappings(java.util.Map.of("orders",
+                java.util.Map.of("status_code", "state")));
+        RedisCdcTargetTransaction tx = transaction();
+
+        tx.applyUpserts(binding("id", "user_name", "status_code"),
+                List.of(row("id", 1L, "user_name", "alice", "status_code", "OPEN")));
+        tx.commit();
+
+        assertThat(captureMutations(1).get(0).jsonValue())
+                .isEqualTo("{\"id\":1,\"userName\":\"alice\",\"state\":\"OPEN\"}");
+    }
+
 }

@@ -65,12 +65,17 @@ import com.qqmu.jync.service.cdc.CdcProbeResult;
 import com.qqmu.jync.service.cdc.CdcReconnectBackoff;
 import com.qqmu.jync.service.cdc.CdcRuntimeStats;
 import com.qqmu.jync.service.cdc.PgLogicalCdcConsumer;
+import com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy;
+import com.qqmu.jync.service.projection.redis.RedisProjectionPolicy;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
 import com.qqmu.jync.service.projection.redis.RedisValueFormat;
 import com.qqmu.jync.service.task.FullLoadCapacity;
 import com.qqmu.jync.util.MetadataStoreEndpoint;
 
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Server-rendered project management and configuration. */
 @Controller
@@ -89,6 +94,10 @@ public class ProjectController {
 
     /** Project names cap at 128 in the service; a clone's suffix must not push past it. */
     private static final int PROJECT_NAME_MAX_LENGTH = 128;
+
+    /** Parses the modal's hidden JSON field mapping payload (no special mapper settings). */
+    private static final ObjectMapper FIELD_MAPPING_JSON = JsonMapper
+            .builderWithJackson2Defaults().build();
 
     private final ProjectService projectService;
     private final DatabaseConfigService databaseConfigService;
@@ -556,16 +565,18 @@ public class ProjectController {
         model.addAttribute("mqType", project.getSourceKindOrDefault().name()
                 .equals("ROCKETMQ") ? "ROCKETMQ" : "KAFKA");
         String targetName = null;
+        RedisTarget redisTarget = null;
         if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
-            targetName = project.getTargetRedisId() == null ? null
-                    : redisTargetService.find(project.getTargetRedisId())
-                            .map(com.qqmu.jync.model.RedisTarget::getName).orElse(null);
+            redisTarget = project.getTargetRedisId() == null ? null
+                    : redisTargetService.find(project.getTargetRedisId()).orElse(null);
+            targetName = redisTarget == null ? null : redisTarget.getName();
         } else if (project.getTargetDbId() != null) {
             targetName = databaseConfigService.findById(project.getTargetDbId())
                     .map(DatabaseConfig::getName).orElse(null);
         }
         model.addAttribute("targetName", targetName);
         model.addAttribute("targetKindLabel", project.getTargetKindOrDefault().name());
+        addRedisProjectionView(project, config, model, redisTarget, masked);
         model.addAttribute("task", projectService.findTask(project.getId()).orElse(null));
         model.addAttribute("running", projectService.isRunning(project));
         model.addAttribute("startBlockedMessage", startBlockedMessage(project, config));
@@ -579,6 +590,43 @@ public class ProjectController {
         model.addAttribute("sourceOffsets", kafka && kafkaSourceManager != null
                 ? kafkaSourceManager.offsets(project.getId()) : java.util.List.of());
         return "kafka-source-project";
+    }
+
+    /**
+     * Shared view model for the Redis projection card: used by the JDBC-source detail page and
+     * the focused MQ-source page (both can target Redis). The modal's hidden JSON value is
+     * serialized here so the browser never has to parse Java's Map.toString().
+     */
+    private void addRedisProjectionView(Project project, SyncConfig config, Model model,
+                                        RedisTarget redisTarget, boolean masked) {
+        boolean isRedisTarget = project.getTargetKindOrDefault() == SyncTargetKind.REDIS;
+        model.addAttribute("isRedisTarget", isRedisTarget);
+        model.addAttribute("redisTarget", redisTarget);
+        model.addAttribute("redisTargetDisplay", redisTarget == null ? null
+                : redisTarget.getName() + " · " + (masked
+                        ? com.qqmu.jync.util.ConnectionMask.address(
+                                redisTarget.getHost(), redisTarget.getPort())
+                        : redisTarget.getHost() + ":" + redisTarget.getPort()));
+        String mappingsJson = "{}";
+        int mappingCount = 0;
+        if (isRedisTarget && config.getRedisProjection() != null
+                && config.getRedisProjection().getFieldMappings() != null) {
+            try {
+                mappingsJson = FIELD_MAPPING_JSON.writeValueAsString(
+                        config.getRedisProjection().getFieldMappings());
+            } catch (RuntimeException e) {
+                log.warn("Could not serialize Redis field mappings for project {}: {}",
+                        project.getId(), e.toString());
+            }
+            for (Map<String, String> mappings
+                    : config.getRedisProjection().getFieldMappings().values()) {
+                if (mappings != null) {
+                    mappingCount += mappings.size();
+                }
+            }
+        }
+        model.addAttribute("redisFieldMappingsJson", mappingsJson);
+        model.addAttribute("redisFieldMappingCount", mappingCount);
     }
 
     /** Non-destructive precheck; renders its findings on the same page. */
@@ -608,6 +656,21 @@ public class ProjectController {
             config.setKafkaSourceOffsetReset(reset == null ? null
                     : reset.toUpperCase(java.util.Locale.ROOT));
             config.setKafkaSourceTags(trimToNull(form.getKafkaSourceTags()));
+            if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+                String invalidProjection = applyRedisProjection(form, config, project.getId());
+                if (invalidProjection != null) {
+                    model.addAttribute("precheckError", localize(invalidProjection));
+                    return kafkaSourceDetail(project, config, model);
+                }
+                if (config.getRedisProjection() != null) {
+                    // Match the save path so a blank prefix or one without the trailing
+                    // colon is judged as the normalized namespace it will become.
+                    config.getRedisProjection().setKeyPrefix(
+                            RedisProjectionPolicy.normalizePrefix(
+                                    config.getRedisProjection().getKeyPrefix(),
+                                    project.getId()));
+                }
+            }
         }
         if (kafkaSourcePrecheck != null) {
             try {
@@ -989,23 +1052,17 @@ public class ProjectController {
         // id is resolved here rather than in the template so a stale id cannot 500 the page.
         boolean isRedisTarget = project.getTargetKindOrDefault() == SyncTargetKind.REDIS;
         boolean isKafkaTarget = project.getTargetKindOrDefault() == SyncTargetKind.KAFKA;
-        model.addAttribute("isRedisTarget", isRedisTarget);
         model.addAttribute("isKafkaTarget", isKafkaTarget);
         RedisTarget redisTarget = isRedisTarget && project.getTargetRedisId() != null
                 ? redisTargetService.find(project.getTargetRedisId()).orElse(null)
                 : null;
-        model.addAttribute("redisTarget", redisTarget);
         com.qqmu.jync.model.KafkaTarget kafkaTarget = isKafkaTarget
                 && project.getTargetKafkaId() != null && kafkaTargetService != null
                 ? kafkaTargetService.find(project.getTargetKafkaId()).orElse(null) : null;
         model.addAttribute("kafkaTarget", kafkaTarget);
         // 详情页同样遵守安全加固：viewer 在任何档位下都不应看到目标端真实地址。
         boolean masked = maskEndpoints();
-        model.addAttribute("redisTargetDisplay", redisTarget == null ? null
-                : redisTarget.getName() + " · " + (masked
-                        ? com.qqmu.jync.util.ConnectionMask.address(
-                                redisTarget.getHost(), redisTarget.getPort())
-                        : redisTarget.getHost() + ":" + redisTarget.getPort()));
+        addRedisProjectionView(project, config, model, redisTarget, masked);
         model.addAttribute("kafkaTargetBootstrap", kafkaTarget == null ? null
                 : (masked ? com.qqmu.jync.util.ConnectionMask.bootstrapServers(
                         kafkaTarget.getBootstrapServers())
@@ -2162,6 +2219,12 @@ public class ProjectController {
                 config.setKafkaSourceOffsetReset(reset == null ? null
                         : reset.toUpperCase(java.util.Locale.ROOT));
                 config.setKafkaSourceTags(trimToNull(form.getKafkaSourceTags()));
+                if (project.getTargetKindOrDefault() == SyncTargetKind.REDIS) {
+                    String invalidProjection = applyRedisProjection(form, config, project.getId());
+                    if (invalidProjection != null) {
+                        return ConfigSaveOutcome.error(invalidProjection);
+                    }
+                }
                 projectService.saveConfig(id, config, null, AccessGuard.current());
                 return new ConfigSaveOutcome(null, "msg.config.saved", false,
                         noSyncWorkMessage(project, config));
@@ -2387,6 +2450,32 @@ public class ProjectController {
                 projection.setValueFormat(RedisValueFormat.valueOf(form.getValueFormat().trim()));
             } catch (IllegalArgumentException e) {
                 return "error.project.redis.valueFormat.invalid";
+            }
+        }
+        if (form.getFieldNamingStrategy() != null) {
+            String rawStrategy = form.getFieldNamingStrategy().trim();
+            try {
+                projection.setFieldNamingStrategy(rawStrategy.isEmpty()
+                        ? RedisFieldNamingStrategy.NONE
+                        : RedisFieldNamingStrategy.valueOf(
+                                rawStrategy.toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+                return "error.project.redis.fieldNaming.invalid";
+            }
+        }
+        if (form.getFieldMappingsJson() != null) {
+            String rawMappings = form.getFieldMappingsJson().trim();
+            if (rawMappings.isEmpty()) {
+                projection.setFieldMappings(new LinkedHashMap<>());
+            } else {
+                try {
+                    Map<String, Map<String, String>> parsed = FIELD_MAPPING_JSON.readValue(
+                            rawMappings, new TypeReference<Map<String, Map<String, String>>>() {});
+                    projection.setFieldMappings(parsed == null
+                            ? new LinkedHashMap<>() : parsed);
+                } catch (RuntimeException e) {
+                    return "error.project.redis.fieldMapping.invalid";
+                }
             }
         }
         if (form.getTtlSeconds() != null) {

@@ -87,6 +87,8 @@
     <th:block th:replace="~{project-detail/column-rules :: card}"/>
     <th:block th:if="${!isKafkaTarget}"
               th:replace="~{project-detail/progress :: block}"/>
+    <th:block th:if="${isRedisTarget}"
+              th:replace="~{project-detail/redis-projection :: modal}"/>
     <th:block th:replace="~{project-detail/precheck :: modal}"/>
     <th:block th:replace="~{project-detail/external-baseline :: modal}"/>
     <th:block th:if="${!cdcActive and !isRedisTarget and !isKafkaTarget}"

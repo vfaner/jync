@@ -40,6 +40,37 @@
         </div>
 
         <div class="field">
+            <label for="fieldNamingStrategy" th:text="#{redis.projection.fieldNaming}">Field naming</label>
+            <select class="select" id="fieldNamingStrategy" name="fieldNamingStrategy">
+                <option value="NONE"
+                        th:selected="${projection == null or projection.fieldNamingStrategy == null or projection.fieldNamingStrategy.name() == 'NONE'}"
+                        th:text="#{redis.projection.fieldNaming.none}">Keep source column names</option>
+                <option value="SNAKE_TO_CAMEL"
+                        th:selected="${projection != null and projection.fieldNamingStrategy != null and projection.fieldNamingStrategy.name() == 'SNAKE_TO_CAMEL'}"
+                        th:text="#{redis.projection.fieldNaming.snakeToCamel}">snake_case to camelCase</option>
+            </select>
+            <div class="help" th:text="#{redis.projection.fieldNamingHelp}">help</div>
+        </div>
+
+        <div class="field">
+            <label th:text="#{redis.projection.fieldMappings}">Field mapping</label>
+            <input type="hidden" id="redisFieldMappingsJson" name="fieldMappingsJson"
+                   th:value="${redisFieldMappingsJson != null ? redisFieldMappingsJson : '{}'}">
+            <div class="help" th:text="#{redis.projection.fieldMappingsHelp}">help</div>
+            <div class="help" th:if="${isKafkaSource}"
+                 th:text="#{redis.projection.mqMappingHint}">MQ source note</div>
+            <div class="field-mapping-actions">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-open-modal="redis-field-mapping-modal"
+                        data-role="redis-field-mapping-open"
+                        th:text="#{redis.projection.fieldMappingsOpen}">Configure field mapping</button>
+                <span class="small muted" data-role="redis-field-mapping-summary"
+                      th:attr="data-template=#{redis.projection.fieldMappingsSummary}"
+                      th:text="#{redis.projection.fieldMappingsSummary(${redisFieldMappingCount != null ? redisFieldMappingCount : 0})}">0 field mappings</span>
+            </div>
+        </div>
+
+        <div class="field">
             <label for="ttlSeconds" th:text="#{redis.projection.ttl}">TTL (seconds)</label>
             <input type="number" class="input" id="ttlSeconds" name="ttlSeconds" min="0"
                    th:value="${projection != null ? projection.ttlSeconds : 0}">
@@ -70,5 +101,73 @@
         <div class="help" th:text="#{redis.projection.limitsHelp}">help</div>
     </div>
 </div>
+
+<th:block th:fragment="modal" th:remove="tag">
+<div class="modal" id="redis-field-mapping-modal" aria-hidden="true" role="dialog"
+     aria-modal="true" data-role="redis-mapping-modal"
+     th:if="${access != null and access.canEdit(project.ownerUsername)}"
+     th:attr="aria-label=#{redis.projection.fieldMappingsModalTitle}">
+    <div class="modal-mask" data-close-modal="redis-field-mapping-modal"></div>
+    <div class="modal-dialog" style="max-width:760px">
+        <button type="button" class="modal-close" data-close-modal="redis-field-mapping-modal"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{redis.projection.fieldMappingsModalTitle}">Field mapping</h3>
+            <p class="small muted" th:text="#{redis.projection.fieldMappingsModalHint}">Hint</p>
+        </div>
+        <div class="preview-body">
+            <div class="field">
+                <label for="redisMappingTable" th:text="#{redis.projection.fieldMappingsTable}">Table</label>
+                <input type="text" class="input mono" id="redisMappingTable"
+                       list="redis-mapping-tables" maxlength="128"
+                       th:placeholder="#{redis.projection.fieldMappingsTablePlaceholder}">
+                <datalist id="redis-mapping-tables">
+                    <option th:each="t : ${sourceObjects != null and !#lists.isEmpty(sourceObjects.tables) ? sourceObjects.tables : config.tables}"
+                            th:value="${t}"></option>
+                </datalist>
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="redisMappingSource" th:text="#{redis.projection.fieldMappingsSource}">Source column</label>
+                    <input type="text" class="input mono" id="redisMappingSource" maxlength="128">
+                </div>
+                <div class="field">
+                    <label for="redisMappingTarget" th:text="#{redis.projection.fieldMappingsTarget}">Target field</label>
+                    <input type="text" class="input mono" id="redisMappingTarget" maxlength="128"
+                           th:placeholder="#{redis.projection.fieldMappingsTargetPlaceholder}">
+                </div>
+            </div>
+            <div class="alert alert-danger is-hidden" data-role="redis-mapping-error"></div>
+            <div class="field-mapping-actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-role="redis-mapping-add">
+                    <span th:text="#{redis.projection.fieldMappingsAdd}">Add</span>
+                </button>
+            </div>
+            <div class="tbl-wrap">
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{redis.projection.fieldMappingsTable}">Table</th>
+                        <th th:text="#{redis.projection.fieldMappingsSource}">Source column</th>
+                        <th th:text="#{redis.projection.fieldMappingsTarget}">Target field</th>
+                        <th th:text="#{common.actions}">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody data-role="redis-mapping-rows"></tbody>
+                </table>
+            </div>
+            <p class="small muted" data-role="redis-mapping-empty"
+               th:text="#{redis.projection.fieldMappingsEmpty}">No field mappings yet</p>
+        </div>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-primary btn-sm"
+                    data-close-modal="redis-field-mapping-modal"
+                    th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
+</th:block>
 </body>
 </html>

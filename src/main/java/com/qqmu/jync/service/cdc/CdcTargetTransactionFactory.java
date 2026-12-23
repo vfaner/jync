@@ -15,6 +15,7 @@ import com.qqmu.jync.service.kafka.KafkaClients;
 import com.qqmu.jync.service.kafka.KafkaTargetService;
 import com.qqmu.jync.service.projection.redis.RedisCdcTargetTransaction;
 import com.qqmu.jync.service.projection.redis.RedisProjectionWriter;
+import com.qqmu.jync.service.projection.redis.RedisRowSerializer;
 import com.qqmu.jync.service.projection.redis.RedisTargetService;
 import com.qqmu.jync.service.sync.SyncContext;
 
@@ -52,6 +53,13 @@ public class CdcTargetTransactionFactory {
      * transaction re-read every rule and recompiled every REGEX_REPLACE pattern.
      */
     private final Map<String, com.qqmu.jync.service.sync.ColumnCleanser> cleansersByTable =
+            new ConcurrentHashMap<>();
+    /**
+     * Table name -> Redis value serializer, shared by every Redis transaction of this run.
+     * The serializer holds the resolved field mapping/name cache for one source table, so
+     * rebuilding it per source transaction would repeat that setup on every commit.
+     */
+    private final Map<String, RedisRowSerializer> redisSerializersByTable =
             new ConcurrentHashMap<>();
     /** Resolved for the life of this run: a target edit requires a consumer restart. */
     private volatile RedisTarget cachedRedisTarget;
@@ -309,7 +317,8 @@ public class CdcTargetTransactionFactory {
                 cachedRedisTargetId = redisId;
             }
             return new RedisCdcTargetTransaction(ctx, redisTarget, redisWriter, stats,
-                    hashColumnsByTable, cleansersByTable, hashCheckedBindings);
+                    hashColumnsByTable, cleansersByTable, hashCheckedBindings,
+                    redisSerializersByTable);
         }
         if (project.getTargetKindOrDefault() == SyncTargetKind.KAFKA) {
             Long targetId = project.getTargetKafkaId();

@@ -106,13 +106,15 @@ MySQL 源连接由程序自动追加 `netTimeoutForStreamingResults=0`（URL 或
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `keyPrefix` | `jync:<项目ID>:` | 所有键的前缀，保存时自动补结尾 `:`；同一 Redis 目标上不同项目不得相同 |
-| `valueFormat` | `JSON` | `JSON`：每行一个 JSON 字符串；`HASH`：每行一个 Hash，field = 列名 |
+| `valueFormat` | `JSON` | `JSON`：每行一个 JSON 字符串；`HASH`：每行一个 Hash，field = 列名 / 字段映射后的字段名 |
+| `fieldNamingStrategy` | `NONE` | 字段命名策略：`NONE` 保持源列名；`SNAKE_TO_CAMEL` 把 `USER_NAME` / `user_name` 转为 `userName`，适合 JavaBean 属性名。只影响值中的字段名，不改变 key |
+| `fieldMappings` | 空 | 按源表的显式字段映射：`源表 -> 源列 -> 目标字段`；优先于命名策略。目标字段须为合法 Java 标识符且同一张表内不冲突；`excludedColumns` 仍按源列判断 |
 | `ttlSeconds` | `0` | 键过期秒数；`0` = 不过期。用于让孤儿键自然消失 |
 | `excludedColumns` | 空 | 不写入 Redis 的列，大小写不敏感；LOB/二进制默认排除 |
 | `maxValueBytes` | `1048576` | 单行投影上限（4KB–16MB）；超限行跳过并计数，不截断、不停机 |
 | `maxCommandsPerTransaction` | `10000` | 单个 CDC 事务缓冲的管道命令上限，超过先执行一批再继续 |
 
-> Redis 目标只支持日志 CDC：保存时会拒绝 `POLLING` / `FULL_COMPARE`（`error.project.redis.cdcOnly`），结构同步、索引/视图/存储过程同步对 Redis 无意义并强制关闭。键值语义、孤儿键、HASH 布局漂移与集群行为见[已知限制](known-limitations.md) 12 节。
+> Redis 目标只支持日志 CDC：保存时会拒绝 `POLLING` / `FULL_COMPARE`（`error.project.redis.cdcOnly`），结构同步、索引/视图/存储过程同步对 Redis 无意义并强制关闭。字段命名策略或字段映射属于投影契约：修改后需要重建缓存并清理旧前缀，避免 JSON 旧 key / HASH 旧字段残留。键值语义、孤儿键、HASH 布局漂移与集群行为见[已知限制](known-limitations.md) 12 节。
 
 ## 常用配置
 

@@ -1,7 +1,11 @@
 package com.qqmu.jync.service.projection.redis;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
@@ -131,6 +135,10 @@ public class RedisProjectionPolicy {
         if (projection.getValueFormat() == null) {
             projection.setValueFormat(RedisValueFormat.JSON);
         }
+        if (projection.getFieldNamingStrategy() == null) {
+            projection.setFieldNamingStrategy(RedisFieldNamingStrategy.NONE);
+        }
+        projection.setFieldMappings(normalizeFieldMappings(projection.getFieldMappings()));
         if (projection.getExcludedColumns() == null) {
             projection.setExcludedColumns(new LinkedHashSet<>());
         }
@@ -155,6 +163,71 @@ public class RedisProjectionPolicy {
         config.setSyncViews(false);
         config.setSyncProcedures(false);
         return projection;
+    }
+
+    /**
+     * Validates and canonicalizes explicit field mappings. Table/source names are trimmed and
+     * matched case-insensitively (the same rule as column cleansing); target names must be
+     * JavaBean-friendly identifiers and unique within a table. Blank entries are rejected
+     * rather than silently dropped so a typo in a crafted POST/config package cannot disappear.
+     */
+    public static Map<String, Map<String, String>> normalizeFieldMappings(
+            Map<String, Map<String, String>> raw) {
+        Map<String, Map<String, String>> normalized = new LinkedHashMap<>();
+        if (raw == null || raw.isEmpty()) {
+            return normalized;
+        }
+        Map<String, String> tableNames = new HashMap<>();
+        Map<String, Map<String, String>> sourceNamesByTable = new HashMap<>();
+        Map<String, Map<String, String>> targetSourcesByTable = new HashMap<>();
+        for (Map.Entry<String, Map<String, String>> tableEntry : raw.entrySet()) {
+            String rawTable = tableEntry.getKey();
+            String table = rawTable == null ? "" : rawTable.trim();
+            if (table.isBlank() || table.length() > 128) {
+                throw new IllegalArgumentException("error.project.redis.fieldMapping.invalid");
+            }
+            String lowerTable = table.toLowerCase(Locale.ROOT);
+            String canonicalTable = tableNames.computeIfAbsent(lowerTable, ignored -> table);
+            Map<String, String> tableMap = normalized.computeIfAbsent(canonicalTable,
+                    ignored -> new LinkedHashMap<>());
+            Map<String, String> sourceNames = sourceNamesByTable.computeIfAbsent(canonicalTable,
+                    ignored -> new HashMap<>());
+            Map<String, String> targetSources = targetSourcesByTable.computeIfAbsent(
+                    canonicalTable, ignored -> new HashMap<>());
+            if (tableEntry.getValue() == null) {
+                continue;
+            }
+            for (Map.Entry<String, String> entry : tableEntry.getValue().entrySet()) {
+                String source = entry.getKey() == null ? "" : entry.getKey().trim();
+                String target = entry.getValue() == null ? "" : entry.getValue().trim();
+                if (source.isBlank() || source.length() > 128 || target.isBlank()
+                        || !RedisFieldNameResolver.isValidTargetName(target)) {
+                    throw new IllegalArgumentException(
+                            "error.project.redis.fieldMapping.invalid");
+                }
+                String lowerSource = source.toLowerCase(Locale.ROOT);
+                String lowerTarget = target.toLowerCase(Locale.ROOT);
+                String competingSource = targetSources.get(lowerTarget);
+                if (competingSource != null && !competingSource.equals(lowerSource)) {
+                    throw new IllegalArgumentException(
+                            "error.project.redis.fieldMapping.conflict");
+                }
+                String existingSource = sourceNames.get(lowerSource);
+                if (existingSource != null) {
+                    String existingTarget = tableMap.get(existingSource);
+                    if (!existingTarget.equals(target)) {
+                        throw new IllegalArgumentException(
+                                "error.project.redis.fieldMapping.conflict");
+                    }
+                    continue;
+                }
+                tableMap.put(source, target);
+                sourceNames.put(lowerSource, source);
+                targetSources.put(lowerTarget, lowerSource);
+            }
+        }
+        normalized.values().removeIf(Map::isEmpty);
+        return normalized;
     }
 
     /** A project whose target is a database has no cache projection; drop any stale one. */

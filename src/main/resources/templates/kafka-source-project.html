@@ -23,6 +23,8 @@
     <div class="alert-body" th:text="${precheckError}">precheck error</div>
 </div>
 
+<form id="config-form" method="post"
+      th:action="@{/projects/{id}/config(id=${project.id})}">
 <div class="grid-2">
     <div class="card">
         <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#box-arrow-up-right'"/></svg>
@@ -105,8 +107,6 @@
         <div class="card-head"><h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
             <span th:text="#{project.mqSource.settings}">Source settings</span></h2></div>
         <div class="card-body">
-            <form id="config-form" method="post"
-                  th:action="@{/projects/{id}/config(id=${project.id})}">
                 <fieldset th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
                     <div class="field">
                         <label for="kafkaSourceTopic" th:text="#{project.kafkaSource.topic}">Topic</label>
@@ -151,10 +151,18 @@
                         <span th:text="#{project.saveConfig}">Save</span>
                     </button>
                 </div>
-            </form>
         </div>
     </div>
 </div>
+    <fieldset class="bare" th:if="${isRedisTarget}"
+              th:disabled="${project.enabled or !access.canEdit(project.ownerUsername)}">
+        <div style="margin-top:18px">
+            <th:block th:replace="~{project-detail/redis-projection :: card}"/>
+        </div>
+    </fieldset>
+</form>
+<th:block th:if="${isRedisTarget}"
+          th:replace="~{project-detail/redis-projection :: modal}"/>
 
 <div class="card" th:if="${precheck != null}">
     <div class="card-head"><h2><span th:text="#{project.kafkaSource.precheckResult}">Precheck</span></h2></div>

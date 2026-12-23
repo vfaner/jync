@@ -75,6 +75,10 @@ public class SyncConfigForm {
     // controller decides whether these values mean anything for the project's target kind.
     private String keyPrefix;
     private String valueFormat;
+    /** Field naming strategy (NONE / SNAKE_TO_CAMEL); rendered only for Redis targets. */
+    private String fieldNamingStrategy;
+    /** JSON object: table -> source column -> target field, produced by the mapping modal. */
+    private String fieldMappingsJson;
     private Long ttlSeconds;
     /** Comma-separated column names; a cache row omits them. */
     private String excludedColumns;

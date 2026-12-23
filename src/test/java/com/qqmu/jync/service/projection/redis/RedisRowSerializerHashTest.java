@@ -11,6 +11,8 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import com.qqmu.jync.dto.RedisProjectionConfig;
+
 class RedisRowSerializerHashTest {
 
     private final RedisRowSerializer serializer =
@@ -99,6 +101,43 @@ class RedisRowSerializerHashTest {
     @DisplayName("empty delete-field lists are never emitted as HDEL")
     void nullOnlyRowHasNoHdel() {
         assertThat(serializer.delete("k").deleteFields()).isEmpty();
+    }
+
+
+    @Test
+    @DisplayName("field mappings rename HASH fields and NULL removes the mapped field")
+    void mappedNullDeletesTargetField() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        RedisRowSerializer mapped = new RedisRowSerializerHash(Set.of(), 1_048_576, 0,
+                RedisFieldNameResolver.forTable(projection, "orders"));
+
+        RedisMutation mutation = mapped.upsert("k", row("user_name", "alice", "memo_text", null));
+
+        assertThat(mutation.fields()).containsOnly(Map.entry("userName", "alice"));
+        assertThat(mutation.deleteFields()).containsExactly("memoText");
+    }
+
+    @Test
+    @DisplayName("two source columns collapsing onto one target skip the row")
+    void mappingCollisionSkipsRow() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(1L);
+        projection.setFieldMappings(Map.of("orders", Map.of("user_name", "name", "login", "name")));
+        RedisRowSerializer mapped = new RedisRowSerializerHash(Set.of(), 1_048_576, 0,
+                RedisFieldNameResolver.forTable(projection, "orders"));
+
+        assertThat(mapped.upsert("k", row("user_name", "a", "login", "b"))).isNull();
+    }
+
+
+    @Test
+    @DisplayName("default projection keeps case-distinct source columns unchanged")
+    void defaultNoMappingKeepsCaseDistinctColumns() {
+        RedisMutation mutation = serializer.upsert("k", row("userName", "a", "username", "b"));
+
+        assertThat(mutation.fields())
+                .containsEntry("userName", "a")
+                .containsEntry("username", "b");
     }
 
     private static Map<String, Object> row(Object... pairs) {

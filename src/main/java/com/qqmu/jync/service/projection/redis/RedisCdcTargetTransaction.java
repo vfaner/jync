@@ -45,7 +45,12 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
     private final CdcRuntimeStats stats;
     private final RedisProjectionConfig projection;
     private final RedisKeyBuilder keys;
-    private final RedisRowSerializer serializer;
+    /**
+     * Source table -> serializer, including that table's explicit field mappings. Owned by
+     * the run-scoped factory like {@link #cleansers}: one serializer per table is reused by
+     * every source transaction of this consumer run.
+     */
+    private final Map<String, RedisRowSerializer> serializers;
     private final int maxCommandsPerTransaction;
 
     /**
@@ -117,7 +122,7 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
                                      Map<String, Set<String>> hashColumnsByTable,
                                      Map<String, ColumnCleanser> cleansers) {
         this(ctx, target, writer, stats, hashColumnsByTable, cleansers,
-                new ConcurrentHashMap<>());
+                new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
     }
 
     public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
@@ -125,21 +130,31 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
                                      Map<String, Set<String>> hashColumnsByTable,
                                      Map<String, ColumnCleanser> cleansers,
                                      Map<CdcTableBinding, Boolean> hashCheckedBindings) {
+        this(ctx, target, writer, stats, hashColumnsByTable, cleansers, hashCheckedBindings,
+                new ConcurrentHashMap<>());
+    }
+
+    /**
+     * @param serializers the run-scoped per-table serializer cache; the factory passes the
+     *                    same map to every transaction it opens
+     */
+    public RedisCdcTargetTransaction(SyncContext ctx, RedisTarget target,
+                                     RedisProjectionWriter writer, CdcRuntimeStats stats,
+                                     Map<String, Set<String>> hashColumnsByTable,
+                                     Map<String, ColumnCleanser> cleansers,
+                                     Map<CdcTableBinding, Boolean> hashCheckedBindings,
+                                     Map<String, RedisRowSerializer> serializers) {
         this.ctx = ctx;
         this.hashColumnsByTable = hashColumnsByTable;
         this.hashCheckedBindings = hashCheckedBindings;
         this.cleansers = cleansers;
+        this.serializers = serializers == null ? new ConcurrentHashMap<>() : serializers;
         this.writer = writer;
         this.stats = stats;
         this.target = target;
         this.projection = requireProjection(ctx);
         this.excludedLower = RedisValues.lowerCase(projection.getExcludedColumns());
         this.keys = new RedisKeyBuilder(projection.getKeyPrefix());
-        this.serializer = projection.getValueFormat() == RedisValueFormat.HASH
-                ? new RedisRowSerializerHash(projection.getExcludedColumns(),
-                        projection.getMaxValueBytes(), projection.getTtlSeconds())
-                : new RedisRowSerializerJson(projection.getExcludedColumns(),
-                        projection.getMaxValueBytes(), projection.getTtlSeconds());
         this.maxCommandsPerTransaction = projection.getMaxCommandsPerTransaction();
     }
 
@@ -186,6 +201,8 @@ public class RedisCdcTargetTransaction implements CdcTargetTransaction {
         requireStableLayout(binding);
         ColumnCleanser cleanser = cleansers.computeIfAbsent(binding.getTable(),
                 table -> ColumnCleanser.forTable(ctx.getConfig(), table));
+        RedisRowSerializer serializer = serializers.computeIfAbsent(binding.getTable(),
+                table -> RedisRowSerializers.forTable(projection, table));
         long accepted = 0;
         for (Map<String, Object> row : rows) {
             if (row == null) {

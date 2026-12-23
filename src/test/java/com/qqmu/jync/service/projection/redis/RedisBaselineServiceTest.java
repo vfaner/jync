@@ -333,4 +333,28 @@ class RedisBaselineServiceTest {
         meta.setPrimaryKeys(new ArrayList<>(primaryKeys));
         return meta;
     }
+    @Test
+    void fieldMappingsAndNamingStrategyApplyToBaselineValues() {
+        SyncConfig config = config(Set.of("ORDERS"), 100);
+        RedisProjectionConfig projection = config.getRedisProjection();
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        projection.setFieldMappings(java.util.Map.of("ORDERS",
+                java.util.Map.of("NAME", "title")));
+
+        service.run(context(config), () -> true, ctx -> null);
+
+        assertThat(mutations()).extracting(RedisMutation::jsonValue)
+                .contains("{\"id\":1,\"title\":\"a\"}");
+    }
+
+    @Test
+    void skippedRowsAreSummarisedAndDoNotStopTheBaseline() {
+        projection.setMaxValueBytes(1);
+
+        service.run(context(Set.of("ORDERS"), 100), () -> true, ctx -> null);
+
+        verify(writer, never()).apply(any(), anyList());
+        verify(positionStore).markBaselineDone(PROJECT_ID, "JSON|jync:1:");
+    }
+
 }

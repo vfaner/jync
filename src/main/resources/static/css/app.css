@@ -2861,6 +2861,7 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
   padding-bottom: 6px; border-bottom: 1px solid var(--line);
 }
 .cat-group .cat-grid { margin-top: 8px; }
+.field-mapping-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 
 /* 实时活动流：固定高度，超出的条目靠轮播循环；上下边缘做淡出，切边不显得生硬。
    align-self:start 是关键 —— 默认按整行拉伸时，卡片高度由最高的一列决定，而活动流

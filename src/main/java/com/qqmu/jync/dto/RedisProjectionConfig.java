@@ -1,9 +1,12 @@
 package com.qqmu.jync.dto;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy;
 import com.qqmu.jync.service.projection.redis.RedisValueFormat;
 
 import lombok.Getter;
@@ -26,6 +29,15 @@ public class RedisProjectionConfig {
 
     /** JSON (one string per row) or HASH (one field per column). */
     private RedisValueFormat valueFormat = RedisValueFormat.JSON;
+
+    /** Naming convention applied to source column names when writing value fields. */
+    private RedisFieldNamingStrategy fieldNamingStrategy = RedisFieldNamingStrategy.NONE;
+
+    /**
+     * Per-table explicit field names: source table (case-insensitive) -> source column ->
+     * target field. Explicit entries win over {@link #fieldNamingStrategy}.
+     */
+    private Map<String, Map<String, String>> fieldMappings = new LinkedHashMap<>();
 
     /** Key expiry in seconds; 0 means the key never expires. */
     private long ttlSeconds;

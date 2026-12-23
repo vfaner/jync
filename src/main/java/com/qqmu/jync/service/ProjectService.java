@@ -1804,12 +1804,14 @@ public class ProjectService {
     }
 
     /**
-     * A Redis project's key prefix or value format differs from what the row last persisted.
+     * A Redis project's key prefix, value format or field naming contract differs from what
+     * the row last persisted.
      *
-     * <p>Both decide the type and the namespace of every key. A running consumer built its
-     * serializer and key builder at start, so saving them mid-flight changes nothing it writes;
-     * after the next restart the old keys answer {@code WRONGTYPE} instead. Treat them as
-     * topology: stop, save, rebuild the cache (with the sweep), then start.
+     * <p>They decide the type, namespace or field layout of every cached value. A running
+     * consumer built its serializer and key builder at start, so saving them mid-flight changes
+     * nothing it writes; after the next restart old keys answer {@code WRONGTYPE}, or old JSON
+     * keys / HASH fields remain behind. Treat them as topology: stop, save, rebuild the cache
+     * (with the sweep), then start.
      */
     private static boolean keyspaceChanged(Project project, SyncConfig previous, SyncConfig next) {
         if (project.getTargetKindOrDefault() != SyncTargetKind.REDIS) {

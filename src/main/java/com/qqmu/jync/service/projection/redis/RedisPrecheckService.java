@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -100,6 +101,7 @@ public class RedisPrecheckService {
         if (sourceMeta != null && ctx != null) {
             List<TableMeta> tables = selectedTables(sourceMeta, config);
             checkExcludedColumns(projection, tables, checks);
+            checkFieldMappings(projection, tables, checks);
             checkLobColumns(projection, tables, checks);
             checkPrimaryKeys(tables, checks);
         }
@@ -121,6 +123,7 @@ public class RedisPrecheckService {
         checkValueFormat(projection, checks);
         checkTtl(projection, checks);
         checkProjectionLimits(projection, checks);
+        checkFieldMappings(projection, List.of(), checks);
         try {
             cdcPositions.find(project.getId())
                     .ifPresent(stored -> checkStoredContract(project, projection, stored, checks));
@@ -387,6 +390,94 @@ public class RedisPrecheckService {
             checks.add(new PrecheckReport.Check("redis.excludedColumns",
                     PrecheckReport.Severity.WARN, PROJECT, "excludedColumns",
                     "precheck.redis.excludedColumns.unknown", String.join(", ", unknown)));
+        }
+    }
+
+    /**
+     * Validates the effective output field names. Explicit mappings are checked against every
+     * selected table's columns; a naming strategy can also create a collision (e.g. USER_NAME
+     * and userName both become userName) or an unusable JavaBean name even when the mapping
+     * table itself is syntactically valid.
+     */
+    private void checkFieldMappings(RedisProjectionConfig projection, List<TableMeta> tables,
+                                    List<PrecheckReport.Check> checks) {
+        Map<String, Map<String, String>> mappings;
+        try {
+            mappings = RedisProjectionPolicy.normalizeFieldMappings(projection.getFieldMappings());
+        } catch (IllegalArgumentException e) {
+            checks.add(error("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.invalid", e.getMessage()));
+            return;
+        }
+        RedisFieldNamingStrategy strategy = projection.getFieldNamingStrategy() == null
+                ? RedisFieldNamingStrategy.NONE : projection.getFieldNamingStrategy();
+        int count = mappings.values().stream().mapToInt(Map::size).sum();
+        if (strategy.isNoOp() && count == 0) {
+            checks.add(ok("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.none", null));
+            return;
+        }
+        if (tables == null || tables.isEmpty()) {
+            checks.add(ok("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.ok", strategy.name() + " / " + count));
+            return;
+        }
+        Map<String, Map<String, String>> mappingsByLowerTable = new HashMap<>();
+        for (Map.Entry<String, Map<String, String>> entry : mappings.entrySet()) {
+            mappingsByLowerTable.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue());
+        }
+        List<String> unknown = new ArrayList<>();
+        List<String> conflicts = new ArrayList<>();
+        List<String> invalidTargets = new ArrayList<>();
+        Set<String> selectedTables = new LinkedHashSet<>();
+        for (TableMeta table : tables) {
+            String tableName = table.getName();
+            String lowerTable = tableName.toLowerCase(Locale.ROOT);
+            selectedTables.add(lowerTable);
+            Map<String, String> explicit = mappingsByLowerTable.getOrDefault(
+                    lowerTable, Map.of());
+            RedisFieldNameResolver resolver = new RedisFieldNameResolver(strategy, explicit);
+            Map<String, String> targetOwners = new LinkedHashMap<>();
+            Set<String> columns = new LinkedHashSet<>();
+            for (ColumnMeta column : table.getColumns()) {
+                String source = column.getName();
+                columns.add(source.toLowerCase(Locale.ROOT));
+                String target = resolver.fieldName(source);
+                if (!RedisFieldNameResolver.isValidTargetName(target)) {
+                    invalidTargets.add(tableName + "." + source + " -> " + target);
+                    continue;
+                }
+                String lowerTarget = target.toLowerCase(Locale.ROOT);
+                String previous = targetOwners.putIfAbsent(lowerTarget, source);
+                if (previous != null) {
+                    conflicts.add(tableName + "." + previous + "/" + source + " -> " + target);
+                }
+            }
+            for (String source : explicit.keySet()) {
+                if (!columns.contains(source.toLowerCase(Locale.ROOT))) {
+                    unknown.add(tableName + "." + source);
+                }
+            }
+        }
+        for (String mappedTable : mappings.keySet()) {
+            if (!selectedTables.contains(mappedTable.toLowerCase(Locale.ROOT))) {
+                unknown.add(mappedTable);
+            }
+        }
+        if (!invalidTargets.isEmpty()) {
+            checks.add(error("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.invalidTarget",
+                    String.join(", ", invalidTargets)));
+        } else if (!conflicts.isEmpty()) {
+            checks.add(error("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.conflict", String.join(", ", conflicts)));
+        } else if (!unknown.isEmpty()) {
+            checks.add(new PrecheckReport.Check("redis.fieldMappings",
+                    PrecheckReport.Severity.WARN, PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.unknown", String.join(", ", unknown)));
+        } else {
+            checks.add(ok("redis.fieldMappings", PROJECT, "fieldMappings",
+                    "precheck.redis.fieldMappings.ok", strategy.name() + " / " + count));
         }
     }
 

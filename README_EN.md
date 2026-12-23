@@ -59,8 +59,7 @@ operations assistant.
   settings (including per-target threshold overrides), override the incremental parallel
   threshold per project, and use bundled Prometheus metrics, performance regression baselines
   and verification scripts.
-- **Redis cache projection**: project selected tables into Redis (key prefix, TTL and value
-  format), with CDC updates and deletes applied.
+- **Redis cache projection**: project selected tables into Redis (key prefix, TTL, value format and per-table field naming/mapping configurable, including JavaBean-style camelCase names); CDC updates/deletes keep the cache in step.
 - **Message-queue event target (Kafka / RocketMQ)**: publish log CDC changes as per-row JSON
   events (UPSERT / DELETE / SNAPSHOT), with a single topic or `{table}` / `{schema}` /
   `{projectId}` templates, pk-only keys, tombstones for DELETE (Kafka), an initial snapshot

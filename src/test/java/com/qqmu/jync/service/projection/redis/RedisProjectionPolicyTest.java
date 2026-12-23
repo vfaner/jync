@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -96,4 +97,44 @@ class RedisProjectionPolicyTest {
         when(factory.parseConfig(project)).thenReturn(config);
         return project;
     }
+    @Test
+    void fieldMappingsAreNormalisedAndTargetNamesValidated() {
+        Map<String, Map<String, String>> normalized = RedisProjectionPolicy.normalizeFieldMappings(
+                Map.of(" ORDERS ", Map.of(" USER_NAME ", " userName ")));
+
+        assertThat(normalized).containsOnlyKeys("ORDERS");
+        assertThat(normalized.get("ORDERS")).containsEntry("USER_NAME", "userName");
+
+        assertThatThrownBy(() -> RedisProjectionPolicy.normalizeFieldMappings(
+                Map.of("orders", Map.of("user_name", "user-name"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.redis.fieldMapping.invalid");
+        assertThatThrownBy(() -> RedisProjectionPolicy.normalizeFieldMappings(
+                Map.of("orders", Map.of("a", "name", "b", "name"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.redis.fieldMapping.conflict");
+        assertThatThrownBy(() -> RedisProjectionPolicy.normalizeFieldMappings(
+                Map.of("orders", Map.of("a", "name", "A", "other"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.project.redis.fieldMapping.conflict");
+    }
+
+    @Test
+    void applyingAProjectionNormalisesNullStrategyAndMappings() {
+        Project project = project(1L, "jync:1:");
+        SyncConfig config = new SyncConfig();
+        RedisProjectionConfig projection = new RedisProjectionConfig();
+        projection.setKeyPrefix("jync:1:");
+        projection.setFieldNamingStrategy(null);
+        projection.setFieldMappings(null);
+        config.setRedisProjection(projection);
+
+        RedisProjectionConfig applied = policy.apply(project, config,
+                CaptureStrategy.BINLOG_CDC, null);
+
+        assertThat(applied.getFieldNamingStrategy())
+                .isEqualTo(RedisFieldNamingStrategy.NONE);
+        assertThat(applied.getFieldMappings()).isEmpty();
+    }
+
 }

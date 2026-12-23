@@ -51,4 +51,46 @@ class RedisProjectionSignatureTest {
         assertThat(RedisProjectionSignature.prefixOf("garbage")).isNull();
         assertThat(RedisProjectionSignature.prefixOf("JSON|")).isNull();
     }
+    @Test
+    void defaultFieldSettingsKeepTheLegacySignature() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(7L);
+        projection.setFieldMappings(new java.util.LinkedHashMap<>());
+
+        assertThat(RedisProjectionSignature.of(projection)).isEqualTo("JSON|jync:7:");
+    }
+
+    @Test
+    void namingStrategyAndMappingsParticipateInTheContract() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(7L);
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        String withStrategy = RedisProjectionSignature.of(projection);
+        assertThat(withStrategy).startsWith("v2|JSON|");
+        assertThat(RedisProjectionSignature.prefixOf(withStrategy)).isEqualTo("jync:7:");
+
+        String withMapping = RedisProjectionSignature.of(withMapping(projection));
+        assertThat(withMapping).startsWith("v2|JSON|");
+        assertThat(withMapping).isNotEqualTo(withStrategy);
+        assertThat(RedisProjectionSignature.prefixOf(withMapping)).isEqualTo("jync:7:");
+    }
+
+    @Test
+    void aV2SignatureKeepsAPrefixContainingTheSeparator() {
+        RedisProjectionConfig projection = RedisProjectionConfig.defaultFor(7L);
+        projection.setKeyPrefix("team|a:");
+        projection.setFieldNamingStrategy(RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+
+        String signature = RedisProjectionSignature.of(projection);
+
+        assertThat(signature).startsWith("v2|JSON|");
+        assertThat(RedisProjectionSignature.prefixOf(signature)).isEqualTo("team|a:");
+    }
+
+    private static RedisProjectionConfig withMapping(RedisProjectionConfig base) {
+        RedisProjectionConfig copy = RedisProjectionConfig.defaultFor(7L);
+        copy.setFieldNamingStrategy(base.getFieldNamingStrategy());
+        copy.setFieldMappings(java.util.Map.of("orders",
+                java.util.Map.of("user_name", "userName")));
+        return copy;
+    }
+
 }

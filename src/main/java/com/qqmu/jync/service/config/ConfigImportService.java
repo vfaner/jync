@@ -827,8 +827,7 @@ public class ConfigImportService {
                 if (kafkaTypes.get(project.sourceKafkaId()) != expected) {
                     throw new ConfigPackageException("error.config.import.sourceKindInvalid");
                 }
-                validateMqSourceConfig(sourceKind, project.syncConfig(),
-                        project.targetKind() == null ? SyncTargetKind.JDBC : project.targetKind());
+                validateMqSourceConfig(sourceKind, project.syncConfig());
             } else {
                 requirePresent(project.sourceDbId());
                 require(databaseIds, project.sourceDbId());
@@ -850,6 +849,7 @@ public class ConfigImportService {
                 throw new ConfigPackageException("error.config.import.kafkaSourceLoop");
             }
             if (kind == SyncTargetKind.REDIS) {
+                validateRedisProjectionConfig(project.syncConfig());
                 if (project.targetRedisId() == null) {
                     throw new ConfigPackageException("error.config.import.targetKindInvalid");
                 }
@@ -1022,8 +1022,7 @@ public class ConfigImportService {
     }
 
     /** Same MQ-source contract ProjectService validates on save/start. */
-    private void validateMqSourceConfig(SyncSourceKind sourceKind, String syncConfig,
-                                        SyncTargetKind targetKind) {
+    private void validateMqSourceConfig(SyncSourceKind sourceKind, String syncConfig) {
         SyncConfig config;
         try {
             config = syncConfig == null || syncConfig.isBlank()
@@ -1066,28 +1065,51 @@ public class ConfigImportService {
                 throw new ConfigPackageException("error.project.mqSource.tags.invalid");
             }
         }
-        com.qqmu.jync.dto.RedisProjectionConfig projection =
-                targetKind == SyncTargetKind.REDIS ? config.getRedisProjection() : null;
-        if (projection != null) {
-            if (com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
-                    .hasScanPatternCharacters(projection.getKeyPrefix())) {
-                throw new ConfigPackageException("error.project.redis.prefixGlob");
-            }
-            if (projection.getTtlSeconds() < 0) {
-                throw new ConfigPackageException("error.project.redis.ttl.invalid");
-            }
-            if (projection.getMaxValueBytes()
-                            < com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
-                                    .MIN_MAX_VALUE_BYTES
-                    || projection.getMaxValueBytes()
-                            > com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
-                                    .MAX_MAX_VALUE_BYTES) {
-                throw new ConfigPackageException(
-                        "error.project.redis.maxValueBytes.invalid");
-            }
-            if (projection.getMaxCommandsPerTransaction() <= 0) {
-                throw new ConfigPackageException("error.project.redis.maxCommands.invalid");
-            }
+    }
+
+    /** Same Redis projection contract checks the settings page and runtime apply. */
+    private void validateRedisProjectionConfig(String syncConfig) {
+        SyncConfig config;
+        try {
+            config = syncConfig == null || syncConfig.isBlank()
+                    ? new SyncConfig()
+                    : objectMapper.readValue(syncConfig, SyncConfig.class);
+        } catch (RuntimeException e) {
+            throw new ConfigPackageException("error.config.import.badFormat");
+        }
+        com.qqmu.jync.dto.RedisProjectionConfig projection = config.getRedisProjection();
+        if (projection == null) {
+            return;
+        }
+        if (projection.getFieldNamingStrategy() == null) {
+            projection.setFieldNamingStrategy(
+                    com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy.NONE);
+        }
+        try {
+            projection.setFieldMappings(com.qqmu.jync.service.projection.redis
+                    .RedisProjectionPolicy.normalizeFieldMappings(
+                            projection.getFieldMappings()));
+        } catch (IllegalArgumentException e) {
+            throw new ConfigPackageException(e.getMessage());
+        }
+        if (com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                .hasScanPatternCharacters(projection.getKeyPrefix())) {
+            throw new ConfigPackageException("error.project.redis.prefixGlob");
+        }
+        if (projection.getTtlSeconds() < 0) {
+            throw new ConfigPackageException("error.project.redis.ttl.invalid");
+        }
+        if (projection.getMaxValueBytes()
+                        < com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                                .MIN_MAX_VALUE_BYTES
+                || projection.getMaxValueBytes()
+                        > com.qqmu.jync.service.projection.redis.RedisProjectionPolicy
+                                .MAX_MAX_VALUE_BYTES) {
+            throw new ConfigPackageException(
+                    "error.project.redis.maxValueBytes.invalid");
+        }
+        if (projection.getMaxCommandsPerTransaction() <= 0) {
+            throw new ConfigPackageException("error.project.redis.maxCommands.invalid");
         }
     }
 

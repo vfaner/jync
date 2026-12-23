@@ -58,6 +58,7 @@
   var bindProgressFilter = Jync.bindProgressFilter;
   var bindProtocolSelect = Jync.bindProtocolSelect;
   var bindRangeDatePickers = Jync.bindRangeDatePickers;
+  var bindRedisFieldMappings = Jync.bindRedisFieldMappings;
   var bindRedisRebuild = Jync.bindRedisRebuild;
   var bindResourceRefresh = Jync.bindResourceRefresh;
   var bindRowCount = Jync.bindRowCount;
@@ -117,6 +118,7 @@
     callBind(bindTaskResultTranslation);
     eachBind('[data-role="column-rule-form"]', bindColumnRuleForm);
     eachBind('[data-role="column-rule-table"]', bindColumnRuleFilter);
+    eachBind('[data-role="redis-mapping-modal"]', bindRedisFieldMappings);
     eachBind('[data-role="cursor-priority-open"]', bindCursorPriority);
     eachBind('[data-role="target-picker"]', bindTargetPicker);
     eachBind('.fanout-card', bindFanoutTable);

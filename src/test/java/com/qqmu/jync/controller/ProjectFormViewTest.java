@@ -479,4 +479,107 @@ class ProjectFormViewTest {
         target.setPort(6379);
         return target;
     }
+    @Test
+    void aKafkaSourceProjectTargetingRedisRendersAndSavesTheProjection() throws Exception {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("kafka-to-cache");
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(5L);
+        project.setTargetKind(SyncTargetKind.REDIS);
+        project.setTargetRedisId(9L);
+        com.qqmu.jync.model.KafkaTarget source = new com.qqmu.jync.model.KafkaTarget();
+        source.setId(5L);
+        source.setName("events");
+        source.setBootstrapServers("localhost:9092");
+        RedisTarget redisTarget = new RedisTarget();
+        redisTarget.setId(9L);
+        redisTarget.setName("cache-1");
+        redisTarget.setHost("redis-1.local");
+        redisTarget.setPort(6379);
+        com.qqmu.jync.dto.SyncConfig config = new com.qqmu.jync.dto.SyncConfig();
+        config.setKafkaSourceTopic("jync-changes");
+        config.setKafkaSourceConsumerGroup("orders-group");
+        com.qqmu.jync.dto.RedisProjectionConfig projection =
+                com.qqmu.jync.dto.RedisProjectionConfig.defaultFor(1L);
+        projection.setKeyPrefix("myapp:");
+        projection.setFieldNamingStrategy(
+                com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy.SNAKE_TO_CAMEL);
+        config.setRedisProjection(projection);
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+        when(projectService.loadConfig(project)).thenReturn(config);
+        when(projectService.findTask(1L)).thenReturn(Optional.empty());
+        when(projectService.isRunning(project)).thenReturn(false);
+        when(kafkaTargetService.find(5L)).thenReturn(Optional.of(source));
+        when(redisTargetService.find(9L)).thenReturn(Optional.of(redisTarget));
+
+        String page = mvc.perform(get("/projects/1").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"keyPrefix\"")
+                .contains("name=\"valueFormat\"")
+                .contains("name=\"fieldNamingStrategy\"")
+                .contains("name=\"fieldMappingsJson\"")
+                .contains("value=\"SNAKE_TO_CAMEL\"")
+                .contains("cache-1")
+                .doesNotContain("??project.", "??redis.");
+
+        mvc.perform(post("/projects/1/config").with(asAdmin()).with(csrf())
+                        .param("kafkaSourceTopic", "jync-changes")
+                        .param("kafkaSourceConsumerGroup", "orders-group")
+                        .param("kafkaSourceOffsetReset", "LATEST")
+                        .param("keyPrefix", "myapp")
+                        .param("valueFormat", "HASH")
+                        .param("fieldNamingStrategy", "SNAKE_TO_CAMEL")
+                        .param("fieldMappingsJson",
+                                "{\"orders\":{\"user_name\":\"userName\"}}"))
+                .andExpect(status().is3xxRedirection());
+
+        org.mockito.ArgumentCaptor<com.qqmu.jync.dto.SyncConfig> captor =
+                org.mockito.ArgumentCaptor.forClass(com.qqmu.jync.dto.SyncConfig.class);
+        verify(projectService).saveConfig(org.mockito.ArgumentMatchers.eq(1L), captor.capture(),
+                org.mockito.ArgumentMatchers.<String>isNull(), any());
+        com.qqmu.jync.dto.RedisProjectionConfig saved = captor.getValue().getRedisProjection();
+        assertThat(captor.getValue().getKafkaSourceTopic()).isEqualTo("jync-changes");
+        assertThat(saved.getKeyPrefix()).isEqualTo("myapp");
+        assertThat(saved.getValueFormat())
+                .isEqualTo(com.qqmu.jync.service.projection.redis.RedisValueFormat.HASH);
+        assertThat(saved.getFieldNamingStrategy())
+                .isEqualTo(com.qqmu.jync.service.projection.redis.RedisFieldNamingStrategy
+                        .SNAKE_TO_CAMEL);
+        assertThat(saved.getFieldMappings().get("orders"))
+                .containsEntry("user_name", "userName");
+    }
+
+    @Test
+    void aKafkaSourceRedisPageRendersDefaultsWhenProjectionIsMissing() throws Exception {
+        Project project = new Project();
+        project.setId(1L);
+        project.setName("kafka-to-cache");
+        project.setSourceKind(com.qqmu.jync.model.SyncSourceKind.KAFKA);
+        project.setSourceKafkaId(5L);
+        project.setTargetKind(SyncTargetKind.REDIS);
+        project.setTargetRedisId(9L);
+        com.qqmu.jync.model.KafkaTarget source = new com.qqmu.jync.model.KafkaTarget();
+        source.setId(5L);
+        source.setName("events");
+        com.qqmu.jync.dto.SyncConfig config = new com.qqmu.jync.dto.SyncConfig();
+        config.setKafkaSourceTopic("jync-changes");
+        when(projectService.findById(1L)).thenReturn(Optional.of(project));
+        when(projectService.loadConfig(project)).thenReturn(config);
+        when(projectService.findTask(1L)).thenReturn(Optional.empty());
+        when(projectService.isRunning(project)).thenReturn(false);
+        when(kafkaTargetService.find(5L)).thenReturn(Optional.of(source));
+        when(redisTargetService.find(9L)).thenReturn(Optional.empty());
+
+        String page = mvc.perform(get("/projects/1").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"keyPrefix\"")
+                .contains("name=\"fieldNamingStrategy\"")
+                .doesNotContain("??project.", "??redis.");
+    }
+
 }
