@@ -1,6 +1,8 @@
 package com.qqmu.jync.service.ai.support.tools;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageImpl;
 
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.ScheduledReport;
@@ -90,7 +93,8 @@ class ScheduledReportsToolTest {
         run.setSuccess(false);
         run.setResultKey("ai.report.dispatchFailed");
         run.setResultDetail("Webhook: HTTP 500");
-        when(service.history(7L, null, null)).thenReturn(List.of(run));
+        when(service.historyPage(org.mockito.ArgumentMatchers.eq(7L), isNull(), isNull(), any()))
+                .thenReturn(new PageImpl<>(List.of(run)));
         var tool = new ScheduledReportsTool(service, new SyncProperties());
 
         var args = mapper.createObjectNode();

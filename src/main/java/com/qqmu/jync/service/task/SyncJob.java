@@ -7,7 +7,6 @@ import org.quartz.DisallowConcurrentExecution;
 import org.quartz.Job;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
-import org.quartz.PersistJobDataAfterExecution;
 import org.quartz.SchedulerException;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -28,7 +27,6 @@ import lombok.extern.slf4j.Slf4j;
  * why {@link SyncLockService} adds a JVM lock and a database lease on top.
  */
 @DisallowConcurrentExecution
-@PersistJobDataAfterExecution
 @Slf4j
 public class SyncJob implements Job {
 

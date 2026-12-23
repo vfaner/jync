@@ -101,6 +101,9 @@ public final class CdcEventApplier {
     private final Map<Object, PreparedStatement> cachedUpserts = new IdentityHashMap<>();
     private final Map<Object, PreparedStatement> cachedUpdates = new IdentityHashMap<>();
     private final Map<Object, PreparedStatement> cachedDeletes = new IdentityHashMap<>();
+    private final Map<Object, PreparedStatement> cachedEmulatedInserts = new IdentityHashMap<>();
+    private final Map<Object, PreparedStatement> cachedEmulatedUpdates = new IdentityHashMap<>();
+    private final Map<Object, PreparedStatement> cachedEmulatedExists = new IdentityHashMap<>();
 
     /**
      * Returns the cached statement for (connection, plan), preparing it once with the
@@ -144,6 +147,9 @@ public final class CdcEventApplier {
         closeMap(cachedUpserts);
         closeMap(cachedUpdates);
         closeMap(cachedDeletes);
+        closeMap(cachedEmulatedInserts);
+        closeMap(cachedEmulatedUpdates);
+        closeMap(cachedEmulatedExists);
         statementConnection = null;
     }
 
@@ -343,6 +349,12 @@ public final class CdcEventApplier {
             // mismatch: the transaction is replayed (the position does not move), and the
             // projection above makes the replay succeed.
             throw new SQLException("cdc schema mismatch: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // A renderer/binder/driver RuntimeException can leave addBatch entries on the
+            // cached PreparedStatement; close/clear the cache so the next transaction on this
+            // connection cannot execute the failed transaction's stale rows.
+            closeCachedStatements();
+            throw e;
         } finally {
             long elapsed = System.nanoTime() - started;
             stats.recordApplyBatch(elapsed, rows.size());
@@ -450,6 +462,9 @@ public final class CdcEventApplier {
                     + " with that column projected away: {}",
                     binding.getTargetTable(), e.getMessage());
             throw new SQLException("cdc schema mismatch: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            closeCachedStatements();
+            throw e;
         } finally {
             long elapsed = System.nanoTime() - started;
             stats.recordApplyBatch(elapsed, rows.size());
@@ -976,6 +991,9 @@ public final class CdcEventApplier {
                 throw targetTableMissing(binding, e);
             }
             throw e;
+        } catch (RuntimeException e) {
+            closeCachedStatements();
+            throw e;
         } finally {
             long elapsed = System.nanoTime() - started;
             stats.recordApplyBatch(elapsed, rows.size());
@@ -1235,42 +1253,39 @@ public final class CdcEventApplier {
         String existsSql = plan.pkColumns.isEmpty() ? null
                 : generic.getSelectByPkSql(
                         ctx.getTargetSchema(), plan.targetTable, plan.pkColumns);
-        try (PreparedStatement insert = targetConn.prepareStatement(plan.sql);
-             PreparedStatement update = plan.updateSql == null ? null
-                     : targetConn.prepareStatement(plan.updateSql);
-             PreparedStatement exists = existsSql == null ? null
-                     : targetConn.prepareStatement(existsSql)) {
-            JdbcUtil.applyQueryTimeout(insert, queryTimeoutSeconds);
-            JdbcUtil.applyQueryTimeout(update, queryTimeoutSeconds);
-            JdbcUtil.applyQueryTimeout(exists, queryTimeoutSeconds);
-            for (Map<String, Object> row : rows) {
-                // Each statement binds its own temporary LOBs; the row may bind twice
-                // (update then insert, or update again after a unique violation).
-                LobBinder.Tracker lobTracker = LobBinder.newTracker();
-                try {
-                    EmulatedUpsert.Outcome outcome = EmulatedUpsert.apply(insert, update, exists,
-                            false, true, (statement, kind) -> {
-                                switch (kind) {
-                                    case EXISTS -> JdbcRowMapper.bind(statement, row,
-                                            plan.pkColumns, plan.types, ctx.getTargetDialect(),
-                                            null, plan.blobColumns);
-                                    case UPDATE -> JdbcRowMapper.bind(statement, row,
-                                            plan.updateBindOrder, plan.types,
-                                            ctx.getTargetDialect(), lobTracker,
-                                            plan.blobColumns);
-                                    case INSERT -> JdbcRowMapper.bind(statement, row,
-                                            plan.columns, plan.types,
-                                            ctx.getTargetDialect(), lobTracker,
-                                            plan.blobColumns);
-                                }
-                            });
-                    if (outcome == EmulatedUpsert.Outcome.NOOP) {
-                        log.debug("Row already present in {}; re-delivery is a no-op",
-                                plan.targetTable);
-                    }
-                } finally {
-                    lobTracker.releaseAll();
+        PreparedStatement insert = cachedStatement(targetConn, plan, plan.sql,
+                cachedEmulatedInserts);
+        PreparedStatement update = plan.updateSql == null ? null
+                : cachedStatement(targetConn, plan, plan.updateSql, cachedEmulatedUpdates);
+        PreparedStatement exists = existsSql == null ? null
+                : cachedStatement(targetConn, plan, existsSql, cachedEmulatedExists);
+        for (Map<String, Object> row : rows) {
+            // Each statement binds its own temporary LOBs; the row may bind twice
+            // (update then insert, or update again after a unique violation).
+            LobBinder.Tracker lobTracker = LobBinder.newTracker();
+            try {
+                EmulatedUpsert.Outcome outcome = EmulatedUpsert.apply(insert, update, exists,
+                        false, true, (statement, kind) -> {
+                            switch (kind) {
+                                case EXISTS -> JdbcRowMapper.bind(statement, row,
+                                        plan.pkColumns, plan.types, ctx.getTargetDialect(),
+                                        null, plan.blobColumns);
+                                case UPDATE -> JdbcRowMapper.bind(statement, row,
+                                        plan.updateBindOrder, plan.types,
+                                        ctx.getTargetDialect(), lobTracker,
+                                        plan.blobColumns);
+                                case INSERT -> JdbcRowMapper.bind(statement, row,
+                                        plan.columns, plan.types,
+                                        ctx.getTargetDialect(), lobTracker,
+                                        plan.blobColumns);
+                            }
+                        });
+                if (outcome == EmulatedUpsert.Outcome.NOOP) {
+                    log.debug("Row already present in {}; re-delivery is a no-op",
+                            plan.targetTable);
                 }
+            } finally {
+                lobTracker.releaseAll();
             }
         }
     }

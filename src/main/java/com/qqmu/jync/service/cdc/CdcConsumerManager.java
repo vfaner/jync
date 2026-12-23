@@ -412,7 +412,9 @@ public class CdcConsumerManager {
             lock = lockService.tryAcquireForDaemon(
                     projectId, properties.getCdc().getLockTtlMs());
             if (lock == null) {
-                log.info("CDC project {} is being consumed by another node; skipping here",
+                // Steady state for every passive node in a cluster: supervise retries each
+                // tick, so INFO here would repeat for as long as the owner keeps running.
+                log.debug("CDC project {} is being consumed by another node; skipping here",
                         projectId);
                 return;
             }

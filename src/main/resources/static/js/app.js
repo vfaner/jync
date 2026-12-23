@@ -669,10 +669,10 @@
     }
   }, true);
 
-  document.querySelectorAll('.modal.open[data-forced]').forEach(function (modal) {
+  // A modal can be rendered open by the server (forced password change, report preview);
+  // it never went through setModalOpen, so lock scrolling and apply initial focus here.
+  document.querySelectorAll('.modal.open').forEach(function (modal) {
       document.body.style.overflow = 'hidden';
-      // The forced password modal is rendered open by the server; it never went through
-      // setModalOpen, so give it the same initial focus.
       if (!modal.contains(document.activeElement)) { focusFirstInModal(modal); }
     });
     // Keep Tab inside the topmost open modal; without this the keyboard walks the page

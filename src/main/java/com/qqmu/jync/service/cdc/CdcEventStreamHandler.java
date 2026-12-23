@@ -1086,8 +1086,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                     Map<String, Object> fullBefore = null;
                     if (includeBefore && beforeFull) {
                         try {
-                            fullBefore = mapper.mapRow(entry.getKey(), binding, stats, spill);
-                            spilled |= spill.lastSpillReplaced();
+                            // Map without spilling first: an oversized before image is
+                            // omitted below, and spilling it here would write a replay file
+                            // that is immediately discarded.
+                            fullBefore = mapper.mapRow(entry.getKey(), binding, stats);
                         } catch (CdcUnmappableValueException e) {
                             // before is optional: an unmappable old value must not drop the
                             // valid after-image; omit before and report it via the counters.
@@ -1104,6 +1106,10 @@ public final class CdcEventStreamHandler implements BinaryLogClient.EventListene
                             CdcBeforeImages.recordOversize(stats,
                                     "MySQL UPDATE on " + binding.qualifiedName());
                         } else {
+                            if (fullBefore != null) {
+                                spill.spill(binding, fullBefore);
+                                spilled |= spill.lastSpillReplaced();
+                            }
                             CdcBeforeImages.record(stats, true, fullBefore,
                                     "MySQL UPDATE", binding);
                         }

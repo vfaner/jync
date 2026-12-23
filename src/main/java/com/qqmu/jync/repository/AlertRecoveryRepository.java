@@ -15,7 +15,7 @@ import com.qqmu.jync.model.AlertRecovery;
 @Transactional(readOnly = true)
 public interface AlertRecoveryRepository extends JpaRepository<AlertRecovery, Long> {
 
-    Page<AlertRecovery> findAllByOrderByRecoveredAtDesc(Pageable pageable);
+    Page<AlertRecovery> findAllByOrderByRecoveredAtDescIdDesc(Pageable pageable);
 
     @Query("select count(r) from AlertRecovery r "
             + "where r.recoveredAt >= :since and r.recoveredAt < :until "

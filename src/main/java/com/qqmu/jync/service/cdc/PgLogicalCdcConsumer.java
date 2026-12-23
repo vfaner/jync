@@ -3349,8 +3349,8 @@ public final class PgLogicalCdcConsumer implements ManagedCdcConsumer {
             for (Map.Entry<CdcTableBinding, Boolean> e : tx.truncates().entrySet()) {
                 target.applyTruncate(e.getKey(), Boolean.TRUE.equals(e.getValue()));
             }
-            for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
-                    : tx.fullUpserts().entrySet()) {
+            for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> e
+                    : tx.fullUpsertEntries().entrySet()) {
                 CdcBeforeImages.apply(target, tx, e.getKey(), e.getValue());
             }
             for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e

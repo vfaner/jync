@@ -27,7 +27,7 @@ final class EtlColumnTypes {
         TEXT, NUMBER, TEMPORAL, BINARY, BOOLEAN, OTHER
     }
 
-    private enum Temporal {
+    enum Temporal {
         DATE, TIME, TIMESTAMP, TIME_WITH_ZONE, TIMESTAMP_WITH_ZONE
     }
 
@@ -288,12 +288,22 @@ final class EtlColumnTypes {
      */
     static Object convert(Object value, Kind targetKind, int targetJdbcType,
                           String targetTypeName) {
+        return convert(value, targetKind,
+                targetKind == Kind.TEMPORAL
+                        ? temporalShape(targetJdbcType, targetTypeName) : null);
+    }
+
+    /**
+     * Hot-path overload with the temporal shape precomputed once per target column, so a
+     * date/time conversion does not re-normalize the target type name for every cell.
+     */
+    static Object convert(Object value, Kind targetKind, Temporal temporal) {
         if (value == null) {
             return null;
         }
         return switch (targetKind) {
             case NUMBER -> convertNumber(value);
-            case TEMPORAL -> convertTemporal(value, targetJdbcType, targetTypeName);
+            case TEMPORAL -> convertTemporal(value, temporal);
             case BOOLEAN -> convertBoolean(value);
             default -> value;
         };
@@ -310,12 +320,10 @@ final class EtlColumnTypes {
         return value;
     }
 
-    private static Object convertTemporal(Object value, int targetJdbcType,
-                                          String targetTypeName) {
+    private static Object convertTemporal(Object value, Temporal shape) {
         if (!(value instanceof CharSequence text)) {
             return value;
         }
-        Temporal shape = temporalShape(targetJdbcType, targetTypeName);
         if (shape == null || shape == Temporal.TIME_WITH_ZONE) {
             // TIME WITH TIME ZONE text already has a driver-specific path in JdbcRowMapper;
             // replacing it with an OffsetTime would change that established bind.
@@ -345,7 +353,7 @@ final class EtlColumnTypes {
         }
     }
 
-    private static Temporal temporalShape(int jdbcType, String typeName) {
+    static Temporal temporalShape(int jdbcType, String typeName) {
         String base = baseName(typeName);
         boolean withZone = base.contains("WITH TIME ZONE")
                 || base.contains("WITH LOCAL TIME ZONE")

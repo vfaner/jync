@@ -2916,7 +2916,9 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .report-schedule-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .report-scope-grid { display: grid; grid-template-columns: 1fr; gap: 0; }
 .report-form-actions { margin-top: 18px; }
-.report-preview-card { margin-top: 18px; }
+.report-preview-dialog { max-width: 880px; text-align: left; }
+.report-preview-dialog .modal-head h3 { display: flex; align-items: center; gap: 8px; }
+.report-preview-dialog .modal-head h3 .ico { color: var(--brand); }
 .report-history-settings { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }
 .report-history-settings .field { margin-bottom: 0; }
 .report-history-settings-action { display: flex; align-items: flex-end; }
@@ -2924,7 +2926,7 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
 .report-preview-text {
   margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--bg-soft); font-family: var(--mono); font-size: 13px;
-  line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 420px;
+  line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 60vh;
   overflow: auto;
 }
 @media (max-width: 720px) {

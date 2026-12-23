@@ -15,6 +15,14 @@
         <!--/* 保存是全局动作（一次写入三个页签与通用卡的全部字段），放在页头右上角；
                按钮在表单外，靠 form 属性提交下面的表单。 */-->
         <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/alert-recoveries}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock-history'"/></svg>
+                <span th:text="#{nav.recoveries}">Recovered alerts</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/scheduled-reports}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
+                <span th:text="#{nav.reports}">Scheduled reports</span>
+            </a>
             <button type="submit" form="alert-settings-form" class="btn btn-primary">
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg><span th:text="#{alert.save}">Save</span>
             </button>

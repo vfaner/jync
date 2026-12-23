@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.config.SyncProperties;
@@ -78,7 +79,10 @@ public class ScheduledReportsTool implements ReadOnlyTool {
                     .orElseThrow(() -> new IllegalArgumentException("error.report.notFound"));
             Map<String, Object> out = summary(report);
             List<Map<String, Object>> history = new ArrayList<>();
-            for (ScheduledReportRun run : reports.history(id, null, null)) {
+            // Bound the DB query at the tool's limit instead of loading the full
+            // configured history (up to 5000 rows) just to keep the newest 10.
+            for (ScheduledReportRun run : reports.historyPage(id, null, null,
+                    PageRequest.of(0, MAX_HISTORY)).getContent()) {
                 if (history.size() >= MAX_HISTORY) {
                     break;
                 }

@@ -1294,8 +1294,8 @@ public final class YStreamCdcConsumer implements ManagedCdcConsumer {
                 for (Map.Entry<CdcTableBinding, Boolean> e : committed.truncates().entrySet()) {
                     target.applyTruncate(e.getKey(), Boolean.TRUE.equals(e.getValue()));
                 }
-                for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e
-                        : committed.upserts().entrySet()) {
+                for (Map.Entry<CdcTableBinding, Map<List<Object>, Map<String, Object>>> e
+                        : committed.upsertEntries().entrySet()) {
                     CdcBeforeImages.apply(target, committed, e.getKey(), e.getValue());
                 }
                 for (Map.Entry<CdcTableBinding, List<Map<String, Object>>> e

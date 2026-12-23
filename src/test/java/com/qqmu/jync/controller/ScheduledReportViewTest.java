@@ -31,6 +31,7 @@ import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.ai.AiProviderService;
 import com.qqmu.jync.service.ai.ScheduledReportRunner;
 import com.qqmu.jync.service.ai.ScheduledReportService;
 import com.qqmu.jync.service.alert.AlertConfigService;
@@ -44,6 +45,7 @@ class ScheduledReportViewTest {
     @Autowired private MockMvc mvc;
     @MockitoBean private ScheduledReportService reports;
     @MockitoBean private ScheduledReportRunner runner;
+    @MockitoBean private AiProviderService aiProviders;
     @MockitoBean private AlertConfigService alertConfig;
     @MockitoBean private ProjectRepository projects;
     @MockitoBean private EtlTaskRepository etlTasks;
@@ -155,6 +157,66 @@ class ScheduledReportViewTest {
 
 
     @Test
+    void aiSwitchIsDisabledWhenNoAiProviderIsEnabled() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        when(aiProviders.isAssistAvailable()).thenReturn(false);
+
+        String page = mvc.perform(get("/scheduled-reports/new")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"aiEnabled\"", "disabled=\"disabled\"",
+                        "未启用 AI 功能或没有已启用的 AI 提供方")
+                .doesNotContain("可选；关闭或 AI 不可用时直接发送结构化事实。");
+    }
+
+    @Test
+    void aiSwitchCanBeUsedWhenAnAiProviderIsEnabled() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        when(aiProviders.isAssistAvailable()).thenReturn(true);
+
+        String page = mvc.perform(get("/scheduled-reports/new")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"aiEnabled\"")
+                .containsPattern("id=\"aiEnabled\"(?![^>]*disabled)")
+                .doesNotContain("未启用 AI 功能或没有已启用的 AI 提供方");
+    }
+
+    @Test
+    void saveRejectsEnablingAiWhenNoAiProviderIsEnabled() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        when(aiProviders.isAssistAvailable()).thenReturn(false);
+
+        String page = mvc.perform(post("/scheduled-reports/save")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()).with(csrf())
+                        .param("name", "x").param("scopeType", "ALL").param("aiEnabled", "true"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("当前没有已启用的 AI 提供方，无法开启 AI 摘要");
+        org.mockito.Mockito.verify(reports, org.mockito.Mockito.never()).save(any());
+    }
+
+    @Test
     void previewRequiresATargetForScopedReportsInsteadOfAggregatingEverything() throws Exception {
         when(projects.findAllIdAndName()).thenReturn(List.of());
         when(etlTasks.findNameOptions()).thenReturn(List.of());
@@ -172,6 +234,28 @@ class ScheduledReportViewTest {
         assertThat(page).contains("请选择报告范围内的具体对象")
                 .doesNotContain("class=\"report-preview-card\"");
         org.mockito.Mockito.verifyNoInteractions(runner);
+    }
+
+    @Test
+    void previewRendersInsideAnAutoOpenedModal() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        when(runner.previewReport(any())).thenReturn("PREVIEW BODY");
+
+        String page = mvc.perform(post("/scheduled-reports/preview")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()).with(csrf())
+                        .param("name", "x").param("scopeType", "ALL"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("id=\"report-preview-modal\"",
+                        "report-preview-dialog", "PREVIEW BODY", "aria-hidden=\"false\"")
+                .containsPattern("class=\"modal\\s+open\"")
+                .doesNotContain("report-preview-card");
     }
 
     @Test

@@ -100,6 +100,32 @@ class CdcTransactionBufferTest {
     }
 
     @Test
+    void restoringASavepointWithoutRechargeDoesNotTripOnBeforeImages() {
+        CdcTableBinding orders = binding("orders");
+        CdcTransactionBuffer tx = new CdcTransactionBuffer();
+        tx.trackBefore(true);
+        Map<String, Object> before = row(1L, "b".repeat(100));
+        Map<String, Object> later = row(2L, "c".repeat(100));
+        long limit = CdcTransactionBudget.estimateBytes(before);
+        CdcTransactionBudget budget = new CdcTransactionBudget(0, limit);
+        tx.trackBudget(budget);
+        tx.upsert(orders, row(1L, "after"), before);
+        CdcTransactionBuffer snapshot = tx.copy();
+
+        // A delete releases the before image; the next row fills the byte budget again so
+        // charging the snapshot's before image a second time would exceed the limit even
+        // though the rollback is about to restore the saved counters.
+        tx.delete(orders, row(1L, "gone"));
+        budget.add(later);
+
+        assertThatThrownBy(() -> tx.restoreFrom(snapshot, true))
+                .isInstanceOf(CdcTransactionBudget.CdcTransactionTooLargeException.class);
+        tx.restoreFrom(snapshot, false);
+        assertThat(tx.beforeFor(orders, row(1L, "after")))
+                .containsEntry("name", "b".repeat(100));
+    }
+
+    @Test
     void truncateDropsEarlierRowsAndKeepsLaterOperations() {
         CdcTableBinding orders = binding("orders");
         CdcTransactionBuffer tx = new CdcTransactionBuffer();

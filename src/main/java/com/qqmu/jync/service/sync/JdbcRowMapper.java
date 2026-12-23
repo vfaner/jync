@@ -27,8 +27,9 @@ public final class JdbcRowMapper {
 
     /** Column names in result-set order. */
     public static List<String> columnNames(ResultSetMetaData md) throws SQLException {
-        List<String> names = new ArrayList<>(md.getColumnCount());
-        for (int i = 1; i <= md.getColumnCount(); i++) {
+        int count = md.getColumnCount();
+        List<String> names = new ArrayList<>(count);
+        for (int i = 1; i <= count; i++) {
             // getColumnLabel honours aliases; getColumnName does not on every driver.
             names.add(md.getColumnLabel(i));
         }
@@ -37,8 +38,9 @@ public final class JdbcRowMapper {
 
     /** JDBC types in result-set order, used to bind nulls with the right type. */
     public static List<Integer> columnTypes(ResultSetMetaData md) throws SQLException {
-        List<Integer> types = new ArrayList<>(md.getColumnCount());
-        for (int i = 1; i <= md.getColumnCount(); i++) {
+        int count = md.getColumnCount();
+        List<Integer> types = new ArrayList<>(count);
+        for (int i = 1; i <= count; i++) {
             types.add(md.getColumnType(i));
         }
         return types;
@@ -46,8 +48,9 @@ public final class JdbcRowMapper {
 
     /** Database-specific type names in result-set order (e.g. "YEAR", "DATETIME"). */
     public static List<String> columnTypeNames(ResultSetMetaData md) throws SQLException {
-        List<String> names = new ArrayList<>(md.getColumnCount());
-        for (int i = 1; i <= md.getColumnCount(); i++) {
+        int count = md.getColumnCount();
+        List<String> names = new ArrayList<>(count);
+        for (int i = 1; i <= count; i++) {
             names.add(md.getColumnTypeName(i));
         }
         return names;
@@ -644,6 +647,8 @@ public final class JdbcRowMapper {
                             Set<String> blobColumns)
             throws SQLException {
         Map<String, Object> folded = null;
+        boolean typedTemporal = targetDialect != null
+                && targetDialect.requiresTypedTemporalBind();
         for (int i = 0; i < bindOrder.size(); i++) {
             String column = bindOrder.get(i);
             Object value = row.get(column);
@@ -663,11 +668,11 @@ public final class JdbcRowMapper {
             // so this costs no per-row string on the hot bind path.
             boolean blobTarget = !blobColumns.isEmpty() && column != null
                     && blobColumns.contains(column);
+            Integer targetType = types.get(column);
             if (value == null) {
-                bindNull(ps, idx, types.get(column), targetDialect, blobTarget);
+                bindNull(ps, idx, targetType, targetDialect, blobTarget);
             } else {
-                bindValue(ps, idx, value, types.get(column),
-                        targetDialect != null && targetDialect.requiresTypedTemporalBind(),
+                bindValue(ps, idx, value, targetType, typedTemporal,
                         targetDialect, lobTracker, blobTarget);
             }
         }

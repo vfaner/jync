@@ -354,8 +354,7 @@ public class EtlRunner {
                 }
                 List<Integer> convertIndexes = new ArrayList<>();
                 List<EtlColumnTypes.Kind> convertKinds = new ArrayList<>();
-                List<Integer> convertJdbcTypes = new ArrayList<>();
-                List<String> convertTypeNames = new ArrayList<>();
+                List<EtlColumnTypes.Temporal> convertTemporals = new ArrayList<>();
                 for (int i = 0; i < writeColumns.size(); i++) {
                     EtlTargetColumn info = plan.targetColumns()
                             .get(writeColumns.get(i).toLowerCase(Locale.ROOT));
@@ -371,17 +370,19 @@ public class EtlRunner {
                     writeTypes.set(i, VendorTypeMap.bindType(targetConfig.effectiveType(),
                             info.jdbcType(), info.typeName()));
                     convertIndexes.add(i);
-                    convertKinds.add(EtlColumnTypes.kind(info.jdbcType(), info.typeName()));
-                    convertJdbcTypes.add(info.jdbcType());
-                    convertTypeNames.add(info.typeName());
+                    EtlColumnTypes.Kind kind = EtlColumnTypes.kind(info.jdbcType(),
+                            info.typeName());
+                    convertKinds.add(kind);
+                    convertTemporals.add(kind == EtlColumnTypes.Kind.TEMPORAL
+                            ? EtlColumnTypes.temporalShape(info.jdbcType(), info.typeName())
+                            : null);
                 }
                 int[] convertPositions = convertIndexes.stream().mapToInt(Integer::intValue)
                         .toArray();
                 EtlColumnTypes.Kind[] convertKindsArray = convertKinds.toArray(
                         new EtlColumnTypes.Kind[0]);
-                int[] convertJdbcArray = convertJdbcTypes.stream()
-                        .mapToInt(Integer::intValue).toArray();
-                String[] convertNamesArray = convertTypeNames.toArray(new String[0]);
+                EtlColumnTypes.Temporal[] convertTemporalsArray = convertTemporals.toArray(
+                        new EtlColumnTypes.Temporal[0]);
 
                 String insertSql = insertSql(targetName, writeColumns);
                 String nativeUpsertSql = task.getWriteMode() == EtlWriteMode.UPSERT
@@ -769,8 +770,7 @@ public class EtlRunner {
                             Object value = row[index];
                             if (value != null) {
                                 Object converted = EtlColumnTypes.convert(value,
-                                        convertKindsArray[c], convertJdbcArray[c],
-                                        convertNamesArray[c]);
+                                        convertKindsArray[c], convertTemporalsArray[c]);
                                 if (converted != value) {
                                     row[index] = converted;
                                 } else if (convertKindsArray[c]
@@ -805,14 +805,24 @@ public class EtlRunner {
                             // MongoResumeKeyCodec's canonical encoding (an ISO instant for a
                             // date), and rewriting it to a wall clock would make decode()
                             // reject every continuation as "error.etl.mongo.resume.invalid".
-                            String driverText = cursor.getString(keyIndex);
-                            keyValue = sourceType == DatabaseType.MONGODB_NATIVE
-                                    ? driverText
-                                    : JdbcEtlSource.resumeKeyText(keyType,
-                                            values[keyIndex - 1], driverText);
+                            Object rawKey = values[keyIndex - 1];
+                            // A String key already holds the driver text; only types whose
+                            // getString rendering differs (temporal, numeric, binary) need
+                            // the second getter call.
+                            String driverText = rawKey instanceof String text
+                                    ? text : cursor.getString(keyIndex);
+                            boolean keyParsable = true;
+                            if (sourceType == DatabaseType.MONGODB_NATIVE) {
+                                keyValue = driverText;
+                            } else {
+                                JdbcEtlSource.ResumeKey resume = JdbcEtlSource.resumeKey(
+                                        keyType, rawKey, driverText);
+                                keyValue = resume.text();
+                                keyParsable = resume.parsable();
+                            }
                             if (resumable && keyValue != null
                                     && sourceType != DatabaseType.MONGODB_NATIVE
-                                    && !JdbcEtlSource.parsesBack(keyType, keyValue)) {
+                                    && !keyParsable) {
                                 // A checkpoint text the binder cannot read makes EVERY later
                                 // run fail before it copies a row (e.g. a MySQL TIME beyond
                                 // 24h: the cursor keeps the server literal, which no JDBC

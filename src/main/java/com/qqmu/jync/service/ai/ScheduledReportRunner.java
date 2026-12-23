@@ -547,22 +547,30 @@ public class ScheduledReportRunner {
         if (!useAi) {
             return null;
         }
-        AiProvider provider = providers.activeProvider().orElse(null);
-        if (provider == null) {
+        try {
+            AiProvider provider = providers.activeProvider().orElse(null);
+            if (provider == null) {
+                return null;
+            }
+            String key = providers.decryptKey(provider);
+            if (key == null) {
+                return null;
+            }
+            AiChatClient.ChatResult result = chat.complete(provider, key,
+                    messages.getMessage("ai.report.system", new Object[]{periodLabel}, locale),
+                    messages.getMessage("ai.digest.ask", null, locale) + "\n\n" + facts, 700);
+            if (result == null || !result.isSuccess()
+                    || result.getText() == null || result.getText().isBlank()) {
+                return null;
+            }
+            return result.getText().trim();
+        } catch (RuntimeException e) {
+            // AI is an optional enhancement: a provider/transport failure must fall back to
+            // the deterministic report facts, not fail the scheduled delivery itself.
+            log.warn("Scheduled report AI summary unavailable; using structured facts: {}",
+                    e.toString());
             return null;
         }
-        String key = providers.decryptKey(provider);
-        if (key == null) {
-            return null;
-        }
-        AiChatClient.ChatResult result = chat.complete(provider, key,
-                messages.getMessage("ai.report.system", new Object[]{periodLabel}, locale),
-                messages.getMessage("ai.digest.ask", null, locale) + "\n\n" + facts, 700);
-        if (result == null || !result.isSuccess()
-                || result.getText() == null || result.getText().isBlank()) {
-            return null;
-        }
-        return result.getText().trim();
     }
 
     private String deterministicConclusion(ConclusionData data, Locale locale) {

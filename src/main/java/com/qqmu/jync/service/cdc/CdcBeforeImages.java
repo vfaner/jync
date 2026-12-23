@@ -208,7 +208,36 @@ public final class CdcBeforeImages {
         return true;
     }
 
-    /** Applies one binding's buffered net upserts, using the before-aware overload if needed. */
+    /** Applies one binding's buffered net upserts using the canonical keys already owned by the buffer. */
+    static void apply(CdcTargetTransaction target, CdcTransactionBuffer tx,
+                      CdcTableBinding binding,
+                      Map<List<Object>, Map<String, Object>> entries) throws SQLException {
+        if (target == null || entries == null || entries.isEmpty()) {
+            return;
+        }
+        if (tx == null || !tx.tracksBefore()) {
+            target.applyUpserts(binding, new ArrayList<>(entries.values()));
+            return;
+        }
+        List<Map<String, Object>> rows = new ArrayList<>(entries.size());
+        List<Map<String, Object>> befores = new ArrayList<>(entries.size());
+        boolean any = false;
+        for (Map.Entry<List<Object>, Map<String, Object>> entry : entries.entrySet()) {
+            rows.add(entry.getValue());
+            Map<String, Object> before = tx.beforeForKey(binding, entry.getKey());
+            befores.add(before);
+            if (before != null) {
+                any = true;
+            }
+        }
+        if (any) {
+            target.applyUpsertsWithBefore(binding, rows, befores);
+        } else {
+            target.applyUpserts(binding, rows);
+        }
+    }
+
+    /** Compatibility path for callers that only have the row list. */
     static void apply(CdcTargetTransaction target, CdcTransactionBuffer tx,
                       CdcTableBinding binding, List<Map<String, Object>> rows)
             throws SQLException {

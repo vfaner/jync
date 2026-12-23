@@ -28,6 +28,12 @@ import com.qqmu.jync.service.sync.JdbcRowMapper;
  */
 final class JdbcEtlSource implements EtlSource {
 
+    /** Precompiled once: resume parsing runs for every row of a resumable ETL task. */
+    private static final java.util.regex.Pattern TIME_TEXT =
+            java.util.regex.Pattern.compile("\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?");
+    private static final java.util.regex.Pattern SHORT_OFFSET =
+            java.util.regex.Pattern.compile(".*[+-]\\d{2}$");
+
     private static final int FETCH_SIZE = 1000;
 
     private final Connection connection;
@@ -494,11 +500,29 @@ final class JdbcEtlSource implements EtlSource {
      * typed value rendered as a wall clock.
      */
     static String resumeKeyText(int jdbcType, Object value, String driverText) {
-        if (driverText == null || parsesBack(jdbcType, driverText.trim())) {
-            return driverText;
+        return resumeKey(jdbcType, value, driverText).text();
+    }
+
+    /** A resume-key text plus whether {@link #bindResumeKey} can read it back. */
+    record ResumeKey(String text, boolean parsable) {
+    }
+
+    /**
+     * Resolves the checkpoint text and its bindability in one parse pass; the runner used
+     * to call {@link #parsesBack} a second time on the returned text for every row.
+     */
+    static ResumeKey resumeKey(int jdbcType, Object value, String driverText) {
+        if (driverText == null) {
+            return new ResumeKey(null, false);
+        }
+        if (parsesBack(jdbcType, driverText.trim())) {
+            return new ResumeKey(driverText, true);
         }
         String canonical = wallClockText(jdbcType, value);
-        return canonical == null ? driverText : canonical;
+        if (canonical == null) {
+            return new ResumeKey(driverText, false);
+        }
+        return new ResumeKey(canonical, parsesBack(jdbcType, canonical));
     }
 
     /**
@@ -583,7 +607,7 @@ final class JdbcEtlSource implements EtlSource {
             return null;
         }
         String trimmed = text.trim();
-        if (!trimmed.matches("\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?")) {
+        if (!TIME_TEXT.matcher(trimmed).matches()) {
             return null;
         }
         try {
@@ -718,7 +742,7 @@ final class JdbcEtlSource implements EtlSource {
             return null;
         }
         // PgJDBC renders "10:00:00+08"; OffsetTime.parse wants the full +HH:mm offset.
-        if (t.matches(".*[+-]\\d{2}$")) {
+        if (SHORT_OFFSET.matcher(t).matches()) {
             t = t + ":00";
         }
         try {

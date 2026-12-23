@@ -165,6 +165,21 @@ class SyncEngineTableFailureIsolationTest {
     }
 
     @Test
+    void aCursorFlushFailureDoesNotMaskTheStopRequest() {
+        when(dataSync.syncTable(any(), any(),
+                argThat(t -> t != null && "T1".equals(t.getName())), any(), any(), any()))
+                .thenThrow(new StopRequestedException("stop requested"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("flush failed"))
+                .when(stateWriter).flushAdvances();
+
+        SyncResult result = engine.runCycle(ctx());
+
+        assertThat(result.getErrors()).containsExactly("stop requested");
+        verify(dataSync, never()).syncTable(any(), any(),
+                argThat(t -> t != null && "T2".equals(t.getName())), any(), any(), any());
+    }
+
+    @Test
     void aLostLeaseStillAbortsTheWholeCycle() {
         when(dataSync.syncTable(any(), any(), argThat(t -> t != null && "T1".equals(t.getName())), any(),
                 any(), any())).thenThrow(new LockLostException("lease lost"));

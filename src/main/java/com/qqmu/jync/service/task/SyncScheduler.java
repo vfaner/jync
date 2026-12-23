@@ -181,6 +181,19 @@ public class SyncScheduler {
     }
 
     /**
+     * The schedule's cron expression, trimmed, or null for the fixed poll interval.
+     *
+     * <p>Read from the project's sync config only. A fallback to {@code SyncTask}'s
+     * {@code cronExpression} column used to follow it, but no version of this application has
+     * ever written that column, so the fallback could never fire — it only suggested that a
+     * task-level schedule existed.
+     */
+    private static String effectiveCron(SyncConfig config) {
+        String cron = config.getCronExpression();
+        return cron == null || cron.isBlank() ? null : cron.trim();
+    }
+
+    /**
      * Builds the trigger: a cron expression when one is configured, otherwise a fixed
      * interval.
      *
@@ -197,19 +210,6 @@ public class SyncScheduler {
      *       a promise to run, not a polling hint.</li>
      * </ul>
      */
-    /**
-     * The schedule's cron expression, trimmed, or null for the fixed poll interval.
-     *
-     * <p>Read from the project's sync config only. A fallback to {@code SyncTask}'s
-     * {@code cronExpression} column used to follow it, but no version of this application has
-     * ever written that column, so the fallback could never fire — it only suggested that a
-     * task-level schedule existed.
-     */
-    private static String effectiveCron(SyncConfig config) {
-        String cron = config.getCronExpression();
-        return cron == null || cron.isBlank() ? null : cron.trim();
-    }
-
     private Trigger buildTrigger(Long projectId, SyncConfig config) {
         String cron = effectiveCron(config);
 

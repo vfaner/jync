@@ -125,7 +125,7 @@ final class YStreamTransactionAssembler {
                 return Rollback.NONE;
             }
             long[] discarded = buffer.discardedAgainst(top.snapshot());
-            buffer.restoreFrom(top.snapshot());
+            buffer.restoreFrom(top.snapshot(), false);
             return budgetRollback(0, discarded, top);
         }
         boolean found = false;
@@ -147,7 +147,7 @@ final class YStreamTransactionAssembler {
         }
         Savepoint target = savepoints.peekFirst();
         long[] discarded = buffer.discardedAgainst(target.snapshot());
-        buffer.restoreFrom(target.snapshot());
+        buffer.restoreFrom(target.snapshot(), false);
         return budgetRollback(releasedRows, discarded, target);
     }
 

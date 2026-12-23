@@ -147,7 +147,7 @@ public class SyncTaskStore {
                 }
             }
             taskRepository.save(task);
-        
+
             if (publishEvent && openApiEvents != null
                     && (result.hasChanges() || !result.getErrors().isEmpty())) {
                 openApiEvents.publishEvent(new com.qqmu.jync.service.openapi.OpenApiEvent(
@@ -279,7 +279,7 @@ public class SyncTaskStore {
     public void recordCdcFailure(Long projectId, String message) {
         taskRepository.findByProjectId(projectId).ifPresent(task -> {
             task.setStatus(TaskStatus.ERROR);
-            task.setLastSyncResult(truncate(message));   // 复用既有私有工具 truncate(:140)
+            task.setLastSyncResult(truncate(message));
             task.setConsecutiveFailures(task.getConsecutiveFailures() == null
                     ? 1 : task.getConsecutiveFailures() + 1);
             taskRepository.save(task);

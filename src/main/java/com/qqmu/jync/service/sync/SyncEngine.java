@@ -1449,6 +1449,7 @@ public class SyncEngine {
         // 读取必须留在下面的 try 之内：它只声明 SQLException，驱动抛出的未检查异常若在
         // try 之外穿出，恢复约束的 finally 就永远不执行，连接会带着 NOCHECK 回到池里。
         Set<String> knownTargetTables = null;
+        Throwable primaryFailure = null;
         try {
             try {
                 knownTargetTables = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -1554,6 +1555,9 @@ public class SyncEngine {
                     FullLoadActivity.removeLive(ctx.projectId(), table.getName());
                 }
             }
+        } catch (SQLException | RuntimeException | Error e) {
+            primaryFailure = e;
+            throw e;
         } finally {
             // A metadata-DB failure while flushing cursor advances must not skip the
             // constraint restore and connection cleanup below: leaving foreign-key checks
@@ -1626,7 +1630,13 @@ public class SyncEngine {
                 }
             }
             if (advanceFailure != null) {
-                throw advanceFailure;
+                if (primaryFailure != null) {
+                    // Never replace the stop/lease-loss/SQL failure that aborted the phase:
+                    // callers classify that exception to decide how the cycle is reported.
+                    primaryFailure.addSuppressed(advanceFailure);
+                } else {
+                    throw advanceFailure;
+                }
             }
         }
     }

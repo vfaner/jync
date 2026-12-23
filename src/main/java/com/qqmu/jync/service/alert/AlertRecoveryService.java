@@ -25,7 +25,7 @@ public class AlertRecoveryService {
 
     @Transactional(readOnly = true)
     public Page<AlertRecovery> page(Pageable pageable) {
-        return repository.findAllByOrderByRecoveredAtDesc(pageable);
+        return repository.findAllByOrderByRecoveredAtDescIdDesc(pageable);
     }
 
     @Transactional(readOnly = true)

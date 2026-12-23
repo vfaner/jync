@@ -38,6 +38,7 @@ import com.qqmu.jync.repository.EtlBatchRepository;
 import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.repository.EtlWorkflowRepository;
 import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.ai.AiProviderService;
 import com.qqmu.jync.service.ai.ScheduledReportRunner;
 import com.qqmu.jync.service.ai.ScheduledReportSchedule;
 import com.qqmu.jync.service.ai.ScheduledReportService;
@@ -58,6 +59,7 @@ public class ScheduledReportController {
 
     private final ScheduledReportService reports;
     private final ScheduledReportRunner runner;
+    private final AiProviderService aiProviders;
     private final AlertConfigService alertConfig;
     private final ProjectRepository projects;
     private final EtlTaskRepository etlTasks;
@@ -68,6 +70,7 @@ public class ScheduledReportController {
 
     public ScheduledReportController(ScheduledReportService reports,
                                      ScheduledReportRunner runner,
+                                     AiProviderService aiProviders,
                                      AlertConfigService alertConfig,
                                      ProjectRepository projects,
                                      EtlTaskRepository etlTasks,
@@ -77,6 +80,7 @@ public class ScheduledReportController {
                                      MessageSource messages) {
         this.reports = reports;
         this.runner = runner;
+        this.aiProviders = aiProviders;
         this.alertConfig = alertConfig;
         this.projects = projects;
         this.etlTasks = etlTasks;
@@ -335,6 +339,10 @@ public class ScheduledReportController {
     public String save(@ModelAttribute("form") ScheduledReportForm form, Model model,
                        RedirectAttributes flash) {
         applyScopeTarget(form);
+        if (form.isAiEnabled() && !safeAiAvailable()) {
+            model.addAttribute("formError", "error.report.aiUnavailable");
+            return formPage(model, form, form.getId() != null);
+        }
         try {
             reports.save(form);
             flash.addFlashAttribute("message", "report.msg.saved");
@@ -449,6 +457,11 @@ public class ScheduledReportController {
         model.addAttribute("defaultZone", defaultZone);
         model.addAttribute("webhookConfigured", safeWebhookConfigured());
         model.addAttribute("emailConfigured", safeEmailConfigured());
+        boolean aiAvailable = safeAiAvailable();
+        model.addAttribute("aiAvailable", aiAvailable);
+        if (!aiAvailable) {
+            form.setAiEnabled(false);
+        }
         return "scheduled-report-form";
     }
 
@@ -611,6 +624,14 @@ public class ScheduledReportController {
     private boolean safeEmailConfigured() {
         try {
             return alertConfig.emailSettingsOrNull() != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean safeAiAvailable() {
+        try {
+            return aiProviders.isAssistAvailable();
         } catch (RuntimeException e) {
             return false;
         }

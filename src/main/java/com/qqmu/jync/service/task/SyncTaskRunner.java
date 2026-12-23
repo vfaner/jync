@@ -397,13 +397,6 @@ public class SyncTaskRunner {
     }
 
     /**
-     * Drops every in-memory trace of a project that has just been deleted.
-     *
-     * <p>These maps are keyed by project id and would otherwise keep one entry each until the
-     * process restarts. The queue entry is the harmful one: if the id is reused, the new
-     * project inherits a queued "ghost" cycle nobody asked for.
-     */
-    /**
      * After {@code after} consecutive successful no-change scheduled cycles, double the wait
      * before the next scheduled fire up to the cap. A changed/failed cycle resets it; a manual
      * click resets it and runs immediately.
@@ -426,6 +419,13 @@ public class SyncTaskRunner {
                 new IdleBackoff(idle, System.currentTimeMillis() + delay));
     }
 
+    /**
+     * Drops every in-memory trace of a project that has just been deleted.
+     *
+     * <p>These maps are keyed by project id and would otherwise keep one entry each until the
+     * process restarts. The queue entry is the harmful one: if the id is reused, the new
+     * project inherits a queued "ghost" cycle nobody asked for.
+     */
     public void forget(Long projectId) {
         queuedReruns.remove(projectId);
         rerunAttempts.remove(projectId);

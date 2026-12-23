@@ -1430,26 +1430,34 @@ public final class CdcConsumer implements ManagedCdcConsumer {
         // appears in the binlog would remove the old parent before the child repoints away
         // from it (FK violation on targets that enforce constraints).
         for (CdcEventStreamHandler.TableChange tc : changes) {
-            List<Map<String, Object>> full = tc.fullUpserts();
-            if (!full.isEmpty()) {
-                if (tc.tracksBefore()) {
-                    List<Map<String, Object>> befores = new ArrayList<>(full.size());
-                    boolean any = false;
-                    for (Map<String, Object> row : full) {
-                        Map<String, Object> before = tc.beforeFor(row);
-                        befores.add(before);
-                        if (before != null) {
-                            any = true;
-                        }
-                    }
-                    if (any) {
-                        target.applyUpsertsWithBefore(tc.binding, full, befores);
-                    } else {
-                        target.applyUpserts(tc.binding, full);
-                    }
-                } else {
+            if (!tc.tracksBefore()) {
+                List<Map<String, Object>> full = tc.fullUpserts();
+                if (!full.isEmpty()) {
                     target.applyUpserts(tc.binding, full);
                 }
+                continue;
+            }
+            Map<List<Object>, Map<String, Object>> entries = tc.fullUpsertEntries();
+            if (entries.isEmpty()) {
+                continue;
+            }
+            List<Map<String, Object>> full = new ArrayList<>(entries.size());
+            List<Map<String, Object>> befores = new ArrayList<>(entries.size());
+            boolean any = false;
+            for (Map.Entry<List<Object>, Map<String, Object>> entry : entries.entrySet()) {
+                full.add(entry.getValue());
+                // The folded map already owns the canonical PK tuple: look the before image
+                // up by it instead of rebuilding/hashing the key for every row.
+                Map<String, Object> before = tc.beforeForKey(entry.getKey());
+                befores.add(before);
+                if (before != null) {
+                    any = true;
+                }
+            }
+            if (any) {
+                target.applyUpsertsWithBefore(tc.binding, full, befores);
+            } else {
+                target.applyUpserts(tc.binding, full);
             }
         }
         for (CdcEventStreamHandler.TableChange tc : changes) {

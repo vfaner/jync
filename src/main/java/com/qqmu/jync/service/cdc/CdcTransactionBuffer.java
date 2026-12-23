@@ -496,6 +496,38 @@ final class CdcTransactionBuffer {
         return copy;
     }
 
+    /**
+     * Keyed full-upsert view for apply paths that also need before images: the map already
+     * owns each row's canonical PK tuple, so callers avoid rebuilding it per row.
+     */
+    Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> fullUpsertEntries() {
+        if (partialUpsertKeys.isEmpty()) {
+            return upserts;
+        }
+        Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> out = new LinkedHashMap<>();
+        upserts.forEach((binding, buffered) -> {
+            Map<List<Object>, Map<String, Object>> rows = new LinkedHashMap<>();
+            for (Map.Entry<List<Object>, Map<String, Object>> entry : buffered.entrySet()) {
+                if (!isPartial(binding, entry.getKey())) {
+                    rows.put(entry.getKey(), entry.getValue());
+                }
+            }
+            if (!rows.isEmpty()) {
+                out.put(binding, rows);
+            }
+        });
+        return out;
+    }
+
+    /** Before image looked up by the canonical key the folded map already owns. */
+    Map<String, Object> beforeForKey(CdcTableBinding binding, List<Object> key) {
+        if (!trackBefore || beforeImages == null || binding == null || key == null) {
+            return null;
+        }
+        Map<List<Object>, Map<String, Object>> images = beforeImages.get(binding);
+        return images == null ? null : images.get(key);
+    }
+
     /** Net upserts that carry every binding column (the ordinary full upsert path). */
     Map<CdcTableBinding, List<Map<String, Object>>> fullUpserts() {
         if (partialUpsertKeys.isEmpty()) {
@@ -660,21 +692,34 @@ final class CdcTransactionBuffer {
         return new long[]{removedRows, removedBytes};
     }
 
-    /** @see #mergeFrom(CdcTransactionBuffer) */
-    /** Replaces this buffer's contents with {@code snapshot}'s (which stays untouched). */
+    /** Replaces this buffer's contents with {@code snapshot}'s, charging restored before-images. */
     void restoreFrom(CdcTransactionBuffer snapshot) {
+        restoreFrom(snapshot, true);
+    }
+
+    /**
+     * Replaces this buffer's contents with {@code snapshot}'s (which stays untouched).
+     *
+     * <p>{@code chargeBefore=false} is for savepoint rollbacks whose caller also restores the
+     * exact budget counters captured at the savepoint. Charging here first could trip
+     * {@code maxTransactionBytes} on rows added after the savepoint that are about to be
+     * discarded, and would double count the restored before-images anyway.
+     */
+    void restoreFrom(CdcTransactionBuffer snapshot, boolean chargeBefore) {
         CdcTransactionBudget liveBudget = budget;
-        boolean liveChargeBefore = chargeBefore;
+        boolean liveChargeBefore = this.chargeBefore;
         // A before image released by a delete inside the savepoint must be charged again
         // when the snapshot restores it; otherwise repeated delete/rollback cycles retain
         // images without counting them against maxTransactionBytes.
-        chargeRestoredBeforeImages(snapshot);
+        if (chargeBefore) {
+            chargeRestoredBeforeImages(snapshot);
+        }
         clear();
         trackBefore = snapshot.trackBefore;
         // The live buffer may have been rebound to an escalated budget after a savepoint
         // snapshot was taken; restoring old rows must not downgrade that budget.
         budget = liveBudget;
-        chargeBefore = liveChargeBefore;
+        this.chargeBefore = liveChargeBefore;
         copyInto(snapshot.upserts, upserts);
         copyInto(snapshot.deletes, deletes);
         truncates.putAll(snapshot.truncates);
@@ -725,6 +770,11 @@ final class CdcTransactionBuffer {
     }
 
     /** Net upserts per binding, ready to apply; a fresh map with fresh lists per call. */
+    /** Keyed upsert entries for callers that need the canonical PK tuple. */
+    Map<CdcTableBinding, Map<List<Object>, Map<String, Object>>> upsertEntries() {
+        return upserts;
+    }
+
     Map<CdcTableBinding, List<Map<String, Object>>> upserts() {
         return materialize(upserts);
     }

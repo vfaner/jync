@@ -126,11 +126,17 @@
                             </div>
                             <div class="field">
                                 <label class="switch">
-                                    <input type="checkbox" id="aiEnabled" th:field="*{aiEnabled}">
+                                    <input type="checkbox" id="aiEnabled" th:field="*{aiEnabled}"
+                                           th:disabled="${!aiAvailable}">
                                     <span class="track"></span>
                                     <span class="switch-text">
                                         <strong th:text="#{alert.report.aiEnabled}">AI summary</strong>
-                                        <span class="help" th:text="#{alert.report.aiHelp}">Optional</span>
+                                        <span class="help" th:if="${aiAvailable}"
+                                              th:text="#{alert.report.aiHelp}">Optional</span>
+                                        <span class="help" th:if="${!aiAvailable}">
+                                            <span th:text="#{ai.report.aiUnavailable}">No enabled AI provider</span>
+                                            <a th:if="${form.aiEnabled}" th:href="@{/ai}"> →</a>
+                                        </span>
                                     </span>
                                 </label>
                             </div>
@@ -161,6 +167,7 @@
                                 <button type="button" class="btn btn-ghost btn-xs" data-open-modal="report-variable-help"
                                         th:text="#{template.variables.button}">Variables</button>
                                 <button type="submit" class="btn btn-ghost btn-xs"
+                                        id="report-preview-button"
                                         formnovalidate="true"
                                         th:formaction="@{/scheduled-reports/preview}"
                                         th:text="#{report.preview.button}">Preview</button>
@@ -287,14 +294,29 @@
         </div>
     </form>
 
-    <div class="card report-preview-card" th:if="${previewText != null}">
-        <div class="card-head">
-            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
-                <span th:text="#{report.preview.title}">Report preview</span></h2>
-        </div>
-        <div class="card-body">
-            <p class="small muted" th:text="#{report.preview.hint}">Uses current settings and facts without sending or calling AI.</p>
+    <div class="modal" id="report-preview-modal" role="dialog" aria-modal="true"
+         th:classappend="${previewText != null} ? ' open'"
+         th:aria-hidden="${previewText != null} ? 'false' : 'true'"
+         th:attr="aria-label=#{report.preview.title}">
+        <div class="modal-mask" data-close-modal="report-preview-modal"></div>
+        <div class="modal-dialog report-preview-dialog">
+            <button type="button" class="modal-close" data-close-modal="report-preview-modal"
+                    th:attr="aria-label=#{common.close}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+            </button>
+            <div class="modal-head">
+                <h3>
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#eye'"/></svg>
+                    <span th:text="#{report.preview.title}">Report preview</span>
+                </h3>
+                <p th:text="#{report.preview.hint}">Uses current settings and facts without sending or calling AI.</p>
+            </div>
             <pre class="report-preview-text" th:text="${previewText}">preview</pre>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-primary btn-sm"
+                        data-close-modal="report-preview-modal"
+                        th:text="#{common.close}">Close</button>
+            </div>
         </div>
     </div>
 
@@ -418,6 +440,29 @@
                     area.focus();
                     grow();
                 });
+            });
+        }
+
+        // Preview is a full-page POST; remember where the editor was so closing the
+        // preview modal returns to the same place in a long form.
+        var previewButton = document.getElementById('report-preview-button');
+        var previewModal = document.getElementById('report-preview-modal');
+        if (previewButton && previewModal) {
+            previewButton.addEventListener('click', function () {
+                try {
+                    sessionStorage.setItem('jync.reportPreviewScroll', String(window.scrollY));
+                } catch (ignored) {
+                }
+            });
+            previewModal.addEventListener('jync:modal-closed', function () {
+                try {
+                    var saved = sessionStorage.getItem('jync.reportPreviewScroll');
+                    sessionStorage.removeItem('jync.reportPreviewScroll');
+                    if (saved !== null) {
+                        window.scrollTo(0, parseInt(saved, 10) || 0);
+                    }
+                } catch (ignored) {
+                }
             });
         }
     })();
