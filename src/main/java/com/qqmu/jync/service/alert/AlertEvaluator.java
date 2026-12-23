@@ -212,7 +212,8 @@ public class AlertEvaluator {
             return;
         }
         Locale locale = config.alertLocale();
-        dispatch(config, channels, message(event, locale), alertEmailSubject(event, locale));
+        String messageText = message(event, locale);
+        dispatch(config, channels, messageText, alertEmailSubject(event, locale));
     }
 
     /**
@@ -274,7 +275,8 @@ public class AlertEvaluator {
             }
             state.setLastNotifiedAt(now);
         }
-        dispatch(config, channels, message(event, locale), alertEmailSubject(event, locale));
+        String messageText = message(event, locale);
+        dispatch(config, channels, messageText, alertEmailSubject(event, locale));
     }
 
     /** Category + subject make the mailbox scannable; a generic "Alert" subject does not. */
@@ -299,7 +301,12 @@ public class AlertEvaluator {
                 && !config.getWebhookMessageTemplate().isBlank()) {
             recoveryText = AlertMessageTemplates.render(config.getWebhookMessageTemplate(),
                     render("alert.kind.recovery", new Object[0], locale),
+                    "RECOVERY",
                     categoryLabel(state.getCategory(), locale),
+                    state.getCategory().name(),
+                    state.getCategory().group().name(),
+                    state.getProjectId() != null && state.getProjectId() > 0
+                            ? String.valueOf(state.getProjectId()) : "",
                     state.getSubject() == null ? "-" : state.getSubject(),
                     display(state.getObjectKey()), "", Instant.now(),
                     java.time.ZoneId.systemDefault());
@@ -323,8 +330,12 @@ public class AlertEvaluator {
         if (template != null && !template.isBlank()) {
             return AlertMessageTemplates.render(template,
                     render("alert.kind.alert", new Object[0], locale),
-                    categoryLabel(event.category(), locale), event.subject(),
-                    display(event.object()), detail, Instant.now(),
+                    "ALERT",
+                    categoryLabel(event.category(), locale),
+                    event.category().name(),
+                    event.category().group().name(),
+                    event.projectId() > 0 ? String.valueOf(event.projectId()) : "",
+                    event.subject(), display(event.object()), detail, Instant.now(),
                     java.time.ZoneId.systemDefault());
         }
         return messages.getMessage("alert.webhook.message",

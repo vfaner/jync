@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'reports', 'report.list.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div>
+    <div class="page-head">
+        <div>
+            <h1 th:text="${editing} ? #{report.form.title.edit} : #{report.form.title.new}">Report</h1>
+            <p class="sub" th:text="#{report.list.subtitle}">Daily, weekly and monthly summaries.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-ghost btn-sm" th:href="@{/scheduled-reports}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg>
+                <span th:text="#{report.form.back}">Back</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="alert alert-danger" th:if="${formError}">
+        <div class="alert-body" th:text="${#messages.msg(formError)}">Error</div>
+    </div>
+
+    <form id="report-form" method="post" th:action="@{/scheduled-reports/save}" th:object="${form}">
+        <input type="hidden" th:field="*{id}">
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
+                    <span th:text="#{report.form.name}">Report</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="field">
+                    <label class="switch">
+                        <input type="checkbox" id="enabled" th:field="*{enabled}">
+                        <span class="track"></span>
+                        <span class="switch-text"><strong th:text="#{report.form.enabled}">Enable</strong></span>
+                    </label>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="name" th:text="#{report.form.name}">Name</label>
+                        <input type="text" class="input" id="name" th:field="*{name}" maxlength="128" required
+                               th:placeholder="#{report.form.namePlaceholder}">
+                    </div>
+                    <div class="field">
+                        <label for="description" th:text="#{report.form.description}">Description</label>
+                        <input type="text" class="input" id="description" th:field="*{description}" maxlength="512"
+                               th:placeholder="#{report.form.descriptionPlaceholder}">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#calendar'"/></svg>
+                    <span th:text="#{report.form.schedule}">Schedule</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="period" th:text="#{alert.report.period}">Period</label>
+                        <select class="select" id="period" th:field="*{period}">
+                            <option value="DAILY" th:text="#{ai.report.period.daily}">Daily</option>
+                            <option value="WEEKLY" th:text="#{ai.report.period.weekly}">Weekly</option>
+                            <option value="MONTHLY" th:text="#{ai.report.period.monthly}">Monthly</option>
+                        </select>
+                        <div class="help" th:text="#{alert.report.periodHelp}">Period description</div>
+                    </div>
+                    <div class="field">
+                        <label for="sendTime" th:text="#{alert.report.time}">Send time</label>
+                        <input type="time" class="input mono" id="sendTime" th:field="*{sendTime}" required>
+                    </div>
+                    <div class="field" data-role="report-weekly-field">
+                        <label for="weekday" th:text="#{alert.report.weekday}">Weekday</label>
+                        <select class="select" id="weekday" th:field="*{weekday}">
+                            <option value="1" th:text="#{alert.report.weekday.1}">Monday</option>
+                            <option value="2" th:text="#{alert.report.weekday.2}">Tuesday</option>
+                            <option value="3" th:text="#{alert.report.weekday.3}">Wednesday</option>
+                            <option value="4" th:text="#{alert.report.weekday.4}">Thursday</option>
+                            <option value="5" th:text="#{alert.report.weekday.5}">Friday</option>
+                            <option value="6" th:text="#{alert.report.weekday.6}">Saturday</option>
+                            <option value="7" th:text="#{alert.report.weekday.7}">Sunday</option>
+                        </select>
+                    </div>
+                    <div class="field" data-role="report-monthly-field">
+                        <label for="monthDay" th:text="#{alert.report.monthDay}">Day of month</label>
+                        <input type="number" class="input" id="monthDay" th:field="*{monthDay}" min="1" max="28">
+                        <div class="help" th:text="#{alert.report.monthDayHelp}">1–28</div>
+                    </div>
+                    <div class="field">
+                        <label for="zone" th:text="#{alert.report.zone}">Timezone</label>
+                        <input type="text" class="input mono" id="zone" th:field="*{zone}" maxlength="64"
+                               th:placeholder="${defaultZone}">
+                        <div class="help" th:text="#{alert.report.zoneHelp}">IANA zone; blank uses server default.</div>
+                    </div>
+                    <div class="field">
+                        <label class="switch">
+                            <input type="checkbox" id="aiEnabled" th:field="*{aiEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text">
+                                <strong th:text="#{alert.report.aiEnabled}">AI summary</strong>
+                                <span class="help" th:text="#{alert.report.aiHelp}">Optional</span>
+                            </span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
+                    <span th:text="#{report.form.scope}">Scope</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="scopeType" th:text="#{report.form.scope}">Scope</label>
+                        <select class="select" id="scopeType" th:field="*{scopeType}">
+                            <option value="ALL" th:text="#{report.scope.ALL}">All</option>
+                            <option value="PROJECT" th:text="#{report.scope.PROJECT}">Project</option>
+                            <option value="ETL_TASK" th:text="#{report.scope.ETL_TASK}">ETL task</option>
+                            <option value="ETL_BATCH" th:text="#{report.scope.ETL_BATCH}">ETL batch</option>
+                            <option value="ETL_WORKFLOW" th:text="#{report.scope.ETL_WORKFLOW}">ETL workflow</option>
+                        </select>
+                        <div class="help" th:text="#{report.form.scopeHint}">Scope hint</div>
+                    </div>
+                    <div class="field" data-role="report-scope-target">
+                        <label for="scopeId" th:text="#{report.form.scopeTarget}">Target</label>
+                        <select class="select" id="scopeId" th:field="*{scopeTarget}">
+                            <optgroup th:if="${!#lists.isEmpty(projects)}" th:label="#{report.scope.PROJECT}" data-scope="PROJECT">
+                                <option th:each="p : ${projects}" th:value="|PROJECT:${p.id}|" th:text="${p.name}">p</option>
+                            </optgroup>
+                            <optgroup th:if="${!#lists.isEmpty(etlTasks)}" th:label="#{report.scope.ETL_TASK}" data-scope="ETL_TASK">
+                                <option th:each="t : ${etlTasks}" th:value="|ETL_TASK:${t.id}|" th:text="${t.name}">t</option>
+                            </optgroup>
+                            <optgroup th:if="${!#lists.isEmpty(etlBatches)}" th:label="#{report.scope.ETL_BATCH}" data-scope="ETL_BATCH">
+                                <option th:each="b : ${etlBatches}" th:value="|ETL_BATCH:${b.id}|" th:text="${b.name}">b</option>
+                            </optgroup>
+                            <optgroup th:if="${!#lists.isEmpty(etlWorkflows)}" th:label="#{report.scope.ETL_WORKFLOW}" data-scope="ETL_WORKFLOW">
+                                <option th:each="w : ${etlWorkflows}" th:value="|ETL_WORKFLOW:${w.id}|" th:text="${w.name}">w</option>
+                            </optgroup>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#send'"/></svg>
+                    <span th:text="#{report.form.channels}">Channels</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="grid-2">
+                    <div class="field">
+                        <label class="switch">
+                            <input type="checkbox" id="webhookEnabled" th:field="*{webhookEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{report.channel.webhook}">Webhook</strong></span>
+                        </label>
+                        <div class="help" th:if="${!webhookConfigured}">
+                            <span th:text="#{ai.report.noChannel}">No channel configured</span>
+                            <a th:href="@{/alert-settings?tab=webhook}"> →</a>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label class="switch">
+                            <input type="checkbox" id="emailEnabled" th:field="*{emailEnabled}">
+                            <span class="track"></span>
+                            <span class="switch-text"><strong th:text="#{report.channel.email}">Email</strong></span>
+                        </label>
+                        <div class="help" th:if="${!emailConfigured}">
+                            <span th:text="#{ai.report.noChannel}">No channel configured</span>
+                            <a th:href="@{/alert-settings?tab=email}"> →</a>
+                        </div>
+                    </div>
+                </div>
+                <div class="help" th:text="#{report.form.channelHint}">Channels hint</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg>
+                    <span th:text="#{report.form.template}">Templates</span></h2>
+            </div>
+            <div class="card-body">
+                <div class="field">
+                    <label for="messageTemplate" th:text="#{alert.report.template}">Report template</label>
+                    <textarea class="input" id="messageTemplate" rows="6" th:field="*{messageTemplate}"
+                              maxlength="2000" th:placeholder="#{alert.report.templatePlaceholder}"></textarea>
+                    <div class="btn-row" style="margin-top:8px">
+                        <button type="button" class="btn btn-ghost btn-xs" data-report-example="daily"
+                                th:attr="data-example=#{alert.report.example.daily}"
+                                th:text="#{alert.report.example.fillDaily}">Daily</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-report-example="weekly"
+                                th:attr="data-example=#{alert.report.example.weekly}"
+                                th:text="#{alert.report.example.fillWeekly}">Weekly</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-report-example="monthly"
+                                th:attr="data-example=#{alert.report.example.monthly}"
+                                th:text="#{alert.report.example.fillMonthly}">Monthly</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-open-modal="report-variable-help"
+                                th:text="#{template.variables.button}">Variables</button>
+                    </div>
+                    <div class="help" th:text="#{alert.report.templateHelp}">Variables</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="btn-row" style="margin:18px 0">
+            <button type="submit" class="btn btn-primary">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
+                <span th:text="#{report.form.save}">Save</span>
+            </button>
+            <a class="btn btn-ghost" th:href="@{/scheduled-reports}" th:text="#{report.form.cancel}">Cancel</a>
+        </div>
+    </form>
+
+    <div class="modal" id="report-variable-help" aria-hidden="true" role="dialog" aria-modal="true"
+         th:attr="aria-label=#{template.variables.title}">
+        <div class="modal-mask" data-close-modal="report-variable-help"></div>
+        <div class="modal-dialog" style="max-width:760px;text-align:left">
+            <button type="button" class="modal-close" data-close-modal="report-variable-help"
+                    th:attr="aria-label=#{common.close}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+            </button>
+            <div class="modal-head">
+                <h3 th:text="#{template.variables.title}">Template variables</h3>
+                <p class="small muted" th:text="#{template.variables.reportHint}">Report variables</p>
+            </div>
+            <div class="tbl-wrap">
+                <table class="tbl dense">
+                    <thead><tr>
+                        <th th:text="#{template.variables.name}">Variable</th>
+                        <th th:text="#{template.variables.desc}">Description</th>
+                        <th th:text="#{template.variables.example}">Example</th>
+                    </tr></thead>
+                    <tbody>
+                    <tr th:each="k : ${reportVariables}">
+                        <td class="mono">{<span th:text="${k}">period</span>}</td>
+                        <td th:text="#{'template.var.' + ${k} + '.desc'}">description</td>
+                        <td class="mono" th:text="#{'template.var.' + ${k} + '.example'}">example</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-primary btn-sm"
+                        data-close-modal="report-variable-help"
+                        th:text="#{common.close}">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+    (function () {
+        var period = document.getElementById('period');
+        var scopeType = document.getElementById('scopeType');
+        var scopeTarget = document.querySelector('[data-role="report-scope-target"]');
+        var scopeId = document.getElementById('scopeId');
+        if (period) {
+            function applyPeriod() {
+                var weekly = period.value === 'WEEKLY';
+                var monthly = period.value === 'MONTHLY';
+                document.querySelectorAll('[data-role="report-weekly-field"]').forEach(function (el) {
+                    el.hidden = !weekly;
+                });
+                document.querySelectorAll('[data-role="report-monthly-field"]').forEach(function (el) {
+                    el.hidden = !monthly;
+                });
+            }
+            period.addEventListener('change', applyPeriod);
+            applyPeriod();
+        }
+        if (scopeType && scopeTarget && scopeId) {
+            function applyScope() {
+                var all = scopeType.value === 'ALL';
+                scopeTarget.hidden = all;
+                scopeId.disabled = all;
+                if (all) {
+                    scopeId.value = '';
+                }
+                scopeId.querySelectorAll('optgroup').forEach(function (group) {
+                    var match = group.getAttribute('data-scope') === scopeType.value;
+                    group.disabled = !all && !match;
+                    group.hidden = !all && !match;
+                });
+                var selected = scopeId.options[scopeId.selectedIndex];
+                if (selected && selected.disabled) {
+                    scopeId.value = '';
+                }
+                scopeId.required = !all && !scopeId.value;
+            }
+            scopeType.addEventListener('change', applyScope);
+            applyScope();
+        }
+        var area = document.getElementById('messageTemplate');
+        if (area) {
+            function grow() {
+                area.style.height = 'auto';
+                var wanted = Math.max(area.scrollHeight, 130);
+                area.style.height = Math.min(wanted, 520) + 'px';
+                area.style.overflowY = wanted > 520 ? 'auto' : 'hidden';
+            }
+            area.addEventListener('input', grow);
+            requestAnimationFrame(grow);
+            document.querySelectorAll('[data-report-example]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    area.value = btn.getAttribute('data-example') || '';
+                    area.focus();
+                    grow();
+                });
+            });
+        }
+    })();
+</script>
+</th:block>
+</body>
+</html>

@@ -110,6 +110,7 @@ public class SecurityConfig {
             // The alerting page holds the webhook URL — a bearer credential — and every POST
             // that changes it is admin-only anyway, so the GET is locked with them.
             "/alert-settings",
+            "/scheduled-reports", "/scheduled-reports/**",
             // System settings writes the metadata-database test, the transport-security switch,
             // the AI switch and the configuration package — every one of them an administrative
             // action, and every POST is admin-only by the rules below.
@@ -208,6 +209,7 @@ public class SecurityConfig {
      */
     static final String[] ADMIN_ONLY_POST = {
             "/system-config/**", "/external-auth/**", "/alert-settings/**", "/users/**",
+            "/scheduled-reports/**",
             "/system/cluster/**",
             "/ai/**", "/api/ai/**",
             "/api/upgrade/**", "/api/diagnostics/**",

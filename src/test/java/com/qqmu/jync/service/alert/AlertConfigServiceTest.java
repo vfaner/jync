@@ -836,4 +836,8 @@ class AlertConfigServiceTest {
                 com.qqmu.jync.service.settings.ConnectionDetailsPolicy.Level.FULL))
                 .isNull();
     }
+
+
+
+
 }

@@ -294,6 +294,23 @@ public final class ConfigPackageDtos {
     public record SystemSettingDto(String key, String value) {
     }
 
+    public record ScheduledReportDto(Long id,
+                                     String name,
+                                     String description,
+                                     Boolean enabled,
+                                     String period,
+                                     String sendTime,
+                                     Integer weekday,
+                                     Integer monthDay,
+                                     String zone,
+                                     String scopeType,
+                                     Long scopeId,
+                                     Boolean webhookEnabled,
+                                     Boolean emailEnabled,
+                                     Boolean aiEnabled,
+                                     String messageTemplate) {
+    }
+
     public record SyncProgressDto(Long projectId,
                                   ObjectType objectType,
                                   String objectName,

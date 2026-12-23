@@ -114,8 +114,13 @@
                     </div>
                     <div class="card-body">
                         <p class="help" th:text="#{alert.completion.help}">
-                            Off by default; only actions with a definite end are notified.
+                            Off by default; requires the master alert switch and a configured channel.
                         </p>
+                        <div class="btn-row" style="margin-bottom:10px">
+                            <button type="button" class="btn btn-ghost btn-xs"
+                                    data-open-modal="alert-variable-help"
+                                    th:text="#{template.variables.button}">Variables</button>
+                        </div>
                         <!--/* 与告警分类一致：独立开关在宽屏上排成多列，窄屏自动回单列；
                                一条一行会把卡片拉得过高。 */-->
                         <div class="cat-grid">
@@ -277,10 +282,15 @@
                                       style="min-height:110px;resize:vertical"
                                       th:field="*{webhookMessageTemplate}" maxlength="1000"
                                       th:placeholder="#{alert.msgTemplatePlaceholder}"></textarea>
-                            <button type="button" class="btn btn-ghost btn-xs"
-                                    data-template-example
-                                    th:attr="data-example=#{alert.msgTemplateExampleText}"
-                                    th:text="#{alert.msgTemplateExample}">Insert example</button>
+                            <div class="btn-row" style="margin-top:8px">
+                                <button type="button" class="btn btn-ghost btn-xs"
+                                        data-template-example
+                                        th:attr="data-example=#{alert.msgTemplateExampleText}"
+                                        th:text="#{alert.msgTemplateExample}">Insert example</button>
+                                <button type="button" class="btn btn-ghost btn-xs"
+                                        data-open-modal="alert-variable-help"
+                                        th:text="#{template.variables.button}">Variables</button>
+                            </div>
                             <div class="help" th:text="#{alert.msgTemplateHelp}">
                                 Leave blank for the built-in format.
                             </div>
@@ -450,34 +460,69 @@
     </div>
 
 </div>
+
+<!--/* Alert / completion template variable reference */-->
+<div class="modal" id="alert-variable-help" aria-hidden="true" role="dialog" aria-modal="true"
+     th:attr="aria-label=#{template.variables.title}">
+    <div class="modal-mask" data-close-modal="alert-variable-help"></div>
+    <div class="modal-dialog" style="max-width:760px;text-align:left">
+        <button type="button" class="modal-close" data-close-modal="alert-variable-help"
+                th:attr="aria-label=#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3 th:text="#{template.variables.title}">Template variables</h3>
+            <p class="small muted" th:text="#{template.variables.alertHint}">Variables for alert, recovery and completion notices.</p>
+        </div>
+        <div class="tbl-wrap">
+            <table class="tbl dense">
+                <thead><tr>
+                    <th th:text="#{template.variables.name}">Variable</th>
+                    <th th:text="#{template.variables.desc}">Description</th>
+                    <th th:text="#{template.variables.example}">Example</th>
+                </tr></thead>
+                <tbody>
+                <tr th:each="k : ${alertVariables}">
+                    <td class="mono">{<span th:text="${k}">kind</span>}</td>
+                    <td th:text="#{'template.var.' + ${k} + '.desc'}">description</td>
+                    <td class="mono" th:text="#{'template.var.' + ${k} + '.example'}">example</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-primary btn-sm"
+                    data-close-modal="alert-variable-help"
+                    th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
 </th:block>
 
 <th:block th:fragment="scripts" th:remove="tag">
 <script>
     (function () {
-        // 「填入示例模板」+ 自适应高度：文本框跟着内容长高，多行模板不再被两行高度
-        // 挤压出滚动条（填入示例后立即撑开；手工编辑、载入已保存模板同样生效）。
-        var fill = document.querySelector('[data-template-example]');
-        var area = document.getElementById('webhookMessageTemplate');
-        if (!area) return;
-        function autoGrow() {
+        function grow(area, max) {
             var min = 110;
             area.style.height = 'auto';
             var wanted = Math.max(area.scrollHeight, min);
-            area.style.height = Math.min(wanted, 420) + 'px';
-            area.style.overflowY = wanted > 420 ? 'auto' : 'hidden';
+            area.style.height = Math.min(wanted, max) + 'px';
+            area.style.overflowY = wanted > max ? 'auto' : 'hidden';
         }
-        area.addEventListener('input', autoGrow);
-        // 隐藏面板（页签未激活）里 scrollHeight 恒为 0，直接量会得到最小高度；
-        // 首帧后量一次，并暴露给页签切换逻辑在面板显示后重新量。
-        area._autoGrow = autoGrow;
-        requestAnimationFrame(autoGrow);
-        if (fill) {
-            fill.addEventListener('click', function () {
-                area.value = fill.getAttribute('data-example') || '';
-                area.focus();
-                autoGrow();
-            });
+        var webhook = document.getElementById('webhookMessageTemplate');
+        if (webhook) {
+            var webhookGrow = function () { grow(webhook, 420); };
+            webhook.addEventListener('input', webhookGrow);
+            webhook._autoGrow = webhookGrow;
+            requestAnimationFrame(webhookGrow);
+            var fill = document.querySelector('[data-template-example]');
+            if (fill) {
+                fill.addEventListener('click', function () {
+                    webhook.value = fill.getAttribute('data-example') || '';
+                    webhook.focus();
+                    webhookGrow();
+                });
+            }
         }
     })();
 </script>
@@ -520,6 +565,8 @@
         }
     })();
 </script>
+
+
 </th:block>
 </body>
 </html>

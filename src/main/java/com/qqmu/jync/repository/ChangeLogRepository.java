@@ -114,6 +114,55 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
     java.util.List<Object[]> countBySuccessSince(
             @org.springframework.data.repository.query.Param("since") Instant since);
 
+    /** Same shape for a closed report window; used by weekly/monthly summaries. */
+    @org.springframework.data.jpa.repository.Query(
+            "select r.success, count(r) from ChangeLog r"
+                    + " where r.occurredAt >= :since and r.occurredAt < :until group by r.success")
+    java.util.List<Object[]> countBySuccessBetween(
+            @org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until);
+
+    @org.springframework.data.jpa.repository.Query(
+            "select r.success, count(r) from ChangeLog r"
+                    + " where r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and (:projectId is null or r.projectId = :projectId) group by r.success")
+    java.util.List<Object[]> countBySuccessBetweenScoped(
+            @org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until,
+            @org.springframework.data.repository.query.Param("projectId") Long projectId);
+
+    @org.springframework.data.jpa.repository.Query(
+            "select count(distinct r.objectName) from ChangeLog r"
+                    + " where r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and r.objectName is not null and r.objectName <> ''"
+                    + " and r.objectType in (com.qqmu.jync.model.ObjectType.TABLE,"
+                    + " com.qqmu.jync.model.ObjectType.DATA)"
+                    + " and (:projectId is null or r.projectId = :projectId)")
+    long countDistinctObjectsBetweenScoped(
+            @org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until,
+            @org.springframework.data.repository.query.Param("projectId") Long projectId);
+
+    @org.springframework.data.jpa.repository.Query(
+            "select coalesce(sum(r.affectedRows), 0) from ChangeLog r"
+                    + " where r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and (:projectId is null or r.projectId = :projectId)")
+    long sumAffectedRowsBetweenScoped(
+            @org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until,
+            @org.springframework.data.repository.query.Param("projectId") Long projectId);
+
+    @org.springframework.data.jpa.repository.Query(
+            "select r from ChangeLog r where r.success = false"
+                    + " and r.occurredAt >= :since and r.occurredAt < :until"
+                    + " and (:projectId is null or r.projectId = :projectId)"
+                    + " order by r.occurredAt desc")
+    java.util.List<ChangeLog> topFailuresBetweenScoped(
+            @org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until,
+            @org.springframework.data.repository.query.Param("projectId") Long projectId,
+            org.springframework.data.domain.Pageable pageable);
+
     /**
      * A bounded failure history for the AI support assistant.
      *
@@ -123,6 +172,9 @@ public interface ChangeLogRepository extends JpaRepository<ChangeLog, Long> {
      * the whole installation.
      */
     List<ChangeLog> findTop20BySuccessFalseAndOccurredAtAfterOrderByOccurredAtDesc(Instant since);
+
+    List<ChangeLog> findTop20BySuccessFalseAndOccurredAtBetweenOrderByOccurredAtDesc(
+            Instant since, Instant until);
 
     List<ChangeLog> findTop20ByProjectIdAndSuccessFalseAndOccurredAtAfterOrderByOccurredAtDesc(
             Long projectId, Instant since);

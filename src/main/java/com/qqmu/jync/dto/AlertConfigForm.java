@@ -60,4 +60,7 @@ public class AlertConfigForm {
     private String emailFrom;
     /** Comma or whitespace separated mailbox addresses. */
     private String emailRecipients;
+
+
+
 }

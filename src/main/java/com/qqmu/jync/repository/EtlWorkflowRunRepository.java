@@ -66,6 +66,13 @@ public interface EtlWorkflowRunRepository extends JpaRepository<EtlWorkflowRun, 
 
     long countByWorkflowId(Long workflowId);
 
+    @Query("select r.status, count(r) from EtlWorkflowRun r "
+            + "where r.startedAt >= :from and r.startedAt < :to "
+            + "and (:workflowId is null or r.workflowId = :workflowId) group by r.status")
+    List<Object[]> countByStatusBetween(@Param("workflowId") Long workflowId,
+                                         @Param("from") Instant from,
+                                         @Param("to") Instant to);
+
     long countByWorkflowIdAndStatus(Long workflowId, EtlWorkflowRunStatus status);
 
     /**

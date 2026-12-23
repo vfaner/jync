@@ -86,7 +86,7 @@ operations assistant.
   ETL tasks and sync tasks all support CSV template import.
 - **Optional AI agent**: natural-language status, per-table progress and diagnostics, pasted-log
   analysis, task drafts and confirmation-card tuning. Two extra channels can be enabled: a
-  **daily ops digest** (AI summary of 24h project, change-log, alert and ETL state, pushed
+  **scheduled ops report** (daily/weekly/monthly summary of project, change-log, alert and ETL state, optionally AI-written, pushed
   through the alert webhook / e-mail; raw facts are sent when AI is unavailable) and a
   **read-only DingTalk robot** (signed callback, allowlist that defaults to deny, per-conversation
   rate limit, only read-only tools). Configuration and boundaries: [AI ops digest and DingTalk
@@ -194,7 +194,7 @@ no outbound request, and `sync.ai.enabled=false` removes the feature entirely.
 - **Knowledge ships with the jar, any model plugs in**: parameters, prerequisites and known
   limits come from the bundled documentation, never from the internet; OpenAI-compatible
   (including self-hosted), Anthropic and Ollama keys are encrypted at rest and never echoed.
-- **Digest and chat robots**: an optional daily ops digest can be pushed to the alert webhook
+- **Reports and chat robots**: an optional daily / weekly / monthly ops report can be pushed to the alert webhook
   or email, and DingTalk / Feishu application robots answer read-only questions (signature
   check, conversation whitelist, rate limit, read-only tools only). See
   [AI ops digest and DingTalk/Feishu robots](docs/ai-ops.md).

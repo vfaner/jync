@@ -42,6 +42,7 @@ public class ConfigPackageReader {
                           ConfigPackageDtos.OaAuthConfigDto oaAuthConfig,
                           List<ConfigPackageDtos.AppUserDto> users,
                           List<ConfigPackageDtos.SystemSettingDto> systemSettings,
+                          List<ConfigPackageDtos.ScheduledReportDto> scheduledReports,
                           ConfigPackageDtos.State state) {
     }
 
@@ -130,6 +131,9 @@ public class ConfigPackageReader {
                 parse(entries, "config/system-settings.json",
                         new TypeReference<List<ConfigPackageDtos.SystemSettingDto>>() {
                         }),
+                parseOptional(entries, "config/scheduled-reports.json",
+                        new TypeReference<List<ConfigPackageDtos.ScheduledReportDto>>() {
+                        }, List.of()),
                 state);
     }
 

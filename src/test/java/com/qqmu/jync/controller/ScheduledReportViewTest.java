@@ -1,0 +1,111 @@
+package com.qqmu.jync.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import com.qqmu.jync.config.SyncProperties;
+import com.qqmu.jync.model.AppUser;
+import com.qqmu.jync.model.ScheduledReport;
+import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.repository.EtlBatchRepository;
+import com.qqmu.jync.repository.EtlTaskRepository;
+import com.qqmu.jync.repository.EtlWorkflowRepository;
+import com.qqmu.jync.repository.ProjectRepository;
+import com.qqmu.jync.service.ai.ScheduledReportRunner;
+import com.qqmu.jync.service.ai.ScheduledReportService;
+import com.qqmu.jync.service.alert.AlertConfigService;
+import com.qqmu.jync.service.auth.SyncUserDetails;
+
+@WebMvcTest(ScheduledReportController.class)
+@Import(GlobalModelAdvice.class)
+@TestPropertySource(properties = "app.github-url=https://example.com/repo")
+class ScheduledReportViewTest {
+
+    @Autowired private MockMvc mvc;
+    @MockitoBean private ScheduledReportService reports;
+    @MockitoBean private ScheduledReportRunner runner;
+    @MockitoBean private AlertConfigService alertConfig;
+    @MockitoBean private ProjectRepository projects;
+    @MockitoBean private EtlTaskRepository etlTasks;
+    @MockitoBean private EtlBatchRepository etlBatches;
+    @MockitoBean private EtlWorkflowRepository etlWorkflows;
+    @MockitoBean private SyncProperties properties;
+
+    private static RequestPostProcessor asAdmin() {
+        AppUser user = new AppUser();
+        user.setId(1L);
+        user.setUsername("admin");
+        user.setPasswordHash("not-checked-here");
+        user.setRole(UserRole.ADMIN);
+        SyncUserDetails principal = new SyncUserDetails(user, false);
+        return authentication(new UsernamePasswordAuthenticationToken(
+                principal, null, principal.getAuthorities()));
+    }
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubProperties() {
+        when(properties.getAi()).thenReturn(new SyncProperties.Ai());
+    }
+
+    @Test
+    void theListPageShowsReportDefinitionsAndTheAddButton() throws Exception {
+        ScheduledReport r = new ScheduledReport();
+        r.setId(3L);
+        r.setName("生产日报");
+        r.setDescription("每天汇总");
+        r.setPeriod("DAILY");
+        r.setSendTime("09:00");
+        r.setWebhookEnabled(true);
+        r.setEmailEnabled(false);
+        when(reports.findAll()).thenReturn(List.of(r));
+
+        String page = mvc.perform(get("/scheduled-reports").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("生产日报", "每天汇总", "每天 09:00", "新增报告")
+                .contains("/scheduled-reports/new")
+                .doesNotContain("??report.", "??alert.");
+    }
+
+    @Test
+    void theFormPageShowsScopeChannelsEmailTemplatesExamplesAndVariableHelp() throws Exception {
+        when(projects.findAllIdAndName()).thenReturn(List.of());
+        when(etlTasks.findNameOptions()).thenReturn(List.of());
+        when(etlBatches.findNameOptions()).thenReturn(List.of());
+        when(etlWorkflows.findAllByOrderByNameAsc()).thenReturn(List.of());
+        when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+
+        String page = mvc.perform(get("/scheduled-reports/new").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("name=\"name\"", "name=\"period\"", "name=\"sendTime\"",
+                        "name=\"scopeType\"", "name=\"scopeTarget\"", "name=\"webhookEnabled\"",
+                        "name=\"emailEnabled\"", "name=\"messageTemplate\"",
+                        "data-report-example=\"daily\"", "data-report-example=\"weekly\"",
+                        "data-report-example=\"monthly\"",
+                        "data-open-modal=\"report-variable-help\"",
+                        "id=\"report-variable-help\"", "periodCode")
+                .doesNotContain("??report.", "??alert.");
+    }
+}

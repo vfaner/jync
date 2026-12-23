@@ -125,7 +125,8 @@ public class AlertCompletionNotifier {
             String detail = detail(event, kind, locale);
             String custom = AlertMessageTemplates.render(config.getWebhookMessageTemplate(),
                     messages.getMessage("alert.kind.completion", null, locale),
-                    category, subject, "", detail, Instant.now(), ZoneId.systemDefault());
+                    "COMPLETION", category, kind.name(), "", "", subject, "", detail,
+                    Instant.now(), ZoneId.systemDefault());
             String text = custom != null ? custom
                     : messages.getMessage("alert.webhook.completion",
                             new Object[]{category, subject, detail}, locale);

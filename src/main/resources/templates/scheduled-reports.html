@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layout :: page(~{::content}, ~{::scripts}, 'reports', 'report.list.title')}">
+<body>
+<th:block th:fragment="content" th:remove="tag">
+<div>
+    <div class="page-head">
+        <div>
+            <h1 th:text="#{report.list.title}">Scheduled reports</h1>
+            <p class="sub" th:text="#{report.list.subtitle}">Daily, weekly and monthly summaries.</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn btn-primary btn-sm" th:href="@{/scheduled-reports/new}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
+                <span th:text="#{report.list.add}">New report</span>
+            </a>
+            <a class="btn btn-ghost btn-sm" th:href="@{/alert-settings}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#sliders'"/></svg>
+                <span th:text="#{nav.alerts}">Alert notifications</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="alert alert-ok" th:if="${message}">
+        <div class="alert-body" th:text="${#messages.msg(message)}">Saved</div>
+    </div>
+    <div class="alert alert-danger" th:if="${error}">
+        <div class="alert-body" th:text="${#messages.msg(error)}">Error</div>
+    </div>
+
+    <div class="card">
+        <div class="card-body tight">
+            <div th:if="${#lists.isEmpty(rows)}" class="empty">
+                <div class="empty-ico"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg></div>
+                <h3 th:text="#{report.list.empty}">No scheduled reports yet</h3>
+                <p class="muted" th:text="#{report.list.emptyHint}">Create a daily, weekly or monthly report.</p>
+                <a class="btn btn-primary btn-sm" th:href="@{/scheduled-reports/new}">
+                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
+                    <span th:text="#{report.list.add}">New report</span>
+                </a>
+            </div>
+            <div th:unless="${#lists.isEmpty(rows)}" class="tbl-wrap">
+                <table class="tbl dense">
+                    <thead>
+                    <tr>
+                        <th th:text="#{report.col.name}">Name</th>
+                        <th th:text="#{report.col.type}">Type</th>
+                        <th th:text="#{report.col.scope}">Scope</th>
+                        <th th:text="#{report.col.schedule}">Schedule</th>
+                        <th th:text="#{report.col.channels}">Channels</th>
+                        <th th:text="#{report.col.status}">Status</th>
+                        <th th:text="#{report.col.lastRun}">Last sent</th>
+                        <th th:text="#{report.col.actions}">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="row : ${rows}" th:with="r=${row.report}">
+                        <td>
+                            <div><strong th:text="${r.name}">name</strong></div>
+                            <div class="small muted" th:if="${r.description != null}" th:text="${r.description}">desc</div>
+                        </td>
+                        <td th:text="${#messages.msg(row.periodKey)}">Daily</td>
+                        <td>
+                            <div th:text="${row.scopeLabel}">All</div>
+                            <div class="small muted mono" th:if="${!#strings.isEmpty(row.scopeTarget)}"
+                                 th:text="${row.scopeTarget}">target</div>
+                        </td>
+                        <td>
+                            <div th:text="${row.scheduleText}">09:00</div>
+                            <div class="small muted mono" th:if="${r.zone != null}" th:text="${r.zone}">Asia/Shanghai</div>
+                        </td>
+                        <td th:text="${row.channelsText}">Webhook</td>
+                        <td>
+                            <span class="badge" th:classappend="${r.enabledOrFalse()} ? 'badge-ok' : 'badge-mute'"
+                                  th:text="${r.enabledOrFalse()} ? #{report.status.enabled} : #{report.status.disabled}">Enabled</span>
+                        </td>
+                        <td>
+                            <span class="small muted" th:if="${r.lastSentAt == null}" th:text="#{report.last.never}">Never</span>
+                            <th:block th:if="${r.lastSentAt != null}">
+                                <div class="small" th:text="${#temporals.format(r.lastSentAt, 'yyyy-MM-dd HH:mm')}">time</div>
+                                <span class="badge"
+                                      th:classappend="${r.lastResult == 'ai.report.sent'} ? 'badge-ok' : 'badge-danger'"
+                                      th:text="${r.lastResult == 'ai.report.sent'} ? #{ai.report.sent} : ${#messages.msgOrNull(r.lastResult) ?: r.lastResult}">sent</span>
+                            </th:block>
+                        </td>
+                        <td>
+                            <div class="btn-row" style="flex-wrap:wrap;gap:6px">
+                                <form method="post" th:action="@{/scheduled-reports/{id}/send(id=${r.id})}" style="display:inline">
+                                    <button type="submit" class="btn btn-ghost btn-xs" th:text="#{report.action.sendNow}">Send now</button>
+                                </form>
+                                <a class="btn btn-ghost btn-xs" th:href="@{/scheduled-reports/{id}/edit(id=${r.id})}"
+                                   th:text="#{report.action.edit}">Edit</a>
+                                <form method="post" th:action="@{/scheduled-reports/{id}/copy(id=${r.id})}" style="display:inline">
+                                    <button type="submit" class="btn btn-ghost btn-xs" th:text="#{report.action.copy}">Copy</button>
+                                </form>
+                                <form method="post" class="report-delete-form" style="display:inline"
+                                      th:action="@{/scheduled-reports/{id}/delete(id=${r.id})}"
+                                      th:attr="data-confirm=#{report.action.deleteConfirm}">
+                                    <button type="submit" class="btn btn-ghost btn-xs" th:text="#{report.action.delete}">Delete</button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+</th:block>
+<th:block th:fragment="scripts" th:remove="tag">
+<script>
+    (function () {
+        document.querySelectorAll('.report-delete-form').forEach(function (form) {
+            form.addEventListener('submit', function (event) {
+                var msg = form.getAttribute('data-confirm');
+                if (msg && !window.confirm(msg)) event.preventDefault();
+            });
+        });
+    })();
+</script>
+</th:block>
+</body>
+</html>

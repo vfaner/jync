@@ -44,6 +44,10 @@ public interface SyncProgressRepository extends JpaRepository<SyncProgress, Long
             + "where p.projectId = :projectId")
     long sumRowsSyncedByProject(@Param("projectId") Long projectId);
 
+    @Query("select coalesce(sum(p.rowsSyncedTotal), 0) from SyncProgress p "
+            + "where (:projectId is null or p.projectId = :projectId)")
+    long sumRowsSyncedScoped(@Param("projectId") Long projectId);
+
     /** Tracked-object counts for every project in one query, instead of one query per project. */
     @Query("select p.projectId, count(p) from SyncProgress p "
             + "where p.objectType = :objectType group by p.projectId")

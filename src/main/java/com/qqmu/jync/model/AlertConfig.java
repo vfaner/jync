@@ -145,6 +145,7 @@ public class AlertConfig {
     @Column(name = "email_recipients", length = 1024)
     private String emailRecipients;
 
+
     @Column(name = "updated_at")
     private Instant updatedAt;
 
@@ -209,4 +210,6 @@ public class AlertConfig {
     public int smtpPortOrDefault() {
         return smtpPort == null ? smtpSecurityOrDefault().defaultPort() : smtpPort;
     }
+
+
 }

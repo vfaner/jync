@@ -630,4 +630,22 @@ class AlertSettingsViewTest {
         return authentication(new UsernamePasswordAuthenticationToken(
                 principal, null, principal.getAuthorities()));
     }
+
+
+
+
+
+    @Test
+    void theEmailChannelReusesTheWebhookTemplateAndCompletionTabExplainsItsPrerequisites() throws Exception {
+        String page = render();
+
+        assertThat(page).contains("id=\"webhookMessageTemplate\"")
+                .doesNotContain("name=\"emailSubjectTemplate\"")
+                .doesNotContain("name=\"emailBodyTemplate\"")
+                .contains("data-alert-tab=\"completion\"")
+                .contains("data-open-modal=\"alert-variable-help\"")
+                .contains("id=\"alert-variable-help\"")
+                .contains("categoryCode");
+    }
+
 }

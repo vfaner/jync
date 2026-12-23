@@ -49,4 +49,14 @@ class AlertMessageTemplatesTest {
         assertThat(AlertMessageTemplates.render("x{subject}y", "k", null, null, null, null,
                 AT, ZoneId.of("UTC"))).isEqualTo("xy");
     }
+
+    @Test
+    void machineFriendlyVariablesAndIsoTimeAreAvailableForRouting() {
+        String text = AlertMessageTemplates.render(
+                "{kindCode}/{categoryCode}/{group}/#{projectId} @ {timeIso}",
+                "告警", "ALERT", "同步失败", "SYNC_FAILURE", "SYNC", "42",
+                "项目A", "orders", "详情", AT, ZoneId.of("Asia/Shanghai"));
+        assertThat(text).isEqualTo("ALERT/SYNC_FAILURE/SYNC/#42 @ 2026-12-12T10:03:04+08:00");
+    }
+
 }

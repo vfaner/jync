@@ -47,12 +47,22 @@ public interface EtlRunRepository extends JpaRepository<EtlRun, Long>,
     /** The digest needs the number, not two hundred entity rows. */
     long countBySuccessFalseAndOccurredAtAfter(Instant since);
 
+    long countBySuccessFalseAndOccurredAtBetween(Instant from, Instant to);
+
     @Query("select new com.qqmu.jync.repository.EtlRunSummary("
             + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
             + "coalesce(sum(r.affectedRows), 0)) from EtlRun r "
             + "where r.etlTaskId = :taskId and r.occurredAt >= :from and r.occurredAt <= :to")
     EtlRunSummary summaryForTask(@Param("taskId") Long taskId,
                                  @Param("from") Instant from, @Param("to") Instant to);
+
+    @Query("select new com.qqmu.jync.repository.EtlRunSummary("
+            + "count(r), coalesce(sum(case when r.success = true then 1 else 0 end), 0), "
+            + "coalesce(sum(r.affectedRows), 0)) from EtlRun r "
+            + "where r.occurredAt >= :from and r.occurredAt < :to "
+            + "and (:taskId is null or r.etlTaskId = :taskId)")
+    EtlRunSummary summaryBetween(@Param("taskId") Long taskId,
+                                  @Param("from") Instant from, @Param("to") Instant to);
 
     /**
      * One task's run history for the AI diagnosis, newest first.

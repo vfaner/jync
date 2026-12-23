@@ -20,6 +20,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.qqmu.jync.dto.SyncConfig;
 import com.qqmu.jync.dto.config.ConfigPackageDtos;
+import com.qqmu.jync.dto.ScheduledReportForm;
+import com.qqmu.jync.service.ai.ScheduledReportService;
 import com.qqmu.jync.model.AiProvider;
 import com.qqmu.jync.model.AlertConfig;
 import com.qqmu.jync.model.AlertState;
@@ -151,6 +153,7 @@ public class ConfigImportService {
     private final MetadataSnapshotRepository metadataSnapshots;
     private final EtlCheckpointRepository etlCheckpoints;
     private final AlertStateRepository alertStates;
+    private final ScheduledReportService scheduledReportService;
 
     public ConfigImportService(ConfigPackageReader reader,
                                ConfigSecretTranslator translator,
@@ -180,7 +183,8 @@ public class ConfigImportService {
                                CdcPositionRepository cdcPositions,
                                MetadataSnapshotRepository metadataSnapshots,
                                EtlCheckpointRepository etlCheckpoints,
-                               AlertStateRepository alertStates) {
+                               AlertStateRepository alertStates,
+                               ScheduledReportService scheduledReportService) {
         this.reader = reader;
         this.translator = translator;
         this.runtime = runtime;
@@ -210,6 +214,7 @@ public class ConfigImportService {
         this.metadataSnapshots = metadataSnapshots;
         this.etlCheckpoints = etlCheckpoints;
         this.alertStates = alertStates;
+        this.scheduledReportService = scheduledReportService;
     }
 
     /**
@@ -477,6 +482,7 @@ public class ConfigImportService {
             taskIds.put(dto.id(), etlTasks.save(task).getId());
         }
 
+        Map<Long, Long> workflowIds = new HashMap<>();
         if (content.etlWorkflows() != null) {
             for (ConfigPackageDtos.EtlWorkflowDto dto : content.etlWorkflows()) {
                 EtlWorkflow workflow = new EtlWorkflow();
@@ -494,6 +500,7 @@ public class ConfigImportService {
                             "error.config.import.workflowNodeInvalid");
                 }
                 EtlWorkflow saved = etlWorkflows.save(workflow);
+                workflowIds.put(dto.id(), saved.getId());
                 Map<Long, Long> nodeIds = new HashMap<>();
                 if (dto.nodes() != null) {
                     Set<String> nodeNames = new HashSet<>();
@@ -680,6 +687,8 @@ public class ConfigImportService {
         saveAlertConfig(content.alertConfig(), secrets.alertWebhook,
                 secrets.alertWebhookSignSecret, secrets.alertSmtpPassword);
         saveOaAuthConfig(content.oaAuthConfig(), secrets.oaSecret);
+        saveScheduledReports(content.scheduledReports(), projectIds, taskIds, batchIds,
+                workflowIds);
 
         int[] userCounts = mergeUsers(content.users());
         int[] settingCounts = saveSystemSettings(content.systemSettings(), requestSecure, warnings);
@@ -1400,6 +1409,54 @@ public class ConfigImportService {
         secrets.oaSecret = translator.toTargetKey(content.oaAuthConfig().secretHeaderValue(),
                 sourcePassword, sourceSalt);
         return secrets;
+    }
+
+    private void saveScheduledReports(List<ConfigPackageDtos.ScheduledReportDto> dtos,
+                                      Map<Long, Long> projectIds, Map<Long, Long> taskIds,
+                                      Map<Long, Long> batchIds, Map<Long, Long> workflowIds) {
+        if (dtos == null || dtos.isEmpty()) {
+            return;
+        }
+        for (ConfigPackageDtos.ScheduledReportDto dto : dtos) {
+            String scope = dto.scopeType() == null ? "ALL"
+                    : dto.scopeType().trim().toUpperCase(java.util.Locale.ROOT);
+            Long scopeId;
+            if ("ALL".equals(scope)) {
+                scopeId = null;
+            } else {
+                Long mapped = switch (scope) {
+                    case "PROJECT" -> map(projectIds, dto.scopeId());
+                    case "ETL_TASK" -> map(taskIds, dto.scopeId());
+                    case "ETL_BATCH" -> map(batchIds, dto.scopeId());
+                    case "ETL_WORKFLOW" -> map(workflowIds, dto.scopeId());
+                    default -> null;
+                };
+                if (mapped == null) {
+                    throw new ConfigPackageException("error.config.import.referenceMissing");
+                }
+                scopeId = mapped;
+            }
+            ScheduledReportForm form = new ScheduledReportForm();
+            form.setName(dto.name());
+            form.setDescription(dto.description());
+            form.setEnabled(Boolean.TRUE.equals(dto.enabled()));
+            form.setPeriod(dto.period());
+            form.setSendTime(dto.sendTime());
+            form.setWeekday(dto.weekday());
+            form.setMonthDay(dto.monthDay());
+            form.setZone(dto.zone());
+            form.setScopeType(scope);
+            form.setScopeId(scopeId);
+            form.setWebhookEnabled(Boolean.TRUE.equals(dto.webhookEnabled()));
+            form.setEmailEnabled(Boolean.TRUE.equals(dto.emailEnabled()));
+            form.setAiEnabled(Boolean.TRUE.equals(dto.aiEnabled()));
+            form.setMessageTemplate(dto.messageTemplate());
+            try {
+                scheduledReportService.save(form);
+            } catch (IllegalArgumentException e) {
+                throw new ConfigPackageException("error.config.import.scheduledReportInvalid");
+            }
+        }
     }
 
     private void saveAlertConfig(ConfigPackageDtos.AlertConfigDto dto, String webhook,

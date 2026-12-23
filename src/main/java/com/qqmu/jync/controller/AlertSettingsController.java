@@ -180,7 +180,8 @@ public class AlertSettingsController {
                 : configService.webhookMessageTemplateOrNull();
         String testText = com.qqmu.jync.service.alert.AlertMessageTemplates.render(
                 typedTemplate, messages.getMessage("alert.kind.test", null, locale()),
-                messages.getMessage("alert.category.test", null, locale()),
+                "TEST", messages.getMessage("alert.category.test", null, locale()),
+                "TEST", "", "",
                 messages.getMessage("alert.test.subject", null, locale()),
                 messages.getMessage("alert.test.object", null, locale()),
                 messages.getMessage("alert.test.detail", null, locale()),
@@ -313,6 +314,9 @@ public class AlertSettingsController {
         model.addAttribute("categoryGroups", categoryGroups);
         model.addAttribute("formats", AlertWebhookFormat.values());
         model.addAttribute("securities", SmtpSecurity.values());
+        model.addAttribute("alertVariables", List.of("kind", "kindCode", "category",
+                "categoryCode", "group", "projectId", "subject", "object", "detail", "time",
+                "timeIso"));
         String preview = webhookUrlPreview();
         model.addAttribute("webhookUrlPreview", preview);
         model.addAttribute("urlSet", preview != null);

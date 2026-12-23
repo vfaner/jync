@@ -56,6 +56,7 @@ import com.qqmu.jync.repository.OaAuthConfigRepository;
 import com.qqmu.jync.repository.ProjectRepository;
 import com.qqmu.jync.repository.KafkaTargetRepository;
 import com.qqmu.jync.repository.RedisTargetRepository;
+import com.qqmu.jync.repository.ScheduledReportRepository;
 import com.qqmu.jync.repository.SyncProgressRepository;
 import com.qqmu.jync.repository.SystemSettingRepository;
 import com.qqmu.jync.repository.AlertStateRepository;
@@ -128,6 +129,7 @@ public class ConfigExportService {
     private final MetadataSnapshotRepository metadataSnapshots;
     private final EtlCheckpointRepository etlCheckpoints;
     private final AlertStateRepository alertStates;
+    private final ScheduledReportRepository scheduledReports;
 
     public ConfigExportService(PlatformTransactionManager transactionManager,
                                ObjectMapper objectMapper,
@@ -156,7 +158,8 @@ public class ConfigExportService {
                                CdcPositionRepository cdcPositions,
                                MetadataSnapshotRepository metadataSnapshots,
                                EtlCheckpointRepository etlCheckpoints,
-                               AlertStateRepository alertStates) {
+                               AlertStateRepository alertStates,
+                               ScheduledReportRepository scheduledReports) {
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
         // The package format promises a readable ISO timestamp; the application's own mapper
@@ -190,6 +193,7 @@ public class ConfigExportService {
         this.metadataSnapshots = metadataSnapshots;
         this.etlCheckpoints = etlCheckpoints;
         this.alertStates = alertStates;
+        this.scheduledReports = scheduledReports;
     }
 
     public ConfigPackage build(char[] passphrase, boolean includeState) {
@@ -210,6 +214,7 @@ public class ConfigExportService {
         entries.put("config/oa-auth-config.json", json(snapshot.oaAuthConfig()));
         entries.put("config/app-users.json", json(snapshot.users()));
         entries.put("config/system-settings.json", json(snapshot.systemSettings()));
+        entries.put("config/scheduled-reports.json", json(snapshot.scheduledReports()));
         if (includeState) {
             entries.put("state/sync-progress.json", json(snapshot.syncProgress()));
             entries.put("state/cdc-positions.json", json(snapshot.cdcPositions()));
@@ -307,6 +312,8 @@ public class ConfigExportService {
                                         && !row.getKey().equals(
                                                 "ai.feishu-bridge.verification-token")
                                         && !row.getKey().equals("ai.feishu-bridge.encrypt-key"))
+                        .map(ConfigExportService::toDto).toList(),
+                scheduledReports.findAllByOrderByIdAsc().stream()
                         .map(ConfigExportService::toDto).toList(),
                 // The five state tables can hold millions of rows; query them only when
                 // the package actually includes state (the default export is config only).
@@ -486,6 +493,15 @@ public class ConfigExportService {
                 config.getCompletionEvents());
     }
 
+    private static ConfigPackageDtos.ScheduledReportDto toDto(
+            com.qqmu.jync.model.ScheduledReport r) {
+        return new ConfigPackageDtos.ScheduledReportDto(r.getId(), r.getName(),
+                r.getDescription(), r.getEnabled(), r.periodOrDefault(), r.sendTimeOrDefault(),
+                r.weekdayOrDefault(), r.monthDayOrDefault(), r.getZone(), r.scopeTypeOrDefault(),
+                r.getScopeId(), r.webhookEnabledOrFalse(), r.emailEnabledOrFalse(),
+                r.aiEnabledOrFalse(), r.getMessageTemplate());
+    }
+
     /** An installation that never opened the alerting page still exports a usable default. */
     private static ConfigPackageDtos.AlertConfigDto defaultAlertConfig() {
         return new ConfigPackageDtos.AlertConfigDto(false, null,
@@ -565,6 +581,7 @@ public class ConfigExportService {
                             ConfigPackageDtos.OaAuthConfigDto oaAuthConfig,
                             List<ConfigPackageDtos.AppUserDto> users,
                             List<ConfigPackageDtos.SystemSettingDto> systemSettings,
+                            List<ConfigPackageDtos.ScheduledReportDto> scheduledReports,
                             List<ConfigPackageDtos.SyncProgressDto> syncProgress,
                             List<ConfigPackageDtos.CdcPositionDto> cdcPositions,
                             List<ConfigPackageDtos.MetadataSnapshotDto> metadataSnapshots,

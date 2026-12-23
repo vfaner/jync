@@ -84,6 +84,7 @@ class ConfigExportServiceTest {
             "config/projects.json",
             "config/redis-targets.json",
             "config/system-settings.json",
+            "config/scheduled-reports.json",
             "meta.json");
 
     private static final List<String> STATE_ENTRIES = List.of(
