@@ -1,16 +1,16 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
 <body>
-<div class="card" style="margin-top:16px" th:fragment="card">
+<!--/* 只用于独立任务；批次成员的调度归批次所有，不再渲染本卡片（查询超时见 options.html）。 */-->
+<div class="card" style="margin-top:16px" th:fragment="card"
+     th:if="${task.batchId == null}">
     <div class="card-head">
         <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#clock'"/></svg>
-            <span th:text="${task.batchId != null} ? #{etl.batch.memberManaged} : #{etl.form.schedule}">Schedule</span></h2>
+            <span th:text="#{etl.form.schedule}">Schedule</span></h2>
     </div>
     <div class="card-body">
-        <div class="help mb-12" th:if="${task.batchId != null}"
-             th:text="#{etl.batch.cron.hint}">The batch owns the schedule.</div>
         <div class="grid-2">
-            <div class="field" th:if="${task.batchId == null}">
+            <div class="field">
                 <div class="label-row">
                     <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
                     <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"

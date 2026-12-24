@@ -60,6 +60,20 @@ public interface EtlBatchRepository extends JpaRepository<EtlBatch, Long> {
             + "where lower(b.name) like :pattern order by b.name")
     List<NameOption> findNameOptionsByNamePattern(@Param("pattern") String pattern);
 
+    /** Remote scope picker: one page of matches instead of every batch. */
+    default List<NameOption> searchNameOptions(String q,
+                                              org.springframework.data.domain.Pageable pageable) {
+        return findNameOptionsByPattern(LikePatterns.contains(q), pageable);
+    }
+
+    @Query("select b.id as id, b.name as name from EtlBatch b "
+            + "where lower(b.name) like :pattern order by b.name, b.id")
+    List<NameOption> findNameOptionsByPattern(@Param("pattern") String pattern,
+                                              org.springframework.data.domain.Pageable pageable);
+
+    @Query("select b.id as id, b.name as name from EtlBatch b where b.id in :ids")
+    List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
+
     /** The assistant lists at most ten; filter and limit in the query, not after loading all. */
     List<EtlBatch> findTop10ByOrderByIdDesc();
 

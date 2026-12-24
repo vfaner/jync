@@ -59,8 +59,45 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
             + "where lower(t.name) like :pattern order by t.name")
     List<NameOption> findNameOptionsByNamePattern(@Param("pattern") String pattern);
 
+    /** Remote scope picker: one page of matches instead of every task. */
+    default List<NameOption> searchNameOptions(String q,
+                                              org.springframework.data.domain.Pageable pageable) {
+        return findNameOptionsByPattern(LikePatterns.contains(q), pageable);
+    }
+
+    @Query("select t.id as id, t.name as name from EtlTask t "
+            + "where lower(t.name) like :pattern order by t.name, t.id")
+    List<NameOption> findNameOptionsByPattern(@Param("pattern") String pattern,
+                                              org.springframework.data.domain.Pageable pageable);
+
     @Query("select t.id as id, t.name as name from EtlTask t where t.id in :ids")
     List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
+
+    /** Picker rows for copying a standalone task into a batch with the same source/target. */
+    interface CopyOption {
+        Long getId();
+
+        String getName();
+
+        String getOwnerUsername();
+    }
+
+    @Query("select t.id as id, t.name as name, t.ownerUsername as ownerUsername "
+            + "from EtlTask t where t.batchId is null "
+            + "and t.sourceDbId = :sourceDbId and t.targetDbId = :targetDbId "
+            + "and t.targetKind = :kind order by t.name, t.id")
+    List<CopyOption> findStandaloneCopyOptionsByKind(
+            @Param("sourceDbId") Long sourceDbId,
+            @Param("targetDbId") Long targetDbId,
+            @Param("kind") com.qqmu.jync.model.EtlTargetKind kind);
+
+    /** Legacy rows with a null targetKind are JDBC tasks. */
+    @Query("select t.id as id, t.name as name, t.ownerUsername as ownerUsername "
+            + "from EtlTask t where t.batchId is null "
+            + "and t.sourceDbId = :sourceDbId and t.targetDbId = :targetDbId "
+            + "and t.targetKind is null order by t.name, t.id")
+    List<CopyOption> findStandaloneCopyOptionsWithoutKind(@Param("sourceDbId") Long sourceDbId,
+                                                          @Param("targetDbId") Long targetDbId);
 
     List<EtlTask> findAllByOrderByIdDesc();
 
@@ -125,7 +162,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
         return searchMembersByPattern(batchId, LikePatterns.contains(q), pageable);
     }
 
-    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername) from EtlTask t where t.batchId = :batchId and ("
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername, substring(cast(t.sourceSql as string), 1, 1)) from EtlTask t where t.batchId = :batchId and ("
             + "(lower(t.name) like :pattern or lower(t.targetTable) like :pattern))")
     List<EtlTaskListRow> searchMembersByPattern(@Param("batchId") Long batchId,
                                                 @Param("pattern") String pattern,
@@ -180,6 +217,12 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     boolean existsByBatchId(Long batchId);
 
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
+    /** Lightweight member rows for the batch detail/edit pages; never loads long SQL bodies. */
+    @Query("select new com.qqmu.jync.repository.EtlBatchMemberRow(t.id, t.name, t.targetTable, "
+            + "t.writeMode, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, "
+            + "substring(cast(t.sourceSql as string), 1, 1)) from EtlTask t where t.batchId = :batchId "
+            + "order by t.id asc")
+    List<EtlBatchMemberRow> findBatchMemberRows(@Param("batchId") Long batchId);
 
     long countByEnabledTrue();
 

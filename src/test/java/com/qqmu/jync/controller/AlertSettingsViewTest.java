@@ -51,6 +51,21 @@ class AlertSettingsViewTest {
     @MockitoBean private AlertEmailNotifier emailNotifier;
     @MockitoBean private com.qqmu.jync.service.AdminAuditService audit;
 
+    private AlertConfigService.Snapshot snapshot;
+
+    private AlertConfigService.Snapshot stubSnapshot(AlertConfig cfg) {
+        AlertConfigService.Snapshot s =
+                org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        org.mockito.Mockito.lenient().when(configService.snapshot()).thenReturn(s);
+        org.mockito.Mockito.lenient().when(s.config()).thenReturn(cfg);
+        org.mockito.Mockito.lenient().when(s.webhookUrlOrNull()).thenReturn(null);
+        org.mockito.Mockito.lenient().when(s.webhookSignSecretOrNull()).thenReturn(null);
+        org.mockito.Mockito.lenient().when(s.smtpPasswordStored()).thenReturn(false);
+        org.mockito.Mockito.lenient().when(s.emailSettingsOrNull()).thenReturn(null);
+        this.snapshot = s;
+        return s;
+    }
+
     private AlertConfig config(boolean enabled, String storedUrl) {
         AlertConfig config = new AlertConfig();
         config.setId(1L);
@@ -63,7 +78,7 @@ class AlertSettingsViewTest {
     }
 
     private String render() throws Exception {
-        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
         return mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
                 .andExpect(status().isOk())
@@ -77,7 +92,7 @@ class AlertSettingsViewTest {
      */
     @Test
     void thePageShowsTheMostRecentDeliveryOutcome() throws Exception {
-        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
         when(notifier.lastDelivery()).thenReturn(new AlertNotifier.Delivery(
                 java.time.Instant.parse("2026-11-14T02:03:04Z"), false,
                 "errcode 93000: invalid webhook url"));
@@ -110,7 +125,7 @@ class AlertSettingsViewTest {
      */
     @Test
     void aRejectedSaveReopensTheTabItCameFrom() throws Exception {
-        when(configService.load()).thenReturn(config(true, null));
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -152,6 +167,7 @@ class AlertSettingsViewTest {
 
     @Test
     void aTestWebhookReturnsToTheWebhookTab() throws Exception {
+        stubSnapshot(config(true, null));
         when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
                 new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
                         java.time.Instant.now(), true, null));
@@ -223,8 +239,8 @@ class AlertSettingsViewTest {
     @Test
     void theSavedWebhookUrlIsEchoedBackAsAStoredAddress() throws Exception {
         // 完整（不脱敏）级别下回显完整地址：「地址填没填上」必须一眼可答。
-        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
-        when(configService.webhookUrlOrNull())
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookUrlOrNull())
                 .thenReturn("https://oapi.dingtalk.com/robot/send?access_token=tk-123");
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -239,8 +255,8 @@ class AlertSettingsViewTest {
     void anUndecryptableStoredUrlRendersAsNotSet() throws Exception {
         // The key file was replaced or sync.crypto-* changed: the page must still open (it is
         // where the address gets re-entered) and the echo simply disappears.
-        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
-        when(configService.webhookUrlOrNull()).thenThrow(new IllegalStateException("bad key"));
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookUrlOrNull()).thenThrow(new IllegalStateException("bad key"));
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
                 .andExpect(status().isOk())
@@ -252,8 +268,8 @@ class AlertSettingsViewTest {
 
     @Test
     void aStoredSigningSecretIsEchoedAsAMask() throws Exception {
-        when(configService.load()).thenReturn(config(true, "enc:super-secret-token-1234"));
-        when(configService.webhookSignSecretOrNull()).thenReturn("dingtalk-sign-secret");
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookSignSecretOrNull()).thenReturn("dingtalk-sign-secret");
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
                 .andExpect(status().isOk())
@@ -267,11 +283,9 @@ class AlertSettingsViewTest {
     void theStoredPayloadFormatIsSelectedOnThePage() throws Exception {
         // A saved 钉钉 selection must come back selected; the template's th:field selection
         // was only covered indirectly (the service is mocked in every other test).
-        when(configService.load()).thenAnswer(invocation -> {
-            AlertConfig stored = config(true, "enc:super-secret-token-1234");
-            stored.setFormat(AlertWebhookFormat.DING_TALK);
-            return stored;
-        });
+        AlertConfig stored = config(true, "enc:super-secret-token-1234");
+        stored.setFormat(AlertWebhookFormat.DING_TALK);
+        stubSnapshot(stored);
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
                 .andExpect(status().isOk())
@@ -329,7 +343,7 @@ class AlertSettingsViewTest {
 
     @Test
     void aRejectedSaveComesBackWithAnExplanation() throws Exception {
-        when(configService.load()).thenReturn(config(true, null));
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.url.required"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -351,7 +365,7 @@ class AlertSettingsViewTest {
      */
     @Test
     void aRejectedSaveKeepsTheTypedUrlForCorrection() throws Exception {
-        when(configService.load()).thenReturn(config(true, null));
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.cooldown"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -373,7 +387,7 @@ class AlertSettingsViewTest {
 
     @Test
     void aRejectedSaveNeverEchoesTheTypedSigningSecret() throws Exception {
-        when(configService.load()).thenReturn(config(true, null));
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.cooldown"))
                 .when(configService).save(any(AlertConfigForm.class));
 
@@ -392,6 +406,7 @@ class AlertSettingsViewTest {
 
     @Test
     void aFailedTestSendIsReported() throws Exception {
+        stubSnapshot(config(true, null));
         when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
                 new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
                         java.time.Instant.now(), false, "errcode 310000: keyword mismatch"));
@@ -407,12 +422,53 @@ class AlertSettingsViewTest {
                 eq(AlertWebhookFormat.GENERIC), any(), anyString());
     }
 
+    @Test
+    void aClearedSigningSecretAndBlankTemplateAreNotRevivedByTheTestButton() throws Exception {
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        when(snapshot.webhookSignSecretOrNull()).thenReturn("stored-secret");
+        when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
+                new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
+                        java.time.Instant.now(), true, null));
+
+        mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("format", "GENERIC")
+                        .param("clearWebhookSignSecret", "true")
+                        .param("webhookMessageTemplate", ""))
+                .andExpect(status().is3xxRedirection());
+
+        org.mockito.ArgumentCaptor<String> text =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(notifier).sendTest(
+                eq("https://hooks.example.com/x"), eq(AlertWebhookFormat.GENERIC),
+                org.mockito.ArgumentMatchers.isNull(), text.capture());
+        org.assertj.core.api.Assertions.assertThat(text.getValue())
+                .doesNotContain("OLD {facts}");
+    }
+
+    @Test
+    void aClearedWebhookUrlIsNotRevivedByTheTestButton() throws Exception {
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+
+        mvc.perform(post("/alert-settings/test").with(asAdmin()).with(csrf())
+                        .param("webhookUrl", "https://hooks.example.com/x")
+                        .param("format", "GENERIC")
+                        .param("clearWebhookUrl", "true"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", "error.alert.url.required"));
+
+        org.mockito.Mockito.verify(notifier, org.mockito.Mockito.never())
+                .sendTest(anyString(), any(), any(), anyString());
+    }
+
     /** 完成通知页签：四类事件开关渲染，且保存过的勾选会回填。 */
     @Test
     void theCompletionTabRendersItsFourTogglesAndBackfillsSavedChoices() throws Exception {
         AlertConfig withCompletion = config(true, "enc:super-secret-token-1234");
         withCompletion.setCompletionEvents("ETL_RUN_FINISHED,WORKFLOW_RUN_FINISHED");
-        when(configService.load()).thenReturn(withCompletion);
+        stubSnapshot(withCompletion);
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -435,7 +491,7 @@ class AlertSettingsViewTest {
     void theSavedMessageTemplateIsShownBackInTheForm() throws Exception {
         AlertConfig withTemplate = config(true, "enc:super-secret-token-1234");
         withTemplate.setWebhookMessageTemplate("【关键词】{kind}｜{object}");
-        when(configService.load()).thenReturn(withTemplate);
+        stubSnapshot(withTemplate);
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -456,7 +512,8 @@ class AlertSettingsViewTest {
     /** 技术性失败原因按界面语言出中文句子；平台 errcode 原文保持不动。 */
     @Test
     void aTechnicalFailureReasonIsLocalizedWithTheRawErrorForContext() throws Exception {
-        when(configService.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        stubSnapshot(config(true, "enc:super-secret-token-1234"));
+        when(snapshot.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
         when(notifier.sendTest(anyString(), any(), any(), anyString())).thenReturn(
                 new com.qqmu.jync.service.alert.AlertNotifier.Delivery(
                         java.time.Instant.now(), false,
@@ -478,6 +535,7 @@ class AlertSettingsViewTest {
      */
     @Test
     void aTestSendToAnInternalAddressIsRefusedBeforeAnyRequest() throws Exception {
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.url.private"))
                 .when(configService).validateWebhookUrl("http://10.1.2.3/hook");
 
@@ -517,8 +575,8 @@ class AlertSettingsViewTest {
         config.setSmtpPassword("enc:mail-secret-9876");
         config.setEmailFrom("jync@example.com");
         config.setEmailRecipients("ops@example.com");
-        when(configService.load()).thenReturn(config);
-        when(configService.smtpPasswordStored()).thenReturn(true);
+        stubSnapshot(config);
+        when(snapshot.smtpPasswordStored()).thenReturn(true);
 
         String page = mvc.perform(get("/alert-settings").header("Accept-Language", "zh-CN")
                         .with(asAdmin()))
@@ -561,7 +619,7 @@ class AlertSettingsViewTest {
 
     @Test
     void aRejectedSaveDoesNotEchoTheTypedSmtpPassword() throws Exception {
-        when(configService.load()).thenReturn(config(true, null));
+        stubSnapshot(config(true, null));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("error.alert.email.port"))
                 .when(configService).save(any(AlertConfigForm.class));
 

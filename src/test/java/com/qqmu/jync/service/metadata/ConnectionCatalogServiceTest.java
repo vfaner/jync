@@ -2,6 +2,7 @@ package com.qqmu.jync.service.metadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -61,8 +62,44 @@ class ConnectionCatalogServiceTest {
     }
 
     @Test
-    void fallsBackToTheConnectionsDefaultSchemaWhenNoneIsConfigured() throws Exception {
-        DatabaseConfig config = config(DatabaseType.POSTGRESQL, "  ");
+    void listsViewsAlongsideTablesWithTheirType() throws Exception {
+        DatabaseConfig config = config(DatabaseType.MYSQL, "appdb");
+        Connection connection = mock(Connection.class);
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config)).thenReturn(connection);
+        when(reader.listTableNames(connection, "appdb")).thenReturn(List.of("orders"));
+        when(reader.listViewNames(connection, "appdb")).thenReturn(List.of("v_orders"));
+
+        ConnectionCatalogService.Tables tables = service.listTables(9L);
+
+        assertThat(tables.tables()).containsExactly("orders");
+        assertThat(tables.views()).containsExactly("v_orders");
+        assertThat(tables.allNames()).containsExactly("orders", "v_orders");
+        assertThat(tables.objects())
+                .extracting(ConnectionCatalogService.CatalogObject::name,
+                        ConnectionCatalogService.CatalogObject::type)
+                .containsExactly(tuple("orders", "TABLE"), tuple("v_orders", "VIEW"));
+        verify(connection).close();
+    }
+
+    @Test
+    void aViewListingFailureStillReturnsTables() throws Exception {
+        DatabaseConfig config = config(DatabaseType.MYSQL, "appdb");
+        Connection connection = mock(Connection.class);
+        when(repository.findById(9L)).thenReturn(Optional.of(config));
+        when(dataSourceManager.getConnection(config)).thenReturn(connection);
+        when(reader.listTableNames(connection, "appdb")).thenReturn(List.of("orders"));
+        when(reader.listViewNames(connection, "appdb"))
+                .thenThrow(new SQLException("no privilege"));
+
+        ConnectionCatalogService.Tables tables = service.listTables(9L);
+
+        assertThat(tables.tables()).containsExactly("orders");
+        assertThat(tables.views()).isEmpty();
+    }
+
+    @Test
+    void fallsBackToTheConnectionsDefaultSchemaWhenNoneIsConfigured() throws Exception {        DatabaseConfig config = config(DatabaseType.POSTGRESQL, "  ");
         Connection connection = mock(Connection.class);
         when(repository.findById(9L)).thenReturn(Optional.of(config));
         when(dataSourceManager.getConnection(config)).thenReturn(connection);

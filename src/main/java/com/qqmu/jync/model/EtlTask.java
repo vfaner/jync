@@ -40,6 +40,12 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
 @Setter
 public class EtlTask {
 
+    /**
+     * Stored for a blank draft field. A single space stays non-NULL on Oracle-family
+     * metadata stores (where '' is NULL) while still reading as blank everywhere.
+     */
+    public static final String DRAFT_PLACEHOLDER = " ";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -73,6 +79,15 @@ public class EtlTask {
     /** Null on legacy rows; page templates read this instead of calling the enum name. */
     public EtlWriteMode getWriteModeOrDefault() {
         return writeMode == null ? EtlWriteMode.OVERWRITE : writeMode;
+    }
+
+    /**
+     * A batch member saved before its extraction SQL or target table was filled in. Drafts
+     * cannot be enabled or run; the batch page marks them and the precheck reports them.
+     */
+    public boolean isDraft() {
+        return sourceSql == null || sourceSql.isBlank()
+                || targetTable == null || targetTable.isBlank();
     }
 
     /**

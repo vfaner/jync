@@ -111,7 +111,8 @@ public class AlertCompletionNotifier {
             if (lastSent.size() > 512) {
                 lastSent.entrySet().removeIf(e -> now - e.getValue() >= WINDOW_MS);
             }
-            AlertConfig config = configService.load();
+            AlertConfigService.Snapshot snapshot = configService.snapshot();
+            AlertConfig config = snapshot.config();
             if (!config.isEnabled() || !config.completionEventsOrEmpty().contains(kind)) {
                 // Keep the reservation: repeated events are suppressed for one window even
                 // when the operator has this notice switched off.
@@ -137,17 +138,17 @@ public class AlertCompletionNotifier {
             // credential (crypto key changed) must not prevent the working email channel
             // from receiving the same completion notice.
             try {
-                String url = configService.webhookUrlOrNull();
+                String url = snapshot.webhookUrlOrNull();
                 if (url != null) {
                     notifier.send(url, config.formatOrDefault(),
-                            configService.webhookSignSecretOrNull(), text);
+                            snapshot.webhookSignSecretOrNull(), text);
                 }
             } catch (RuntimeException e) {
                 log.warn("Completion webhook for {} {} skipped: {}", event.entityType(),
                         event.entityId(), e.toString());
             }
             try {
-                SmtpSettings email = configService.emailSettingsOrNull();
+                SmtpSettings email = snapshot.emailSettingsOrNull();
                 if (email != null) {
                     emailNotifier.send(email,
                             messages.getMessage("alert.email.completionSubject",

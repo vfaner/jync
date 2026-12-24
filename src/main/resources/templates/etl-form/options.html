@@ -47,6 +47,14 @@
         <div class="help" th:text="#{etl.upsertKey.hint}">Required for upsert: one or more result columns, comma-separated. The target needs a primary key or unique index on them.</div>
     </div>
 </div>
+
+<!--/* 批次成员不再显示单独的调度卡片（调度归批次），但查询超时仍属于成员自身设置。 */-->
+<div class="field" th:if="${task.batchId != null}">
+    <label for="timeoutSeconds" th:text="#{etl.timeout}">Query timeout (seconds)</label>
+    <input type="number" class="input" id="timeoutSeconds" name="timeoutSeconds"
+           min="0" th:value="${task.timeoutSeconds}">
+    <div class="help" th:text="#{etl.timeout.hint}">Blank or 0 means no limit.</div>
+</div>
 </th:block>
 </body>
 </html>

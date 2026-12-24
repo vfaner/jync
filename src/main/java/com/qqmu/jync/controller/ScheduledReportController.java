@@ -99,21 +99,6 @@ public class ScheduledReportController {
                        Model model) {
         Locale locale = LocaleContextHolder.getLocale();
         String query = q == null ? "" : q.trim();
-        Map<Long, String> projectNames = new LinkedHashMap<>();
-        projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
-        Map<Long, String> taskNames = new LinkedHashMap<>();
-        List<EtlTaskRepository.NameOption> tasks = etlTasks.findNameOptions();
-        if (tasks != null) {
-            tasks.forEach(t -> taskNames.put(t.getId(), t.getName()));
-        }
-        Map<Long, String> batchNames = new LinkedHashMap<>();
-        List<EtlBatchRepository.NameOption> batches = etlBatches.findNameOptions();
-        if (batches != null) {
-            batches.forEach(b -> batchNames.put(b.getId(), b.getName()));
-        }
-        Map<Long, String> workflowNames = new LinkedHashMap<>();
-        etlWorkflows.findAllByOrderByNameAsc().forEach(w -> workflowNames.put(w.getId(), w.getName()));
-
         int requestedSize = size != null && Pager.SIZES.contains(size)
                 ? size : Pager.DEFAULT_SIZE;
         int requestedPage = page == null ? 1 : Math.max(1, page);
@@ -124,14 +109,44 @@ public class ScheduledReportController {
         if (pager.getPage() - 1 != data.getNumber()) {
             data = reports.page(query, PageRequest.of(pager.getPage() - 1, pager.getSize()));
         }
+        // Load only the name dictionary of scopes that actually appear on this page; an empty
+        // page or an ALL-scope page no longer loads every project/task/batch/workflow row.
+        Map<Long, String> projectNames = new LinkedHashMap<>();
+        Map<Long, String> taskNames = new LinkedHashMap<>();
+        Map<Long, String> batchNames = new LinkedHashMap<>();
+        Map<Long, String> workflowNames = new LinkedHashMap<>();
+        boolean projectsLoaded = false;
+        boolean tasksLoaded = false;
+        boolean batchesLoaded = false;
+        boolean workloadsLoaded = false;
         List<Map<String, Object>> rows = new ArrayList<>();
         for (ScheduledReport report : data.getContent()) {
+            String scope = report.scopeTypeOrDefault();
+            if ("PROJECT".equals(scope) && !projectsLoaded) {
+                projectsLoaded = true;
+                projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
+            } else if ("ETL_TASK".equals(scope) && !tasksLoaded) {
+                tasksLoaded = true;
+                List<EtlTaskRepository.NameOption> tasks = etlTasks.findNameOptions();
+                if (tasks != null) {
+                    tasks.forEach(t -> taskNames.put(t.getId(), t.getName()));
+                }
+            } else if ("ETL_BATCH".equals(scope) && !batchesLoaded) {
+                batchesLoaded = true;
+                List<EtlBatchRepository.NameOption> batches = etlBatches.findNameOptions();
+                if (batches != null) {
+                    batches.forEach(b -> batchNames.put(b.getId(), b.getName()));
+                }
+            } else if ("ETL_WORKFLOW".equals(scope) && !workloadsLoaded) {
+                workloadsLoaded = true;
+                etlWorkflows.findAllByOrderByNameAsc()
+                        .forEach(w -> workflowNames.put(w.getId(), w.getName()));
+            }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("report", report);
             row.put("periodKey", "ai.report.period."
                     + report.periodOrDefault().toLowerCase(Locale.ROOT));
-            row.put("scopeLabel", messages.getMessage("report.scope."
-                    + report.scopeTypeOrDefault(), null, locale));
+            row.put("scopeLabel", messages.getMessage("report.scope." + scope, null, locale));
             row.put("scopeTarget", scopeTarget(report, projectNames, taskNames, batchNames,
                     workflowNames));
             row.put("scheduleText", scheduleText(report, locale));
@@ -154,11 +169,37 @@ public class ScheduledReportController {
     @GetMapping("/new")
     public String create(Model model) {
         ScheduledReportForm form = new ScheduledReportForm();
-        if (!safeWebhookConfigured() && safeEmailConfigured()) {
+        AlertConfigService.Snapshot snapshot = alertConfig.snapshot();
+        if (!safeWebhookConfigured(snapshot) && safeEmailConfigured(snapshot)) {
             form.setWebhookEnabled(false);
             form.setEmailEnabled(true);
         }
-        return formPage(model, form, false);
+        return formPage(model, form, false, snapshot);
+    }
+
+    /**
+     * Remote scope search for the report form. Only one page of matches is returned, so a
+     * metadata store with thousands of projects/tasks never renders every name into one page
+     * load; the form asks again as the operator types.
+     */
+    @GetMapping("/scope-options")
+    @org.springframework.web.bind.annotation.ResponseBody
+    public Map<String, Object> scopeOptionsApi(
+            @RequestParam(value = "scope", required = false) String scope,
+            @RequestParam(value = "q", required = false) String q,
+            @RequestParam(value = "selected", required = false) Long selected) {
+        ScopeOptions options = scopeOptions(scope, q, selected);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (ScopeOption option : options.items()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("value", option.value());
+            item.put("name", option.name());
+            items.add(item);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items);
+        out.put("truncated", options.truncated());
+        return out;
     }
 
     @GetMapping("/{id}/edit")
@@ -256,7 +297,9 @@ public class ScheduledReportController {
                     "report.trigger." + run.getTriggerType(), null, run.getTriggerType(), locale);
             String resultLabel;
             if (Boolean.TRUE.equals(run.getSuccess())) {
-                resultLabel = messages.getMessage("ai.report.sent", null, locale);
+                resultLabel = "ai.report.partial".equals(run.getResultKey())
+                        ? messages.getMessage("ai.report.partial", null, locale)
+                        : messages.getMessage("ai.report.sent", null, locale);
             } else {
                 String key = run.getResultKey() == null ? "ai.report.dispatchFailed"
                         : run.getResultKey();
@@ -420,12 +463,22 @@ public class ScheduledReportController {
     }
 
     private String formPage(Model model, ScheduledReportForm form, boolean editing) {
+        return formPage(model, form, editing, alertConfig.snapshot());
+    }
+
+    private String formPage(Model model, ScheduledReportForm form, boolean editing,
+                            AlertConfigService.Snapshot snapshot) {
         model.addAttribute("form", form);
         model.addAttribute("editing", editing);
-        model.addAttribute("projects", projectOptions());
-        model.addAttribute("etlTasks", etlTaskOptions());
-        model.addAttribute("etlBatches", batchOptions());
-        model.addAttribute("etlWorkflows", workflowOptions());
+        String scope = form.getScopeType() == null ? "ALL"
+                : form.getScopeType().trim().toUpperCase(Locale.ROOT);
+        if (!SCOPES.contains(scope)) {
+            scope = "ALL";
+        }
+        ScopeOptions scopeOptions = scopeOptions(scope, null, form.getScopeId());
+        model.addAttribute("scopeOptions", scopeOptions.items());
+        model.addAttribute("scopeOptionsTruncated", scopeOptions.truncated());
+        model.addAttribute("scopeOptionLimit", SCOPE_OPTION_LIMIT);
         model.addAttribute("reportVariables", List.of("header", "period", "periodCode",
                 "range", "conclusion", "summary", "facts", "time", "timeIso"));
         String time = form.getSendTime();
@@ -455,8 +508,8 @@ public class ScheduledReportController {
         }
         model.addAttribute("zones", new ArrayList<>(zoneSet));
         model.addAttribute("defaultZone", defaultZone);
-        model.addAttribute("webhookConfigured", safeWebhookConfigured());
-        model.addAttribute("emailConfigured", safeEmailConfigured());
+        model.addAttribute("webhookConfigured", safeWebhookConfigured(snapshot));
+        model.addAttribute("emailConfigured", safeEmailConfigured(snapshot));
         boolean aiAvailable = safeAiAvailable();
         model.addAttribute("aiAvailable", aiAvailable);
         if (!aiAvailable) {
@@ -465,49 +518,96 @@ public class ScheduledReportController {
         return "scheduled-report-form";
     }
 
-    private List<Map<String, Object>> projectOptions() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (ProjectRepository.IdAndName p : projects.findAllIdAndName()) {
-            out.add(option(p.getId(), p.getName()));
-        }
-        return out;
+    private static final int SCOPE_OPTION_LIMIT = 50;
+
+    private record ScopeOption(String value, String name) {
     }
 
-    private List<Map<String, Object>> etlTaskOptions() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        List<EtlTaskRepository.NameOption> options = etlTasks.findNameOptions();
-        if (options != null) {
-            for (EtlTaskRepository.NameOption t : options) {
-                out.add(option(t.getId(), t.getName()));
+    private record ScopeOptions(List<ScopeOption> items, boolean truncated) {
+    }
+
+    /**
+     * One page of scope target options, capped at {@link #SCOPE_OPTION_LIMIT}. The selected
+     * target is always included even if it is outside the first page or does not match the
+     * current search text, so editing an existing report never silently changes its scope.
+     */
+    private ScopeOptions scopeOptions(String scope, String q, Long selectedId) {
+        String normalized = scope == null ? "ALL" : scope.trim().toUpperCase(Locale.ROOT);
+        List<ScopeOption> out = new ArrayList<>();
+        boolean truncated = false;
+        String query = q == null ? "" : q.trim();
+        org.springframework.data.domain.Pageable page =
+                PageRequest.of(0, SCOPE_OPTION_LIMIT + 1);
+        if ("PROJECT".equals(normalized) && projects != null) {
+            List<ProjectRepository.IdAndName> rows = projects.searchIdAndName(query, page);
+            truncated = rows.size() > SCOPE_OPTION_LIMIT;
+            for (int i = 0; i < Math.min(rows.size(), SCOPE_OPTION_LIMIT); i++) {
+                ProjectRepository.IdAndName row = rows.get(i);
+                out.add(new ScopeOption("PROJECT:" + row.getId(), row.getName()));
+            }
+        } else if ("ETL_TASK".equals(normalized) && etlTasks != null) {
+            List<EtlTaskRepository.NameOption> rows = etlTasks.searchNameOptions(query, page);
+            truncated = rows.size() > SCOPE_OPTION_LIMIT;
+            for (int i = 0; i < Math.min(rows.size(), SCOPE_OPTION_LIMIT); i++) {
+                EtlTaskRepository.NameOption row = rows.get(i);
+                out.add(new ScopeOption("ETL_TASK:" + row.getId(), row.getName()));
+            }
+        } else if ("ETL_BATCH".equals(normalized) && etlBatches != null) {
+            List<EtlBatchRepository.NameOption> rows = etlBatches.searchNameOptions(query, page);
+            truncated = rows.size() > SCOPE_OPTION_LIMIT;
+            for (int i = 0; i < Math.min(rows.size(), SCOPE_OPTION_LIMIT); i++) {
+                EtlBatchRepository.NameOption row = rows.get(i);
+                out.add(new ScopeOption("ETL_BATCH:" + row.getId(), row.getName()));
+            }
+        } else if ("ETL_WORKFLOW".equals(normalized) && etlWorkflows != null) {
+            List<EtlWorkflowRepository.NameOption> rows = etlWorkflows.searchNameOptions(query, page);
+            truncated = rows.size() > SCOPE_OPTION_LIMIT;
+            for (int i = 0; i < Math.min(rows.size(), SCOPE_OPTION_LIMIT); i++) {
+                EtlWorkflowRepository.NameOption row = rows.get(i);
+                out.add(new ScopeOption("ETL_WORKFLOW:" + row.getId(), row.getName()));
             }
         }
-        return out;
-    }
-
-    private List<Map<String, Object>> batchOptions() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        List<EtlBatchRepository.NameOption> options = etlBatches.findNameOptions();
-        if (options != null) {
-            for (EtlBatchRepository.NameOption b : options) {
-                out.add(option(b.getId(), b.getName()));
+        if (selectedId != null && selectedId > 0 && SCOPES.contains(normalized)
+                && !"ALL".equals(normalized)) {
+            String selectedValue = normalized + ":" + selectedId;
+            boolean present = out.stream().anyMatch(o -> selectedValue.equals(o.value()));
+            if (!present) {
+                ScopeOption selected = findScopeOption(normalized, selectedId);
+                if (selected != null) {
+                    out.add(0, selected);
+                }
             }
         }
-        return out;
+        return new ScopeOptions(List.copyOf(out), truncated);
     }
 
-    private List<Map<String, Object>> workflowOptions() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (EtlWorkflow w : etlWorkflows.findAllByOrderByNameAsc()) {
-            out.add(option(w.getId(), w.getName()));
+    private ScopeOption findScopeOption(String scope, Long id) {
+        try {
+            return switch (scope) {
+                case "PROJECT" -> projects == null ? null : projects.findIdAndNameById(id)
+                        .map(p -> new ScopeOption("PROJECT:" + p.getId(), p.getName()))
+                        .orElse(null);
+                case "ETL_TASK" -> {
+                    if (etlTasks == null) yield null;
+                    List<EtlTaskRepository.NameOption> rows = etlTasks.findNameOptionsByIdIn(List.of(id));
+                    yield rows == null || rows.isEmpty() || rows.get(0) == null ? null
+                            : new ScopeOption("ETL_TASK:" + rows.get(0).getId(), rows.get(0).getName());
+                }
+                case "ETL_BATCH" -> {
+                    if (etlBatches == null) yield null;
+                    List<EtlBatchRepository.NameOption> rows = etlBatches.findNameOptionsByIdIn(List.of(id));
+                    yield rows == null || rows.isEmpty() || rows.get(0) == null ? null
+                            : new ScopeOption("ETL_BATCH:" + rows.get(0).getId(), rows.get(0).getName());
+                }
+                case "ETL_WORKFLOW" -> etlWorkflows == null ? null
+                        : etlWorkflows.findNameOptionById(id)
+                                .map(w -> new ScopeOption("ETL_WORKFLOW:" + w.getId(), w.getName()))
+                                .orElse(null);
+                default -> null;
+            };
+        } catch (RuntimeException e) {
+            return null;
         }
-        return out;
-    }
-
-    private static Map<String, Object> option(Long id, String name) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", id);
-        m.put("name", name);
-        return m;
     }
 
     private ScheduledReportForm toForm(ScheduledReport r) {
@@ -613,17 +713,17 @@ public class ScheduledReportController {
         return "-";
     }
 
-    private boolean safeWebhookConfigured() {
+    private boolean safeWebhookConfigured(AlertConfigService.Snapshot snapshot) {
         try {
-            return alertConfig.webhookUrlOrNull() != null;
+            return snapshot.webhookUrlOrNull() != null;
         } catch (RuntimeException e) {
             return false;
         }
     }
 
-    private boolean safeEmailConfigured() {
+    private boolean safeEmailConfigured(AlertConfigService.Snapshot snapshot) {
         try {
-            return alertConfig.emailSettingsOrNull() != null;
+            return snapshot.emailSettingsOrNull() != null;
         } catch (RuntimeException e) {
             return false;
         }

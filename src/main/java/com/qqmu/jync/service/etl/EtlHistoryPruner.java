@@ -52,16 +52,23 @@ public class EtlHistoryPruner {
             return;
         }
         Instant cutoff = Instant.now().minus(retentionDays, ChronoUnit.DAYS);
+        long tasks = prune(runRepository::deleteExpired, cutoff, "task");
+        long batches = prune(batchRunRepository::deleteExpired, cutoff, "batch");
+        if (tasks + batches > 0) {
+            log.info("Pruned {} ETL task run(s) and {} batch run(s) older than {} days",
+                    tasks, batches, retentionDays);
+        }
+    }
+
+    /** One store failing must not prevent the other store's old rows from being pruned. */
+    private long prune(java.util.function.ToIntFunction<Instant> delete, Instant cutoff,
+                       String kind) {
         try {
-            long tasks = runRepository.deleteExpired(cutoff);
-            long batches = batchRunRepository.deleteExpired(cutoff);
-            if (tasks + batches > 0) {
-                log.info("Pruned {} ETL task run(s) and {} batch run(s) older than {} days",
-                        tasks, batches, retentionDays);
-            }
+            return delete.applyAsInt(cutoff);
         } catch (RuntimeException e) {
-            log.warn("Could not prune ETL history older than {} days: {}",
-                    retentionDays, e.getMessage());
+            log.warn("Could not prune ETL {} runs older than {} days: {}",
+                    kind, retentionDays, e.getMessage());
+            return 0L;
         }
     }
 

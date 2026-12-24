@@ -32,6 +32,14 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-left'"/></svg><span th:text="#{common.back}">Back</span>
             </a>
             <th:block th:if="${access.canEdit(batch.ownerUsername)}">
+                <form method="post" style="display:inline"
+                      th:if="${!#lists.isEmpty(members)}"
+                      th:action="@{/etl/batches/{id}/precheck(id=${batch.id})}">
+                    <button type="submit" class="btn btn-ghost btn-sm">
+                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
+                        <span th:text="#{etl.batch.precheck.run}">Precheck members</span>
+                    </button>
+                </form>
                 <form method="post" style="display:inline" th:if="${!running}"
                       th:action="@{/etl/batches/{id}/run(id=${batch.id})}">
                     <button type="submit" class="btn btn-primary btn-sm">
@@ -111,6 +119,10 @@
                                   th:text="#{etl.batch.parallelism.inherit(${globalBatchParallelism})}">Global default</span>
                             <span th:if="${lastRun != null and lastRun.parallelism != null}"
                                   th:text="#{etl.batch.parallelism.lastRun(${lastRun.parallelism})}">Last run</span>
+                            <span class="muted" style="display:block"
+                                  th:with="effective=${effectiveBatchParallelism != null ? effectiveBatchParallelism : (batch.parallelism != null ? batch.parallelism : globalBatchParallelism)}"
+                                  th:text="${effective <= 1} ? #{etl.batch.parallelism.effective.sequential}
+                                                               : #{etl.batch.parallelism.effective(${effective})}">Effective</span>
                         </td>
                     </tr>
                     <tr>
@@ -307,10 +319,15 @@
                         <td>
                             <a class="truncate name-link" th:href="@{/etl/{id}(id=${member.id})}"
                                th:title="${member.name}" th:text="${member.name}">table</a>
+                            <span class="badge badge-warn" th:if="${member.draft}"
+                                  th:text="#{etl.batch.draft}">Draft</span>
                             <span class="badge badge-ok" th:if="${memberRunning[member.id]}"
                                   th:text="#{etl.running}">Running</span>
                         </td>
-                        <td class="small mono" th:text="${member.targetTable}">orders</td>
+                        <td class="small mono">
+                            <span th:unless="${member.draft}" th:text="${member.targetTable}">orders</span>
+                            <span th:if="${member.draft}" class="muted">—</span>
+                        </td>
                         <td>
                             <span class="chip" th:text="#{${'etl.mode.' + member.writeModeOrDefault.name()}}">Overwrite</span>
                         </td>
@@ -521,6 +538,9 @@
                             <span th:text="|${run.okCount}/${run.members}|">—</span>
                             <span class="small muted mono" th:if="${run.parallelism != null and run.parallelism > 1}"
                                   th:text="|×${run.parallelism}|">×2</span>
+                            <span class="small muted"
+                                  th:unless="${run.parallelism != null and run.parallelism > 1}"
+                                  th:text="#{etl.batch.parallel.badge.sequential}">Sequential</span>
                             <span class="chip" th:if="${run.retryOfRunId != null}"
                                   th:text="#{etl.batch.retry.badge}">Retry</span>
                         </td>
@@ -552,6 +572,7 @@
 
 </div>
 </div>
+<th:block th:replace="~{fragments/etl-batch-precheck :: modal}"/>
 </th:block>
 
 <th:block th:fragment="scripts" th:remove="tag">
@@ -563,6 +584,7 @@
     var timer = null;
     function schedule(ms) {
         clearTimeout(timer);
+        if (document.hidden) { timer = null; return; }
         timer = setTimeout(refresh, ms);
     }
     function liveUrl() {
@@ -572,7 +594,7 @@
         return url.toString();
     }
     function refresh() {
-        if (document.hidden) { schedule(5000); return; }
+        if (document.hidden) { return; }
         fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }

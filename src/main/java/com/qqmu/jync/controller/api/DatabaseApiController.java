@@ -181,6 +181,15 @@ public class DatabaseApiController {
             body.put("schema", tables.schema());
             body.put("count", tables.tables().size());
             body.put("tables", tables.tables());
+            body.put("views", tables.views());
+            List<Map<String, String>> objects = new ArrayList<>();
+            for (ConnectionCatalogService.CatalogObject object : tables.objects()) {
+                Map<String, String> entry = new LinkedHashMap<>();
+                entry.put("name", object.name());
+                entry.put("type", object.type());
+                objects.add(entry);
+            }
+            body.put("objects", objects);
         } catch (IllegalArgumentException | IllegalStateException e) {
             body.put("success", false);
             body.put("message", e.getMessage());

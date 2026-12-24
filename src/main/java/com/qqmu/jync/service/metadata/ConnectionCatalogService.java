@@ -2,9 +2,12 @@ package com.qqmu.jync.service.metadata;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,7 +62,18 @@ public class ConnectionCatalogService {
             String schema = configured != null && !configured.isBlank()
                     ? configured
                     : reader.resolveDefaultSchema(conn);
-            return new Tables(schema, reader.listTableNames(conn, schema));
+            List<String> tables = reader.listTableNames(conn, schema);
+            List<String> views;
+            try {
+                views = reader.listViewNames(conn, schema);
+            } catch (SQLException viewError) {
+                // A product or account that cannot enumerate views must still list its tables;
+                // the picker remains usable and the user can type a view name by hand.
+                log.debug("Cannot list views for connection '{}': {}",
+                        config.getName(), viewError.toString());
+                views = List.of();
+            }
+            return new Tables(schema, tables, views);
         } catch (SQLException e) {
             // Keep the driver's raw detail server-side; the browser only gets the key.
             log.debug("Cannot list tables for connection '{}': {}",
@@ -68,8 +82,52 @@ public class ConnectionCatalogService {
         }
     }
 
-    /** One connection's schema and table names. */
-    public record Tables(String schema, List<String> tables) {
+    /** One table or view offered by a source catalog. */
+    public record CatalogObject(String name, String type) {
+        public static final String TABLE = "TABLE";
+        public static final String VIEW = "VIEW";
+    }
+
+    /**
+     * One connection's schema and table/view names. {@code tables} and {@code views} stay
+     * separate because the single-task target picker accepts only writable tables while the
+     * batch source picker can also read views; {@link #objects()} preserves their type.
+     */
+    public record Tables(String schema, List<String> tables, List<String> views) {
+
+        public Tables {
+            tables = tables == null ? List.of() : List.copyOf(tables);
+            views = views == null ? List.of() : List.copyOf(views);
+        }
+
+        /** Compatibility constructor for callers/tests that predate view listings. */
+        public Tables(String schema, List<String> tables) {
+            this(schema, tables, List.of());
+        }
+
+        /** Tables followed by views, de-duplicated by name, in catalog order. */
+        public List<String> allNames() {
+            Set<String> names = new LinkedHashSet<>(tables);
+            names.addAll(views);
+            return List.copyOf(names);
+        }
+
+        /** Typed table/view entries for the batch picker. */
+        public List<CatalogObject> objects() {
+            List<CatalogObject> objects = new ArrayList<>(tables.size() + views.size());
+            Set<String> seen = new LinkedHashSet<>();
+            for (String table : tables) {
+                if (seen.add(table)) {
+                    objects.add(new CatalogObject(table, CatalogObject.TABLE));
+                }
+            }
+            for (String view : views) {
+                if (seen.add(view)) {
+                    objects.add(new CatalogObject(view, CatalogObject.VIEW));
+                }
+            }
+            return List.copyOf(objects);
+        }
     }
 
     /**

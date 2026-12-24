@@ -39,7 +39,7 @@ class ScheduledReportScheduleTest {
     }
 
     @Test
-    void retryIsPendingOnlyForTheCurrentPeriodAndBudget() {
+    void retryIsPendingAcrossPeriodBoundaryAndWithinBudget() {
         ZonedDateTime now = ZonedDateTime.of(2026, 12, 21, 9, 10, 0, 0, SHANGHAI);
         ScheduledReport r = weekly();
         r.setNextRetryAt(Instant.parse("2026-12-21T01:15:00Z"));
@@ -47,7 +47,10 @@ class ScheduledReportScheduleTest {
         r.setRetryCount(1);
 
         assertThat(ScheduledReportSchedule.retryPending(r, SHANGHAI, now)).isTrue();
+        // A retry scheduled near the period boundary still belongs to the failed period.
         r.setRetryToken("2026-W51");
+        assertThat(ScheduledReportSchedule.retryPending(r, SHANGHAI, now)).isTrue();
+        r.setRetryToken(null);
         assertThat(ScheduledReportSchedule.retryPending(r, SHANGHAI, now)).isFalse();
         r.setRetryToken("2026-W52");
         r.setRetryCount(ScheduledReportService.MAX_RETRIES + 1);
@@ -55,7 +58,7 @@ class ScheduledReportScheduleTest {
     }
 
     @Test
-    void nextSendUsesPendingRetryButIgnoresStaleRetryTokens() {
+    void nextSendUsesPendingRetryIncludingAnOlderPeriodToken() {
         ZonedDateTime now = ZonedDateTime.of(2026, 12, 21, 9, 10, 0, 0, SHANGHAI);
         ScheduledReport r = weekly();
         r.setNextRetryAt(Instant.parse("2026-12-21T01:15:00Z"));
@@ -67,6 +70,30 @@ class ScheduledReportScheduleTest {
 
         r.setRetryToken("2026-W51");
         assertThat(ScheduledReportSchedule.nextSendAt(r, SHANGHAI, now).toInstant())
+                .isEqualTo(Instant.parse("2026-12-21T01:15:00Z"));
+
+        r.setRetryToken(null);
+        assertThat(ScheduledReportSchedule.nextSendAt(r, SHANGHAI, now).toInstant())
                 .isEqualTo(Instant.parse("2026-12-21T01:30:00Z"));
+    }
+
+    @Test
+    void anchorForTokenResolvesDailyWeeklyAndMonthlyScheduledInstants() {
+        ScheduledReport daily = new ScheduledReport();
+        daily.setPeriod("DAILY");
+        daily.setSendTime("23:55");
+        assertThat(ScheduledReportSchedule.anchorForToken(daily, "2026-12-24", SHANGHAI))
+                .isEqualTo(ZonedDateTime.of(2026, 12, 24, 23, 55, 0, 0, SHANGHAI));
+
+        ScheduledReport weeklyReport = weekly();
+        assertThat(ScheduledReportSchedule.anchorForToken(weeklyReport, "2026-W52", SHANGHAI))
+                .isEqualTo(ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, SHANGHAI));
+
+        ScheduledReport monthly = new ScheduledReport();
+        monthly.setPeriod("MONTHLY");
+        monthly.setSendTime("09:30");
+        monthly.setMonthDay(21);
+        assertThat(ScheduledReportSchedule.anchorForToken(monthly, "2026-11", SHANGHAI))
+                .isEqualTo(ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, SHANGHAI));
     }
 }

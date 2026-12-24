@@ -16,6 +16,27 @@ public interface EtlWorkflowRepository extends JpaRepository<EtlWorkflow, Long> 
 
     Optional<EtlWorkflow> findByName(String name);
 
+    /** Label-only projection for pickers and name maps. */
+    interface NameOption {
+        Long getId();
+
+        String getName();
+    }
+
+    /** Remote scope picker: one page of matches instead of every workflow. */
+    default List<NameOption> searchNameOptions(String q,
+                                              org.springframework.data.domain.Pageable pageable) {
+        return findNameOptionsByPattern(LikePatterns.contains(q), pageable);
+    }
+
+    @Query("select w.id as id, w.name as name from EtlWorkflow w "
+            + "where lower(w.name) like :pattern order by w.name, w.id")
+    List<NameOption> findNameOptionsByPattern(@Param("pattern") String pattern,
+                                              org.springframework.data.domain.Pageable pageable);
+
+    @Query("select w.id as id, w.name as name from EtlWorkflow w where w.id = :id")
+    Optional<NameOption> findNameOptionById(@Param("id") Long id);
+
     /** Change-log name filter: fuzzy, newest irrelevant; callers only need id/name. */
     List<EtlWorkflow> findByNameContainingIgnoreCase(String name);
 

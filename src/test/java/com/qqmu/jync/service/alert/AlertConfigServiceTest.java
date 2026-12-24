@@ -837,7 +837,42 @@ class AlertConfigServiceTest {
                 .isNull();
     }
 
+    @Test
+    void oneSnapshotReadsTheRowOnceAndDecryptsEachSecretOnce() {
+        CryptoUtil spyCrypto = org.mockito.Mockito.spy(crypto);
+        AlertConfigService snapshotService = new AlertConfigService(repository, spyCrypto, false);
+        AlertConfig stored = new AlertConfig();
+        stored.setId(AlertConfigService.SINGLETON_ID);
+        stored.setEnabled(true);
+        stored.setWebhookUrl(spyCrypto.encrypt("https://hooks.example.com/snap"));
+        stored.setWebhookSignSecret(spyCrypto.encrypt("sign-secret"));
+        stored.setEmailEnabled(true);
+        stored.setSmtpHost("smtp.example.com");
+        stored.setEmailFrom("jync@example.com");
+        stored.setEmailRecipients("ops@example.com");
+        stored.setSmtpUsername("alert");
+        stored.setSmtpPassword(spyCrypto.encrypt("mail-pass"));
+        when(repository.findById(AlertConfigService.SINGLETON_ID))
+                .thenReturn(Optional.of(stored));
 
+        AlertConfigService.Snapshot snapshot = snapshotService.snapshot();
+        assertThat(snapshot.config().isEnabled()).isTrue();
+        assertThat(snapshot.webhookUrlOrNull())
+                .isEqualTo("https://hooks.example.com/snap");
+        assertThat(snapshot.webhookUrlOrNull())
+                .isEqualTo("https://hooks.example.com/snap");
+        assertThat(snapshot.webhookSignSecretOrNull()).isEqualTo("sign-secret");
+        assertThat(snapshot.webhookSignSecretOrNull()).isEqualTo("sign-secret");
+        SmtpSettings settings = snapshot.emailSettingsOrNull();
+        assertThat(settings).isNotNull();
+        assertThat(settings.password()).isEqualTo("mail-pass");
+        assertThat(snapshot.emailSettingsOrNull()).isSameAs(settings);
+        assertThat(snapshot.smtpPasswordStored()).isTrue();
 
+        verify(repository, org.mockito.Mockito.times(1))
+                .findById(AlertConfigService.SINGLETON_ID);
+        verify(spyCrypto, org.mockito.Mockito.times(3))
+                .decrypt(org.mockito.ArgumentMatchers.anyString());
+    }
 
 }

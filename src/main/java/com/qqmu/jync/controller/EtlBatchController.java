@@ -166,10 +166,11 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", "error.etl.batch.not.found");
             return "redirect:/etl";
         }
-        List<EtlTask> members = etlBatchService.members(id);
+        List<com.qqmu.jync.repository.EtlBatchMemberRow> members =
+                etlBatchService.memberRows(id);
         Map<Long, Boolean> memberRunning = new HashMap<>();
         Map<Long, String> memberNames = new HashMap<>();
-        for (EtlTask member : members) {
+        for (com.qqmu.jync.repository.EtlBatchMemberRow member : members) {
             memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
             memberNames.put(member.getId(), member.getName());
         }
@@ -193,7 +194,7 @@ public class EtlBatchController {
         model.addAttribute("memberNames", memberNames);
         model.addAttribute("memberProgressRows", memberProgressRows);
         Map<Long, EtlPathStats.Decision> etlPaths = new HashMap<>();
-        for (EtlTask member : members) {
+        for (com.qqmu.jync.repository.EtlBatchMemberRow member : members) {
             EtlPathStats.Decision decision = EtlPathStats.snapshot(member.getId());
             if (decision != null) {
                 etlPaths.put(member.getId(), decision);
@@ -217,8 +218,11 @@ public class EtlBatchController {
         addTrend(model, runs);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
-        model.addAttribute("globalBatchParallelism",
-                properties == null ? 1 : properties.getEtl().getBatchParallelism());
+        int globalParallelism = Math.min(8, Math.max(1,
+                properties == null ? 1 : properties.getEtl().getBatchParallelism()));
+        model.addAttribute("globalBatchParallelism", globalParallelism);
+        model.addAttribute("effectiveBatchParallelism", Math.min(8, Math.max(1,
+                batch.getParallelism() != null ? batch.getParallelism() : globalParallelism)));
         return "etl-live".equals(fragment) ? "etl-batch-detail :: #etl-live" : "etl-batch-detail";
     }
 
@@ -282,7 +286,8 @@ public class EtlBatchController {
 
     private String renderEditForm(EtlBatch batch, Model model, String returnTo) {
         Long id = batch.getId();
-        List<EtlTask> members = etlBatchService.members(id);
+        List<com.qqmu.jync.repository.EtlBatchMemberRow> members =
+                etlBatchService.memberRows(id);
         Map<Long, Boolean> memberRunning = runningMembers(id, members);
         model.addAttribute("batch", batch);
         model.addAttribute("members", members);
@@ -292,19 +297,24 @@ public class EtlBatchController {
         // The picker on the edit page offers the source's remaining tables; every target
         // table already in the batch is refused (two overwrite members on one table).
         model.addAttribute("existingTables", members.stream()
-                .map(EtlTask::getTargetTable)
+                .map(com.qqmu.jync.repository.EtlBatchMemberRow::targetTable)
+                .filter(table -> table != null && !table.isBlank())
                 .toList());
         model.addAttribute("selectedTables", List.of());
         model.addAttribute("returnTo", returnTo);
         model.addAttribute("backTo", EtlNavigation.safeReturnTo(returnTo, "/etl"));
+        List<EtlTaskRepository.CopyOption> copyOptions =
+                etlBatchService.copyableTasks(id, AccessGuard.current());
+        model.addAttribute("copyableTasks", copyOptions == null ? List.of() : copyOptions);
         addFormOptions(model, batch);
         return "etl-batch-form";
     }
 
     /** Local running set merged with live progress rows owned by another cluster node. */
-    private Map<Long, Boolean> runningMembers(Long batchId, List<EtlTask> members) {
+    private Map<Long, Boolean> runningMembers(Long batchId,
+                                               List<com.qqmu.jync.repository.EtlBatchMemberRow> members) {
         Map<Long, Boolean> memberRunning = new HashMap<>();
-        for (EtlTask member : members) {
+        for (com.qqmu.jync.repository.EtlBatchMemberRow member : members) {
             memberRunning.put(member.getId(), etlTaskService.isRunning(member.getId()));
         }
         if (progressStore != null && batchId != null) {
@@ -378,6 +388,61 @@ public class EtlBatchController {
             flash.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/etl/batches/" + id + "/edit";
+    }
+
+    @PostMapping("/{id}/members/custom")
+    public String addCustomMember(@PathVariable Long id,
+                                  @ModelAttribute("member") EtlTask member,
+                                  RedirectAttributes flash) {
+        try {
+            EtlTask saved = etlBatchService.addCustomMember(id, member, AccessGuard.current());
+            flash.addFlashAttribute("message", saved.isDraft()
+                    ? "msg.etl.batch.member.draftSaved" : "msg.etl.batch.member.added");
+            if (saved.getId() != null) {
+                // Custom SQL lives on the member's own edit page; open it directly and
+                // return to the batch edit page after saving or cancelling.
+                return "redirect:/etl/" + saved.getId()
+                        + "/edit?returnTo=/etl/batches/" + id + "/edit";
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/batches/" + id + "/edit";
+    }
+
+    @PostMapping("/{id}/members/copy")
+    public String copyMember(@PathVariable Long id,
+                             @RequestParam(required = false) Long taskId,
+                             RedirectAttributes flash) {
+        try {
+            if (taskId == null) {
+                throw new IllegalArgumentException("error.etl.not.found");
+            }
+            etlBatchService.copyTaskIntoBatch(id, taskId, AccessGuard.current());
+            flash.addFlashAttribute("message", "msg.etl.batch.member.copied");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/etl/batches/" + id + "/edit";
+    }
+
+    @PostMapping("/{id}/precheck")
+    public String precheck(@PathVariable Long id, RedirectAttributes flash,
+                           HttpServletRequest request) {
+        try {
+            List<EtlBatchService.MemberPrecheck> results =
+                    etlBatchService.precheckMembers(id, AccessGuard.current());
+            flash.addFlashAttribute("batchPrechecks", results);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            flash.addFlashAttribute("error", e.getMessage());
+        }
+        // The flash result renders a server-opened modal on whichever batch page (edit or
+        // detail) submitted the precheck, so the operator keeps their context.
+        return EtlNavigation.back(request, "/etl/batches/" + id + "/edit");
     }
 
     @PostMapping("/{id}/members/{taskId}/remove")
@@ -653,6 +718,8 @@ public class EtlBatchController {
             names.put(config.getId(), config.getName());
         }
         model.addAttribute("connectionNames", names);
+        model.addAttribute("globalBatchParallelism",
+                Math.min(8, Math.max(1, etlBatchService.globalBatchParallelism())));
         boolean batchIotdbTarget = batch != null
                 && batch.getTargetKindOrDefault() == com.qqmu.jync.model.EtlTargetKind.JDBC
                 && batch.getTargetDbId() != null

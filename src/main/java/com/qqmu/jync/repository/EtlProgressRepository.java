@@ -61,8 +61,10 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update EtlProgress p set p.currentTaskId = :taskId, "
-            + "p.rowsRead = coalesce(p.baseRowsRead, 0) + :rowsRead, "
-            + "p.rowsWritten = coalesce(p.baseRowsWritten, 0) + :rowsWritten, "
+            + "p.rowsRead = case when p.rowsRead is null or p.rowsRead < coalesce(p.baseRowsRead, 0) + :rowsRead "
+            + "then coalesce(p.baseRowsRead, 0) + :rowsRead else p.rowsRead end, "
+            + "p.rowsWritten = case when p.rowsWritten is null or p.rowsWritten < coalesce(p.baseRowsWritten, 0) + :rowsWritten "
+            + "then coalesce(p.baseRowsWritten, 0) + :rowsWritten else p.rowsWritten end, "
             + "p.heartbeatAt = :at where p.progressKey = :key")
     int updateBatchCurrent(@Param("key") String key, @Param("taskId") Long taskId,
                            @Param("rowsRead") long rowsRead, @Param("rowsWritten") long rowsWritten,
@@ -71,9 +73,16 @@ public interface EtlProgressRepository extends JpaRepository<EtlProgress, String
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update EtlProgress p set p.currentTaskId = :currentTaskId, "
-            + "p.completedMembers = :completedMembers, p.baseRowsRead = :rowsRead, "
-            + "p.baseRowsWritten = :rowsWritten, p.rowsRead = :rowsRead, "
-            + "p.rowsWritten = :rowsWritten, p.heartbeatAt = :at "
+            + "p.completedMembers = case when p.completedMembers is null or p.completedMembers < :completedMembers "
+            + "then :completedMembers else p.completedMembers end, "
+            + "p.baseRowsRead = case when p.baseRowsRead is null or p.baseRowsRead < :rowsRead "
+            + "then :rowsRead else p.baseRowsRead end, "
+            + "p.baseRowsWritten = case when p.baseRowsWritten is null or p.baseRowsWritten < :rowsWritten "
+            + "then :rowsWritten else p.baseRowsWritten end, "
+            + "p.rowsRead = case when p.rowsRead is null or p.rowsRead < :rowsRead "
+            + "then :rowsRead else p.rowsRead end, "
+            + "p.rowsWritten = case when p.rowsWritten is null or p.rowsWritten < :rowsWritten "
+            + "then :rowsWritten else p.rowsWritten end, p.heartbeatAt = :at "
             + "where p.progressKey = :key")
     int updateBatchBase(@Param("key") String key, @Param("currentTaskId") Long currentTaskId,
                         @Param("completedMembers") int completedMembers,

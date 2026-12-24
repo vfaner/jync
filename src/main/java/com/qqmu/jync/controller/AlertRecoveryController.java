@@ -63,7 +63,11 @@ public class AlertRecoveryController {
             data = recoveries.page(PageRequest.of(pager.getPage() - 1, pager.getSize()));
         }
         Map<Long, String> projectNames = new LinkedHashMap<>();
-        projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
+        boolean needsProjects = data.getContent().stream()
+                .anyMatch(r -> r.getProjectId() != null && r.getProjectId() > 0);
+        if (needsProjects) {
+            projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (AlertRecovery recovery : data.getContent()) {
             Map<String, Object> row = new LinkedHashMap<>();

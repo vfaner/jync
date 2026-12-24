@@ -20,6 +20,11 @@ public interface ScheduledReportRunRepository extends JpaRepository<ScheduledRep
     void deleteByReportId(Long reportId);
 
     List<ScheduledReportRun> findByReportIdOrderByIdDesc(Long reportId, Pageable pageable);
+    /** IDs only, for trimming old scheduled-report history without loading full rows. */
+    @Query("select r.id from ScheduledReportRun r where r.reportId = :reportId order by r.id desc")
+    List<Long> findIdsByReportIdOrderByIdDesc(@Param("reportId") Long reportId,
+                                              Pageable pageable);
+
 
     @Query(value = "select r from ScheduledReportRun r where r.reportId = :reportId "
             + "and (:success is null or r.success = :success) "

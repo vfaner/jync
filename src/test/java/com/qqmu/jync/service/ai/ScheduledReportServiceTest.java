@@ -94,6 +94,48 @@ class ScheduledReportServiceTest {
     }
 
     @Test
+    void hiddenPeriodFieldsAreNormalizedAndEnabledReportNeedsAConfiguredChannel() {
+        ScheduledReportForm f = form();
+        f.setPeriod("DAILY");
+        f.setWeekday(99);
+        f.setMonthDay(31);
+
+        ScheduledReport saved = service.save(f);
+
+        assertThat(saved.getWeekday()).isEqualTo(1);
+        assertThat(saved.getMonthDay()).isEqualTo(1);
+
+        com.qqmu.jync.service.alert.AlertConfigService alertConfig =
+                org.mockito.Mockito.mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        com.qqmu.jync.service.alert.AlertConfigService.Snapshot snapshot =
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.service.alert.AlertConfigService.Snapshot.class);
+        when(alertConfig.snapshot()).thenReturn(snapshot);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
+        when(snapshot.emailSettingsOrNull()).thenReturn(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "alertConfig", alertConfig);
+        ScheduledReportForm enabled = form();
+        enabled.setEnabled(true);
+        assertThatThrownBy(() -> service.save(enabled))
+                .hasMessage("error.report.channelUnavailable");
+    }
+
+    @Test
+    void aDeletedScopeTargetIsRejected() {
+        com.qqmu.jync.repository.EtlTaskRepository tasks =
+                org.mockito.Mockito.mock(com.qqmu.jync.repository.EtlTaskRepository.class);
+        when(tasks.existsById(9L)).thenReturn(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "etlTasks", tasks);
+        ScheduledReportForm f = form();
+        f.setScopeType("ETL_TASK");
+        f.setScopeId(9L);
+
+        assertThatThrownBy(() -> service.save(f))
+                .hasMessage("error.report.scopeTarget");
+    }
+
+    @Test
     void updatingUsesTheExistingRowAndAllScopeClearsTheTarget() {
         ScheduledReport existing = new ScheduledReport();
         existing.setId(5L);
@@ -177,15 +219,12 @@ class ScheduledReportServiceTest {
         report.setId(5L);
         report.setName("r");
         when(repository.findById(5L)).thenReturn(Optional.of(report));
-        java.util.List<com.qqmu.jync.model.ScheduledReportRun> recent =
-                new java.util.ArrayList<>();
+        java.util.List<Long> recentIds = new java.util.ArrayList<>();
         for (long i = 100; i >= 1; i--) {
-            com.qqmu.jync.model.ScheduledReportRun run =
-                    new com.qqmu.jync.model.ScheduledReportRun();
-            run.setId(i);
-            recent.add(run);
+            recentIds.add(i);
         }
-        when(runRepository.findByReportIdOrderByIdDesc(eq(5L), any())).thenReturn(recent);
+        when(runRepository.findIdsByReportIdOrderByIdDesc(eq(5L), any()))
+                .thenReturn(recentIds);
 
         service.recordOutcome(5L, "MANUAL", "DAILY", "2026-12-23", Instant.now(),
                 true, "ai.report.sent");
@@ -193,4 +232,47 @@ class ScheduledReportServiceTest {
         verify(runRepository).deleteOlderThan(5L, 1L);
     }
 
+
+    @Test
+    void partialDeliveryRetriesOnlyTheFailedChannelUntilItSucceeds() {
+        ScheduledReport report = new ScheduledReport();
+        report.setId(5L);
+        report.setName("prod daily");
+        when(repository.findById(5L)).thenReturn(Optional.of(report));
+        Instant start = Instant.now();
+
+        service.recordOutcome(5L, "SCHEDULE", "DAILY", "2026-12-23", start,
+                true, "ai.report.partial", "Email: smtp down", true, "EMAIL");
+        assertThat(report.retryCountOrDefault()).isEqualTo(1);
+        assertThat(report.getRetryToken()).isEqualTo("2026-12-23");
+        assertThat(report.retryChannelsOrEmpty()).containsExactly("EMAIL");
+        assertThat(report.getNextRetryAt()).isNotNull();
+
+        service.recordOutcome(5L, "RETRY", "DAILY", "2026-12-23", start,
+                false, "ai.report.dispatchFailed", "Email: smtp down", true, "EMAIL");
+        assertThat(report.retryCountOrDefault()).isEqualTo(2);
+        assertThat(report.retryChannelsOrEmpty()).containsExactly("EMAIL");
+
+        service.recordOutcome(5L, "RETRY", "DAILY", "2026-12-23", start,
+                true, "ai.report.sent", null, false, null);
+        assertThat(report.retryCountOrDefault()).isZero();
+        assertThat(report.getNextRetryAt()).isNull();
+        assertThat(report.getRetryToken()).isNull();
+        assertThat(report.getRetryChannels()).isNull();
+    }
+
+    @Test
+    void aFullScheduledFailureStillRetriesEveryConfiguredChannel() {
+        ScheduledReport report = new ScheduledReport();
+        report.setId(5L);
+        report.setName("prod daily");
+        when(repository.findById(5L)).thenReturn(Optional.of(report));
+
+        service.recordOutcome(5L, "SCHEDULE", "DAILY", "2026-12-23", Instant.now(),
+                false, "ai.report.dispatchFailed", "Webhook: 500; Email: smtp down",
+                true, null);
+
+        assertThat(report.retryChannelsOrEmpty()).isEmpty();
+        assertThat(report.getRetryChannels()).isNull();
+    }
 }

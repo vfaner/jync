@@ -1134,7 +1134,7 @@ public class DataSyncService {
         incrementalBulkNotices.removeIf(key -> key.startsWith(prefix));
         incrementalServerCopyNotices.removeIf(key -> key.startsWith(prefix));
         incrementalPgCopyNotices.removeIf(key -> key.startsWith(prefix));
-        sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(prefix));
+        sameProductCopyPlans.keySet().removeIf(key -> key.startsWith(projectId + "|"));
         FullLoadPathStats.evictProject(projectId);
         IncrementalPathStats.evictProject(projectId);
         String pipePrefix = projectId + "|";
@@ -15134,7 +15134,7 @@ public class DataSyncService {
                             sourceSequence);
                     if (state != null) {
                         return postgresIdentityReseedSql(qualifiedTable, targetColumn,
-                                state[0], state[1] != 0L);
+                                state[0], state[1] != 0L, maxId);
                     }
                 }
             } catch (SQLException | RuntimeException e) {
@@ -15145,12 +15145,22 @@ public class DataSyncService {
         return postgresIdentityReseedSql(qualifiedTable, targetColumn, maxId);
     }
 
-    static String postgresIdentityReseedSql(String qualifiedTable, String column, long value,
-                                             boolean isCalled) {
+    /**
+     * Align the target to the source sequence without ever moving it below the loaded rows or
+     * the target's current generator position. A source sequence can sit below explicit ids
+     * that were inserted into the source table (or the target may already have served higher
+     * ids), so the source value is only a floor, never a reset downwards.
+     */
+    static String postgresIdentityReseedSql(String qualifiedTable, String column,
+                                             long sourceValue, boolean sourceCalled, long maxId) {
+        long sourceBaseline = sourceCalled
+                ? sourceValue : Math.max(1L, sourceValue - 1L);
+        long floor = Math.max(Math.max(maxId, 1L), sourceBaseline);
         String table = qualifiedTable.replace("'", "''");
         String col = column.replace("'", "''");
         String sequence = "pg_get_serial_sequence('" + table + "', '" + col + "')";
-        return "SELECT setval(" + sequence + ", " + value + ", " + isCalled + ") WHERE "
+        return "SELECT setval(" + sequence + ", GREATEST(" + floor
+                + ", COALESCE(pg_sequence_last_value(" + sequence + "), 0)), true) WHERE "
                 + sequence + " IS NOT NULL";
     }
 

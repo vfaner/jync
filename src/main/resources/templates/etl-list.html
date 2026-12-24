@@ -298,6 +298,11 @@
                                 <span class="chip small" th:if="${batch.targetKindOrDefault.name() == 'KAFKA'}"
                                       th:text="#{etl.targetKind.kafka}">Kafka</span>
                                 <span class="chip small"
+                                      th:with="effective=${batchEffectiveParallelism.get(batch.id) != null ? batchEffectiveParallelism.get(batch.id) : (batch.parallelism != null ? batch.parallelism : globalBatchParallelism)}"
+                                      th:title="#{etl.batch.parallelism.hint(${globalBatchParallelism})}"
+                                      th:text="${effective <= 1} ? #{etl.batch.parallel.badge.sequential}
+                                                                   : #{etl.batch.parallel.badge(${effective})}">Sequential</span>
+                                <span class="chip small"
                                       th:text="${batch.cronExpression != null and !#strings.isEmpty(batch.cronExpression)
                                                ? batch.cronExpression : #messages.msg('etl.schedule.manual')}">Manual</span>
                             </h2>
@@ -436,6 +441,8 @@
                                    th:href="@{/etl/{id}(id=${member.id})}"
                                    th:attr="data-tip=${member.name},data-tip-style='plain'"
                                    th:text="${member.name}">table</a>
+                                <span class="badge badge-warn" th:if="${member.draft}"
+                                      th:text="#{etl.batch.draft}">Draft</span>
                             </td>
                             <td class="small"
                                 th:text="|${connectionNames.get(member.sourceDbId)} → ${member.targetKindOrDefault.name() == 'KAFKA' ? (kafkaTargetNames.get(member.targetDbId) ?: member.targetDbId) : connectionNames.get(member.targetDbId)} · ${member.targetTable}|">
@@ -464,8 +471,8 @@
                                     <form method="post" style="display:inline"
                                           th:action="@{/etl/{id}/run(id=${member.id})}">
                                         <button type="submit" class="btn-icon is-ok"
-                                                th:disabled="${running[member.id]}"
-                                                th:title="#{etl.runNow}">
+                                                th:disabled="${running[member.id] or member.draft}"
+                                                th:title="${member.draft} ? #{etl.batch.memberDraft} : #{etl.runNow}">
                                             <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
                                         </button>
                                     </form>
@@ -537,6 +544,7 @@
     var pollSeq = 0;
     function schedule(ms) {
         clearTimeout(timer);
+        if (document.hidden) { timer = null; return; }
         timer = setTimeout(refresh, ms);
     }
     function applyFresh(fresh) {
@@ -564,7 +572,8 @@
         return url.toString();
     }
     function refresh() {
-        if (document.hidden || window.JyncEtlSubmitInFlight) { schedule(5000); return; }
+        if (document.hidden) { return; }
+        if (window.JyncEtlSubmitInFlight) { schedule(5000); return; }
         var mySeq = ++pollSeq;
         fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {

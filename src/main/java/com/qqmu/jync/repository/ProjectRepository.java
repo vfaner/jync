@@ -28,6 +28,20 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     @Query("select p.id as id, p.name as name from Project p")
     List<IdAndName> findAllIdAndName();
 
+    /** Remote scope picker: one page of matches instead of every project. */
+    default List<IdAndName> searchIdAndName(String q,
+                                            org.springframework.data.domain.Pageable pageable) {
+        return searchIdAndNameByPattern(LikePatterns.contains(q), pageable);
+    }
+
+    @Query("select p.id as id, p.name as name from Project p "
+            + "where lower(p.name) like :pattern order by p.name, p.id")
+    List<IdAndName> searchIdAndNameByPattern(@Param("pattern") String pattern,
+                                             org.springframework.data.domain.Pageable pageable);
+
+    @Query("select p.id as id, p.name as name from Project p where p.id = :id")
+    Optional<IdAndName> findIdAndNameById(@Param("id") Long id);
+
     /** Id, name and sync_config only, for the Prometheus per-project tuning gauge. */
     interface IdNameConfig {
         Long getId();

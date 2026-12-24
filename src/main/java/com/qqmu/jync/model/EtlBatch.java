@@ -28,8 +28,8 @@ import com.qqmu.jync.model.type.LongTextJdbcType;
  *
  * <p>Each member keeps its own extraction SQL, target table, write mode, resume key and
  * checkpoint; the batch exists so a database with fifty tables needs one schedule and one pair
- * of connection pools instead of fifty of each. Members run one after another inside a single
- * executor slot.
+ * of connection pools instead of fifty of each. Members run inside one executor slot, either
+ * sequentially (parallelism 1) or with bounded member parallelism (2..8).
  */
 @Entity
 @Table(name = "etl_batch")

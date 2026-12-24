@@ -80,6 +80,7 @@ class EtlBatchMemberFormViewTest {
                 .doesNotContain("id=\"sourceDbId\"")
                 .doesNotContain("id=\"targetDbId\"")
                 .doesNotContain("name=\"cronExpression\"")
+                .contains("id=\"timeoutSeconds\"")
                 .contains("formaction=\"/etl/precheck\"");
     }
 

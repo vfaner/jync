@@ -69,8 +69,15 @@ public class ScheduledReportRunner {
     private static final int TOP_LIST = 5;
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    /** Grace window for a missed tick (restart, slow tick, or a busy scheduler thread). */
+    static final int CATCH_UP_GRACE_MINUTES = 30;
 
-    public record Result(boolean sent, String messageKey, String detail) {
+    public record Result(boolean sent, String messageKey, String detail,
+                         boolean retryPending, String retryChannels) {
+        public Result(boolean sent, String messageKey, String detail) {
+            this(sent, messageKey, detail, !sent, null);
+        }
+
         public Result(boolean sent, String messageKey) {
             this(sent, messageKey, null);
         }
@@ -110,6 +117,13 @@ public class ScheduledReportRunner {
      */
     private final ConcurrentHashMap<Long, Integer> activeTasks = new ConcurrentHashMap<>();
     private final Set<Long> scheduledQueued = ConcurrentHashMap.newKeySet();
+
+    /** Optional for hand-built tests; production always gets the shared claim store. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ScheduledReportClaimStore claimStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.cluster.NodeIdentity nodeIdentity;
+    private final String localOwnerId = "local:" + java.util.UUID.randomUUID();
 
     public ScheduledReportRunner(ScheduledReportService reports,
                                  AlertConfigService alertConfig,
@@ -194,16 +208,42 @@ public class ScheduledReportRunner {
                 log.debug("Scheduled report {} marker could not be read: {}", id, e.toString());
                 continue;
             }
-            if (markerSet) {
+            boolean retryDue = retryDue(report, now);
+            // A partial multi-channel delivery consumes the period marker while leaving the
+            // failed channel on a retry plan; that retry must still run despite the marker.
+            if (markerSet && !retryDue) {
                 continue;
             }
-            boolean due = reportDue(report, now);
-            boolean retryDue = retryDue(report, token, now);
+            boolean due = reportDueWithinGrace(report, now);
             if (!due && !retryDue) {
                 continue;
             }
-            String trigger = retryDue && !due ? "RETRY" : "SCHEDULE";
-            enqueueScheduled(report, trigger, period, token, now, zone);
+            String trigger = "SCHEDULE";
+            String runToken = token;
+            ZonedDateTime runNow = now;
+            if (retryDue) {
+                // A retry may cross midnight / week / month; anchor it to the failed period's
+                // scheduled time so the marker token and report window stay on that period.
+                String retryToken = report.getRetryToken();
+                ZonedDateTime anchor = ScheduledReportSchedule.anchorForToken(report,
+                        retryToken, zone);
+                if (anchor == null) {
+                    if (retryToken != null && retryToken.equals(token)) {
+                        trigger = "RETRY";
+                    } else {
+                        continue;
+                    }
+                } else {
+                    runToken = retryToken;
+                    runNow = anchor;
+                    trigger = "RETRY";
+                }
+            }
+            // A cross-period retry (its anchor token differs from today's period) must not
+            // overwrite the single marker: another attempt may already have marked the new
+            // period and overwriting it with yesterday's token would send today twice.
+            enqueueScheduled(report, trigger, period, runToken, runNow, zone,
+                    runToken.equals(token));
         }
     }
 
@@ -214,14 +254,28 @@ public class ScheduledReportRunner {
      */
     void enqueueScheduled(ScheduledReport report, String trigger, String period, String token,
                           ZonedDateTime now, ZoneId zone) {
+        enqueueScheduled(report, trigger, period, token, now, zone, true);
+    }
+
+    void enqueueScheduled(ScheduledReport report, String trigger, String period, String token,
+                          ZonedDateTime now, ZoneId zone, boolean writeMarker) {
         Long id = report.getId();
         if (id == null || !scheduledQueued.add(id)) {
+            return;
+        }
+        // Cross-node claim happens before queuing: two nodes ticking the same minute cannot
+        // both deliver the period. The claim is released when the attempt fails/needs a retry
+        // and kept with sentAt set after a full delivery.
+        if (!claimPeriod(id, token)) {
+            scheduledQueued.remove(id);
             return;
         }
         acquireTask(id);
         try {
             workers.submit(() -> {
                 Instant started = Instant.now();
+                boolean delivered = false;
+                boolean retryPending = true;
                 try {
                     Result result;
                     try {
@@ -229,27 +283,36 @@ public class ScheduledReportRunner {
                             log.debug("Scheduled report {} was deleted before dispatch", id);
                             return;
                         }
-                        result = sendReport(report, false, now.toInstant(), zone);
+                        Set<String> onlyChannels = "RETRY".equals(trigger)
+                                ? report.retryChannelsOrEmpty() : Set.of();
+                        result = sendReport(report, false, now.toInstant(), zone,
+                                onlyChannels, !onlyChannels.isEmpty(), writeMarker);
                     } catch (RuntimeException e) {
                         log.warn("Scheduled report {} failed: {}", id, e.toString());
                         recordOutcomeQuietly(id, trigger, period, token, started, false,
-                                "ai.report.dispatchFailed", safeDetail(e.getMessage()));
+                                "ai.report.dispatchFailed", safeDetail(e.getMessage()),
+                                true, null);
                         return;
                     }
+                    delivered = result.sent();
+                    retryPending = result.retryPending();
                     if (!"ai.report.alreadySent".equals(result.messageKey())) {
                         recordOutcomeQuietly(id, trigger, period, token, started,
-                                result.sent(), result.messageKey(), result.detail());
+                                result.sent(), result.messageKey(), result.detail(),
+                                result.retryPending(), result.retryChannels());
                     }
                     if (!result.sent()) {
                         log.debug("Scheduled report {} not sent: {}", id,
                                 result.messageKey());
                     }
                 } finally {
+                    finishPeriodClaim(id, token, delivered && !retryPending);
                     releaseTask(id);
                     scheduledQueued.remove(id);
                 }
             });
         } catch (RejectedExecutionException e) {
+            releasePeriodClaim(id, token);
             releaseTask(id);
             scheduledQueued.remove(id);
             log.warn("Scheduled report {} skipped: worker unavailable", id);
@@ -268,6 +331,15 @@ public class ScheduledReportRunner {
             reports.pruneHistory(Instant.now().minus(days, ChronoUnit.DAYS));
         } catch (RuntimeException e) {
             log.debug("Scheduled report history pruning failed: {}", e.toString());
+        }
+        if (claimStore != null) {
+            try {
+                // Longer than a monthly period token stays current, so a delivered claim
+                // remains a fallback for the marker for as long as its token can match.
+                claimStore.pruneBefore(Instant.now().minus(40, ChronoUnit.DAYS));
+            } catch (RuntimeException e) {
+                log.debug("Scheduled report claim pruning failed: {}", e.toString());
+            }
         }
         if (alertRecoveryService != null) {
             try {
@@ -313,7 +385,8 @@ public class ScheduledReportRunner {
                         return;
                     }
                     recordOutcomeQuietly(id, "MANUAL", period, token, started,
-                            result.sent(), result.messageKey(), result.detail());
+                            result.sent(), result.messageKey(), result.detail(),
+                            result.retryPending(), result.retryChannels());
                 } finally {
                     releaseTask(id);
                 }
@@ -341,11 +414,63 @@ public class ScheduledReportRunner {
     private void recordOutcomeQuietly(Long id, String trigger, String period, String token,
                                       Instant startedAt, boolean success, String resultKey,
                                       String detail) {
+        recordOutcomeQuietly(id, trigger, period, token, startedAt, success, resultKey, detail,
+                !success, null);
+    }
+
+    private void recordOutcomeQuietly(Long id, String trigger, String period, String token,
+                                      Instant startedAt, boolean success, String resultKey,
+                                      String detail, boolean retryPending,
+                                      String retryChannels) {
         try {
             reports.recordOutcome(id, trigger, period, token, startedAt, success, resultKey,
-                    detail);
+                    detail, retryPending, retryChannels);
         } catch (RuntimeException e) {
             log.warn("Scheduled report {} outcome could not be recorded: {}", id, e.toString());
+        }
+    }
+
+    private String ownerId() {
+        return nodeIdentity != null ? nodeIdentity.id() : localOwnerId;
+    }
+
+    private boolean claimPeriod(Long id, String token) {
+        if (claimStore == null) {
+            return true;
+        }
+        try {
+            return claimStore.claim(id, token, ownerId());
+        } catch (RuntimeException e) {
+            // Fail closed like the ETL lease: another node may be delivering this period.
+            log.warn("Scheduled report {} claim failed; skipping this tick: {}", id,
+                    e.toString());
+            return false;
+        }
+    }
+
+    private void finishPeriodClaim(Long id, String token, boolean fullyDelivered) {
+        if (claimStore == null) {
+            return;
+        }
+        try {
+            if (fullyDelivered) {
+                claimStore.markSent(id, token, ownerId());
+            } else {
+                claimStore.release(id, token, ownerId());
+            }
+        } catch (RuntimeException e) {
+            log.debug("Scheduled report {} claim could not be finalized: {}", id, e.toString());
+        }
+    }
+
+    private void releasePeriodClaim(Long id, String token) {
+        if (claimStore == null) {
+            return;
+        }
+        try {
+            claimStore.release(id, token, ownerId());
+        } catch (RuntimeException e) {
+            log.debug("Scheduled report {} claim could not be released: {}", id, e.toString());
         }
     }
 
@@ -361,7 +486,8 @@ public class ScheduledReportRunner {
         if (report.getId() != null) {
             reports.recordOutcome(report.getId(), "MANUAL", report.periodOrDefault(),
                     reportToken(report.periodOrDefault(), now, zone), started,
-                    result.sent(), result.messageKey(), result.detail());
+                    result.sent(), result.messageKey(), result.detail(),
+                    result.retryPending(), result.retryChannels());
         }
         return result;
     }
@@ -380,11 +506,76 @@ public class ScheduledReportRunner {
         };
     }
 
-    static boolean retryDue(ScheduledReport report, String token, ZonedDateTime now) {
+    /** Due date matching exact minute (kept for callers/tests that only need exact match). */
+    static boolean reportDueWithinGrace(ScheduledReport report, ZonedDateTime now) {
+        if (reportDue(report, now)) {
+            return true;
+        }
+        if (report == null || now == null) {
+            return false;
+        }
+        ZonedDateTime last = lastScheduledAt(report, now);
+        if (last == null || now.isBefore(last)
+                || !now.isBefore(last.plusMinutes(CATCH_UP_GRACE_MINUTES))) {
+            return false;
+        }
+        // Catch-up is only for the current period's occurrence; the previous day's 23:55
+        // slot just after midnight belongs to yesterday's token and must not mark today's.
+        String currentToken = reportToken(report.periodOrDefault(), now, now.getZone());
+        String occurrenceToken = reportToken(report.periodOrDefault(), last, last.getZone());
+        return currentToken.equals(occurrenceToken);
+    }
+
+    /** Latest scheduled occurrence at or before {@code now} for this report's cadence. */
+    static ZonedDateTime lastScheduledAt(ScheduledReport report, ZonedDateTime now) {
+        if (report == null || now == null) {
+            return null;
+        }
+        java.time.LocalTime time;
+        try {
+            String text = report.sendTimeOrDefault();
+            time = text == null || text.isBlank() ? java.time.LocalTime.of(9, 0)
+                    : java.time.LocalTime.parse(text, HH_MM);
+        } catch (RuntimeException e) {
+            time = java.time.LocalTime.of(9, 0);
+        }
+        ZoneId zone = now.getZone();
+        String period = report.periodOrDefault();
+        java.time.LocalDateTime candidate;
+        if ("WEEKLY".equals(period)) {
+            int target = report.weekdayOrDefault();
+            int days = (now.getDayOfWeek().getValue() - target + 7) % 7;
+            candidate = now.toLocalDate().minusDays(days).atTime(time);
+            if (candidate.isAfter(now.toLocalDateTime())) {
+                candidate = candidate.minusWeeks(1);
+            }
+        } else if ("MONTHLY".equals(period)) {
+            int day = Math.min(28, Math.max(1, report.monthDayOrDefault()));
+            candidate = YearMonth.from(now).atDay(day).atTime(time);
+            if (candidate.isAfter(now.toLocalDateTime())) {
+                candidate = YearMonth.from(now).minusMonths(1).atDay(day).atTime(time);
+            }
+        } else {
+            candidate = now.toLocalDate().atTime(time);
+            if (candidate.isAfter(now.toLocalDateTime())) {
+                candidate = candidate.minusDays(1);
+            }
+        }
+        return candidate.atZone(zone);
+    }
+
+    /** Cross-period retry is allowed: the stored retry token is anchored by the dispatcher. */
+    static boolean retryDue(ScheduledReport report, ZonedDateTime now) {
         return report != null && report.getNextRetryAt() != null
                 && now != null && !now.toInstant().isBefore(report.getNextRetryAt())
-                && token != null && token.equals(report.getRetryToken())
+                && !now.toInstant().isAfter(report.getNextRetryAt().plus(java.time.Duration.ofHours(24)))
+                && report.getRetryToken() != null && !report.getRetryToken().isBlank()
                 && report.retryCountOrDefault() <= ScheduledReportService.MAX_RETRIES;
+    }
+
+    static boolean retryDue(ScheduledReport report, String token, ZonedDateTime now) {
+        return retryDue(report, now)
+                && token != null && token.equals(report.getRetryToken());
     }
 
     static String markerKey(Long reportId) {
@@ -397,35 +588,60 @@ public class ScheduledReportRunner {
 
     private Result sendReport(ScheduledReport report, boolean force, Instant nowInstant,
                               ZoneId zone) {
+        return sendReport(report, force, nowInstant, zone, Set.of(), false, true);
+    }
+
+    private Result sendReport(ScheduledReport report, boolean force, Instant nowInstant,
+                              ZoneId zone, Set<String> onlyChannels, boolean partialRetry,
+                              boolean writeMarker) {
         String period = report.periodOrDefault();
         String periodCode = period;
         String token = reportToken(period, nowInstant.atZone(zone), zone);
         String marker = report.getId() == null ? null : markerKey(report.getId());
-        if (!force && marker != null
+        // A partial retry intentionally runs while the marker already holds this token; the
+        // marker was written by the first attempt and must not block the failed channel.
+        if (!force && !partialRetry && marker != null
                 && settings.findValue(marker).map(token::equals).orElse(false)) {
             return new Result(false, "ai.report.alreadySent");
         }
-        AlertConfig config = alertConfig.load();
+        AlertConfigService.Snapshot snapshot = alertConfig.snapshot();
+        AlertConfig config = snapshot.config();
         Locale locale = config.alertLocale();
 
-        String url = report.webhookEnabledOrFalse() ? safeWebhookUrl() : null;
+        boolean wantsWebhook = onlyChannels.isEmpty() || onlyChannels.contains("WEBHOOK");
+        boolean wantsEmail = onlyChannels.isEmpty() || onlyChannels.contains("EMAIL");
+        String url = wantsWebhook && report.webhookEnabledOrFalse()
+                ? safeWebhookUrl(snapshot) : null;
         String signSecret = null;
         if (url != null) {
             try {
-                signSecret = alertConfig.webhookSignSecretOrNull();
+                signSecret = snapshot.webhookSignSecretOrNull();
             } catch (RuntimeException e) {
                 signSecret = null;
             }
         }
         SmtpSettings email = null;
-        if (report.emailEnabledOrFalse()) {
+        if (wantsEmail && report.emailEnabledOrFalse()) {
             try {
-                email = alertConfig.emailSettingsOrNull();
+                email = snapshot.emailSettingsOrNull();
             } catch (RuntimeException e) {
                 log.warn("Scheduled report: SMTP settings unreadable ({})", e.toString());
             }
         }
         if (url == null && email == null) {
+            if (!onlyChannels.isEmpty()) {
+                boolean requestedButUnavailable =
+                        (onlyChannels.contains("WEBHOOK") && report.webhookEnabledOrFalse())
+                        || (onlyChannels.contains("EMAIL") && report.emailEnabledOrFalse());
+                if (requestedButUnavailable) {
+                    // The channel is still enabled on the report but currently unreadable or
+                    // incomplete: keep the bounded retry rather than silently dropping it.
+                    return new Result(false, "ai.report.noChannel", null, true,
+                            String.join(",", onlyChannels));
+                }
+                // The channel that failed earlier has since been disabled; retire the retry.
+                return new Result(true, "ai.report.sent", null, false, null);
+            }
             return new Result(false, "ai.report.noChannel");
         }
 
@@ -435,7 +651,7 @@ public class ScheduledReportRunner {
         String header = messages.getMessage("ai.report.header",
                 new Object[]{periodLabel}, locale);
         ReportContent content = reportContent(report, locale, period, window.since(),
-                window.until(), window.previousSince(), window.previousUntil());
+                window.until(), window.previousSince(), window.previousUntil(), config);
         String facts = content.facts();
         String aiProse = aiTextOrNull(report.aiEnabledOrFalse(), locale, periodLabel, facts);
         String conclusion = aiProse != null ? aiProse
@@ -450,6 +666,7 @@ public class ScheduledReportRunner {
 
         boolean delivered = false;
         java.util.List<String> failures = new java.util.ArrayList<>();
+        java.util.List<String> failedChannels = new java.util.ArrayList<>();
         if (url != null) {
             try {
                 AlertNotifier.Delivery d = notifier.deliverQuiet(url, config.formatOrDefault(),
@@ -457,9 +674,11 @@ public class ScheduledReportRunner {
                 delivered |= d.ok();
                 if (!d.ok()) {
                     failures.add("Webhook: " + safeDetail(d.detail()));
+                    failedChannels.add("WEBHOOK");
                 }
             } catch (RuntimeException e) {
                 failures.add("Webhook: " + safeDetail(e.getMessage()));
+                failedChannels.add("WEBHOOK");
                 log.warn("Scheduled report webhook dispatch failed: {}", e.toString());
             }
         }
@@ -470,19 +689,34 @@ public class ScheduledReportRunner {
                 delivered |= d.ok();
                 if (!d.ok()) {
                     failures.add("Email: " + safeDetail(d.detail()));
+                    failedChannels.add("EMAIL");
                 }
             } catch (RuntimeException e) {
                 failures.add("Email: " + safeDetail(e.getMessage()));
+                failedChannels.add("EMAIL");
                 log.warn("Scheduled report e-mail dispatch failed: {}", e.toString());
             }
         }
         if (!delivered) {
-            return new Result(false, "ai.report.dispatchFailed", joinDetail(failures));
+            // A full failure retries every configured channel; a partial retry keeps targeting
+            // only the channel(s) whose retry failed so the delivered channel is not repeated.
+            String pending = partialRetry && !failedChannels.isEmpty()
+                    ? String.join(",", failedChannels) : null;
+            return new Result(false, "ai.report.dispatchFailed", joinDetail(failures),
+                    true, pending);
         }
-        if (!force && marker != null) {
+        if (!force && !partialRetry && writeMarker && marker != null) {
             settings.putValue(marker, token);
         }
-        return new Result(true, "ai.report.sent");
+        // At least one channel succeeded, so the period is consumed and the marker prevents
+        // duplicate delivery; the failed channel alone stays on a bounded retry plan.
+        if (!failures.isEmpty()) {
+            // If some configured channel was skipped by onlyChannels, no new failure is hidden:
+            // failedChannels holds exactly the still-undelivered channels of this attempt.
+            String pending = failedChannels.isEmpty() ? null : String.join(",", failedChannels);
+            return new Result(true, "ai.report.partial", joinDetail(failures), true, pending);
+        }
+        return new Result(true, "ai.report.sent", null, false, null);
     }
 
     /** Renders the current form settings using structured facts without sending or calling AI. */
@@ -494,13 +728,13 @@ public class ScheduledReportRunner {
         Instant now = Instant.now();
         String period = report.periodOrDefault();
         Window window = reportWindow(period, now, zone);
-        AlertConfig config = alertConfig.load();
+        AlertConfig config = alertConfig.snapshot().config();
         Locale locale = config.alertLocale();
         String periodLabel = messages.getMessage(periodLabelKey(period), null, locale);
         String header = messages.getMessage("ai.report.header",
                 new Object[]{periodLabel}, locale);
         ReportContent content = reportContent(report, locale, period, window.since(),
-                window.until(), window.previousSince(), window.previousUntil());
+                window.until(), window.previousSince(), window.previousUntil(), config);
         String facts = content.facts();
         String conclusion = deterministicConclusion(content.data(), locale);
         String defaultText = header + " · " + window.range() + "\n" + conclusion + "\n\n"
@@ -630,13 +864,13 @@ public class ScheduledReportRunner {
 
     String reportFacts(ScheduledReport report, Locale locale, String period, Instant since,
                        Instant until, Instant previousSince, Instant previousUntil) {
-        return reportContent(report, locale, period, since, until, previousSince, previousUntil)
-                .facts();
+        return reportContent(report, locale, period, since, until, previousSince, previousUntil,
+                alertConfig.snapshot().config()).facts();
     }
 
     private ReportContent reportContent(ScheduledReport report, Locale locale, String period,
                                         Instant since, Instant until, Instant previousSince,
-                                        Instant previousUntil) {
+                                        Instant previousUntil, AlertConfig alertConfig) {
         String scope = report.scopeTypeOrDefault();
         Long scopeId = report.getScopeId();
         boolean sync = report.includeSyncOrTrue();
@@ -656,7 +890,7 @@ public class ScheduledReportRunner {
                 }
                 if (alerts) {
                     section(sb, "ai.report.section.alerts", locale);
-                    appendAlerts(sb, locale, scopeId, since, until, data);
+                    appendAlerts(sb, locale, scopeId, since, until, data, alertConfig);
                 }
             }
             case "ETL_TASK" -> {
@@ -705,7 +939,7 @@ public class ScheduledReportRunner {
                 }
                 if (alerts) {
                     section(sb, "ai.report.section.alerts", locale);
-                    appendAlerts(sb, locale, null, since, until, data);
+                    appendAlerts(sb, locale, null, since, until, data, alertConfig);
                 }
             }
         }
@@ -864,10 +1098,16 @@ public class ScheduledReportRunner {
     }
 
     private void appendAlerts(StringBuilder sb, Locale locale, Long projectId, Instant since,
-                              Instant until, ConclusionData data) {
-        List<AlertState> open = alertStates.findByActiveTrueOrderByFirstSeenAtDesc();
-        if (projectId != null) {
-            open = open.stream().filter(a -> projectId.equals(a.getProjectId())).toList();
+                              Instant until, ConclusionData data, AlertConfig config) {
+        List<AlertState> open = List.of();
+        if (config != null && config.isEnabled()) {
+            Set<com.qqmu.jync.model.AlertCategory> enabled = config.enabledCategorySet();
+            open = alertStates.findByActiveTrueOrderByFirstSeenAtDesc().stream()
+                    .filter(a -> a.getCategory() != null && enabled.contains(a.getCategory()))
+                    .toList();
+            if (projectId != null) {
+                open = open.stream().filter(a -> projectId.equals(a.getProjectId())).toList();
+            }
         }
         data.openAlerts = open.size();
         sb.append(messages.getMessage("ai.digest.alerts",
@@ -967,9 +1207,9 @@ public class ScheduledReportRunner {
         return joined.length() > 800 ? joined.substring(0, 800) + "…" : joined;
     }
 
-    private String safeWebhookUrl() {
+    private String safeWebhookUrl(AlertConfigService.Snapshot snapshot) {
         try {
-            return alertConfig.webhookUrlOrNull();
+            return snapshot.webhookUrlOrNull();
         } catch (RuntimeException e) {
             log.warn("Scheduled report: stored webhook URL cannot be read: {}", e.toString());
             return null;

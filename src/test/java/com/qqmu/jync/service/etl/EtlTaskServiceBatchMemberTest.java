@@ -44,12 +44,13 @@ class EtlTaskServiceBatchMemberTest {
     @Mock private DataSourceManager dataSourceManager;
     @Mock private ApplicationEventPublisher events;
 
+    private final EtlExecutionGuard guard = new EtlExecutionGuard();
     private EtlTaskService service;
 
     @BeforeEach
     void setUp() {
         service = new EtlTaskService(taskRepository, runRepository, mock(EtlProgressStore.class), new EtlRunControl(0), databaseConfigService, runner,
-                checkpointStore, dataSourceManager, new EtlExecutionGuard(), Runnable::run, events);
+                checkpointStore, dataSourceManager, guard, Runnable::run, events);
     }
 
     @Test
@@ -217,6 +218,88 @@ class EtlTaskServiceBatchMemberTest {
         config.setId(1L);
         config.setType(DatabaseType.MYSQL);
         return config;
+    }
+
+    @Test
+    void aMemberDraftCanBeSavedWithBlankSqlAndTarget() {
+        stubConnections(1L);
+        stubConnections(2L);
+        EtlTask existing = member(5L);
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlTask draft = new EtlTask();
+        draft.setId(5L);
+        draft.setName("draft member");
+        draft.setSourceDbId(1L);
+        draft.setTargetDbId(2L);
+        draft.setSourceSql(" ");
+        draft.setTargetTable("");
+        draft.setWriteMode(EtlWriteMode.OVERWRITE);
+
+        EtlTask saved = service.save(draft, AccessGuard.system());
+
+        assertThat(saved.isDraft()).isTrue();
+        assertThat(saved.getSourceSql()).isEqualTo(EtlTask.DRAFT_PLACEHOLDER);
+        assertThat(saved.getTargetTable()).isEqualTo(EtlTask.DRAFT_PLACEHOLDER);
+        assertThat(saved.isDraft()).isTrue();
+        assertThat(saved.getEnabled()).isFalse();
+        assertThat(saved.getCronExpression()).isNull();
+        verify(taskRepository).save(saved);
+    }
+
+    @Test
+    void aDraftCannotBeSavedWhileItsBatchIsEnabled() {
+        EtlTask existing = member(5L);
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(existing));
+        com.qqmu.jync.repository.EtlBatchRepository batches =
+                mock(com.qqmu.jync.repository.EtlBatchRepository.class);
+        com.qqmu.jync.model.EtlBatch batch = new com.qqmu.jync.model.EtlBatch();
+        batch.setId(9L);
+        batch.setEnabled(true);
+        when(batches.findById(9L)).thenReturn(Optional.of(batch));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "batchRepository", batches);
+        EtlTask draft = new EtlTask();
+        draft.setId(5L);
+        draft.setName("draft member");
+        draft.setSourceDbId(1L);
+        draft.setTargetDbId(2L);
+        draft.setSourceSql(" ");
+        draft.setTargetTable(" ");
+
+        assertThatThrownBy(() -> service.save(draft, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.draftWhileEnabled");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void aDraftMemberCannotBeSubmitted() {
+        EtlTask draft = member(5L);
+        draft.setSourceSql("");
+        draft.setTargetTable("");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(draft));
+
+        assertThatThrownBy(() -> service.submit(5L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.memberDraft");
+        assertThat(guard.isRunning(5L)).isFalse();
+    }
+
+    @Test
+    void aDraftMemberFailsBeforeOpeningTheRunner() {
+        EtlTask draft = member(5L);
+        draft.setSourceSql("");
+        draft.setTargetTable("");
+        when(taskRepository.findById(5L)).thenReturn(Optional.of(draft));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlRunResult result = service.execute(5L);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("error.etl.batch.memberDraft");
+        verify(runner, never()).run(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

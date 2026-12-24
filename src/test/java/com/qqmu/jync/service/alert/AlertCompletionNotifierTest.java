@@ -39,11 +39,14 @@ class AlertCompletionNotifierTest {
         config.setEnabled(true);
         config.setFormat(AlertWebhookFormat.DING_TALK);
         config.setCompletionEvents("ETL_RUN_FINISHED");
-        org.mockito.Mockito.lenient().when(configService.load()).thenReturn(config);
-        org.mockito.Mockito.lenient().when(configService.webhookUrlOrNull())
+        AlertConfigService.Snapshot snapshot =
+                org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        org.mockito.Mockito.lenient().when(configService.snapshot()).thenReturn(snapshot);
+        org.mockito.Mockito.lenient().when(snapshot.config()).thenReturn(config);
+        org.mockito.Mockito.lenient().when(snapshot.webhookUrlOrNull())
                 .thenReturn("https://hook.example/x");
-        org.mockito.Mockito.lenient().when(configService.webhookSignSecretOrNull()).thenReturn(null);
-        org.mockito.Mockito.lenient().when(configService.emailSettingsOrNull()).thenReturn(null);
+        org.mockito.Mockito.lenient().when(snapshot.webhookSignSecretOrNull()).thenReturn(null);
+        org.mockito.Mockito.lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
         org.mockito.Mockito.lenient().when(messages.getMessage(anyString(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         listener = new AlertCompletionNotifier(configService, notifier, emailNotifier, messages);

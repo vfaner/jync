@@ -55,6 +55,24 @@ class DatabaseTablesApiTest {
     }
 
     @Test
+    void listsViewsAndTypedObjectsWithoutChangingTheTableList() throws Exception {
+        when(catalogService.listTables(7L)).thenReturn(
+                new ConnectionCatalogService.Tables("appdb", List.of("orders"),
+                        List.of("v_orders")));
+
+        mvc.perform(get("/api/databases/7/tables"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.count").value(1))
+                .andExpect(jsonPath("$.tables[0]").value("orders"))
+                .andExpect(jsonPath("$.views[0]").value("v_orders"))
+                .andExpect(jsonPath("$.objects[0].name").value("orders"))
+                .andExpect(jsonPath("$.objects[0].type").value("TABLE"))
+                .andExpect(jsonPath("$.objects[1].name").value("v_orders"))
+                .andExpect(jsonPath("$.objects[1].type").value("VIEW"));
+    }
+
+    @Test
     void anUnreachableTargetStillAnswersWithAKeyInsteadOfAnHttpError() throws Exception {
         when(catalogService.listTables(7L)).thenThrow(
                 new IllegalStateException("error.target.tables.read.failed"));

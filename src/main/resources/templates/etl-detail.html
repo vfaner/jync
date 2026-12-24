@@ -443,6 +443,7 @@
     var timer = null;
     function schedule(ms) {
         clearTimeout(timer);
+        if (document.hidden) { timer = null; return; }
         timer = setTimeout(refresh, ms);
     }
     function liveUrl() {
@@ -452,7 +453,7 @@
         return url.toString();
     }
     function refresh() {
-        if (document.hidden) { schedule(5000); return; }
+        if (document.hidden) { return; }
         fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }

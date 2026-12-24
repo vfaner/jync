@@ -31,6 +31,7 @@ import org.springframework.context.MessageSource;
 
 import com.qqmu.jync.config.SyncProperties;
 import com.qqmu.jync.model.AlertConfig;
+import com.qqmu.jync.model.AlertState;
 import com.qqmu.jync.model.AlertWebhookFormat;
 import com.qqmu.jync.model.EtlWorkflowRunStatus;
 import com.qqmu.jync.model.ScheduledReport;
@@ -81,6 +82,7 @@ class ScheduledReportRunnerTest {
 
     private ScheduledReportRunner runner;
     private AlertConfig config;
+    private AlertConfigService.Snapshot snapshot;
 
     @BeforeEach
     void setUp() {
@@ -91,10 +93,12 @@ class ScheduledReportRunnerTest {
         config = new AlertConfig();
         config.setFormat(AlertWebhookFormat.GENERIC);
         config.setLanguage("zh_CN");
-        lenient().when(alertConfig.load()).thenReturn(config);
-        lenient().when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
-        lenient().when(alertConfig.webhookSignSecretOrNull()).thenReturn(null);
-        lenient().when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        snapshot = org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        lenient().when(alertConfig.snapshot()).thenReturn(snapshot);
+        lenient().when(snapshot.config()).thenReturn(config);
+        lenient().when(snapshot.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        lenient().when(snapshot.webhookSignSecretOrNull()).thenReturn(null);
+        lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
         lenient().when(settings.findValue(anyString())).thenReturn(Optional.empty());
         lenient().when(messages.getMessage(anyString(), nullable(Object[].class),
                         any(Locale.class)))
@@ -172,8 +176,65 @@ class ScheduledReportRunnerTest {
                 .contains("WEEKLY").contains("ai.report.sync.summary");
         verify(settings).putValue(eq("ai.digest.report.last-sent.7"), anyString());
         verify(reports).recordOutcome(eq(7L), eq("MANUAL"), eq("WEEKLY"), anyString(),
-                any(), eq(true), eq("ai.report.sent"), any());
+                any(), eq(true), eq("ai.report.sent"), any(), eq(false),
+                org.mockito.ArgumentMatchers.isNull());
         verify(emailNotifier, never()).deliverQuiet(any(), anyString(), anyString());
+    }
+
+    @Test
+    void partialChannelFailureIsReportedInsteadOfFullSuccess() {
+        ScheduledReport r = report();
+        r.setEmailEnabled(true);
+        when(snapshot.emailSettingsOrNull()).thenReturn(new SmtpSettings(
+                "smtp.example.com", 587, SmtpSecurity.STARTTLS, null, null,
+                "jync@example.com", List.of("ops@example.com")));
+        when(emailNotifier.deliverQuiet(any(), anyString(), anyString()))
+                .thenReturn(new AlertEmailNotifier.Delivery(Instant.now(), false, "smtp down"));
+
+        ScheduledReportRunner.Result result = runner.sendReport(r, false);
+
+        assertThat(result.sent()).isTrue();
+        assertThat(result.messageKey()).isEqualTo("ai.report.partial");
+        assertThat(result.detail()).contains("Email").contains("smtp down");
+        assertThat(result.retryPending()).isTrue();
+        assertThat(result.retryChannels()).isEqualTo("EMAIL");
+        verify(notifier).deliverQuiet(anyString(), any(), any(), anyString());
+        verify(settings).putValue(eq("ai.digest.report.last-sent.7"), anyString());
+    }
+
+    @Test
+    void aMissedMinuteInsideTheGraceWindowIsCaughtUpWithoutCrossingThePeriod() {
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        ScheduledReport daily = new ScheduledReport();
+        daily.setPeriod("DAILY");
+        daily.setSendTime("23:55");
+        ZonedDateTime sameDay = ZonedDateTime.of(2026, 12, 24, 23, 59, 0, 0, zone);
+        assertThat(ScheduledReportRunner.reportDue(daily, sameDay)).isFalse();
+        assertThat(ScheduledReportRunner.reportDueWithinGrace(daily, sameDay)).isTrue();
+        // 00:05 belongs to the next day's token; yesterday's slot must not mark today sent.
+        ZonedDateTime afterMidnight = ZonedDateTime.of(2026, 12, 25, 0, 5, 0, 0, zone);
+        assertThat(ScheduledReportRunner.reportDueWithinGrace(daily, afterMidnight)).isFalse();
+        ZonedDateTime lateToday = ZonedDateTime.of(2026, 12, 25, 1, 0, 0, 0, zone);
+        assertThat(ScheduledReportRunner.reportDueWithinGrace(daily, lateToday)).isFalse();
+    }
+
+    @Test
+    void retryPendingCrossesPeriodButStillHonoursTheAttemptLimit() {
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        ScheduledReport r = report();
+        r.setPeriod("DAILY");
+        r.setSendTime("23:55");
+        r.setNextRetryAt(Instant.parse("2026-12-24T16:05:00Z")); // 00:05 next day Shanghai
+        r.setRetryToken("2026-12-24");
+        r.setRetryCount(1);
+        ZonedDateTime now = ZonedDateTime.of(2026, 12, 25, 0, 10, 0, 0, zone);
+
+        assertThat(ScheduledReportRunner.retryDue(r, now)).isTrue();
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-12-25", now)).isFalse();
+        assertThat(ScheduledReportRunner.retryDue(r, "2026-12-24", now)).isTrue();
+        assertThat(ScheduledReportRunner.reportToken("DAILY",
+                ZonedDateTime.of(2026, 12, 24, 23, 55, 0, 0, zone), zone))
+                .isEqualTo("2026-12-24");
     }
 
     @Test
@@ -189,7 +250,7 @@ class ScheduledReportRunnerTest {
         r.setWebhookEnabled(false);
         r.setEmailEnabled(true);
         r.setMessageTemplate("SHARED {periodCode} {facts}");
-        when(alertConfig.emailSettingsOrNull()).thenReturn(new SmtpSettings(
+        when(snapshot.emailSettingsOrNull()).thenReturn(new SmtpSettings(
                 "smtp.example.com", 587, SmtpSecurity.STARTTLS, null, null,
                 "jync@example.com", List.of("ops@example.com")));
 
@@ -377,4 +438,155 @@ class ScheduledReportRunnerTest {
         assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
+
+    @Test
+    void aScheduledPartialRetryBypassesTheMarkerAndSendsOnlyTheFailedChannel() throws Exception {
+        ScheduledReport r = report();
+        r.setEmailEnabled(true);
+        r.setRetryToken("2026-W52");
+        r.setRetryCount(1);
+        r.setRetryChannels("EMAIL");
+        when(reports.findById(7L)).thenReturn(Optional.of(r));
+        SmtpSettings email = new SmtpSettings("smtp.example.com", 587, SmtpSecurity.STARTTLS,
+                null, null, "jync@example.com", List.of("ops@example.com"));
+        when(snapshot.emailSettingsOrNull()).thenReturn(email);
+        CountDownLatch sent = new CountDownLatch(1);
+        when(emailNotifier.deliverQuiet(any(), anyString(), anyString())).thenAnswer(inv -> {
+            sent.countDown();
+            return new AlertEmailNotifier.Delivery(Instant.now(), true, null);
+        });
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime anchor = ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, zone);
+
+        runner.enqueueScheduled(r, "RETRY", "WEEKLY", "2026-W52", anchor, zone);
+
+        assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
+        verify(emailNotifier).deliverQuiet(eq(email), anyString(), anyString());
+        verify(settings, never()).putValue(anyString(), anyString());
+        verify(reports).recordOutcome(eq(7L), eq("RETRY"), eq("WEEKLY"), eq("2026-W52"),
+                any(), eq(true), eq("ai.report.sent"), any(), eq(false),
+                org.mockito.ArgumentMatchers.isNull());
+    }
+
+    @Test
+    void aPeriodClaimLostToAnotherNodeKeepsThisNodeQuiet() {
+        ScheduledReportClaimStore claims =
+                org.mockito.Mockito.mock(ScheduledReportClaimStore.class);
+        when(claims.claim(eq(7L), eq("2026-W52"), anyString())).thenReturn(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "claimStore", claims);
+
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime anchor = ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, zone);
+        runner.enqueueScheduled(report(), "SCHEDULE", "WEEKLY", "2026-W52", anchor, zone);
+
+        verify(reports, never()).findById(any());
+        verifyNoInteractions(notifier, emailNotifier);
+    }
+
+    @Test
+    void aCompletedScheduledRunLeavesThePeriodClaimMarkedSent() throws Exception {
+        ScheduledReportClaimStore claims =
+                org.mockito.Mockito.mock(ScheduledReportClaimStore.class);
+        when(claims.claim(eq(7L), eq("2026-W52"), anyString())).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                runner, "claimStore", claims);
+        ScheduledReport r = report();
+        when(reports.findById(7L)).thenReturn(Optional.of(r));
+        CountDownLatch sent = new CountDownLatch(1);
+        when(notifier.deliverQuiet(anyString(), any(), any(), anyString())).thenAnswer(inv -> {
+            sent.countDown();
+            return new AlertNotifier.Delivery(Instant.now(), true, null);
+        });
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime anchor = ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, zone);
+
+        runner.enqueueScheduled(r, "SCHEDULE", "WEEKLY", "2026-W52", anchor, zone);
+
+        assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(claims, org.mockito.Mockito.timeout(5000))
+                .markSent(eq(7L), eq("2026-W52"), anyString());
+        verify(claims, never()).release(eq(7L), eq("2026-W52"), anyString());
+    }
+
+    @Test
+    void disabledAlertsAndDeselectedCategoriesAreNotCountedAsOpenAlerts() {
+        when(messages.getMessage(eq("ai.digest.alerts"), any(), any(Locale.class)))
+                .thenAnswer(invocation -> "ALERTS="
+                        + ((Object[]) invocation.getArgument(1))[0]);
+        config.setEnabled(false);
+        AlertState stale = new AlertState();
+        stale.setCategory(com.qqmu.jync.model.AlertCategory.DATA_DRIFT);
+        stale.setProjectId(1L);
+        stale.setObjectKey("T");
+        when(alertStates.findByActiveTrueOrderByFirstSeenAtDesc()).thenReturn(List.of(stale));
+
+        String disabled = runner.reportFacts(report(), Locale.SIMPLIFIED_CHINESE, "WEEKLY",
+                Instant.parse("2026-12-21T00:00:00Z"), Instant.parse("2026-12-21T02:00:00Z"));
+        assertThat(disabled).contains("ALERTS=0");
+
+        config.setEnabled(true);
+        config.setCategories("SYNC_FAILURE");
+        String filtered = runner.reportFacts(report(), Locale.SIMPLIFIED_CHINESE, "WEEKLY",
+                Instant.parse("2026-12-21T00:00:00Z"), Instant.parse("2026-12-21T02:00:00Z"));
+        assertThat(filtered).contains("ALERTS=0");
+
+        config.setCategories("DATA_DRIFT");
+        String counted = runner.reportFacts(report(), Locale.SIMPLIFIED_CHINESE, "WEEKLY",
+                Instant.parse("2026-12-21T00:00:00Z"), Instant.parse("2026-12-21T02:00:00Z"));
+        assertThat(counted).contains("ALERTS=1");
+    }
+
+    @Test
+    void aCrossPeriodRetryDoesNotOverwriteTheCurrentPeriodMarker() throws Exception {
+        ScheduledReport r = report();
+        when(reports.findById(7L)).thenReturn(Optional.of(r));
+        CountDownLatch sent = new CountDownLatch(1);
+        when(notifier.deliverQuiet(anyString(), any(), any(), anyString())).thenAnswer(inv -> {
+            sent.countDown();
+            return new AlertNotifier.Delivery(Instant.now(), true, null);
+        });
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime anchor = ZonedDateTime.of(2026, 12, 14, 9, 30, 0, 0, zone);
+
+        runner.enqueueScheduled(r, "RETRY", "WEEKLY", "2026-W51", anchor, zone, false);
+
+        assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(settings, never()).putValue(anyString(), anyString());
+    }
+
+    @Test
+    void theDispatcherStillRunsAPartialRetryWhenThePeriodMarkerMatches()
+            throws Exception {
+        ScheduledReport r = report();
+        r.setId(7L);
+        r.setPeriod("DAILY");
+        r.setSendTime("00:00");
+        r.setEmailEnabled(true);
+        r.setRetryChannels("EMAIL");
+        r.setRetryCount(1);
+        ZoneId zone = ZoneId.of("UTC");
+        String token = ScheduledReportRunner.reportToken("DAILY", ZonedDateTime.now(zone), zone);
+        r.setRetryToken(token);
+        r.setNextRetryAt(Instant.now().minusSeconds(1));
+        when(reports.findEnabled()).thenReturn(List.of(r));
+        when(reports.findById(7L)).thenReturn(Optional.of(r));
+        when(settings.findValue(ScheduledReportRunner.markerKey(7L)))
+                .thenReturn(Optional.of(token));
+        SmtpSettings email = new SmtpSettings("smtp.example.com", 587, SmtpSecurity.STARTTLS,
+                null, null, "jync@example.com", List.of("ops@example.com"));
+        when(snapshot.emailSettingsOrNull()).thenReturn(email);
+        CountDownLatch sent = new CountDownLatch(1);
+        when(emailNotifier.deliverQuiet(any(), anyString(), anyString())).thenAnswer(inv -> {
+            sent.countDown();
+            return new AlertEmailNotifier.Delivery(Instant.now(), true, null);
+        });
+
+        runner.checkScheduledReports();
+
+        assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
+        verify(emailNotifier).deliverQuiet(eq(email), anyString(), anyString());
+    }
 }

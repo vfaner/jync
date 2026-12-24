@@ -3078,6 +3078,28 @@ table.tbl a.truncate.project-name { display: inline-block; vertical-align: top; 
   .health.is-checking .health-dot { animation: none; opacity: 1; }
 }
 
+/* ETL 批次编辑页：一行两列，左列宽（ETL 批次 + 数据表与任务），右侧窄栏放批量设置写入方式；
+   窄屏回落单列。 */
+.etl-batch-edit-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 18px;
+  align-items: start;
+  margin-top: 0;
+}
+.etl-batch-edit-cols.is-single { grid-template-columns: 1fr; }
+.etl-batch-edit-cols .card { margin-top: 0; }
+.etl-batch-edit-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.etl-batch-edit-side, .etl-batch-edit-members { min-width: 0; }
+@media (max-width: 1100px) {
+  .etl-batch-edit-cols { grid-template-columns: 1fr; }
+}
+
 /* ETL 批次的表选择器：一列勾选框，过长的表名省略。 */
 .batch-table-option {
   display: flex;

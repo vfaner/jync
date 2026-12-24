@@ -18,6 +18,7 @@ import com.qqmu.jync.model.ScheduledReport;
 import com.qqmu.jync.model.ScheduledReportRun;
 import com.qqmu.jync.repository.ScheduledReportRepository;
 import com.qqmu.jync.repository.ScheduledReportRunRepository;
+import com.qqmu.jync.service.alert.AlertConfigService;
 import com.qqmu.jync.service.settings.SystemSettingKey;
 import com.qqmu.jync.service.settings.SystemSettingService;
 
@@ -39,6 +40,18 @@ public class ScheduledReportService {
     private final ScheduledReportRepository repository;
     private final ScheduledReportRunRepository runRepository;
     private final SystemSettingService settings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.ProjectRepository projects;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlTaskRepository etlTasks;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlBatchRepository etlBatches;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlWorkflowRepository etlWorkflows;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.service.alert.AlertConfigService alertConfig;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ScheduledReportClaimStore claimStore;
 
     public ScheduledReportService(ScheduledReportRepository repository,
                                   ScheduledReportRunRepository runRepository,
@@ -132,12 +145,22 @@ public class ScheduledReportService {
             throw new IllegalArgumentException("error.alert.report.time");
         }
         int weekday = form.getWeekday() == null ? 1 : form.getWeekday();
-        if (weekday < 1 || weekday > 7) {
-            throw new IllegalArgumentException("error.alert.report.weekday");
+        if ("WEEKLY".equals(period)) {
+            if (weekday < 1 || weekday > 7) {
+                throw new IllegalArgumentException("error.alert.report.weekday");
+            }
+        } else {
+            // Hidden fields from another period may hold arbitrary values; keep them valid
+            // for the stored model instead of rejecting a field the operator cannot see.
+            weekday = 1;
         }
         int monthDay = form.getMonthDay() == null ? 1 : form.getMonthDay();
-        if (monthDay < 1 || monthDay > 28) {
-            throw new IllegalArgumentException("error.alert.report.monthDay");
+        if ("MONTHLY".equals(period)) {
+            if (monthDay < 1 || monthDay > 28) {
+                throw new IllegalArgumentException("error.alert.report.monthDay");
+            }
+        } else {
+            monthDay = 1;
         }
         String zone = form.getZone() == null ? "" : form.getZone().trim();
         if (!zone.isEmpty()) {
@@ -160,11 +183,47 @@ public class ScheduledReportService {
             if (scopeId == null || scopeId <= 0) {
                 throw new IllegalArgumentException("error.report.scopeId");
             }
+            boolean checked = switch (scope) {
+                case "PROJECT" -> projects != null;
+                case "ETL_TASK" -> etlTasks != null;
+                case "ETL_BATCH" -> etlBatches != null;
+                case "ETL_WORKFLOW" -> etlWorkflows != null;
+                default -> false;
+            };
+            boolean exists = switch (scope) {
+                case "PROJECT" -> projects != null && projects.existsById(scopeId);
+                case "ETL_TASK" -> etlTasks != null && etlTasks.existsById(scopeId);
+                case "ETL_BATCH" -> etlBatches != null && etlBatches.existsById(scopeId);
+                case "ETL_WORKFLOW" -> etlWorkflows != null && etlWorkflows.existsById(scopeId);
+                default -> true;
+            };
+            if (checked && !exists) {
+                throw new IllegalArgumentException("error.report.scopeTarget");
+            }
         } else {
             scopeId = null;
         }
         if (!form.isWebhookEnabled() && !form.isEmailEnabled()) {
             throw new IllegalArgumentException("error.report.channel");
+        }
+        if (form.isEnabled() && alertConfig != null) {
+            AlertConfigService.Snapshot snapshot = alertConfig.snapshot();
+            boolean ready = false;
+            if (form.isWebhookEnabled()) {
+                try {
+                    ready = snapshot.webhookUrlOrNull() != null;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (!ready && form.isEmailEnabled()) {
+                try {
+                    ready = snapshot.emailSettingsOrNull() != null;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (!ready) {
+                throw new IllegalArgumentException("error.report.channelUnavailable");
+            }
         }
         String messageTemplate = trimToNull(form.getMessageTemplate());
         if (messageTemplate != null && messageTemplate.length() > 2000) {
@@ -203,6 +262,9 @@ public class ScheduledReportService {
     public void delete(Long id) {
         if (id != null && repository.existsById(id)) {
             runRepository.deleteByReportId(id);
+            if (claimStore != null) {
+                claimStore.deleteByReportId(id);
+            }
             repository.deleteById(id);
             // The per-period dedup marker is an implementation detail of this report row;
             // leaving it behind leaks a system setting row for every deleted report.
@@ -249,20 +311,44 @@ public class ScheduledReportService {
     public void recordOutcome(Long id, String trigger, String period, String token,
                               Instant startedAt, boolean success, String resultKey,
                               String resultDetail) {
+        recordOutcome(id, trigger, period, token, startedAt, success, resultKey, resultDetail,
+                !success, null);
+    }
+
+    /**
+     * Records one attempt with explicit retry information. {@code retryPending=false} clears a
+     * pending retry; {@code retryPending=true} schedules one for {@code retryChannels} (blank
+     * means every configured channel). Scheduled partial deliveries use this to retry only the
+     * failed channel without resending the one that already succeeded.
+     */
+    @Transactional
+    public void recordOutcome(Long id, String trigger, String period, String token,
+                              Instant startedAt, boolean success, String resultKey,
+                              String resultDetail, boolean retryPending, String retryChannels) {
         if (id == null) {
             return;
         }
         Instant now = Instant.now();
+        boolean manual = "MANUAL".equals(trigger);
         repository.findById(id).ifPresent(report -> {
             report.setLastResult(resultKey);
             report.setLastSentAt(now);
-            if (success) {
+            if (manual) {
+                // Any successful manual attempt clears the automatic retry plan; a failed
+                // manual send leaves it untouched, matching the existing operator contract.
+                if (success) {
+                    report.clearRetry();
+                }
+            } else if (!retryPending) {
                 report.clearRetry();
-            } else if (!"MANUAL".equals(trigger) && token != null) {
+            } else if (token != null) {
                 if (!token.equals(report.getRetryToken())) {
                     report.setRetryCount(0);
                     report.setNextRetryAt(null);
+                    report.setRetryChannels(null);
                 }
+                String channels = normalizeRetryChannels(retryChannels);
+                report.setRetryChannels(channels);
                 int count = report.retryCountOrDefault();
                 if (count < MAX_RETRIES) {
                     report.setRetryCount(count + 1);
@@ -297,12 +383,14 @@ public class ScheduledReportService {
     /** Keeps at most the configured history rows per report (oldest rows removed). */
     private void trimHistory(Long reportId) {
         int maxRows = historyMaxRows();
-        List<ScheduledReportRun> recent = runRepository.findByReportIdOrderByIdDesc(reportId,
+        // Select only IDs: loading up to 5000 full history rows (including result_detail)
+        // just to find the cutoff was a dominant metadata-store read per delivery.
+        List<Long> recentIds = runRepository.findIdsByReportIdOrderByIdDesc(reportId,
                 org.springframework.data.domain.PageRequest.of(0, maxRows));
-        if (recent != null && recent.size() >= maxRows) {
-            ScheduledReportRun oldest = recent.get(recent.size() - 1);
-            if (oldest != null && oldest.getId() != null) {
-                runRepository.deleteOlderThan(reportId, oldest.getId());
+        if (recentIds != null && recentIds.size() >= maxRows) {
+            Long oldestKept = recentIds.get(recentIds.size() - 1);
+            if (oldestKept != null) {
+                runRepository.deleteOlderThan(reportId, oldestKept);
             }
         }
     }
@@ -319,5 +407,20 @@ public class ScheduledReportService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** Keeps only known channel names in a stable order; blank means "all channels". */
+    private static String normalizeRetryChannels(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String token = part.trim().toUpperCase(Locale.ROOT);
+            if ("WEBHOOK".equals(token) || "EMAIL".equals(token)) {
+                out.add(token);
+            }
+        }
+        return out.isEmpty() ? null : String.join(",", out);
     }
 }

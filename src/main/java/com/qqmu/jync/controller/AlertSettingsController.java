@@ -70,7 +70,8 @@ public class AlertSettingsController {
     @GetMapping
     public String form(@RequestParam(value = "tab", required = false) String tab,
                        Model model) {
-        AlertConfig config = configService.load();
+        AlertConfigService.Snapshot snapshot = configService.snapshot();
+        AlertConfig config = snapshot.config();
         AlertConfigForm form = new AlertConfigForm();
         form.setEnabled(config.isEnabled());
         form.setFormat(config.formatOrDefault());
@@ -94,7 +95,7 @@ public class AlertSettingsController {
         form.setCompletionEvents(config.completionEventsOrEmpty().stream()
                 .map(Enum::name).toList());
         // The stored password is ciphertext and never fills the field; blank keeps it.
-        addPageModel(model, form, activeTab(tab));
+        addPageModel(model, form, activeTab(tab), snapshot);
         return "alert-settings";
     }
 
@@ -146,14 +147,24 @@ public class AlertSettingsController {
                        @RequestParam(value = "tab", required = false) String tab,
                        RedirectAttributes flash) {
         String back = backTo(activeTab(tab));
-        String stored = storedUrl();
+        AlertConfigService.Snapshot snapshot = configService.snapshot();
+        String stored = storedUrl(snapshot);
         String typedValue = StringUtils.hasText(form.getWebhookUrl())
                 && !AlertConfigService.isMaskedDisplay(form.getWebhookUrl().trim())
                 ? form.getWebhookUrl().trim() : null;
         // An unchanged echo is not a typed address: the stored value was validated when it
         // was saved, and a policy raised later must not reject this instance's own channel.
         boolean typed = typedValue != null && !typedValue.equals(stored);
-        String url = typed ? typedValue : stored;
+        // Mirror save precedence: a replacement URL wins over the clear checkbox; a cleared
+        // URL must not fall back to the echoed stored value just because it looks unchanged.
+        String url;
+        if (typed) {
+            url = typedValue;
+        } else if (form.isClearWebhookUrl()) {
+            url = null;
+        } else {
+            url = stored;
+        }
         if (url == null) {
             flash.addFlashAttribute("error", "error.alert.url.required");
             return back;
@@ -172,12 +183,19 @@ public class AlertSettingsController {
         }
         AlertWebhookFormat format = form.getFormat() == null
                 ? AlertWebhookFormat.GENERIC : form.getFormat();
-        String typedSecret = StringUtils.hasText(form.getWebhookSignSecret())
-                && !AlertConfigService.isMaskedDisplay(form.getWebhookSignSecret().trim())
-                ? form.getWebhookSignSecret().trim() : configService.webhookSignSecretOrNull();
+        String typedSecret;
+        if (StringUtils.hasText(form.getWebhookSignSecret())
+                && !AlertConfigService.isMaskedDisplay(form.getWebhookSignSecret().trim())) {
+            typedSecret = form.getWebhookSignSecret().trim();
+        } else if (form.isClearWebhookSignSecret()) {
+            typedSecret = null;
+        } else {
+            typedSecret = snapshot.webhookSignSecretOrNull();
+        }
+        // Saving a blank template clears it (back to built-in formats), so testing must use
+        // the same blank/default template rather than silently reviving the old stored one.
         String typedTemplate = StringUtils.hasText(form.getWebhookMessageTemplate())
-                ? form.getWebhookMessageTemplate().trim()
-                : configService.webhookMessageTemplateOrNull();
+                ? form.getWebhookMessageTemplate().trim() : null;
         String testText = com.qqmu.jync.service.alert.AlertMessageTemplates.render(
                 typedTemplate, messages.getMessage("alert.kind.test", null, locale()),
                 "TEST", messages.getMessage("alert.category.test", null, locale()),
@@ -282,9 +300,9 @@ public class AlertSettingsController {
                 : "redirect:/alert-settings?tab=" + activeTab + "#tab-" + activeTab;
     }
 
-    private String storedUrl() {
+    private String storedUrl(AlertConfigService.Snapshot snapshot) {
         try {
-            return configService.webhookUrlOrNull();
+            return snapshot.webhookUrlOrNull();
         } catch (RuntimeException e) {
             // An undecryptable stored URL behaves like none: the form asks for a new one.
             log.debug("Stored webhook URL cannot be read: {}", e.toString());
@@ -293,6 +311,11 @@ public class AlertSettingsController {
     }
 
     private void addPageModel(Model model, AlertConfigForm form, String activeTab) {
+        addPageModel(model, form, activeTab, configService.snapshot());
+    }
+
+    private void addPageModel(Model model, AlertConfigForm form, String activeTab,
+                              AlertConfigService.Snapshot snapshot) {
         model.addAttribute("form", form);
         model.addAttribute("activeTab", activeTab);
         model.addAttribute("categories", AlertCategory.values());
@@ -317,7 +340,7 @@ public class AlertSettingsController {
         model.addAttribute("alertVariables", List.of("kind", "kindCode", "category",
                 "categoryCode", "group", "projectId", "subject", "object", "detail", "time",
                 "timeIso"));
-        String preview = webhookUrlPreview();
+        String preview = webhookUrlPreview(snapshot);
         model.addAttribute("webhookUrlPreview", preview);
         model.addAttribute("urlSet", preview != null);
         // The saved address is echoed into the field itself (the operator asked for it):
@@ -328,7 +351,7 @@ public class AlertSettingsController {
         if (!org.springframework.util.StringUtils.hasText(form.getWebhookUrl())) {
             form.setWebhookUrl(preview);
         }
-        String signSecret = configService.webhookSignSecretOrNull();
+        String signSecret = snapshot.webhookSignSecretOrNull();
         model.addAttribute("secretSet", signSecret != null);
         // Echo the secret as a fixed mask (the field is type=password, so it renders as
         // dots): "is a secret actually stored?" must be answerable without revealing it,
@@ -338,7 +361,7 @@ public class AlertSettingsController {
         if (!org.springframework.util.StringUtils.hasText(form.getWebhookSignSecret())) {
             form.setWebhookSignSecret(signSecret == null ? null : AlertConfigService.SECRET_MASK);
         }
-        model.addAttribute("smtpPasswordSet", configService.smtpPasswordStored());
+        model.addAttribute("smtpPasswordSet", snapshot.smtpPasswordStored());
         // In-memory and instance-wide: a down channel that only wrote debug logs looked
         // healthy from this page, which is the one place an operator checks.
         model.addAttribute("lastDelivery", notifier.lastDelivery());
@@ -355,10 +378,10 @@ public class AlertSettingsController {
      * regardless of the global level. A URL encrypted under a key this instance no longer
      * holds reads as "not set" — the page is where it gets re-entered.
      */
-    private String webhookUrlPreview() {
+    private String webhookUrlPreview(AlertConfigService.Snapshot snapshot) {
         String url;
         try {
-            url = configService.webhookUrlOrNull();
+            url = snapshot.webhookUrlOrNull();
         } catch (IllegalStateException e) {
             return null;
         }

@@ -17,7 +17,18 @@ public record EtlTaskListRow(Long id, String name, String description, Long batc
                              Long sourceDbId, Long targetDbId, EtlTargetKind targetKind,
                              String targetTable, EtlWriteMode writeMode, String cronExpression, Boolean enabled,
                              Instant lastRunTime, Boolean lastRunSuccess, String lastRunResult,
-                             String ownerUsername) {
+                             String ownerUsername, String sourceSqlHead) {
+
+    /** Backwards-compatible constructor for standalone rows (no SQL body selected). */
+    public EtlTaskListRow(Long id, String name, String description, Long batchId,
+                          Long sourceDbId, Long targetDbId, EtlTargetKind targetKind,
+                          String targetTable, EtlWriteMode writeMode, String cronExpression,
+                          Boolean enabled, Instant lastRunTime, Boolean lastRunSuccess,
+                          String lastRunResult, String ownerUsername) {
+        this(id, name, description, batchId, sourceDbId, targetDbId, targetKind, targetTable,
+                writeMode, cronExpression, enabled, lastRunTime, lastRunSuccess, lastRunResult,
+                ownerUsername, null);
+    }
 
     /** Nullable column on rows written before Kafka targets existed. */
     public EtlTargetKind getTargetKindOrDefault() {
@@ -27,5 +38,14 @@ public record EtlTaskListRow(Long id, String name, String description, Long batc
     /** Nullable on legacy rows; templates must never call the enum name unguarded. */
     public EtlWriteMode getWriteModeOrDefault() {
         return writeMode == null ? EtlWriteMode.OVERWRITE : writeMode;
+    }
+
+    /**
+     * Draft flag for list rows: the projection picks only the first character of the SQL
+     * body (never the full CLOB/TEXT), enough to catch both a blank target and a blank SQL.
+     */
+    public boolean isDraft() {
+        return targetTable == null || targetTable.isBlank()
+                || (sourceSqlHead != null && sourceSqlHead.isBlank());
     }
 }

@@ -338,6 +338,52 @@ final class EtlTaskValidation {
         }
     }
 
+    /**
+     * The checks a incomplete batch member must still pass: name, description, timeout and,
+     * when a target table was already typed, its identifier shape. A draft deliberately skips
+     * the SQL and connection rules so the operator can add a member first and fill it later;
+     * the batch page and precheck keep drafts out of runs.
+     */
+    static void validateDraftMemberBasics(EtlTask task) {
+        if (task.getName() == null || task.getName().isBlank()) {
+            throw new IllegalArgumentException("error.etl.name.required");
+        }
+        if (task.getName().trim().length() > 128) {
+            throw new IllegalArgumentException("error.etl.name.tooLong");
+        }
+        if (task.getDescription() != null && task.getDescription().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.description.tooLong");
+        }
+        if (task.getTimeoutSeconds() != null && task.getTimeoutSeconds() < 0) {
+            throw new IllegalArgumentException("error.etl.timeout.invalid");
+        }
+        String target = task.getTargetTable();
+        if (target != null && !target.isBlank()) {
+            if (target.trim().length() > 256) {
+                throw new IllegalArgumentException("error.etl.targetTable.tooLong");
+            }
+            for (String part : target.trim().split("\\.")) {
+                if (!EtlSqlSupport.PLAIN_IDENTIFIER.matcher(part).matches()) {
+                    throw new IllegalArgumentException("error.etl.targetTable.invalid");
+                }
+            }
+        }
+        // Column lengths still apply to an incomplete draft; otherwise an overlong value
+        // would fail only when Hibernate flushes the insert/update.
+        if (task.getRangeCondition() != null
+                && task.getRangeCondition().trim().length() > 1000) {
+            throw new IllegalArgumentException("error.etl.range.tooLong");
+        }
+        if (task.getUpsertKeyColumns() != null
+                && task.getUpsertKeyColumns().trim().length() > 512) {
+            throw new IllegalArgumentException("error.etl.upsertKey.tooLong");
+        }
+        if (task.getResumeKeyColumn() != null
+                && task.getResumeKeyColumn().trim().length() > 128) {
+            throw new IllegalArgumentException("error.etl.resumeKeyColumn.tooLong");
+        }
+    }
+
     static void validateExtraction(EtlTask task, DatabaseConfigService configs) {
         DatabaseConfig source = validateConnections(configs,
                 task.getSourceDbId(), task.getTargetDbId());

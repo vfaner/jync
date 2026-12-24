@@ -107,6 +107,14 @@ public class ScheduledReport {
     @Column(name = "retry_token", length = 32)
     private String retryToken;
 
+    /**
+     * Channels still undelivered for {@link #retryToken}: comma-separated {@code WEBHOOK} /
+     * {@code EMAIL}. Null/blank means the whole delivery failed and every configured channel
+     * should be retried; a specific subset is used after a partial multi-channel delivery.
+     */
+    @Column(name = "retry_channels", length = 32)
+    private String retryChannels;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -184,10 +192,26 @@ public class ScheduledReport {
         return retryCount == null || retryCount < 0 ? 0 : retryCount;
     }
 
+    /** Channels that still need delivery for the pending retry; empty means every channel. */
+    public java.util.Set<String> retryChannelsOrEmpty() {
+        if (retryChannels == null || retryChannels.isBlank()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (String token : retryChannels.split(",")) {
+            String trimmed = token.trim().toUpperCase(java.util.Locale.ROOT);
+            if ("WEBHOOK".equals(trimmed) || "EMAIL".equals(trimmed)) {
+                out.add(trimmed);
+            }
+        }
+        return java.util.Set.copyOf(out);
+    }
+
     /** Clears pending retry state after a successful send or a new period. */
     public void clearRetry() {
         retryCount = 0;
         nextRetryAt = null;
         retryToken = null;
+        retryChannels = null;
     }
 }

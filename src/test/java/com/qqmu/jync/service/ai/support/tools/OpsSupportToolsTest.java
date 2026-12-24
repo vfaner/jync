@@ -323,7 +323,10 @@ class OpsSupportToolsTest {
         config.setEmailEnabled(true);
         config.setSmtpHost("smtp.example.com");
         config.setEmailRecipients("a@example.com, b@example.com");
-        when(configs.load()).thenReturn(config);
+        com.qqmu.jync.service.alert.AlertConfigService.Snapshot snapshot =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.Snapshot.class);
+        when(configs.snapshot()).thenReturn(snapshot);
+        when(snapshot.config()).thenReturn(config);
 
         var tool = new AlertsTool(repo);
         org.springframework.test.util.ReflectionTestUtils.setField(
@@ -337,6 +340,36 @@ class OpsSupportToolsTest {
                 .contains("\"emailConfigured\":true")
                 .contains("\"emailRecipientCount\":2")
                 .doesNotContain("a@example.com");
+    }
+
+    @Test
+    void disabledAlertingHidesStaleActiveEventRowsFromTheLiveBoard() throws Exception {
+        var repo = mock(com.qqmu.jync.repository.AlertStateRepository.class);
+        AlertState stale = new AlertState();
+        stale.setCategory(AlertCategory.DATA_DRIFT);
+        stale.setProjectId(7L);
+        stale.setSubject("orders");
+        stale.setObjectKey("order_items");
+        stale.setActive(true);
+        stale.setFirstSeenAt(Instant.parse("2026-11-19T01:00:00Z"));
+        when(repo.findByActiveTrueOrderByFirstSeenAtDesc()).thenReturn(List.of(stale));
+        var configs = mock(com.qqmu.jync.service.alert.AlertConfigService.class);
+        com.qqmu.jync.service.alert.AlertConfigService.Snapshot snapshot =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.Snapshot.class);
+        com.qqmu.jync.model.AlertConfig config = new com.qqmu.jync.model.AlertConfig();
+        config.setEnabled(false);
+        when(configs.snapshot()).thenReturn(snapshot);
+        when(snapshot.config()).thenReturn(config);
+
+        var tool = new AlertsTool(repo);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                tool, "alertConfigs", configs);
+        String json = run(tool, mapper.createObjectNode());
+
+        assertThat(json).contains("\"alertsEnabled\":false")
+                .contains("\"active\":[]")
+                .contains("\"matched\":0")
+                .doesNotContain("DATA_DRIFT");
     }
 
     // —— etl_status ——

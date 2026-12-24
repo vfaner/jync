@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -81,6 +82,9 @@ public class EtlBatchService {
     /** Optional for hand-built service tests; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SyncProperties properties;
+    /** Optional for hand-built service tests; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EtlPrecheckService precheckService;
     private final ConnectionCatalogService catalogService;
     private final SqlDialectFactory dialectFactory;
     private final Executor executor;
@@ -138,6 +142,21 @@ public class EtlBatchService {
     /** Batch ids this node is running right now (queued runs included). */
     public java.util.Set<Long> locallyRunningBatchIds() {
         return guard.runningBatchIds();
+    }
+
+    /** Global default member concurrency ({@code sync.etl.batch-parallelism}, 1..8). */
+    public int globalBatchParallelism() {
+        return properties == null ? 1 : properties.getEtl().getBatchParallelism();
+    }
+
+    /**
+     * Effective member worker count: a per-batch override wins, otherwise the global default.
+     * Both paths are clamped to 1..8 so pages report exactly what the run will use.
+     */
+    public int effectiveParallelism(EtlBatch batch) {
+        int configured = batch != null && batch.getParallelism() != null
+                ? batch.getParallelism() : globalBatchParallelism();
+        return Math.min(8, Math.max(1, configured));
     }
 
     /** Member counts for the batch cards on the current page, in one grouped query. */
@@ -216,6 +235,12 @@ public class EtlBatchService {
     @Transactional(readOnly = true)
     public List<EtlTask> members(Long batchId) {
         return taskRepository.findByBatchIdOrderByIdAsc(batchId);
+    }
+
+    /** Lightweight member rows for batch detail/edit pages and live polling. */
+    @Transactional(readOnly = true)
+    public List<com.qqmu.jync.repository.EtlBatchMemberRow> memberRows(Long batchId) {
+        return taskRepository.findBatchMemberRows(batchId);
     }
 
     /**
@@ -341,8 +366,7 @@ public class EtlBatchService {
     /** Table selection for a target without tables: only the source catalog and duplicates. */
     private static List<String> validateSourceTables(List<String> chosen,
                                                      ConnectionCatalogService.Tables catalog) {
-        Set<String> known = catalog.tables() == null
-                ? new LinkedHashSet<>() : new LinkedHashSet<>(catalog.tables());
+        Set<String> known = new LinkedHashSet<>(catalog.allNames());
         List<String> unknown = chosen.stream().filter(name -> !known.contains(name)).toList();
         if (!unknown.isEmpty()) {
             throw new EtlBatchTableException("error.etl.batch.tables.unknown", unknown);
@@ -395,7 +419,7 @@ public class EtlBatchService {
             List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
             Set<String> taken = new LinkedHashSet<>();
             for (EtlTask member : existing) {
-                if (member.getTargetTable() != null) {
+                if (member.getTargetTable() != null && !member.getTargetTable().isBlank()) {
                     taken.add(EtlSqlSupport.targetKey(target, member.getTargetTable()));
                 }
             }
@@ -462,7 +486,7 @@ public class EtlBatchService {
         List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batch.getId());
         Set<String> taken = new LinkedHashSet<>();
         for (EtlTask member : existing) {
-            if (member.getTargetTable() != null) {
+            if (member.getTargetTable() != null && !member.getTargetTable().isBlank()) {
                 taken.add(member.getTargetTable().toUpperCase(java.util.Locale.ROOT));
             }
         }
@@ -473,7 +497,7 @@ public class EtlBatchService {
                 && kafka.getTopicTemplate().contains("{table}")) {
             Set<String> takenTopics = new LinkedHashSet<>();
             for (EtlTask member : existing) {
-                if (member.getTargetTable() != null) {
+                if (member.getTargetTable() != null && !member.getTargetTable().isBlank()) {
                     takenTopics.add(kafkaTopic(kafka, batch.getId(), catalog.schema(),
                             member.getTargetTable()));
                 }
@@ -505,6 +529,242 @@ public class EtlBatchService {
         return new AddedTables(created.size(), List.of());
     }
 
+    /**
+     * Adds one custom-SQL member to a batch. A blank extraction SQL or target table saves a
+     * draft so the operator can add the member first and flesh it out on its edit page; a
+     * complete form is validated with the same rules as a standalone task. Duplicate targets
+     * are checked against every non-draft sibling, while drafts with a blank target do not
+     * block one another.
+     */
+    @Transactional
+    public EtlTask addCustomMember(Long batchId, EtlTask form, AccessGuard actor) {
+        if (form == null) {
+            throw new IllegalArgumentException("error.etl.name.required");
+        }
+        EtlBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(batch.getOwnerUsername());
+        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batchId))) {
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
+            }
+            batch = batchRepository.findById(batchId)
+                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            EtlTask member = newMemberFromForm(batch, form, existing, null);
+            if (member.isDraft() && Boolean.TRUE.equals(batch.getEnabled())) {
+                throw new IllegalArgumentException("error.etl.batch.draftWhileEnabled");
+            }
+            taskRepository.save(member);
+            events.publishEvent(new EtlTaskChangedEvent(member.getId(), false));
+            events.publishEvent(new EtlBatchChangedEvent(batchId, false));
+            return member;
+        }
+    }
+
+    private EtlTask newMemberFromForm(EtlBatch batch, EtlTask form, List<EtlTask> existing,
+                                      Long excludeTaskId) {
+        EtlTask candidate = new EtlTask();
+        candidate.setName(form.getName() == null ? null : form.getName().trim());
+        candidate.setDescription(trimToNull(form.getDescription()));
+        candidate.setBatchId(batch.getId());
+        candidate.setSourceDbId(batch.getSourceDbId());
+        candidate.setTargetDbId(batch.getTargetDbId());
+        candidate.setTargetKind(batch.getTargetKindOrDefault());
+        String sourceSql = trimToNull(form.getSourceSql());
+        candidate.setSourceSql(sourceSql == null ? EtlTask.DRAFT_PLACEHOLDER : sourceSql);
+        candidate.setSourceCollection(null);
+        candidate.setSourceFilter(null);
+        candidate.setVariables(trimToNull(form.getVariables()));
+        candidate.setPreSql(trimToNull(form.getPreSql()));
+        candidate.setPostSql(trimToNull(form.getPostSql()));
+        String targetTable = trimToNull(form.getTargetTable());
+        candidate.setTargetTable(targetTable == null ? EtlTask.DRAFT_PLACEHOLDER : targetTable);
+        EtlWriteMode defaultMode = batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA
+                ? EtlWriteMode.UPSERT : EtlWriteMode.OVERWRITE;
+        candidate.setWriteMode(form.getWriteMode() == null
+                ? defaultMode : form.getWriteMode());
+        candidate.setRangeCondition(trimToNull(form.getRangeCondition()));
+        candidate.setResumeKeyColumn(trimToNull(form.getResumeKeyColumn()));
+        candidate.setUpsertKeyColumns(trimToNull(form.getUpsertKeyColumns()));
+        candidate.setTimeoutSeconds(form.getTimeoutSeconds() != null
+                ? form.getTimeoutSeconds() : batch.getTimeoutSeconds());
+        candidate.setCronExpression(null);
+        candidate.setEnabled(false);
+        candidate.setOwnerUsername(batch.getOwnerUsername());
+        if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            candidate.setPreSql(null);
+            candidate.setPostSql(null);
+            candidate.setResumeKeyColumn(null);
+            candidate.setRangeCondition(null);
+        }
+        EtlTaskValidation.validateDraftMemberBasics(candidate);
+        if (!candidate.isDraft()) {
+            if (candidate.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+                EtlTaskValidation.validateKafkaExtraction(candidate, databaseConfigService);
+            } else {
+                EtlTaskValidation.validateExtraction(candidate, databaseConfigService);
+            }
+        }
+        requireDistinctMemberTarget(batch, candidate, existing, excludeTaskId);
+        return candidate;
+    }
+
+    /** Standalone tasks that share the batch's connection pair and are visible to the actor. */
+    @Transactional(readOnly = true)
+    public List<EtlTaskRepository.CopyOption> copyableTasks(Long batchId, AccessGuard actor) {
+        EtlBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(batch.getOwnerUsername());
+        List<EtlTaskRepository.CopyOption> options = new ArrayList<>();
+        if (batch.getTargetKindOrDefault() == EtlTargetKind.JDBC) {
+            List<EtlTaskRepository.CopyOption> legacy =
+                    taskRepository.findStandaloneCopyOptionsWithoutKind(
+                            batch.getSourceDbId(), batch.getTargetDbId());
+            if (legacy != null) {
+                options.addAll(legacy);
+            }
+        }
+        List<EtlTaskRepository.CopyOption> typed = taskRepository
+                .findStandaloneCopyOptionsByKind(batch.getSourceDbId(), batch.getTargetDbId(),
+                        batch.getTargetKindOrDefault());
+        if (typed != null) {
+            options.addAll(typed);
+        }
+        return options.stream()
+                .filter(option -> actor.canEdit(option.getOwnerUsername()))
+                .sorted(java.util.Comparator.comparing(
+                        EtlTaskRepository.CopyOption::getName,
+                        java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .toList();
+    }
+
+    /**
+     * Copies one standalone task into a batch as a disabled member. The batch pair is fixed,
+     * so only a task built for the same source/target (and target kind) can be copied verbatim;
+     * checkpoints, schedule and last-run state are not copied.
+     */
+    @Transactional
+    public EtlTask copyTaskIntoBatch(Long batchId, Long taskId, AccessGuard actor) {
+        EtlBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(batch.getOwnerUsername());
+        try (EtlExecutionGuard.MutationLease batchLease = guard.lockForMutation(batchKey(batchId))) {
+            if (!batchLease.acquired()) {
+                throw new IllegalStateException("error.etl.batch.running");
+            }
+            batch = batchRepository.findById(batchId)
+                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            EtlTask sourceTask = taskRepository.findById(taskId)
+                    .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
+            if (sourceTask.getBatchId() != null) {
+                throw new IllegalArgumentException("error.etl.batch.copy.member");
+            }
+            actor.requireEditable(sourceTask.getOwnerUsername());
+            if (!Objects.equals(sourceTask.getSourceDbId(), batch.getSourceDbId())
+                    || !Objects.equals(sourceTask.getTargetDbId(), batch.getTargetDbId())
+                    || sourceTask.getTargetKindOrDefault() != batch.getTargetKindOrDefault()) {
+                throw new IllegalArgumentException("error.etl.batch.copy.connections");
+            }
+            List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+            EtlTask copy = newMemberFromForm(batch, sourceTask, existing, null);
+            // A standalone task always has a complete definition; keep the copy complete and
+            // reject a malformed legacy row instead of turning it into a silent draft.
+            if (copy.isDraft()) {
+                throw new IllegalArgumentException(copy.getSourceSql() == null
+                        || copy.getSourceSql().isBlank()
+                        ? "error.etl.sql.required" : "error.etl.targetTable.required");
+            }
+            taskRepository.save(copy);
+            events.publishEvent(new EtlTaskChangedEvent(copy.getId(), false));
+            events.publishEvent(new EtlBatchChangedEvent(batchId, false));
+            return copy;
+        }
+    }
+
+    /**
+     * Prechecks every member without writing anything. Drafts are reported as errors instead
+     * of being dialled; a connection failure on one member stays local to that member so the
+     * operator sees the whole batch in one pass.
+     */
+    public List<MemberPrecheck> precheckMembers(Long batchId, AccessGuard actor) {
+        EtlBatch batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        actor.requireEditable(batch.getOwnerUsername());
+        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
+        List<MemberPrecheck> results = new ArrayList<>(members.size());
+        for (EtlTask member : members) {
+            if (member.isDraft()) {
+                results.add(new MemberPrecheck(member.getId(), member.getName(),
+                        new EtlPrecheckResult(List.of(new EtlPrecheckResult.Check(
+                                EtlPrecheckResult.Level.ERROR, "etl.precheck.draft", null)),
+                                List.of()),
+                        null));
+                continue;
+            }
+            if (precheckService == null) {
+                throw new IllegalStateException("error.etl.precheck.unavailable");
+            }
+            try {
+                results.add(new MemberPrecheck(member.getId(), member.getName(),
+                        precheckService.check(member, actor), null));
+            } catch (RuntimeException e) {
+                results.add(new MemberPrecheck(member.getId(), member.getName(), null,
+                        e.getMessage() == null ? e.toString() : e.getMessage()));
+            }
+        }
+        return results;
+    }
+
+    /** One member's precheck outcome for the batch precheck card. */
+    public record MemberPrecheck(Long taskId, String name, EtlPrecheckResult result,
+                                 String error) {
+    }
+
+    private void requireDistinctMemberTarget(EtlBatch batch, EtlTask candidate,
+                                             List<EtlTask> siblings, Long excludeTaskId) {
+        String target = trimToNull(candidate.getTargetTable());
+        if (target == null) {
+            return;
+        }
+        List<EtlTask> others = siblings == null ? List.of() : siblings.stream()
+                .filter(sibling -> sibling != null
+                        && !Objects.equals(sibling.getId(), excludeTaskId))
+                .filter(sibling -> sibling.getTargetTable() != null
+                        && !sibling.getTargetTable().isBlank())
+                .toList();
+        boolean duplicate;
+        if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            KafkaTarget kafka = kafkaTargets == null || batch.getTargetDbId() == null
+                    ? null : kafkaTargets.find(batch.getTargetDbId()).orElse(null);
+            String schema = databaseConfigService.findById(batch.getSourceDbId())
+                    .map(DatabaseConfig::getSchemaName).orElse(null);
+            boolean perTable = kafka != null && kafka.getTopicTemplate() != null
+                    && kafka.getTopicTemplate().contains("{table}");
+            String wantedTopic = kafka == null || !perTable ? null
+                    : kafkaTopic(kafka, batch.getId(), schema, target);
+            duplicate = others.stream().anyMatch(other -> {
+                if (wantedTopic != null) {
+                    try {
+                        return wantedTopic.equals(kafkaTopic(kafka, batch.getId(), schema,
+                                other.getTargetTable().trim()));
+                    } catch (RuntimeException ignored) {
+                        // An invalid template is reported by task validation before this.
+                    }
+                }
+                return target.equalsIgnoreCase(other.getTargetTable().trim());
+            });
+        } else {
+            DatabaseConfig dbTarget = targetConfig(batch.getTargetDbId());
+            String wanted = EtlSqlSupport.targetKey(dbTarget, target);
+            duplicate = others.stream().anyMatch(other -> wanted.equals(
+                    EtlSqlSupport.targetKey(dbTarget, other.getTargetTable())));
+        }
+        if (duplicate) {
+            throw new IllegalArgumentException("error.etl.batch.duplicateTarget");
+        }
+    }
+
     private int setKafkaMembersWriteMode(Long batchId, EtlWriteMode mode,
                                         String upsertKeyColumns, AccessGuard actor) {
         if (mode != EtlWriteMode.UPSERT) {
@@ -528,6 +788,9 @@ public class EtlBatchService {
             List<String> tables = new ArrayList<>(members.size());
             Map<String, String> fallbackNames = new LinkedHashMap<>();
             for (EtlTask member : members) {
+                if (member.isDraft()) {
+                    continue;
+                }
                 String table = sourceTableOf(member);
                 tables.add(table);
                 String label = trimToNull(member.getName());
@@ -535,11 +798,14 @@ public class EtlBatchService {
                     fallbackNames.put(table, label);
                 }
             }
-            Map<String, List<String>> derivedKeys = requireDerivedUpsertKeys(
-                    batch.getSourceDbId(), tables, fallbackNames, sharedKeys);
+            Map<String, List<String>> derivedKeys = tables.isEmpty() ? Map.of()
+                    : requireDerivedUpsertKeys(batch.getSourceDbId(), tables, fallbackNames,
+                            sharedKeys);
             int changed = 0;
             for (EtlTask member : members) {
-                String keys = upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys);
+                String keys = member.isDraft() && sharedKeys.isEmpty()
+                        ? member.getUpsertKeyColumns()
+                        : upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys);
                 if (member.getWriteMode() == EtlWriteMode.UPSERT
                         && sameKeys(EtlUpsertSql.parse(member.getUpsertKeyColumns()),
                                 EtlUpsertSql.parse(keys))) {
@@ -557,7 +823,8 @@ public class EtlBatchService {
                     taskRepository.save(member);
                     checkpointStore.clear(member.getId());
                     changed++;
-                    events.publishEvent(new EtlTaskChangedEvent(member.getId(), false));
+                    // Members cannot own a schedule or be workflow nodes, so a per-member
+                    // change event would only make the listeners re-read every task.
                 } finally {
                     lease.close();
                 }
@@ -574,6 +841,9 @@ public class EtlBatchService {
     private static EtlWriteMode inheritedWriteMode(List<EtlTask> members) {
         EtlWriteMode common = null;
         for (EtlTask member : members) {
+            if (member.isDraft()) {
+                continue;
+            }
             EtlWriteMode mode = member.getWriteMode() == null
                     ? EtlWriteMode.OVERWRITE : member.getWriteMode();
             if (common == null) {
@@ -593,6 +863,9 @@ public class EtlBatchService {
     private static List<String> sharedUpsertKeys(List<EtlTask> members) {
         List<String> common = null;
         for (EtlTask member : members) {
+            if (member.isDraft()) {
+                continue;
+            }
             List<String> keys = EtlUpsertSql.parse(member.getUpsertKeyColumns());
             if (common == null) {
                 common = keys;
@@ -679,6 +952,11 @@ public class EtlBatchService {
                 List<String> tables = new ArrayList<>(members.size());
                 Map<String, String> fallbackNames = new LinkedHashMap<>();
                 for (EtlTask member : members) {
+                    if (member.isDraft()) {
+                        // A draft has no confirmed source table yet; it must not block the
+                        // complete members' primary-key lookup or receive a guessed key.
+                        continue;
+                    }
                     String table = sourceTableOf(member);
                     tables.add(table);
                     String label = trimToNull(member.getName());
@@ -686,8 +964,10 @@ public class EtlBatchService {
                         fallbackNames.put(table, label);
                     }
                 }
-                derivedKeys = requireDerivedUpsertKeys(batch.getSourceDbId(), tables,
-                        fallbackNames, sharedKeys);
+                if (!tables.isEmpty()) {
+                    derivedKeys = requireDerivedUpsertKeys(batch.getSourceDbId(), tables,
+                            fallbackNames, sharedKeys);
+                }
             }
             int changed = 0;
             // Every member key is held until commit, exactly like delete: a member starting
@@ -702,9 +982,14 @@ public class EtlBatchService {
                     memberLeases.add(lease);
                 }
                 for (EtlTask member : members) {
-                    String keys = mode == EtlWriteMode.UPSERT
-                            ? upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys)
-                            : member.getUpsertKeyColumns();
+                    String keys;
+                    if (mode == EtlWriteMode.UPSERT) {
+                        keys = member.isDraft() && sharedKeys.isEmpty()
+                                ? member.getUpsertKeyColumns()
+                                : upsertKeysFor(sourceTableOf(member), sharedKeys, derivedKeys);
+                    } else {
+                        keys = member.getUpsertKeyColumns();
+                    }
                     boolean modeChanged = member.getWriteModeOrDefault() != mode;
                     // Case/space-only differences are the same key list at run time, so they
                     // must not cost the table its checkpoint and run counter.
@@ -725,7 +1010,8 @@ public class EtlBatchService {
                     taskRepository.save(member);
                     checkpointStore.clear(member.getId());
                     changed++;
-                    events.publishEvent(new EtlTaskChangedEvent(member.getId(), false));
+                    // Bulk mode touches many members at once; member rows have no own
+                    // schedule/workflow subscription, so avoid N listener wakeups.
                 }
             } finally {
                 for (EtlExecutionGuard.MutationLease lease : memberLeases) {
@@ -750,6 +1036,25 @@ public class EtlBatchService {
             if (!EtlSqlSupport.RESUME_KEY.matcher(key).matches()) {
                 throw new IllegalArgumentException("error.etl.upsertKey.invalid");
             }
+        }
+    }
+
+    /** Draft members keep a batch from running until their SQL and target are filled in. */
+    private static void requireNoDraftMembers(List<EtlTask> members) {
+        if (members == null || members.isEmpty()) {
+            return;
+        }
+        List<String> drafts = new ArrayList<>();
+        for (EtlTask member : members) {
+            if (member != null && member.isDraft()) {
+                String name = trimToNull(member.getName());
+                drafts.add(name != null ? name
+                        : member.getId() == null ? "?" : "#" + member.getId());
+            }
+        }
+        if (!drafts.isEmpty()) {
+            throw new IllegalArgumentException("error.etl.batch.memberDraft:"
+                    + String.join(", ", drafts));
         }
     }
 
@@ -905,6 +1210,9 @@ public class EtlBatchService {
             boolean iotdb = target.effectiveType() == DatabaseType.IOTDB;
             boolean tdengine = target.effectiveType() == DatabaseType.TDENGINE;
             for (EtlTask member : originalMembers) {
+                if (member.isDraft()) {
+                    continue;
+                }
                 EtlWriteMode memberMode = member.getWriteModeOrDefault();
                 if (iotdb) {
                     IotdbTargetAdapter.requireSupportedWriteMode(memberMode);
@@ -970,6 +1278,7 @@ public class EtlBatchService {
         if (!batchId.equals(member.getBatchId())) {
             throw new IllegalArgumentException("error.etl.not.found");
         }
+        boolean disabled = false;
         // Both keys are held until commit: a run starting between a plain isLeased() check
         // and the delete would execute the deleted row and have its checkpoint cleared
         // underneath it. A start during the removal now fails instead.
@@ -984,19 +1293,29 @@ public class EtlBatchService {
                 if (!memberLease.acquired()) {
                     throw new IllegalStateException("error.etl.batch.memberRunning");
                 }
+                // Reload inside the lease: an enable/settings edit may have committed between
+                // the initial read and the lock, and saving the pre-lease snapshot would
+                // either overwrite it or trip an optimistic-lock rollback on the delete.
+                EtlBatch current = batchRepository.findById(batchId)
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "error.etl.batch.not.found"));
                 // The task row and its resume position go together; a checkpoint without
                 // its source is noise.
                 checkpointStore.clear(taskId);
                 taskRepository.delete(member);
+                if (!taskRepository.existsByBatchId(batchId)
+                        && Boolean.TRUE.equals(current.getEnabled())) {
+                    // Nothing left to run: leaving the schedule enabled would fire an empty
+                    // batch forever.
+                    current.setEnabled(false);
+                    batchRepository.save(current);
+                    disabled = true;
+                }
             }
         }
         EtlPathStats.evictTask(taskId);
         events.publishEvent(new EtlTaskChangedEvent(taskId, true));
-
-        if (!taskRepository.existsByBatchId(batchId) && Boolean.TRUE.equals(batch.getEnabled())) {
-            // Nothing left to run: leaving the schedule enabled would fire an empty batch forever.
-            batch.setEnabled(false);
-            batchRepository.save(batch);
+        if (disabled) {
             events.publishEvent(new EtlBatchChangedEvent(batchId, false));
         }
     }
@@ -1141,6 +1460,7 @@ public class EtlBatchService {
             if (members.isEmpty()) {
                 throw new IllegalStateException("error.etl.batch.empty");
             }
+            requireNoDraftMembers(members);
             final List<Long> selectedIds = onlyTaskIds == null ? null
                     : List.copyOf(onlyTaskIds);
             final int memberCount = members.size();
@@ -1265,6 +1585,7 @@ public class EtlBatchService {
                     .filter(member -> member.getId() != null && selected.contains(member.getId()))
                     .toList();
         }
+        requireNoDraftMembers(members);
         Instant startedAt = Instant.now();
         String batchRunId = UUID.randomUUID().toString();
         if (batchRunIdOut != null) {
@@ -1288,10 +1609,7 @@ public class EtlBatchService {
             if (!control.isCancelled()) {
                 progressStore.startBatch(batchId, trigger, members.size(), startedAt,
                         control.runToken(), batchRunId);
-                int configuredParallelism = batch.getParallelism() != null
-                        ? batch.getParallelism()
-                        : properties == null ? 1 : properties.getEtl().getBatchParallelism();
-                int parallelism = Math.min(8, Math.max(1, configuredParallelism));
+                int parallelism = effectiveParallelism(batch);
                 if (parallelism <= 1 || members.size() <= 1) {
                     usedParallelism = 1;
                     try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
@@ -1640,25 +1958,47 @@ public class EtlBatchService {
                 .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
         actor.requireEditable(batch.getOwnerUsername());
         if (enabled) {
-            if (batch.getCronExpression() == null || batch.getCronExpression().isBlank()) {
-                throw new IllegalArgumentException("error.etl.cron.required");
+            // Serialize with member removal and settings saves; re-read inside the lease so
+            // removing the last member cannot race this enable check into an empty enabled
+            // batch. A running batch holds the same key and is refused until it finishes.
+            try (EtlExecutionGuard.MutationLease lease = guard.lockForMutation(batchKey(id))) {
+                if (!lease.acquired()) {
+                    throw new IllegalStateException("error.etl.batch.running");
+                }
+                batch = batchRepository.findById(id)
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "error.etl.batch.not.found"));
+                actor.requireEditable(batch.getOwnerUsername());
+                validateEnable(batch, id);
+                batchRepository.updateEnabled(id, true, Instant.now());
+                batch.setEnabled(true);
+                events.publishEvent(new EtlBatchChangedEvent(id, false));
             }
-            // A batch saved before save-time validation existed may carry a cron the scheduler
-            // cannot parse; enabling it would only log a warning and leave the group marked as
-            // scheduled while none of its tables ever runs.
-            if (batch.getCronExpression().trim().length() > 128) {
-                throw new IllegalArgumentException("error.etl.cron.tooLong");
-            }
-            if (!CronExpression.isValidExpression(batch.getCronExpression().trim())) {
-                throw new IllegalArgumentException("error.etl.cron.invalid");
-            }
-            if (!taskRepository.existsByBatchId(id)) {
-                throw new IllegalArgumentException("error.etl.batch.empty");
-            }
+            return;
         }
-        batchRepository.updateEnabled(id, enabled, Instant.now());
-        batch.setEnabled(enabled);
+        batchRepository.updateEnabled(id, false, Instant.now());
+        batch.setEnabled(false);
         events.publishEvent(new EtlBatchChangedEvent(id, false));
+    }
+
+    private void validateEnable(EtlBatch batch, Long id) {
+        if (batch.getCronExpression() == null || batch.getCronExpression().isBlank()) {
+            throw new IllegalArgumentException("error.etl.cron.required");
+        }
+        // A batch saved before save-time validation existed may carry a cron the scheduler
+        // cannot parse; enabling it would only log a warning and leave the group marked as
+        // scheduled while none of its tables ever runs.
+        if (batch.getCronExpression().trim().length() > 128) {
+            throw new IllegalArgumentException("error.etl.cron.tooLong");
+        }
+        if (!CronExpression.isValidExpression(batch.getCronExpression().trim())) {
+            throw new IllegalArgumentException("error.etl.cron.invalid");
+        }
+        List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(id);
+        if (members.isEmpty()) {
+            throw new IllegalArgumentException("error.etl.batch.empty");
+        }
+        requireNoDraftMembers(members);
     }
 
     @Transactional
@@ -1783,7 +2123,7 @@ public class EtlBatchService {
                                                ConnectionCatalogService.Tables catalog,
                                                Set<String> takenTargets,
                                                DatabaseConfig targetConfig) {
-        List<String> known = catalog.tables() == null ? List.of() : catalog.tables();
+        List<String> known = catalog.allNames();
         Set<String> knownSet = new LinkedHashSet<>(known);
 
         List<String> unknown = chosen.stream().filter(name -> !knownSet.contains(name)).toList();

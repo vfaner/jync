@@ -725,6 +725,9 @@ class EtlBatchRunTest {
         EtlTask task = new EtlTask();
         task.setId(id);
         task.setBatchId(5L);
+        task.setName("t" + id);
+        task.setSourceSql("select * from t" + id);
+        task.setTargetTable("t" + id);
         return task;
     }
     @Test

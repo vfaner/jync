@@ -145,20 +145,21 @@ public class AiOpsDigestService {
         if (!force && settings.findValue(LAST_SENT_KEY).map(today::equals).orElse(false)) {
             return new Result(false, "ai.digest.alreadySent");
         }
-        AlertConfig config = alertConfig.load();
+        AlertConfigService.Snapshot snapshot = alertConfig.snapshot();
+        AlertConfig config = snapshot.config();
         Locale locale = config.alertLocale();
         // Resolve the channels BEFORE paying for the model and the scans: an install with
         // neither channel configured should not burn an AI call to discover that.
-        String url = safeWebhookUrl();
+        String url = safeWebhookUrl(snapshot);
         String signSecret;
         try {
-            signSecret = alertConfig.webhookSignSecretOrNull();
+            signSecret = snapshot.webhookSignSecretOrNull();
         } catch (RuntimeException e) {
             signSecret = null;
         }
         SmtpSettings email;
         try {
-            email = alertConfig.emailSettingsOrNull();
+            email = snapshot.emailSettingsOrNull();
         } catch (RuntimeException e) {
             // SMTP password unreadable under the current key: the webhook may still work.
             log.warn("AI digest: SMTP settings unreadable ({})", e.toString());
@@ -167,7 +168,7 @@ public class AiOpsDigestService {
         if (url == null && email == null) {
             return new Result(false, "ai.digest.noChannel");
         }
-        String facts = facts(locale);
+        String facts = facts(locale, config);
         String body = aiText(provider, locale, facts);
         String header = messages.getMessage("ai.digest.header", null, locale);
         String text = header + " · " + today + "\n" + body;
@@ -224,6 +225,10 @@ public class AiOpsDigestService {
 
     /** Compact, bounded facts: what the model may talk about, and what goes out on failure. */
     String facts(Locale locale) {
+        return facts(locale, alertConfig.load());
+    }
+
+    private String facts(Locale locale, AlertConfig config) {
         StringBuilder sb = new StringBuilder();
         // Counts and bounded lists only: Project.syncConfig and SyncTask.lastSyncResult are
         // large text columns, and findAll() dragged every one of them into a daily job.
@@ -279,7 +284,13 @@ public class AiOpsDigestService {
                     new Object[]{top}, locale)).append('\n');
         }
 
-        List<AlertState> open = alertStates.findByActiveTrueOrderByFirstSeenAtDesc();
+        List<AlertState> open = List.of();
+        if (config != null && config.isEnabled()) {
+            var enabled = config.enabledCategorySet();
+            open = alertStates.findByActiveTrueOrderByFirstSeenAtDesc().stream()
+                    .filter(a -> a.getCategory() != null && enabled.contains(a.getCategory()))
+                    .toList();
+        }
         sb.append(messages.getMessage("ai.digest.alerts",
                 new Object[]{open.size()}, locale)).append('\n');
         if (!open.isEmpty()) {
@@ -307,9 +318,9 @@ public class AiOpsDigestService {
         }
     }
 
-    private String safeWebhookUrl() {
+    private String safeWebhookUrl(AlertConfigService.Snapshot snapshot) {
         try {
-            return alertConfig.webhookUrlOrNull();
+            return snapshot.webhookUrlOrNull();
         } catch (IllegalStateException e) {
             // Key changed since the URL was saved; the email channel may still work.
             return null;

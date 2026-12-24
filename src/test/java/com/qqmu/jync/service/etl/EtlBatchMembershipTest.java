@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -96,6 +97,60 @@ class EtlBatchMembershipTest {
         assertThat(members).extracting(EtlTask::getCronExpression).containsOnlyNulls();
         assertThat(members).extracting(EtlTask::getTimeoutSeconds).containsOnly(30);
         verify(events).publishEvent(any(EtlBatchChangedEvent.class));
+    }
+
+    @Test
+    void createsOneMemberPerSelectedTableViewOrTable() {
+        stubConnections();
+        when(catalogService.listTables(1L)).thenReturn(
+                new ConnectionCatalogService.Tables("s", List.of("a"),
+                        List.of("v_sales")));
+        when(dialectFactory.forType(any(), any(), any())).thenReturn(new GenericSqlDialect());
+        when(batchRepository.save(any())).thenAnswer(invocation -> {
+            EtlBatch batch = invocation.getArgument(0);
+            batch.setId(5L);
+            return batch;
+        });
+        when(taskRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        int created = service.createWithTables(form(), List.of("v_sales", "a"),
+                AccessGuard.system());
+
+        assertThat(created).isEqualTo(2);
+        ArgumentCaptor<Iterable<EtlTask>> captor = ArgumentCaptor.forClass(Iterable.class);
+        verify(taskRepository).saveAll(captor.capture());
+        List<EtlTask> members = new ArrayList<>();
+        captor.getValue().forEach(members::add);
+        assertThat(members).extracting(EtlTask::getName).containsExactly("a", "v_sales");
+        assertThat(members).extracting(EtlTask::getSourceSql)
+                .containsExactly("select * from \"s\".\"a\"",
+                        "select * from \"s\".\"v_sales\"");
+    }
+
+    @Test
+    void addTablesCanAddAViewAndFallsBackToOverwriteWhenItHasNoPrimaryKey() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        stubConnections();
+        when(catalogService.listTables(1L)).thenReturn(
+                new ConnectionCatalogService.Tables("s", List.of("a"),
+                        List.of("v_sales")));
+        EtlTask existing = member(7L, 5L, "a");
+        existing.setName("a");
+        existing.setSourceSql("select * from a");
+        existing.setWriteMode(EtlWriteMode.UPSERT);
+        existing.setUpsertKeyColumns(null);
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        when(catalogService.primaryKeys(1L, List.of("v_sales")))
+                .thenReturn(Map.of("v_sales", List.of()));
+        when(dialectFactory.forType(any(), any(), any())).thenReturn(new GenericSqlDialect());
+        when(taskRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        EtlBatchService.AddedTables added = service.addTables(5L,
+                List.of("v_sales"), AccessGuard.system());
+
+        assertThat(added.count()).isEqualTo(1);
+        assertThat(added.overwriteTables()).containsExactly("v_sales");
     }
 
     @Test

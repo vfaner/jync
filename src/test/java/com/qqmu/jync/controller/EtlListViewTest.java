@@ -417,6 +417,35 @@ class EtlListViewTest {
     }
 
     @Test
+    void batchCardsShowEffectiveMemberConcurrency() throws Exception {
+        EtlBatch parallel = batch(5L, "parallel-batch");
+        parallel.setParallelism(4);
+        when(etlTaskService.connections()).thenReturn(List.of());
+        when(etlBatchService.countBatches(any(), any(), any())).thenReturn(1L);
+        when(etlBatchService.searchBatches(any(), any(), any(), any()))
+                .thenReturn(List.of(parallel));
+        when(etlBatchService.memberCounts(any())).thenReturn(Map.of(5L, 2L));
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlBatchService.globalBatchParallelism()).thenReturn(1);
+        when(etlBatchService.effectiveParallelism(parallel)).thenReturn(4, 1);
+
+        String page = mvc.perform(get("/etl?view=BATCHES")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(page).contains("并行 ×4");
+
+        parallel.setParallelism(null);
+        when(etlBatchService.searchBatches(any(), any(), any(), any()))
+                .thenReturn(List.of(parallel));
+        String sequential = mvc.perform(get("/etl?view=BATCHES")
+                        .locale(Locale.SIMPLIFIED_CHINESE).with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(sequential).contains("串行");
+    }
+
+    @Test
     void theSearchBoxFiltersTheVisibleTabAndKeepsTheQueryInLinks() throws Exception {
         EtlTaskListRow lone = row(9L, "nightly-orders", null, "orders");
         when(etlTaskService.countStandalone(eq("night"), any(), any())).thenReturn(1L);

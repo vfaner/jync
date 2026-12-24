@@ -1189,7 +1189,19 @@ public class SyncEngine {
         String schema = ctx.getTargetSchema();
         String schemaPart = schema == null || schema.isBlank()
                 ? "" : schema.toUpperCase(Locale.ROOT);
-        return ctx.projectId() + ":" + schemaPart + ":" + ctx.targetTableKey(targetTable);
+        // A verdict belongs to one concrete target endpoint, not just a project id: editing
+        // the target connection in place must not reuse a ten-minute-old shape verdict for
+        // the new database.
+        DatabaseConfig target = ctx.getTargetConfig();
+        String endpoint = target == null ? "none"
+                : target.getId() + "@"
+                        + (target.getUpdatedAt() == null ? "" : target.getUpdatedAt().toString())
+                        + "@" + String.valueOf(target.getHost())
+                        + ":" + String.valueOf(target.getPort())
+                        + "/" + String.valueOf(target.getDatabaseName())
+                        + "/" + Integer.toHexString(String.valueOf(target.getCustomUrl()).hashCode());
+        return ctx.projectId() + ":" + endpoint + ":" + schemaPart + ":"
+                + ctx.targetTableKey(targetTable);
     }
 
     /**

@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.springframework.stereotype.Service;
@@ -77,8 +78,9 @@ public class AutoSyncService {
         }
         List<String> known = config.getAutoSyncKnownTables();
         if (known == null) {
-            config.setAutoSyncKnownTables(new ArrayList<>(sourceTables));
-            persist(project, config);
+            List<String> snapshot = new ArrayList<>(sourceTables);
+            config.setAutoSyncKnownTables(new ArrayList<>(snapshot));
+            persist(project, config, fresh -> fresh.setAutoSyncKnownTables(new ArrayList<>(snapshot)));
             log.info("Project '{}': auto-sync enabled; snapshotted {} existing source table(s)",
                     project.getName(), sourceTables.size());
             return List.of();
@@ -131,11 +133,36 @@ public class AutoSyncService {
         if (added.isEmpty() && rejected.isEmpty()) {
             return List.of();
         }
+        List<String> addedCopy = List.copyOf(added);
+        List<String> rejectedCopy = List.copyOf(rejected);
         if (!added.isEmpty()) {
             config.getTables().addAll(added);
             known.addAll(added);
         }
-        persist(project, config);
+        persist(project, config, fresh -> {
+            if (!addedCopy.isEmpty()) {
+                java.util.Set<String> tables = fresh.getTables() == null
+                        ? new java.util.LinkedHashSet<>() : new java.util.LinkedHashSet<>(fresh.getTables());
+                for (String table : addedCopy) {
+                    addIfMissing(tables, table);
+                }
+                fresh.setTables(tables);
+                List<String> knownTables = fresh.getAutoSyncKnownTables() == null
+                        ? new ArrayList<>() : new ArrayList<>(fresh.getAutoSyncKnownTables());
+                for (String table : addedCopy) {
+                    addIfMissing(knownTables, table);
+                }
+                fresh.setAutoSyncKnownTables(knownTables);
+            }
+            if (!rejectedCopy.isEmpty()) {
+                List<String> ignored = fresh.getAutoSyncIgnoredTables() == null
+                        ? new ArrayList<>() : new ArrayList<>(fresh.getAutoSyncIgnoredTables());
+                for (String table : rejectedCopy) {
+                    addIfMissing(ignored, table);
+                }
+                fresh.setAutoSyncIgnoredTables(ignored);
+            }
+        });
         if (!added.isEmpty()) {
             String names = String.join(", ", added);
             log.info("Project '{}': auto-sync added {} new source table(s): {}",
@@ -167,7 +194,18 @@ public class AutoSyncService {
             config.getAutoSyncKnownTables().removeIf(t -> t != null
                     && upper.contains(t.toUpperCase(Locale.ROOT)));
         }
-        persist(project, config);
+        persist(project, config, fresh -> {
+            if (fresh.getTables() != null) {
+                java.util.Set<String> freshTables = new java.util.LinkedHashSet<>(fresh.getTables());
+                freshTables.removeIf(t -> t != null
+                        && upper.contains(t.toUpperCase(Locale.ROOT)));
+                fresh.setTables(freshTables);
+            }
+            if (fresh.getAutoSyncKnownTables() != null) {
+                fresh.getAutoSyncKnownTables().removeIf(t -> t != null
+                        && upper.contains(t.toUpperCase(Locale.ROOT)));
+            }
+        });
     }
 
     /** Records a candidate as permanently ignored (for example, a keyless table). */
@@ -180,17 +218,41 @@ public class AutoSyncService {
             return;
         }
         ignored.add(table);
-        persist(project, config);
+        persist(project, config, fresh -> {
+            List<String> freshIgnored = fresh.getAutoSyncIgnoredTables() == null
+                    ? new ArrayList<>() : new ArrayList<>(fresh.getAutoSyncIgnoredTables());
+            addIfMissing(freshIgnored, table);
+            fresh.setAutoSyncIgnoredTables(freshIgnored);
+        });
     }
 
-    private void persist(Project project, SyncConfig config) {
+    /**
+     * Persists only the auto-sync deltas into the freshest stored config, preserving fields
+     * an operator may have saved while this sync cycle was running (column rules, mappings…).
+     */
+    private void persist(Project project, SyncConfig config, Consumer<SyncConfig> delta) {
         try {
-            String json = objectMapper.writeValueAsString(config);
-            project.setSyncConfig(json);
-            // Save a freshly loaded row with only the config replaced: this cycle holds a
-            // snapshot taken before the operator may have saved a column rule, and saving
-            // the stale entity would silently roll that edit back.
             Project fresh = projects.findById(project.getId()).orElse(project);
+            SyncConfig target = config;
+            if (fresh != project && fresh.getSyncConfig() != null
+                    && !fresh.getSyncConfig().isBlank()) {
+                try {
+                    SyncConfig current = objectMapper.readValue(fresh.getSyncConfig(),
+                            SyncConfig.class);
+                    if (current != null) {
+                        delta.accept(current);
+                        target = current;
+                    } else {
+                        delta.accept(config);
+                    }
+                } catch (RuntimeException e) {
+                    delta.accept(config);
+                }
+            } else {
+                delta.accept(config);
+            }
+            String json = objectMapper.writeValueAsString(target);
+            project.setSyncConfig(json);
             fresh.setSyncConfig(json);
             projects.save(fresh);
         } catch (RuntimeException e) {
@@ -199,6 +261,18 @@ public class AutoSyncService {
             log.warn("Project '{}': could not persist the auto-sync table list: {}",
                     project.getName(), e.getMessage());
         }
+    }
+
+    private static void addIfMissing(java.util.Collection<String> values, String name) {
+        if (name == null) {
+            return;
+        }
+        for (String value : values) {
+            if (value != null && value.equalsIgnoreCase(name)) {
+                return;
+            }
+        }
+        values.add(name);
     }
 
     private static Set<String> upper(Collection<String> names) {

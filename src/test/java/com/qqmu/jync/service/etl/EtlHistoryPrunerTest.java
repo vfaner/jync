@@ -41,6 +41,17 @@ class EtlHistoryPrunerTest {
     }
 
     @Test
+    void oneStoreFailureDoesNotStopTheOtherPrune() {
+        when(runs.deleteExpired(any())).thenThrow(new RuntimeException("metadata busy"));
+        when(batches.deleteExpired(any())).thenReturn(2);
+
+        new EtlHistoryPruner(runs, batches, workflows, properties(180, 90)).prune();
+
+        verify(batches).deleteExpired(any());
+        verify(workflows).purgeRunsBefore(any(), isNull(), isNull());
+    }
+
+    @Test
     void zeroDisablesEachStoreIndependently() {
         new EtlHistoryPruner(runs, batches, workflows, properties(0, 0)).prune();
 

@@ -57,6 +57,9 @@ public class EtlTaskService {
     /** Optional so unit-built services keep their constructor; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.repository.EtlWorkflowNodeRepository workflowNodes;
+    /** Optional so unit-built services keep their constructor; Spring injects it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.qqmu.jync.repository.EtlBatchRepository batchRepository;
 
     public EtlTaskService(EtlTaskRepository taskRepository,
                           EtlRunRepository runRepository,
@@ -194,20 +197,40 @@ public class EtlTaskService {
             form.setResumeKeyColumn(null);
             form.setRangeCondition(null);
         }
-        validate(form);
 
         EtlTask entity;
         boolean extractionChanged = true;
         boolean preSqlChanged = false;
         EtlExecutionGuard.MutationLease extractionLease = null;
+        boolean member;
         if (form.getId() == null) {
+            validate(form);
             entity = new EtlTask();
             entity.setEnabled(false);
             entity.setOwnerUsername(actor.username());
+            member = false;
         } else {
             entity = taskRepository.findById(form.getId())
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
             actor.requireEditable(entity.getOwnerUsername());
+            member = entity.getBatchId() != null;
+            if (member && form.isDraft()) {
+                // A batch member may be saved as a draft (SQL or target still blank). It is
+                // kept out of enable/run until completed; every complete task still goes
+                // through the full extraction validation below. An enabled batch is refused
+                // so it cannot be turned into a batch whose every scheduled run is blocked.
+                if (batchRepository != null) {
+                    batchRepository.findById(entity.getBatchId())
+                            .filter(batch -> Boolean.TRUE.equals(batch.getEnabled()))
+                            .ifPresent(batch -> {
+                                throw new IllegalArgumentException(
+                                        "error.etl.batch.draftWhileEnabled");
+                            });
+                }
+                EtlTaskValidation.validateDraftMemberBasics(form);
+            } else {
+                validate(form);
+            }
             extractionChanged = extractionChanged(entity, form);
             preSqlChanged = !Objects.equals(trimToNull(entity.getPreSql()),
                     trimToNull(form.getPreSql()));
@@ -229,7 +252,6 @@ public class EtlTaskService {
         try {
         // Membership is set only by the batch service; a form must never move a task into or out
         // of a batch. A member's connections and schedule belong to the batch.
-        boolean member = entity.getBatchId() != null;
         if (!member && Boolean.TRUE.equals(entity.getEnabled())
                 && (form.getCronExpression() == null || form.getCronExpression().isBlank())) {
             // setEnabled refuses to enable without a cron; editing must not produce that state,
@@ -242,11 +264,12 @@ public class EtlTaskService {
                     || entity.getTargetKindOrDefault() != form.getTargetKindOrDefault()) {
                 throw new IllegalArgumentException("error.etl.batch.connectionsLocked");
             }
-            if (form.getTargetTable() != null) {
+            if (form.getTargetTable() != null && !form.getTargetTable().isBlank()) {
                 java.util.List<EtlTask> siblings = taskRepository
                         .findByBatchIdOrderByIdAsc(entity.getBatchId()).stream()
                         .filter(sibling -> !Objects.equals(sibling.getId(), entity.getId()))
-                        .filter(sibling -> sibling.getTargetTable() != null)
+                        .filter(sibling -> sibling.getTargetTable() != null
+                                && !sibling.getTargetTable().isBlank())
                         .toList();
                 boolean duplicate;
                 if (entity.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
@@ -326,12 +349,16 @@ public class EtlTaskService {
             entity.setSourceCollection(form.getSourceCollection().trim());
             entity.setSourceFilter(trimToNull(form.getSourceFilter()));
         } else {
-            entity.setSourceSql(form.getSourceSql() == null ? "" : form.getSourceSql().trim());
+            String sourceSql = trimToNull(form.getSourceSql());
+            entity.setSourceSql(sourceSql != null ? sourceSql
+                    : member ? EtlTask.DRAFT_PLACEHOLDER : "");
             // Switching back to a SQL source must not leave a Mongo collection behind.
             entity.setSourceCollection(null);
             entity.setSourceFilter(null);
         }
-        entity.setTargetTable(form.getTargetTable().trim());
+        String targetTable = trimToNull(form.getTargetTable());
+        entity.setTargetTable(targetTable != null ? targetTable
+                : member ? EtlTask.DRAFT_PLACEHOLDER : "");
         entity.setWriteMode(form.getWriteMode() == null
                 ? EtlWriteMode.OVERWRITE : form.getWriteMode());
         entity.setRangeCondition(trimToNull(form.getRangeCondition()));
@@ -471,7 +498,11 @@ public class EtlTaskService {
             // Register before queueing, not inside the worker: the list reads "running" from
             // the guard the moment submit succeeds, so a queued run must already have a handle
             // for the cancel button to reach. (The worker may wait behind two long runs.)
-            Long batchId = batchIdOf(id);
+            EtlTask queuedTask = taskRepository.findById(id).orElse(null);
+            if (queuedTask != null && queuedTask.isDraft()) {
+                throw new IllegalArgumentException("error.etl.batch.memberDraft");
+            }
+            Long batchId = queuedTask == null ? null : queuedTask.getBatchId();
             control = runControl.registerTask(id, batchId);
             // A shared row from submit time makes the queued run visible (and cancelable)
             // on other nodes before a worker picks it up.
@@ -518,11 +549,6 @@ public class EtlTaskService {
             guard.release(id);
             throw e;
         }
-    }
-
-    /** The batch a queued member belongs to, or null for a standalone task. */
-    private Long batchIdOf(Long taskId) {
-        return taskRepository.findById(taskId).map(EtlTask::getBatchId).orElse(null);
     }
 
     private boolean batchCanceled(EtlTask task, String batchRunId) {
@@ -660,6 +686,11 @@ public class EtlTaskService {
                 // on another node after this run was picked but before its user poll ran.
                 result = EtlRunResult.canceled(0, 0,
                         control.isCancelled() ? control.cancelReason() : "error.etl.cancelled");
+            } else if (task.isDraft()) {
+                // Last-resort guard for a member that became a draft after queueing or was
+                // started through a path that predates submit's check.
+                result = EtlRunResult.failure(0, 0, EtlRunResult.Side.PROGRAM,
+                        "error.etl.batch.memberDraft");
             } else {
                 progressStore.startTask(id, task.getBatchId(), trigger, batchRunId, startedAt,
                         control.runToken());
@@ -877,7 +908,7 @@ public class EtlTaskService {
                 || !Objects.equals(trimToNull(before.getSourceFilter()), trimToNull(after.getSourceFilter()))
                 // The definitions decide what the query asks for just as much as the SQL does.
                 || !Objects.equals(trimToNull(before.getVariables()), trimToNull(after.getVariables()))
-                || !Objects.equals(trim(before.getTargetTable()), trim(after.getTargetTable()))
+                || !Objects.equals(trimToNull(before.getTargetTable()), trimToNull(after.getTargetTable()))
                 || before.getWriteModeOrDefault() != after.getWriteModeOrDefault()
                 || !Objects.equals(trim(before.getRangeCondition()), trim(after.getRangeCondition()))
                 || !Objects.equals(trim(before.getResumeKeyColumn()), trim(after.getResumeKeyColumn()))

@@ -1453,12 +1453,12 @@ public class EtlWorkflowNodeActions {
             if (alertConfig == null) {
                 throw new IllegalStateException("error.etl.workflow.notify.channel");
             }
-            url = alertConfig.webhookUrlOrNull();
+            AlertConfigService.Snapshot snapshot = alertConfig.snapshot();
+            url = snapshot.webhookUrlOrNull();
             if (url == null) {
                 throw new IllegalStateException("error.etl.workflow.notify.channel");
             }
-            AlertConfig config = alertConfig.load();
-            configured = config.getFormat();
+            configured = snapshot.config().getFormat();
         }
         format = notifyFormat(node.getNotifyFormat(), custom, configured);
         // Use the per-call verdict: lastDelivery() is a JVM-wide slot shared with ordinary

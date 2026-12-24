@@ -1628,10 +1628,10 @@
     apply();
   }
 
-  /* 批次的表选择器：源连接选好后读一次它的表清单，渲染成 name="tables" 的复选框。
-     新建页跟着源下拉走；编辑页的源已锁定，由 data-source-id 提供。批次内已有的
-     目标表禁用并标注，避免两个 OVERWRITE 成员互相覆盖（服务端还会再拒绝一次）。
-     读取失败只提示，不拦表单 —— 至少不会让整页不可用。 */
+  /* 批次的表/视图选择器：源连接选好后读一次清单，在弹窗里渲染成 name="tables" 的复选框。
+     新建页跟着源下拉走；编辑页的源已锁定，由 data-source-id 提供。批次内已有的目标表禁用
+     并标注；视图带类型标记。上千个对象时只渲染前 200 个匹配项，其余可筛选或“加载更多”，
+     已勾选状态在筛选/换页后保留。读取失败只提示，不拦表单。 */
 
   function bindBatchTablePicker(root) {
     var list = root.querySelector('[data-role="batch-table-list"]');
@@ -1639,15 +1639,33 @@
     var toolbar = root.querySelector('[data-role="batch-table-toolbar"]');
     var filter = root.querySelector('[data-role="batch-table-filter"]');
     var selectAll = root.querySelector('[data-role="batch-select-all"]');
+    var typeTabs = root.querySelectorAll('[data-role="batch-table-type-tab"]');
+    var countEl = root.querySelector('[data-role="batch-table-count"]');
+    var hiddenInputs = root.querySelector('[data-role="batch-table-selected-inputs"]');
+    var summary = document.querySelector('[data-role="batch-table-summary"]');
     var sourceSelect = document.getElementById('sourceDbId');
     if (!list || !status) { return; }
 
     var base = (root.getAttribute('data-base') || '').replace(/\/$/, '');
     var fixedSource = root.getAttribute('data-source-id') || '';
-    var selected = split(root.getAttribute('data-selected'));
     var existing = split(root.getAttribute('data-existing'));
-    var hint = (status.textContent || '').trim();
-    var cache = {};   // 源 id → 表名数组
+    var selectedMap = {};
+    split(root.getAttribute('data-selected')).forEach(function (name) {
+      selectedMap[name] = true;
+    });
+    var cache = {};   // 源 id → [{name, type}] 数组
+    var currentObjects = [];
+    var activeType = 'ALL';
+    var limit = 200;
+    var RENDER_LIMIT = 200;
+    var modal = root.closest('.modal');
+    var baseline = copyMap(selectedMap);
+
+    function copyMap(source) {
+      var copy = {};
+      Object.keys(source).forEach(function (key) { copy[key] = true; });
+      return copy;
+    }
 
     function split(value) {
       return String(value || '').split(',').map(function (item) {
@@ -1661,86 +1679,248 @@
       return fixedSource || (sourceSelect ? sourceSelect.value : '');
     }
 
-    function render(tables) {
+    function selectedCount() {
+      return Object.keys(selectedMap).length;
+    }
+
+    function syncHiddenInputs() {
+      if (!hiddenInputs) { return; }
+      hiddenInputs.innerHTML = '';
+      Object.keys(selectedMap).forEach(function (name) {
+        var input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'tables';
+        input.value = name;
+        hiddenInputs.appendChild(input);
+      });
+    }
+
+    function updateSummary() {
+      var count = selectedCount();
+      if (summary) {
+        summary.textContent = count
+            ? t('etl.batch.selectedCount').replace('{0}', String(count))
+            : t('etl.batch.noneSelected');
+      }
+      var confirm = modal ? modal.querySelector('[data-role="batch-table-confirm"]') : null;
+      if (confirm) { confirm.disabled = count === 0; }
+      var submit = modal ? modal.querySelector('.modal-actions button[type="submit"]') : null;
+      if (submit) { submit.disabled = count === 0; }
+      syncHiddenInputs();
+    }
+
+    function objectsOf(payload) {
+      if (payload && Array.isArray(payload.objects) && payload.objects.length) {
+        return payload.objects.map(function (item) {
+          return { name: String(item.name), type: String(item.type || 'TABLE') };
+        });
+      }
+      // 旧响应或测试替身只有 tables：按普通表处理。
+      return ((payload && payload.tables) || []).map(function (name) {
+        return { name: String(name), type: 'TABLE' };
+      });
+    }
+
+    function filteredObjects() {
+      var tokens = filter
+          ? String(filter.value || '').toLowerCase().split(/\s+/).filter(Boolean)
+          : [];
+      return currentObjects.filter(function (item) {
+        if (activeType !== 'ALL' && item.type !== activeType) { return false; }
+        var name = item.name.toLowerCase();
+        return tokens.every(function (token) { return name.indexOf(token) >= 0; });
+      });
+    }
+
+    function updateCount(shown) {
+      if (!countEl) { return; }
+      countEl.textContent = t('etl.batch.objectCount').replace('{0}', String(shown));
+    }
+
+    function renderList() {
       list.innerHTML = '';
-      if (!tables.length) {
+      if (!currentObjects.length) {
         list.textContent = t('etl.batch.noTables');
         toolbar.hidden = true;
+        updateCount(0);
+        updateSummary();
         return;
       }
-      tables.forEach(function (name) {
+      toolbar.hidden = false;
+      var matches = filteredObjects();
+      updateCount(matches.length);
+      if (!matches.length) {
+        list.textContent = t('etl.batch.noMatch');
+        updateSummary();
+        return;
+      }
+      var slice = matches.slice(0, limit);
+      var fragment = document.createDocumentFragment();
+      slice.forEach(function (item) {
+        var name = item.name;
+        var isView = item.type === 'VIEW';
         var label = document.createElement('label');
         label.className = 'batch-table-option';
         label.setAttribute('data-name', String(name).toLowerCase());
+        if (isView) { label.title = t('etl.batch.viewNote'); }
         var box = document.createElement('input');
         box.type = 'checkbox';
-        box.name = 'tables';
         box.value = name;
-        box.checked = selected.indexOf(name) >= 0;
+        box.checked = !!selectedMap[name];
         if (existing.indexOf(name) >= 0) {
           box.disabled = true;
           label.classList.add('is-disabled');
         }
+        box.addEventListener('change', function () {
+          if (box.checked) {
+            selectedMap[name] = true;
+          } else {
+            delete selectedMap[name];
+          }
+          updateSummary();
+        });
         label.appendChild(box);
         var caption = document.createElement('span');
         caption.textContent = name;
         label.appendChild(caption);
+        if (isView) {
+          var viewBadge = document.createElement('span');
+          viewBadge.className = 'chip small';
+          viewBadge.textContent = t('etl.batch.viewBadge');
+          label.appendChild(viewBadge);
+        }
         if (existing.indexOf(name) >= 0) {
           var note = document.createElement('span');
           note.className = 'small muted';
           note.textContent = t('etl.batch.existingTables');
           label.appendChild(note);
         }
-        list.appendChild(label);
+        fragment.appendChild(label);
       });
-      toolbar.hidden = false;
-      applyFilter();
-    }
-
-    function applyFilter() {
-      if (!filter) { return; }
-      var tokens = String(filter.value || '').toLowerCase().split(/\s+/).filter(Boolean);
-      list.querySelectorAll('.batch-table-option').forEach(function (label) {
-        var name = label.getAttribute('data-name') || '';
-        var match = tokens.every(function (token) { return name.indexOf(token) >= 0; });
-        label.hidden = !match;
-      });
+      list.appendChild(fragment);
+      if (matches.length > slice.length) {
+        var more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'btn btn-ghost btn-sm';
+        more.style.marginTop = '6px';
+        more.textContent = t('etl.batch.showMore').replace('{0}', String(matches.length - slice.length));
+        more.addEventListener('click', function () {
+          limit += RENDER_LIMIT;
+          renderList();
+        });
+        list.appendChild(more);
+      }
+      updateSummary();
     }
 
     function load(id) {
       list.innerHTML = '';
       toolbar.hidden = true;
-      if (!id) { say(hint); return; }
-      if (cache[id]) { render(cache[id]); say(''); return; }
+      if (!id) {
+        currentObjects = [];
+        updateCount(0);
+        say(t('etl.batch.selectSourceFirst'));
+        updateSummary();
+        return;
+      }
+      if (cache[id]) {
+        currentObjects = cache[id];
+        limit = RENDER_LIMIT;
+        renderList();
+        say('');
+        return;
+      }
+      currentObjects = [];
+      updateCount(0);
       say(t('etl.batch.tablesLoading'));
       getJson(base + '/' + encodeURIComponent(id) + '/tables').then(function (payload) {
         // 源在请求返回前又换了：这份清单已经和下拉框对不上，丢弃。
         if (sourceId() !== id) { return; }
-        if (!payload || !payload.success) { say(t('etl.batch.tablesFailed')); return; }
-        cache[id] = payload.tables || [];
-        render(cache[id]);
+        if (!payload || !payload.success) {
+          updateCount(0);
+          say(t('etl.batch.tablesFailed'));
+          return;
+        }
+        cache[id] = objectsOf(payload);
+        currentObjects = cache[id];
+        limit = RENDER_LIMIT;
+        renderList();
         say('');
       }).catch(function () {
-        if (sourceId() === id) { say(t('etl.batch.tablesFailed')); }
+        if (sourceId() === id) {
+          updateCount(0);
+          say(t('etl.batch.tablesFailed'));
+        }
       });
     }
 
     if (filter) {
-      filter.addEventListener('input', applyFilter);
+      filter.addEventListener('input', function () {
+        limit = RENDER_LIMIT;
+        renderList();
+      });
+      filter.addEventListener('keydown', function (event) {
+        // Enter in the search box must not submit the surrounding create/add form.
+        if (event.key === 'Enter') { event.preventDefault(); }
+      });
     }
+
+    typeTabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        activeType = tab.getAttribute('data-type') || 'ALL';
+        typeTabs.forEach(function (other) {
+          other.classList.toggle('is-active', other === tab);
+        });
+        limit = RENDER_LIMIT;
+        renderList();
+      });
+    });
 
     if (selectAll) {
       selectAll.addEventListener('click', function () {
-        list.querySelectorAll('input[name="tables"]').forEach(function (box) {
-          if (!box.disabled && !box.closest('.batch-table-option').hidden) { box.checked = true; }
+        filteredObjects().forEach(function (item) {
+          if (existing.indexOf(item.name) < 0) {
+            selectedMap[item.name] = true;
+          }
         });
+        renderList();
       });
     }
 
     if (!fixedSource && sourceSelect) {
-      sourceSelect.addEventListener('change', function () { load(sourceSelect.value); });
+      sourceSelect.addEventListener('change', function () {
+        // 换源后旧源勾选项不再属于本表单，清空避免提交不存在的对象名。
+        selectedMap = {};
+        baseline = copyMap(selectedMap);
+        if (filter) { filter.value = ''; }
+        limit = RENDER_LIMIT;
+        updateSummary();
+        load(sourceSelect.value);
+      });
+    }
+    // 打开时记录基线；取消/关闭恢复，确认（新建页）提交当前选择。
+    document.querySelectorAll('[data-open-modal="batch-table-picker-modal"]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        baseline = copyMap(selectedMap);
+      });
+    });
+    var confirmBtn = modal ? modal.querySelector('[data-role="batch-table-confirm"]') : null;
+    if (confirmBtn) {
+      confirmBtn.addEventListener('click', function () {
+        baseline = copyMap(selectedMap);
+        if (setModalOpen) { setModalOpen(modal.id, false); }
+      });
+    }
+    if (modal) {
+      modal.addEventListener('jync:modal-closed', function () {
+        selectedMap = copyMap(baseline);
+        updateSummary();
+        if (currentObjects.length) { renderList(); }
+      });
     }
     if (sourceId()) { load(sourceId()); }
+    else if (!fixedSource) { say(t('etl.batch.selectSourceFirst')); }
+    updateSummary();
   }
 
   /* ─── ETL 任务编辑：预检局部刷新，不整页重载、不改变滚动位置 ─── */

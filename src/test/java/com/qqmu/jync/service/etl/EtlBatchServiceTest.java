@@ -4,9 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -330,7 +330,8 @@ class EtlBatchServiceTest {
         verify(checkpointStore).clear(8L);
         verify(taskRepository).save(first);
         verify(taskRepository).save(second);
-        verify(events, times(2)).publishEvent(any(EtlTaskChangedEvent.class));
+        // Bulk mode must not wake the scheduler/workflow listeners once per member.
+        verify(events, never()).publishEvent(any(EtlTaskChangedEvent.class));
     }
 
     @Test
@@ -1081,6 +1082,244 @@ class EtlBatchServiceTest {
         verify(taskRepository, never()).saveAll(any());
     }
 
+    @Test
+    void addCustomMemberSavesAnIncompleteTaskAsMarkedDraft() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of());
+        when(taskRepository.save(any())).thenAnswer(invocation -> {
+            EtlTask saved = invocation.getArgument(0);
+            saved.setId(11L);
+            return saved;
+        });
+        EtlTask form = new EtlTask();
+        form.setName("custom draft");
+
+        EtlTask saved = service.addCustomMember(5L, form, AccessGuard.system());
+
+        assertThat(saved.getId()).isEqualTo(11L);
+        assertThat(saved.getBatchId()).isEqualTo(5L);
+        assertThat(saved.getSourceDbId()).isEqualTo(1L);
+        assertThat(saved.getTargetDbId()).isEqualTo(2L);
+        assertThat(saved.getSourceSql()).isEqualTo(EtlTask.DRAFT_PLACEHOLDER);
+        assertThat(saved.getTargetTable()).isEqualTo(EtlTask.DRAFT_PLACEHOLDER);
+        assertThat(saved.isDraft()).isTrue();
+        assertThat(saved.getEnabled()).isFalse();
+        assertThat(saved.getOwnerUsername()).isEqualTo(batch.getOwnerUsername());
+        verify(events).publishEvent(any(EtlTaskChangedEvent.class));
+        verify(events).publishEvent(any(EtlBatchChangedEvent.class));
+    }
+
+    @Test
+    void addCustomMemberAcceptsBlankTargetDraftsWithoutDuplicateTargetNoise() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTask existing = member(7L, 5L);
+        existing.setName("draft one");
+        existing.setSourceSql("");
+        existing.setTargetTable("");
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        EtlTask form = new EtlTask();
+        form.setName("draft two");
+        form.setSourceSql(" ");
+
+        EtlTask saved = service.addCustomMember(5L, form, AccessGuard.system());
+
+        assertThat(saved.getName()).isEqualTo("draft two");
+        assertThat(saved.isDraft()).isTrue();
+    }
+
+    @Test
+    void addCustomMemberRejectsACompleteTaskWritingAnExistingTarget() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        stubConnections();
+        EtlTask existing = member(7L, 5L);
+        existing.setName("orders");
+        existing.setTargetTable("orders");
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(existing));
+        EtlTask form = new EtlTask();
+        form.setName("orders-custom");
+        form.setSourceSql("select * from src");
+        form.setTargetTable("orders");
+        form.setWriteMode(EtlWriteMode.OVERWRITE);
+
+        assertThatThrownBy(() -> service.addCustomMember(5L, form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.duplicateTarget");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void copyTaskIntoBatchCopiesAStandaloneTaskWithoutMovingIt() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        stubConnections();
+        EtlTask standalone = new EtlTask();
+        standalone.setId(7L);
+        standalone.setName("orders");
+        standalone.setSourceDbId(1L);
+        standalone.setTargetDbId(2L);
+        standalone.setTargetKind(EtlTargetKind.JDBC);
+        standalone.setSourceSql("select * from orders");
+        standalone.setTargetTable("orders_copy");
+        standalone.setWriteMode(EtlWriteMode.UPSERT);
+        standalone.setUpsertKeyColumns("id");
+        standalone.setCronExpression("0 0 3 * * *");
+        standalone.setEnabled(true);
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(standalone));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of());
+        when(taskRepository.save(any())).thenAnswer(invocation -> {
+            EtlTask saved = invocation.getArgument(0);
+            saved.setId(11L);
+            return saved;
+        });
+
+        EtlTask copy = service.copyTaskIntoBatch(5L, 7L, AccessGuard.system());
+
+        assertThat(copy.getId()).isEqualTo(11L);
+        assertThat(copy.getBatchId()).isEqualTo(5L);
+        assertThat(copy.getName()).isEqualTo("orders");
+        assertThat(copy.getSourceSql()).isEqualTo("select * from orders");
+        assertThat(copy.getTargetTable()).isEqualTo("orders_copy");
+        assertThat(copy.getUpsertKeyColumns()).isEqualTo("id");
+        assertThat(copy.getEnabled()).isFalse();
+        assertThat(copy.getCronExpression()).isNull();
+        assertThat(standalone.getBatchId()).isNull();
+        assertThat(standalone.getEnabled()).isTrue();
+        verify(events).publishEvent(any(EtlTaskChangedEvent.class));
+        verify(events).publishEvent(any(EtlBatchChangedEvent.class));
+    }
+
+    @Test
+    void addCustomMemberRefusesADraftOnAnEnabledBatch() {
+        EtlBatch batch = batch(5L);
+        batch.setEnabled(true);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of());
+        when(taskRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        EtlTask form = new EtlTask();
+        form.setName("draft while enabled");
+
+        assertThatThrownBy(() -> service.addCustomMember(5L, form, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.draftWhileEnabled");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void copyableTasksOffersOnlyTasksTheActorCanEdit() {
+        EtlBatch batch = batch(5L);
+        batch.setOwnerUsername("alice");
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTaskRepository.CopyOption mine = mock(EtlTaskRepository.CopyOption.class);
+        when(mine.getName()).thenReturn("mine");
+        when(mine.getOwnerUsername()).thenReturn("alice");
+        EtlTaskRepository.CopyOption legacyMine = mock(EtlTaskRepository.CopyOption.class);
+        when(legacyMine.getName()).thenReturn("legacy mine");
+        when(legacyMine.getOwnerUsername()).thenReturn("alice");
+        EtlTaskRepository.CopyOption other = mock(EtlTaskRepository.CopyOption.class);
+        when(other.getName()).thenReturn("other");
+        when(other.getOwnerUsername()).thenReturn("bob");
+        when(taskRepository.findStandaloneCopyOptionsWithoutKind(1L, 2L))
+                .thenReturn(List.of(legacyMine, other));
+        when(taskRepository.findStandaloneCopyOptionsByKind(1L, 2L, EtlTargetKind.JDBC))
+                .thenReturn(List.of(mine));
+
+        List<EtlTaskRepository.CopyOption> options =
+                service.copyableTasks(5L,
+                        AccessGuard.of("alice", com.qqmu.jync.model.UserRole.OPS));
+
+        assertThat(options).extracting(EtlTaskRepository.CopyOption::getName)
+                .containsExactly("legacy mine", "mine");
+    }
+
+    @Test
+    void copyTaskIntoBatchRefusesTaskFromAnotherConnectionPair() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTask standalone = new EtlTask();
+        standalone.setId(7L);
+        standalone.setName("orders");
+        standalone.setSourceDbId(1L);
+        standalone.setTargetDbId(3L);
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(standalone));
+
+        assertThatThrownBy(() -> service.copyTaskIntoBatch(5L, 7L, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.copy.connections");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void copyTaskIntoBatchRefusesABatchMemberInsteadOfStandaloneTask() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTask member = member(7L, 9L);
+        when(taskRepository.findById(7L)).thenReturn(Optional.of(member));
+
+        assertThatThrownBy(() -> service.copyTaskIntoBatch(5L, 7L, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.etl.batch.copy.member");
+        verify(taskRepository, never()).save(any());
+    }
+
+    @Test
+    void precheckMembersReportsDraftsAndChecksCompleteMembers() {
+        EtlBatch batch = batch(5L);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTask draft = member(7L, 5L);
+        draft.setName("draft");
+        draft.setSourceSql("");
+        draft.setTargetTable("");
+        EtlTask complete = member(8L, 5L);
+        complete.setName("orders");
+        complete.setSourceSql("select * from orders");
+        complete.setTargetTable("orders");
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(draft, complete));
+        EtlPrecheckService precheck = mock(EtlPrecheckService.class);
+        ReflectionTestUtils.setField(service, "precheckService", precheck);
+        EtlPrecheckResult passed = new EtlPrecheckResult(List.of(
+                new EtlPrecheckResult.Check(EtlPrecheckResult.Level.OK,
+                        "etl.precheck.source.ok", "1")), List.of());
+        when(precheck.check(eq(complete), any())).thenReturn(passed);
+
+        List<EtlBatchService.MemberPrecheck> results =
+                service.precheckMembers(5L, AccessGuard.system());
+
+        assertThat(results).hasSize(2);
+        assertThat(results.get(0).result().checks())
+                .extracting(EtlPrecheckResult.Check::code)
+                .containsExactly("etl.precheck.draft");
+        assertThat(results.get(1).result()).isSameAs(passed);
+        verify(precheck, never()).check(eq(draft), any());
+    }
+
+    @Test
+    void draftMembersBlockEnablingAndSubmittingABatch() {
+        EtlBatch batch = batch(5L);
+        batch.setEnabled(false);
+        when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
+        EtlTask draft = member(7L, 5L);
+        draft.setName("draft member");
+        draft.setSourceSql("");
+        draft.setTargetTable("");
+        when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(List.of(draft));
+
+        assertThatThrownBy(() -> service.setEnabled(5L, true, AccessGuard.system()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.batch.memberDraft")
+                .hasMessageContaining("draft member");
+
+        when(batchRepository.existsById(5L)).thenReturn(true);
+        assertThatThrownBy(() -> service.submit(5L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("error.etl.batch.memberDraft")
+                .hasMessageContaining("draft member");
+        assertThat(guard.isRunning("batch:5")).isFalse();
+    }
+
     private void stubCatalog(String... tables) {
         when(catalogService.listTables(1L))
                 .thenReturn(new com.qqmu.jync.service.metadata.ConnectionCatalogService.Tables(
@@ -1124,6 +1363,9 @@ class EtlBatchServiceTest {
         EtlTask task = new EtlTask();
         task.setId(id);
         task.setBatchId(batchId);
+        task.setName("t" + id);
+        task.setSourceSql("select 1");
+        task.setTargetTable("t" + id);
         return task;
     }
 }

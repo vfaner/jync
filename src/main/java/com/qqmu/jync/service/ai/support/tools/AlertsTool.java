@@ -63,9 +63,26 @@ public class AlertsTool implements ReadOnlyTool {
     }
 
     public Object execute(JsonNode args, ToolContext ctx) {
+        com.qqmu.jync.model.AlertConfig config = alertConfigs == null
+                ? null : alertConfigs.snapshot().config();
+        List<AlertState> activeStates;
+        if (config != null && !config.isEnabled()) {
+            // Alerting is switched off: stale active rows (especially event markers kept for
+            // dedupe) are not "open alerts" the operator should see.
+            activeStates = List.of();
+        } else {
+            activeStates = states.findByActiveTrueOrderByFirstSeenAtDesc();
+            if (config != null) {
+                Set<com.qqmu.jync.model.AlertCategory> enabled = config.enabledCategorySet();
+                activeStates = activeStates.stream()
+                        .filter(s -> s.getCategory() != null
+                                && enabled.contains(s.getCategory()))
+                        .toList();
+            }
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         int total = 0;
-        for (AlertState state : states.findByActiveTrueOrderByFirstSeenAtDesc()) {
+        for (AlertState state : activeStates) {
             total++;
             if (rows.size() >= MAX_ROWS) {
                 continue;
@@ -80,13 +97,12 @@ public class AlertsTool implements ReadOnlyTool {
             row.put("notifiedAt", instant(state.getLastNotifiedAt()));
             rows.add(row);
         }
-        if (alertConfigs == null) {
+        if (config == null) {
             return rows;
         }
         // The active list alone cannot answer "why did nobody get notified": the channels
         // are configuration, and a misconfigured SMTP host or an empty webhook looks exactly
         // like a quiet system. Recipients are counted, never quoted.
-        com.qqmu.jync.model.AlertConfig config = alertConfigs.load();
         Map<String, Object> channels = new LinkedHashMap<>();
         channels.put("alertsEnabled", config.isEnabled());
         channels.put("webhookConfigured", config.getWebhookUrl() != null

@@ -87,7 +87,11 @@ class EtlBatchDetailViewTest {
         run.setParallelism(2);
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
-        when(etlBatchService.members(5L)).thenReturn(List.of(member));
+        when(etlBatchService.memberRows(5L)).thenReturn(List.of(
+                new com.qqmu.jync.repository.EtlBatchMemberRow(7L, "orders", "orders",
+                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE,
+                        member.getLastRunTime(), member.getLastRunSuccess(),
+                        member.getLastRunResult(), "s")));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         EtlProgress progress = new EtlProgress();
         progress.setProgressKey("batch:5");
@@ -128,6 +132,8 @@ class EtlBatchDetailViewTest {
                 .contains("etlBatchId=5")
                 .contains("批次覆盖：3 个并行成员")
                 .contains("最近运行实际使用 2")
+                .contains("当前生效：最多 3 个成员并发")
+                .contains("/etl/batches/5/precheck")
                 .doesNotContain("PARTIAL members=2");
     }
 
@@ -140,7 +146,7 @@ class EtlBatchDetailViewTest {
         batch.setSourceDbId(1L);
         batch.setTargetDbId(2L);
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
-        when(etlBatchService.members(5L)).thenReturn(List.of());
+        when(etlBatchService.memberRows(5L)).thenReturn(List.of());
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         when(etlBatchService.recentRuns(5L)).thenReturn(List.of());
         when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of());
@@ -189,7 +195,11 @@ class EtlBatchDetailViewTest {
         items.setStartedAt(Instant.now().minusSeconds(1));
         items.setHeartbeatAt(Instant.now());
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
-        when(etlBatchService.members(5L)).thenReturn(List.of(first, second));
+        when(etlBatchService.memberRows(5L)).thenReturn(List.of(
+                new com.qqmu.jync.repository.EtlBatchMemberRow(7L, "orders", "orders",
+                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, "s"),
+                new com.qqmu.jync.repository.EtlBatchMemberRow(8L, "items", "items",
+                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, "s")));
         when(etlBatchService.isRunning(5L)).thenReturn(true);
         when(etlBatchService.recentRuns(5L)).thenReturn(List.of());
         when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of());

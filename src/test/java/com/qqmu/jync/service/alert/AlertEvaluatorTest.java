@@ -53,6 +53,7 @@ class AlertEvaluatorTest {
     @Mock private MessageSource messages;
 
     private AlertConfig config;
+    private AlertConfigService.Snapshot snapshot;
     private AlertEvaluator evaluator;
 
     @BeforeEach
@@ -63,9 +64,12 @@ class AlertEvaluatorTest {
         config.setFormat(AlertWebhookFormat.WE_COM);
         config.setCooldownMinutes(30);
         config.setCategories("SYNC_FAILURE,POLL_STUCK,DATA_DRIFT");
-        lenient().when(configService.load()).thenReturn(config);
-        lenient().when(configService.webhookUrlOrNull()).thenReturn("https://hook.example/x");
-        lenient().when(configService.emailSettingsOrNull()).thenReturn(null);
+        snapshot = org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        lenient().when(configService.snapshot()).thenReturn(snapshot);
+        lenient().when(snapshot.config()).thenReturn(config);
+        lenient().when(snapshot.webhookUrlOrNull()).thenReturn("https://hook.example/x");
+        lenient().when(snapshot.webhookSignSecretOrNull()).thenReturn(null);
+        lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
         lenient().when(messages.getMessage(anyString(), any(), any(Locale.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(stateRepository.findAll()).thenReturn(new ArrayList<>());
@@ -346,7 +350,7 @@ class AlertEvaluatorTest {
 
     @Test
     void nothingIsSentWithoutAUrl() {
-        when(configService.webhookUrlOrNull()).thenReturn(null);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
 
         evaluator.evaluate();
 
@@ -445,8 +449,8 @@ class AlertEvaluatorTest {
 
     @Test
     void anEmailOnlyDeploymentAnnouncesWithoutAWebhook() {
-        when(configService.webhookUrlOrNull()).thenReturn(null);
-        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
+        when(snapshot.emailSettingsOrNull()).thenReturn(EMAIL);
         when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
         when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
                 AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
@@ -460,7 +464,7 @@ class AlertEvaluatorTest {
 
     @Test
     void bothChannelsReceiveTheSameAnnouncement() {
-        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        when(snapshot.emailSettingsOrNull()).thenReturn(EMAIL);
         when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
         when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
                 AlertCategory.SYNC_FAILURE, 1L, "EVENTS")).thenReturn(Optional.empty());
@@ -474,7 +478,7 @@ class AlertEvaluatorTest {
     /** A secret stored under a foreign crypto key disables just that channel, not both. */
     @Test
     void anUnreadableEmailSecretDoesNotSilenceTheWebhook() {
-        when(configService.emailSettingsOrNull())
+        when(snapshot.emailSettingsOrNull())
                 .thenThrow(new IllegalStateException("stored password cannot be decrypted"));
         when(collector.collect(any())).thenReturn(List.of(event(AlertCategory.SYNC_FAILURE)));
         when(stateRepository.findByCategoryAndProjectIdAndObjectKey(
@@ -488,8 +492,8 @@ class AlertEvaluatorTest {
 
     @Test
     void withNoChannelAtAllTheRoundStaysQuiet() {
-        when(configService.webhookUrlOrNull()).thenReturn(null);
-        when(configService.emailSettingsOrNull()).thenReturn(null);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
+        when(snapshot.emailSettingsOrNull()).thenReturn(null);
 
         evaluator.evaluate();
 
@@ -500,7 +504,7 @@ class AlertEvaluatorTest {
 
     @Test
     void aRecoveryAlsoReachesTheEmailChannel() {
-        when(configService.emailSettingsOrNull()).thenReturn(EMAIL);
+        when(snapshot.emailSettingsOrNull()).thenReturn(EMAIL);
         AlertState active = state(AlertCategory.SYNC_FAILURE, true, NOW.minusSeconds(60));
         when(collector.collect(any())).thenReturn(List.of());
         when(stateRepository.findAll()).thenReturn(List.of(active));

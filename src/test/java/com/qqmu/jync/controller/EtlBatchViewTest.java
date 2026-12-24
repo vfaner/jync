@@ -36,6 +36,7 @@ import com.qqmu.jync.model.EtlBatch;
 import com.qqmu.jync.model.EtlTask;
 import com.qqmu.jync.model.EtlWriteMode;
 import com.qqmu.jync.model.UserRole;
+import com.qqmu.jync.repository.EtlTaskRepository;
 import com.qqmu.jync.service.auth.SyncUserDetails;
 import com.qqmu.jync.service.etl.EtlBatchService;
 import com.qqmu.jync.service.etl.EtlBatchTableException;
@@ -162,10 +163,27 @@ class EtlBatchViewTest {
         EtlBatch batch = batch(5L);
         EtlTask member = member(7L, "orders");
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
-        when(etlBatchService.members(5L)).thenReturn(List.of(member));
+        when(etlBatchService.memberRows(5L)).thenReturn(List.of(row(7L, "orders")));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         when(etlTaskService.connections()).thenReturn(List.of(source(1L), target(2L)));
         when(etlTaskService.isRunning(7L)).thenReturn(false);
+        when(etlBatchService.copyableTasks(eq(5L), any())).thenReturn(List.of(
+                new EtlTaskRepository.CopyOption() {
+                    @Override
+                    public Long getId() {
+                        return 9L;
+                    }
+
+                    @Override
+                    public String getName() {
+                        return "standalone-orders";
+                    }
+
+                    @Override
+                    public String getOwnerUsername() {
+                        return "admin";
+                    }
+                }));
 
         String page = mvc.perform(get("/etl/batches/5/edit").with(asAdmin()))
                 .andExpect(status().isOk())
@@ -177,11 +195,23 @@ class EtlBatchViewTest {
                 .contains("/etl/batches/5/add-tables")
                 .contains("/etl/batches/5/members/7/remove")
                 .contains("/etl/batches/5/write-mode")
+                .contains("etl-batch-edit-cols")
+                .contains("etl-batch-edit-side")
+                .contains("etl-batch-edit-members")
+                .contains("/etl/batches/5/members/custom")
+                .contains("/etl/batches/5/members/copy")
+                .contains("/etl/batches/5/precheck")
+                .contains("batch-table-picker-modal")
+                .contains("batch-custom-task-modal")
+                .contains("batch-copy-task-modal")
+                .contains("standalone-orders")
+                .contains("name=\"taskId\"")
                 .contains("batch-clone-modal")
+                .doesNotContain("id=\"custom-sql\"")
                 .contains("orders");
-        // Editing a member and saving stays on the task edit page, not a list page.
+        // Editing a member from the batch returns to the batch edit page after Save/Back.
         assertThat(page).contains("/etl/7/edit?returnTo=")
-                .contains("returnTo=/etl/7/edit");
+                .contains("returnTo=/etl/batches/5/edit");
         // 批量设置默认是覆盖：主键列先隐藏，选中主键更新后再由 app.js 显示。
         assertThat(openingTag(page, "data-role=\"batch-upsert-group\"")).contains("hidden");
     }
@@ -253,6 +283,84 @@ class EtlBatchViewTest {
                 .andExpect(redirectedUrl("/etl/batches/5/edit"))
                 .andExpect(flash().attribute("message",
                         "msg.etl.batch.tables.addedOverwrite:audit"));
+    }
+
+    @Test
+    void addingACustomMemberRedirectsAndFlashesTheDraftKey() throws Exception {
+        EtlTask draft = new EtlTask();
+        draft.setId(11L);
+        draft.setName("custom draft");
+        draft.setSourceSql("");
+        draft.setTargetTable("");
+        when(etlBatchService.addCustomMember(eq(5L), any(), any())).thenReturn(draft);
+
+        mvc.perform(post("/etl/batches/5/members/custom").with(asAdmin()).with(csrf())
+                        .param("name", "custom draft"))
+                .andExpect(redirectedUrl(
+                        "/etl/11/edit?returnTo=/etl/batches/5/edit"))
+                .andExpect(flash().attribute("message", "msg.etl.batch.member.draftSaved"));
+
+        verify(etlBatchService).addCustomMember(eq(5L),
+                org.mockito.ArgumentMatchers.argThat(form -> "custom draft".equals(form.getName())),
+                any());
+    }
+
+    @Test
+    void copyingAStandaloneTaskRedirectsAndFlashes() throws Exception {
+        EtlTask copy = new EtlTask();
+        copy.setId(11L);
+        when(etlBatchService.copyTaskIntoBatch(eq(5L), eq(7L), any())).thenReturn(copy);
+
+        mvc.perform(post("/etl/batches/5/members/copy").with(asAdmin()).with(csrf())
+                        .param("taskId", "7"))
+                .andExpect(redirectedUrl("/etl/batches/5/edit"))
+                .andExpect(flash().attribute("message", "msg.etl.batch.member.copied"));
+    }
+
+    @Test
+    void precheckPostsResultsAndRedirectsToEdit() throws Exception {
+        when(etlBatchService.precheckMembers(eq(5L), any())).thenReturn(List.of());
+
+        mvc.perform(post("/etl/batches/5/precheck").with(asAdmin()).with(csrf()))
+                .andExpect(redirectedUrl("/etl/batches/5/edit"))
+                .andExpect(flash().attributeExists("batchPrechecks"));
+    }
+
+    @Test
+    void theEditFormRendersBatchPrecheckFindings() throws Exception {
+        EtlBatch batch = batch(5L);
+        when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
+        when(etlBatchService.memberRows(5L)).thenReturn(List.of(row(7L, "orders")));
+        when(etlBatchService.isRunning(5L)).thenReturn(false);
+        when(etlBatchService.copyableTasks(eq(5L), any())).thenReturn(List.of());
+        when(etlTaskService.connections()).thenReturn(List.of(source(1L), target(2L)));
+        when(etlTaskService.isRunning(7L)).thenReturn(false);
+        com.qqmu.jync.service.etl.EtlPrecheckResult draftResult =
+                new com.qqmu.jync.service.etl.EtlPrecheckResult(List.of(
+                        new com.qqmu.jync.service.etl.EtlPrecheckResult.Check(
+                                com.qqmu.jync.service.etl.EtlPrecheckResult.Level.ERROR,
+                                "etl.precheck.draft", null)), List.of());
+        com.qqmu.jync.service.etl.EtlPrecheckResult okResult =
+                new com.qqmu.jync.service.etl.EtlPrecheckResult(List.of(
+                        new com.qqmu.jync.service.etl.EtlPrecheckResult.Check(
+                                com.qqmu.jync.service.etl.EtlPrecheckResult.Level.OK,
+                                "etl.precheck.source.ok", "2")), List.of());
+
+        String page = mvc.perform(get("/etl/batches/5/edit")
+                        .locale(java.util.Locale.SIMPLIFIED_CHINESE)
+                        .flashAttr("batchPrechecks", List.of(
+                                new EtlBatchService.MemberPrecheck(7L, "orders", draftResult, null),
+                                new EtlBatchService.MemberPrecheck(8L, "items", okResult, null)))
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("batch-precheck-modal")
+                .contains("modal open")
+                .contains("批次预检")
+                .contains("该成员尚未补全")
+                .contains("预检通过")
+                .contains("预检存在错误");
     }
 
     @Test
@@ -391,6 +499,11 @@ class EtlBatchViewTest {
         batch.setTargetDbId(2L);
         batch.setCronExpression("0 0 3 * * *");
         return batch;
+    }
+
+    private static com.qqmu.jync.repository.EtlBatchMemberRow row(Long id, String targetTable) {
+        return new com.qqmu.jync.repository.EtlBatchMemberRow(id, targetTable, targetTable,
+                EtlWriteMode.OVERWRITE, null, null, null, "s");
     }
 
     private static EtlTask member(Long id, String targetTable) {

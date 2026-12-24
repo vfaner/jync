@@ -100,8 +100,8 @@
                             <th:block th:if="${r.lastSentAt != null}">
                                 <div class="small" th:text="${row.lastSentText}">time</div>
                                 <span class="badge"
-                                      th:classappend="${r.lastResult == 'ai.report.sent'} ? 'badge-ok' : 'badge-danger'"
-                                      th:text="${r.lastResult == 'ai.report.sent'} ? #{ai.report.sent} : ${#messages.msgOrNull(r.lastResult) ?: r.lastResult}">sent</span>
+                                      th:classappend="${r.lastResult == 'ai.report.sent'} ? 'badge-ok' : (${r.lastResult == 'ai.report.partial'} ? 'badge-warn' : 'badge-danger')"
+                                      th:text="${r.lastResult == 'ai.report.sent'} ? #{ai.report.sent} : (${r.lastResult == 'ai.report.partial'} ? #{ai.report.partial} : (${#messages.msgOrNull(r.lastResult) ?: r.lastResult}))">sent</span>
                             </th:block>
                         </td>
                         <td>

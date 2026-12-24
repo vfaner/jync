@@ -13,6 +13,8 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -179,6 +181,29 @@ class AutoSyncServiceTest {
 
         assertThat(config.getTables()).doesNotContain("NEW");
         assertThat(config.getAutoSyncKnownTables()).doesNotContain("NEW");
+    }
+
+    @Test
+    void persistenceMergesOnlyAutoSyncDeltasIntoTheFreshConfig() {
+        config.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+        Project fresh = new Project();
+        fresh.setId(1L);
+        fresh.setName("proj");
+        fresh.setSyncConfig("fresh-json");
+        SyncConfig freshConfig = new SyncConfig();
+        freshConfig.setObjectSelectionExplicit(true);
+        freshConfig.setTables(new LinkedHashSet<>(List.of("KEEP")));
+        freshConfig.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+        freshConfig.setTableNameMapping(Map.of("src", "dst"));
+        when(projects.findById(1L)).thenReturn(Optional.of(fresh));
+        when(mapper.readValue("fresh-json", SyncConfig.class)).thenReturn(freshConfig);
+
+        List<String> added = service.reconcile(project, config, List.of("KEEP", "NEW"));
+
+        assertThat(added).containsExactly("NEW");
+        assertThat(freshConfig.getTables()).contains("KEEP", "NEW");
+        assertThat(freshConfig.getTableNameMapping()).containsEntry("src", "dst");
+        verify(projects).save(fresh);
     }
 
     @Test

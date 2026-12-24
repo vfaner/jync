@@ -22,7 +22,7 @@
         </div>
     </div>
 
-    <div style="max-width:1080px">
+    <div th:style="${batch.id != null} ? 'max-width:none' : 'max-width:1080px'">
         <!--/* 服务端错误可能是「i18n key:附加上下文」（如无主键的表名），整串取不到译文时
                按冒号拆出 key 前缀再翻译，与 layout 的横幅规则一致。 */-->
         <div class="alert alert-danger" th:if="${error != null}"
@@ -39,6 +39,8 @@
                       th:text="|: ${errorDetail}|"></span>
             </div>
         </div>
+
+        <th:block th:replace="~{fragments/etl-batch-precheck :: modal}"/>
 
         <th:block th:if="${batch.id == null}">
             <form method="post" th:action="@{/etl/batches/create}">
@@ -151,7 +153,7 @@
                                 <label for="parallelism" th:text="#{etl.batch.parallelism}">Parallel members</label>
                                 <input type="number" class="input" id="parallelism" name="parallelism"
                                        min="1" max="8" th:value="${batch.parallelism}">
-                                <div class="help" th:text="#{etl.batch.parallelism.hint}">Blank follows the global setting; 1 keeps sequential order, 2..8 runs members in parallel.</div>
+                                <div class="help" th:text="#{etl.batch.parallelism.hint(${globalBatchParallelism})}">Blank follows the global default; 1 is sequential, 2–8 is concurrent members, bounded by the connection pool.</div>
                             </div>
                         </div>
 
@@ -184,7 +186,19 @@
                             </div>
                         </div>
 
-                        <div th:replace="~{::batch-table-picker}"></div>
+                        <div class="field">
+                            <label th:text="#{etl.batch.pickTables}">Choose tables or views</label>
+                            <div class="btn-row">
+                                <button type="button" class="btn btn-ghost btn-sm"
+                                        data-open-modal="batch-table-picker-modal">
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
+                                    <span th:text="#{etl.batch.chooseObjects}">Choose tables/views</span>
+                                </button>
+                                <span class="small muted" data-role="batch-table-summary"
+                                      th:text="${#lists.isEmpty(selectedTables)} ? #{etl.batch.noneSelected} : #{etl.batch.selectedCount(${#lists.size(selectedTables)})}">0 selected</span>
+                            </div>
+                            <div class="help" th:text="#{etl.batch.tablesHint}">Ticked tables/views become tasks using select * by default.</div>
+                        </div>
                     </div>
                 </div>
 
@@ -195,222 +209,306 @@
                     </button>
                     <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
                 </div>
+                <th:block th:replace="~{::batch-table-picker(false)}"/>
             </form>
         </th:block>
 
         <th:block th:if="${batch.id != null}">
-            <form method="post" th:action="@{/etl/batches/save}">
-                <input type="hidden" name="id" th:value="${batch.id}">
-                <input type="hidden" name="returnTo" th:value="${returnTo}">
-                <input type="hidden" name="sourceDbId" th:value="${batch.sourceDbId}">
-                <input type="hidden" name="targetDbId" th:value="${batch.targetDbId}">
-                <input type="hidden" name="targetKind" th:value="${batch.targetKindOrDefault.name()}">
+            <div class="etl-batch-edit-cols" th:classappend="${#lists.isEmpty(members)} ? 'is-single' : ''">
+                <div class="etl-batch-edit-main">
+                <form method="post" th:action="@{/etl/batches/save}">
+                    <input type="hidden" name="id" th:value="${batch.id}">
+                    <input type="hidden" name="returnTo" th:value="${returnTo}">
+                    <input type="hidden" name="sourceDbId" th:value="${batch.sourceDbId}">
+                    <input type="hidden" name="targetDbId" th:value="${batch.targetDbId}">
+                    <input type="hidden" name="targetKind" th:value="${batch.targetKindOrDefault.name()}">
 
+                    <div class="card">
+                        <div class="card-head">
+                            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#gear'"/></svg>
+                                <span th:text="#{etl.batch.title}">ETL batches</span></h2>
+                        </div>
+                        <div class="card-body">
+                            <div class="grid-2">
+                                <div class="field">
+                                    <label for="name" th:text="#{etl.batch.name}">Batch name</label>
+                                    <input type="text" class="input" id="name" name="name"
+                                           maxlength="128" required th:value="${batch.name}">
+                                </div>
+                                <div class="field">
+                                    <label for="description" th:text="#{etl.description}">Description</label>
+                                    <input type="text" class="input" id="description" name="description"
+                                           maxlength="512" th:value="${batch.description}">
+                                </div>
+                            </div>
+
+                            <div class="grid-2">
+                                <div class="field">
+                                    <label th:text="#{etl.batch.source}">Source connection</label>
+                                    <div class="input" th:text="${connectionNames.get(batch.sourceDbId)} ?: '—'">—</div>
+                                    <div class="help" th:text="#{etl.batch.lockedHint}">Source and target cannot change after the batch is created.</div>
+                                </div>
+                                <div class="field">
+                                    <label th:text="#{etl.batch.target}">Target connection</label>
+                                    <div class="input"
+                                         th:text="${batch.targetKindOrDefault.name() == 'KAFKA'
+                                                  ? (kafkaTargetNames.get(batch.targetDbId) ?: '—')
+                                                  : (connectionNames.get(batch.targetDbId) ?: '—')}">—</div>
+                                </div>
+                            </div>
+
+                            <div class="grid-2">
+                                <div class="field">
+                                    <div class="label-row">
+                                        <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
+                                        <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
+                                                data-open-modal="etl-cron-help-modal">
+                                            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
+                                            <span th:text="#{etl.cron.help.button}">Cron examples</span>
+                                        </button>
+                                    </div>
+                                    <input type="text" class="input" id="cronExpression" name="cronExpression"
+                                           maxlength="128" placeholder="0 0 2 * * *" th:value="${batch.cronExpression}">
+                                    <div class="help" th:text="#{etl.batch.cron.hint}">The batch runs its tables sequentially at this schedule; member tasks have no schedule of their own.</div>
+                                </div>
+                                <div class="field">
+                                    <label for="timeoutSeconds" th:text="#{etl.timeout}">Query timeout (seconds)</label>
+                                    <input type="number" class="input" id="timeoutSeconds" name="timeoutSeconds"
+                                           min="0" th:value="${batch.timeoutSeconds}">
+                                    <div class="help" th:text="#{etl.timeout.hint}">Blank or 0 means no limit.</div>
+                                </div>
+                                <div class="field">
+                                    <label for="parallelism" th:text="#{etl.batch.parallelism}">Parallel members</label>
+                                    <input type="number" class="input" id="parallelism" name="parallelism"
+                                           min="1" max="8" th:value="${batch.parallelism}">
+                                    <div class="help" th:text="#{etl.batch.parallelism.hint(${globalBatchParallelism})}">Blank follows the global default; 1 is sequential, 2–8 is concurrent members, bounded by the connection pool.</div>
+                                </div>
+                            </div>
+
+                            <div class="btn-row">
+                                <button type="submit" class="btn btn-primary">
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
+                                    <span th:text="#{common.save}">Save</span>
+                                </button>
+                                <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
+                            </div>
+                        </div>
+                    </div>
+                </form>
+                    <div class="etl-batch-edit-members">
                 <div class="card">
                     <div class="card-head">
-                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#gear'"/></svg>
-                            <span th:text="#{etl.batch.title}">ETL batches</span></h2>
-                    </div>
-                    <div class="card-body">
-                        <div class="grid-2">
-                            <div class="field">
-                                <label for="name" th:text="#{etl.batch.name}">Batch name</label>
-                                <input type="text" class="input" id="name" name="name"
-                                       maxlength="128" required th:value="${batch.name}">
-                            </div>
-                            <div class="field">
-                                <label for="description" th:text="#{etl.description}">Description</label>
-                                <input type="text" class="input" id="description" name="description"
-                                       maxlength="512" th:value="${batch.description}">
-                            </div>
-                        </div>
-
-                        <div class="grid-2">
-                            <div class="field">
-                                <label th:text="#{etl.batch.source}">Source connection</label>
-                                <div class="input" th:text="${connectionNames.get(batch.sourceDbId)} ?: '—'">—</div>
-                                <div class="help" th:text="#{etl.batch.lockedHint}">Source and target cannot change after the batch is created.</div>
-                            </div>
-                            <div class="field">
-                                <label th:text="#{etl.batch.target}">Target connection</label>
-                                <div class="input"
-                                     th:text="${batch.targetKindOrDefault.name() == 'KAFKA'
-                                              ? (kafkaTargetNames.get(batch.targetDbId) ?: '—')
-                                              : (connectionNames.get(batch.targetDbId) ?: '—')}">—</div>
-                            </div>
-                        </div>
-
-                        <div class="grid-2">
-                            <div class="field">
-                                <div class="label-row">
-                                    <label for="cronExpression" th:text="#{etl.cron}">Cron expression</label>
-                                    <button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px"
-                                            data-open-modal="etl-cron-help-modal">
-                                        <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#question-circle'"/></svg>
-                                        <span th:text="#{etl.cron.help.button}">Cron examples</span>
-                                    </button>
-                                </div>
-                                <input type="text" class="input" id="cronExpression" name="cronExpression"
-                                       maxlength="128" placeholder="0 0 2 * * *" th:value="${batch.cronExpression}">
-                                <div class="help" th:text="#{etl.batch.cron.hint}">The batch runs its tables sequentially at this schedule; member tasks have no schedule of their own.</div>
-                            </div>
-                            <div class="field">
-                                <label for="timeoutSeconds" th:text="#{etl.timeout}">Query timeout (seconds)</label>
-                                <input type="number" class="input" id="timeoutSeconds" name="timeoutSeconds"
-                                       min="0" th:value="${batch.timeoutSeconds}">
-                                <div class="help" th:text="#{etl.timeout.hint}">Blank or 0 means no limit.</div>
-                            </div>
-                            <div class="field">
-                                <label for="parallelism" th:text="#{etl.batch.parallelism}">Parallel members</label>
-                                <input type="number" class="input" id="parallelism" name="parallelism"
-                                       min="1" max="8" th:value="${batch.parallelism}">
-                                <div class="help" th:text="#{etl.batch.parallelism.hint}">Blank follows the global setting; 1 keeps sequential order, 2..8 runs members in parallel.</div>
-                            </div>
-                        </div>
-
-                        <div class="btn-row">
-                            <button type="submit" class="btn btn-primary">
-                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
-                                <span th:text="#{common.save}">Save</span>
+                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
+                            <span th:text="#{etl.batch.members}">Tables</span>
+                            <span class="badge badge-mute" th:text="#{etl.batch.memberCount(${#lists.size(members)})}">0 tables</span></h2>
+                        <div class="btn-row" style="margin:0">
+                            <form method="post" style="display:inline"
+                                  th:if="${!#lists.isEmpty(members)}"
+                                  th:action="@{/etl/batches/{id}/precheck(id=${batch.id})}">
+                                <button type="submit" class="btn btn-ghost btn-sm">
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
+                                    <span th:text="#{etl.batch.precheck.run}">Precheck members</span>
+                                </button>
+                            </form>
+                            <button type="button" class="btn btn-ghost btn-sm"
+                                    data-open-modal="batch-table-picker-modal">
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
+                                <span th:text="#{etl.batch.addTables}">Add tables/views</span>
                             </button>
-                            <a class="btn btn-ghost" th:href="${backTo != null ? backTo : '/etl'}" th:text="#{common.cancel}">Cancel</a>
+                            <button type="button" class="btn btn-ghost btn-sm"
+                                    data-open-modal="batch-custom-task-modal">
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#code-square'"/></svg>
+                                <span th:text="#{etl.batch.custom.title}">New custom task</span>
+                            </button>
+                            <button type="button" class="btn btn-ghost btn-sm"
+                                    data-open-modal="batch-copy-task-modal">
+                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#list-check'"/></svg>
+                                <span th:text="#{etl.batch.copyTask.title}">Copy task</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="card-body tight">
+                        <div th:if="${#lists.isEmpty(members)}" class="empty">
+                            <h3 th:text="#{etl.batch.noMembers}">No tables in this batch yet.</h3>
+                            <p th:text="#{etl.batch.noMembersHint}">Use the buttons above to add tables/views, create a custom task, or copy a standalone task.</p>
+                        </div>
+                        <div th:unless="${#lists.isEmpty(members)}" class="tbl-wrap">
+                            <table class="tbl">
+                                <thead>
+                                <tr>
+                                    <th th:text="#{common.name}">Name</th>
+                                    <th th:text="#{etl.targetTable}">Target table</th>
+                                    <th th:text="#{etl.writeMode}">Write mode</th>
+                                    <th th:text="#{etl.lastRun}">Last run</th>
+                                    <th class="num" th:text="#{common.actions}">Actions</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                <tr th:each="member : ${members}">
+                                    <td>
+                                        <div class="truncate" style="font-weight:600" th:title="${member.name}"
+                                             th:text="${member.name}">table</div>
+                                        <span class="badge badge-warn" th:if="${member.draft}"
+                                              th:text="#{etl.batch.draft}">Draft</span>
+                                    </td>
+                                    <td class="small mono">
+                                        <span th:unless="${member.draft}" th:text="${member.targetTable}">target</span>
+                                        <span th:if="${member.draft}" class="muted">—</span>
+                                    </td>
+                                    <td>
+                                        <span class="chip" th:text="#{${'etl.mode.' + member.writeModeOrDefault.name()}}">Overwrite</span>
+                                    </td>
+                                    <td>
+                                        <div class="small muted nowrap"
+                                             th:text="${member.lastRunTime != null}
+                                                      ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
+                                                      : #{common.never}">Never</div>
+                                        <span th:replace="~{fragments/etl-result :: badge(${member.lastRunResult}, ${member.lastRunSuccess})}"></span>
+                                    </td>
+                                    <td>
+                                        <div class="btn-row" style="justify-content:flex-end">
+                                            <form method="post" style="display:inline"
+                                                  th:action="@{/etl/{id}/run(id=${member.id})}">
+                                                <button type="submit" class="btn-icon is-ok"
+                                                        th:disabled="${memberRunning[member.id] or member.draft}"
+                                                        th:title="${member.draft} ? #{etl.batch.memberDraft} : #{etl.runNow}">
+                                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
+                                                </button>
+                                            </form>
+                                            <a class="btn-icon"
+                                               th:href="@{/etl/{id}/edit(id=${member.id}, returnTo=${'/etl/batches/' + batch.id + '/edit'})}"
+                                               th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
+                                            <form method="post" style="display:inline"
+                                                  th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
+                                                  th:attr="data-confirm=#{etl.batch.removeMember}">
+                                                <input type="hidden" name="returnTo" th:value="${returnTo}">
+                                                <button type="submit" class="btn-icon is-danger"
+                                                        th:disabled="${memberRunning[member.id]}"
+                                                        th:title="#{etl.batch.removeMember}">
+                                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
+                                                </button>
+                                            </form>
+                                        </div>
+                                    </td>
+                                </tr>
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
-            </form>
-
-            <div class="card" style="margin-top:16px">
-                <div class="card-head">
-                    <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#table'"/></svg>
-                        <span th:text="#{etl.batch.members}">Tables</span>
-                        <span class="badge badge-mute" th:text="#{etl.batch.memberCount(${#lists.size(members)})}">0 tables</span></h2>
+                    </div>
                 </div>
-                <div class="card-body tight">
-                    <div th:if="${#lists.isEmpty(members)}" class="empty">
-                        <h3 th:text="#{etl.batch.noMembers}">No tables in this batch yet.</h3>
-                        <p th:text="#{etl.batch.noMembersHint}">Add tables from the source connection below.</p>
-                    </div>
-                    <div th:unless="${#lists.isEmpty(members)}" class="tbl-wrap">
-                        <table class="tbl">
-                            <thead>
-                            <tr>
-                                <th th:text="#{common.name}">Name</th>
-                                <th th:text="#{etl.targetTable}">Target table</th>
-                                <th th:text="#{etl.writeMode}">Write mode</th>
-                                <th th:text="#{etl.lastRun}">Last run</th>
-                                <th class="num" th:text="#{common.actions}">Actions</th>
-                            </tr>
-                            </thead>
-                            <tbody>
-                            <tr th:each="member : ${members}">
-                                <td>
-                                    <div class="truncate" style="font-weight:600" th:title="${member.name}"
-                                         th:text="${member.name}">table</div>
-                                </td>
-                                <td class="small mono" th:text="${member.targetTable}">target</td>
-                                <td>
-                                    <span class="chip" th:text="#{${'etl.mode.' + member.writeModeOrDefault.name()}}">Overwrite</span>
-                                </td>
-                                <td>
-                                    <div class="small muted nowrap"
-                                         th:text="${member.lastRunTime != null}
-                                                  ? ${#temporals.format(member.lastRunTime, 'yyyy-MM-dd HH:mm:ss')}
-                                                  : #{common.never}">Never</div>
-                                    <span th:replace="~{fragments/etl-result :: badge(${member.lastRunResult}, ${member.lastRunSuccess})}"></span>
-                                </td>
-                                <td>
-                                    <div class="btn-row" style="justify-content:flex-end">
-                                        <form method="post" style="display:inline"
-                                              th:action="@{/etl/{id}/run(id=${member.id})}">
-                                            <button type="submit" class="btn-icon is-ok"
-                                                    th:disabled="${memberRunning[member.id]}"
-                                                    th:title="#{etl.runNow}">
-                                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#play-fill'"/></svg>
-                                            </button>
-                                        </form>
-                                        <a class="btn-icon"
-                                           th:href="@{/etl/{id}/edit(id=${member.id}, returnTo=${'/etl/' + member.id + '/edit'})}"
-                                           th:title="#{common.edit}"><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#pencil'"/></svg></a>
-                                        <form method="post" style="display:inline"
-                                              th:action="@{/etl/batches/{id}/members/{taskId}/remove(id=${batch.id}, taskId=${member.id})}"
-                                              th:attr="data-confirm=#{etl.batch.removeMember}">
-                                            <input type="hidden" name="returnTo" th:value="${returnTo}">
-                                            <button type="submit" class="btn-icon is-danger"
-                                                    th:disabled="${memberRunning[member.id]}"
-                                                    th:title="#{etl.batch.removeMember}">
-                                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#trash'"/></svg>
-                                            </button>
-                                        </form>
+                <div class="etl-batch-edit-side" th:if="${!#lists.isEmpty(members)}">
+                <form method="post" th:action="@{/etl/batches/{id}/write-mode(id=${batch.id})}">
+                    <div class="card">
+                        <div class="card-head">
+                            <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
+                                <span th:text="#{etl.batch.bulkMode}">Set write mode for all tables</span></h2>
+                        </div>
+                        <div class="card-body">
+                            <div class="grid-2">
+                                <div class="field">
+                                    <label for="bulk-mode" th:text="#{etl.writeMode}">Write mode</label>
+                                    <select class="select" id="bulk-mode" name="mode"
+                                            style="max-width:100%" data-role="batch-write-mode">
+                                        <option value="OVERWRITE"
+                                                th:if="${batch.targetKindOrDefault.name() != 'KAFKA' and !batchIotdbTarget}"
+                                                th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
+                                        <option value="APPEND" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
+                                                th:text="#{etl.mode.APPEND}">Append</option>
+                                        <option value="UPSERT" th:if="${!batchIotdbTarget and !batchTdengineTarget}"
+                                                th:text="#{etl.mode.UPSERT}">Upsert by key</option>
+                                    </select>
+                                </div>
+                                <div class="field" data-role="batch-upsert-group" hidden>
+                                    <label for="bulk-keys" th:text="#{etl.batch.bulkModeKeys}">Key columns</label>
+                                    <input class="input" id="bulk-keys" name="upsertKeys"
+                                           maxlength="512" placeholder="id" autocomplete="off">
+                                    <div class="help" th:text="#{etl.batch.bulkModeKeysHint}">
+                                        Empty uses each table's primary key.
                                     </div>
-                                </td>
-                            </tr>
-                            </tbody>
-                        </table>
+                                </div>
+                            </div>
+                            <p class="help small muted" th:text="#{etl.batch.bulkModeHint}">
+                                Applies to every table task in the batch; range overwrite needs a per-table range and is set on each member.
+                            </p>
+                            <div class="btn-row">
+                                <button type="submit" class="btn btn-primary btn-sm">
+                                    <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
+                                    <span th:text="#{etl.batch.bulkModeSubmit}">Apply</span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
+                </form>
                 </div>
             </div>
 
-            <form method="post" th:action="@{/etl/batches/{id}/write-mode(id=${batch.id})}"
-                  style="margin-top:16px" th:if="${!#lists.isEmpty(members)}">
-                <div class="card">
-                    <div class="card-head">
-                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#toggles'"/></svg>
-                            <span th:text="#{etl.batch.bulkMode}">Set write mode for all tables</span></h2>
+            <div class="modal" id="batch-custom-task-modal" aria-hidden="true" role="dialog" aria-modal="true">
+                <div class="modal-mask" data-close-modal="batch-custom-task-modal"></div>
+                <form method="post" th:action="@{/etl/batches/{id}/members/custom(id=${batch.id})}"
+                      class="modal-dialog" style="max-width:480px;text-align:left">
+                    <button type="button" class="modal-close" data-close-modal="batch-custom-task-modal"
+                            th:aria-label="#{common.close}">×</button>
+                    <div class="modal-head">
+                        <h3 th:text="#{etl.batch.custom.title}">New custom task</h3>
+                        <p th:text="#{etl.batch.custom.hint}">Complete SQL and target in the task edit page.</p>
                     </div>
-                    <div class="card-body">
-                        <div class="grid-2">
-                            <div class="field">
-                                <label for="bulk-mode" th:text="#{etl.writeMode}">Write mode</label>
-                                <select class="select" id="bulk-mode" name="mode"
-                                        style="max-width:320px" data-role="batch-write-mode">
-                                    <option value="OVERWRITE"
-                                            th:if="${batch.targetKindOrDefault.name() != 'KAFKA' and !batchIotdbTarget}"
-                                            th:text="#{etl.mode.OVERWRITE}">Overwrite</option>
-                                    <option value="APPEND" th:if="${batch.targetKindOrDefault.name() != 'KAFKA'}"
-                                            th:text="#{etl.mode.APPEND}">Append</option>
-                                    <option value="UPSERT" th:if="${!batchIotdbTarget and !batchTdengineTarget}"
-                                            th:text="#{etl.mode.UPSERT}">Upsert by key</option>
-                                </select>
-                            </div>
-                            <div class="field" data-role="batch-upsert-group" hidden>
-                                <label for="bulk-keys" th:text="#{etl.batch.bulkModeKeys}">Key columns</label>
-                                <input class="input" id="bulk-keys" name="upsertKeys"
-                                       maxlength="512" placeholder="id" autocomplete="off">
-                                <div class="help" th:text="#{etl.batch.bulkModeKeysHint}">
-                                    Empty uses each table's primary key.
-                                </div>
-                            </div>
-                        </div>
-                        <p class="help small muted" th:text="#{etl.batch.bulkModeHint}">
-                            Applies to every table task in the batch; range overwrite needs a per-table range and is set on each member.
-                        </p>
-                        <div class="btn-row">
-                            <button type="submit" class="btn btn-primary btn-sm">
-                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-lg'"/></svg>
-                                <span th:text="#{etl.batch.bulkModeSubmit}">Apply</span>
-                            </button>
+                    <div class="field">
+                        <label for="custom-name" th:text="#{common.name}">Name</label>
+                        <input type="text" class="input" id="custom-name" name="name"
+                               maxlength="128" required autocomplete="off">
+                        <div class="help" th:text="#{etl.batch.custom.nameHint}">
+                            The task opens on its edit page with this batch's locked connections.
                         </div>
                     </div>
-                </div>
-            </form>
+                    <div class="modal-actions">
+                        <button type="button" class="btn btn-ghost btn-sm"
+                                data-close-modal="batch-custom-task-modal" th:text="#{common.cancel}">Cancel</button>
+                        <button type="submit" class="btn btn-primary btn-sm"
+                                th:text="#{etl.batch.custom.submit}">Create and edit</button>
+                    </div>
+                </form>
+            </div>
 
-            <form method="post" th:action="@{/etl/batches/{id}/add-tables(id=${batch.id})}"
-                  style="margin-top:16px">
-                <div class="card">
-                    <div class="card-head">
-                        <h2><svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
-                            <span th:text="#{etl.batch.addTables}">Add tables</span></h2>
+            <div class="modal" id="batch-copy-task-modal" aria-hidden="true" role="dialog" aria-modal="true">
+                <div class="modal-mask" data-close-modal="batch-copy-task-modal"></div>
+                <form method="post" th:action="@{/etl/batches/{id}/members/copy(id=${batch.id})}"
+                      class="modal-dialog" style="max-width:560px;text-align:left">
+                    <button type="button" class="modal-close" data-close-modal="batch-copy-task-modal"
+                            th:aria-label="#{common.close}">×</button>
+                    <div class="modal-head">
+                        <h3 th:text="#{etl.batch.copyTask.title}">Copy a standalone task</h3>
+                        <p th:text="#{etl.batch.copyTask.hint}">
+                            Copies its SQL and settings into a disabled member; the standalone task is unchanged.
+                        </p>
                     </div>
-                    <div class="card-body">
-                        <div th:replace="~{::batch-table-picker}"></div>
-                        <div class="btn-row">
-                            <button type="submit" class="btn btn-primary">
-                                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#plus-lg'"/></svg>
-                                <span th:text="#{etl.batch.addTables}">Add tables</span>
-                            </button>
+                    <div th:if="${#lists.isEmpty(copyableTasks)}" class="small muted"
+                         th:text="#{etl.batch.copyTask.none}">
+                        No matching standalone tasks (same source and target) are available.
+                    </div>
+                    <th:block th:unless="${#lists.isEmpty(copyableTasks)}">
+                        <div class="field">
+                            <label for="copy-task" th:text="#{etl.batch.copyTask.pick}">Standalone task</label>
+                            <select class="select" id="copy-task" name="taskId" required>
+                                <option value="" th:text="#{project.selectDatabase}">-- select --</option>
+                                <option th:each="option : ${copyableTasks}" th:value="${option.id}"
+                                        th:text="${option.name}">task</option>
+                            </select>
                         </div>
+                    </th:block>
+                    <div class="modal-actions">
+                        <button type="button" class="btn btn-ghost btn-sm"
+                                data-close-modal="batch-copy-task-modal" th:text="#{common.cancel}">Cancel</button>
+                        <button type="submit" class="btn btn-primary btn-sm"
+                                th:disabled="${#lists.isEmpty(copyableTasks)}"
+                                th:text="#{etl.batch.copyTask.submit}">Copy into batch</button>
                     </div>
-                </div>
+                </form>
+            </div>
+
+            <form method="post" th:action="@{/etl/batches/{id}/add-tables(id=${batch.id})}">
+                <th:block th:replace="~{::batch-table-picker(true)}"/>
             </form>
 
             <div class="modal" id="batch-clone-modal" aria-hidden="true" role="dialog" aria-modal="true">
@@ -470,25 +568,60 @@
 </div>
 </th:block>
 
-<!--/* 源换了就重新拉表清单；编辑页的源已锁定，由 data-source-id 带出。
-       复选框由 app.js 的 bindBatchTablePicker 渲染，name="tables" 随所在表单提交。 */-->
-<div th:fragment="batch-table-picker" th:remove="tag">
-    <div class="field" data-batch-tables
-         th:attr="data-base=@{/api/databases},
-                  data-source-id=${batch.id != null ? batch.sourceDbId : null},
-                  data-selected=${#strings.listJoin(selectedTables, ',')},
-                  data-existing=${#strings.listJoin(existingTables, ',')}">
-        <label th:text="#{etl.batch.pickTables}">Choose tables</label>
-        <div class="btn-row mb-12" data-role="batch-table-toolbar" hidden>
-            <button type="button" class="btn btn-ghost btn-sm" data-role="batch-select-all"
-                    th:text="#{etl.batch.selectAll}">Select all</button>
-            <input type="text" class="input" style="max-width:260px"
-                   data-role="batch-table-filter" autocomplete="off"
-                   th:placeholder="#{etl.batch.pickTables}"
-                   th:attr="aria-label=#{etl.batch.pickTables}">
+<!--/* 源换了就重新拉清单；新建页的源由下拉框决定，编辑页的源已锁定，由 data-source-id 带出。
+     弹窗内复选框由 app-etl.js 的 bindBatchTablePicker 渲染，name="tables" 随所在表单提交
+     （新建页随整页表单，编辑页随“添加表/视图”弹窗表单）。 */-->
+<div th:fragment="batch-table-picker(submitOnConfirm)" th:remove="tag">
+    <div class="modal" id="batch-table-picker-modal" aria-hidden="true" role="dialog" aria-modal="true"
+         th:attr="aria-label=#{etl.batch.pickTables}">
+        <div class="modal-mask" data-close-modal="batch-table-picker-modal"></div>
+        <div class="modal-dialog" style="max-width:620px;text-align:left">
+            <button type="button" class="modal-close" data-close-modal="batch-table-picker-modal"
+                    th:aria-label="#{common.close}">×</button>
+            <div class="modal-head">
+                <h3 th:text="#{etl.batch.pickTables}">Choose tables or views</h3>
+                <p th:text="#{etl.batch.tablesHint}">Ticked tables/views become tasks using select * by default.</p>
+            </div>
+            <div data-batch-tables
+                 th:attr="data-base=@{/api/databases},
+                          data-source-id=${batch.id != null ? batch.sourceDbId : null},
+                          data-selected=${#strings.listJoin(selectedTables, ',')},
+                          data-existing=${#strings.listJoin(existingTables, ',')}">
+                <div class="btn-row mb-12" data-role="batch-table-toolbar" hidden style="align-items:center">
+                    <div class="seg" data-role="batch-table-type-tabs">
+                        <button type="button" class="seg-btn is-active"
+                                data-role="batch-table-type-tab" data-type="ALL"
+                                th:text="#{etl.batch.type.all}">All</button>
+                        <button type="button" class="seg-btn"
+                                data-role="batch-table-type-tab" data-type="TABLE"
+                                th:text="#{etl.batch.type.tables}">Tables</button>
+                        <button type="button" class="seg-btn"
+                                data-role="batch-table-type-tab" data-type="VIEW"
+                                th:text="#{etl.batch.type.views}">Views</button>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" data-role="batch-select-all"
+                            th:text="#{etl.batch.selectAll}">Select all</button>
+                    <input type="text" class="input" style="max-width:240px"
+                           data-role="batch-table-filter" autocomplete="off"
+                           th:placeholder="#{etl.batch.pickTables}"
+                           th:attr="aria-label=#{etl.batch.pickTables}">
+                </div>
+                <div class="small" data-role="batch-table-list"
+                     style="max-height:340px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:8px 12px"></div>
+                <div class="small muted" data-role="batch-table-status" style="margin-top:8px"></div>
+                <div data-role="batch-table-selected-inputs"></div>
+            </div>
+            <div class="modal-actions" style="align-items:center">
+                <span class="small muted" data-role="batch-table-count"
+                      style="margin-right:auto"></span>
+                <button type="button" class="btn btn-ghost btn-sm"
+                        data-close-modal="batch-table-picker-modal" th:text="#{common.cancel}">Cancel</button>
+                <button th:if="${submitOnConfirm}" type="submit" class="btn btn-primary btn-sm"
+                        th:text="#{etl.batch.addTables}">Add tables/views</button>
+                <button th:unless="${submitOnConfirm}" type="button" class="btn btn-primary btn-sm"
+                        data-role="batch-table-confirm" th:text="#{common.ok}">OK</button>
+            </div>
         </div>
-        <div class="small" data-role="batch-table-list"></div>
-        <div class="help" data-role="batch-table-status" th:text="#{etl.batch.tablesHint}">Ticked tables become tasks using select * by default.</div>
     </div>
 </div>
 

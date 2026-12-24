@@ -197,22 +197,23 @@
                                 </select>
                                 <div class="help" th:text="#{report.form.scopeHint}">Scope hint</div>
                             </div>
-                            <div class="field" data-role="report-scope-target">
+                            <div class="field" data-role="report-scope-target"
+                                 th:attr="data-scope-options-url=@{/scheduled-reports/scope-options}">
                                 <label for="scopeId" th:text="#{report.form.scopeTarget}">Target</label>
-                                <select class="select" id="scopeId" th:field="*{scopeTarget}">
-                                    <optgroup th:if="${!#lists.isEmpty(projects)}" th:label="#{report.scope.PROJECT}" data-scope="PROJECT">
-                                        <option th:each="p : ${projects}" th:value="|PROJECT:${p.id}|" th:text="${p.name}">p</option>
-                                    </optgroup>
-                                    <optgroup th:if="${!#lists.isEmpty(etlTasks)}" th:label="#{report.scope.ETL_TASK}" data-scope="ETL_TASK">
-                                        <option th:each="t : ${etlTasks}" th:value="|ETL_TASK:${t.id}|" th:text="${t.name}">t</option>
-                                    </optgroup>
-                                    <optgroup th:if="${!#lists.isEmpty(etlBatches)}" th:label="#{report.scope.ETL_BATCH}" data-scope="ETL_BATCH">
-                                        <option th:each="b : ${etlBatches}" th:value="|ETL_BATCH:${b.id}|" th:text="${b.name}">b</option>
-                                    </optgroup>
-                                    <optgroup th:if="${!#lists.isEmpty(etlWorkflows)}" th:label="#{report.scope.ETL_WORKFLOW}" data-scope="ETL_WORKFLOW">
-                                        <option th:each="w : ${etlWorkflows}" th:value="|ETL_WORKFLOW:${w.id}|" th:text="${w.name}">w</option>
-                                    </optgroup>
+                                <input type="search" class="input" id="scopeSearch" autocomplete="off"
+                                       th:attr="placeholder=#{report.form.scopeSearch}"
+                                       th:hidden="${form.scopeType == null || form.scopeType == 'ALL'}">
+                                <select class="select" id="scopeId" th:field="*{scopeTarget}"
+                                        th:attr="data-placeholder=#{report.form.scopePlaceholder},
+                                                 data-loading=#{report.form.scopeLoading},
+                                                 data-empty=#{report.form.scopeEmpty},
+                                                 data-truncated=#{report.form.scopeTruncated}">
+                                    <option value="" th:text="#{report.form.scopePlaceholder}">Select</option>
+                                    <option th:each="o : ${scopeOptions}" th:value="${o.value}"
+                                            th:text="${o.name}">target</option>
                                 </select>
+                                <div class="help" id="scopeOptionHint" hidden
+                                     th:text="#{report.form.scopeTruncated}"></div>
                             </div>
                         </div>
                     </div>
@@ -402,26 +403,122 @@
         }
 
         if (scopeType && scopeTarget && scopeId) {
-            function applyScope() {
+            var scopeSearch = document.getElementById('scopeSearch');
+            var scopeHint = document.getElementById('scopeOptionHint');
+            var scopeUrl = scopeTarget.getAttribute('data-scope-options-url') || '';
+            var scopeSeq = 0;
+            var scopeTimer = null;
+
+            function setScopeHint(text) {
+                if (!scopeHint) return;
+                if (text) {
+                    scopeHint.textContent = text;
+                    scopeHint.hidden = false;
+                } else {
+                    scopeHint.textContent = '';
+                    scopeHint.hidden = true;
+                }
+            }
+
+            function renderScopeOptions(items, truncated, keepValue) {
+                var previous = keepValue ? scopeId.value : '';
+                while (scopeId.firstChild) {
+                    scopeId.removeChild(scopeId.firstChild);
+                }
+                var placeholder = document.createElement('option');
+                placeholder.value = '';
+                placeholder.textContent = scopeId.getAttribute('data-placeholder') || '';
+                scopeId.appendChild(placeholder);
+                (items || []).forEach(function (item) {
+                    var option = document.createElement('option');
+                    option.value = item.value;
+                    option.textContent = item.name;
+                    scopeId.appendChild(option);
+                });
+                if (previous) {
+                    var exists = Array.prototype.some.call(scopeId.options, function (o) {
+                        return o.value === previous;
+                    });
+                    scopeId.value = exists ? previous : '';
+                } else {
+                    scopeId.value = '';
+                }
+                if (truncated) {
+                    setScopeHint(scopeId.getAttribute('data-truncated'));
+                } else if (!items || !items.length) {
+                    setScopeHint(scopeId.getAttribute('data-empty'));
+                } else {
+                    setScopeHint('');
+                }
+            }
+
+            function loadScopeOptions(scope, query, keepValue) {
+                if (!scopeUrl || scope === 'ALL') {
+                    renderScopeOptions([], false, false);
+                    setScopeHint('');
+                    return;
+                }
+                var seq = ++scopeSeq;
+                var url = scopeUrl + '?scope=' + encodeURIComponent(scope)
+                        + '&q=' + encodeURIComponent(query || '');
+                var currentValue = scopeId.value;
+                if (currentValue) {
+                    var selectedId = currentValue.indexOf(':') >= 0
+                            ? currentValue.substring(currentValue.indexOf(':') + 1) : '';
+                    if (selectedId) {
+                        url += '&selected=' + encodeURIComponent(selectedId);
+                    }
+                }
+                setScopeHint(scopeId.getAttribute('data-loading'));
+                fetch(url, {headers: {'Accept': 'application/json'}})
+                        .then(function (response) {
+                            if (!response.ok) throw new Error('HTTP ' + response.status);
+                            return response.json();
+                        })
+                        .then(function (data) {
+                            if (seq !== scopeSeq) return;
+                            renderScopeOptions(data.items || [], !!data.truncated, keepValue);
+                        })
+                        .catch(function () {
+                            if (seq !== scopeSeq) return;
+                            renderScopeOptions([], false, false);
+                        });
+            }
+
+            function applyScope(changed) {
                 var all = scopeType.value === 'ALL';
                 scopeTarget.hidden = all;
                 scopeId.disabled = all;
+                if (scopeSearch) {
+                    scopeSearch.hidden = all;
+                    if (all) scopeSearch.value = '';
+                }
                 if (all) {
                     scopeId.value = '';
-                }
-                scopeId.querySelectorAll('optgroup').forEach(function (group) {
-                    var match = group.getAttribute('data-scope') === scopeType.value;
-                    group.disabled = !all && !match;
-                    group.hidden = !all && !match;
-                });
-                var selected = scopeId.options[scopeId.selectedIndex];
-                if (selected && selected.disabled) {
+                    setScopeHint('');
+                } else if (changed) {
+                    if (scopeSearch) scopeSearch.value = '';
                     scopeId.value = '';
+                    loadScopeOptions(scopeType.value, '', false);
                 }
                 scopeId.required = !all && !scopeId.value;
             }
-            scopeType.addEventListener('change', applyScope);
-            applyScope();
+
+            scopeType.addEventListener('change', function () { applyScope(true); });
+            if (scopeSearch) {
+                scopeSearch.addEventListener('input', function () {
+                    if (scopeType.value === 'ALL') return;
+                    window.clearTimeout(scopeTimer);
+                    scopeTimer = window.setTimeout(function () {
+                        scopeId.value = '';
+                        loadScopeOptions(scopeType.value, scopeSearch.value, false);
+                    }, 250);
+                });
+            }
+            scopeId.addEventListener('change', function () {
+                scopeId.required = scopeType.value !== 'ALL' && !scopeId.value;
+            });
+            applyScope(false);
         }
 
         var area = document.getElementById('messageTemplate');

@@ -82,7 +82,10 @@ public class AlertConfigService {
     /** The stored settings, or an all-default disabled instance when nothing was saved yet. */
     @Transactional(readOnly = true)
     public AlertConfig load() {
-        AlertConfig config = repository.findById(SINGLETON_ID).orElseGet(AlertConfig::new);
+        return normalize(repository.findById(SINGLETON_ID).orElseGet(AlertConfig::new));
+    }
+
+    private static AlertConfig normalize(AlertConfig config) {
         if (config.getFormat() == null) {
             config.setFormat(AlertWebhookFormat.GENERIC);
         }
@@ -90,6 +93,130 @@ public class AlertConfigService {
             config.setCooldownMinutes(DEFAULT_COOLDOWN_MINUTES);
         }
         return config;
+    }
+
+    /**
+     * Reads the singleton row once and lazily decrypts each credential at most once. Callers
+     * that need several settings for one operation (evaluator, notifier, report runner, the
+     * settings page) use this instead of calling {@link #load()}, {@link #webhookUrlOrNull()},
+     * {@link #webhookSignSecretOrNull()} and {@link #emailSettingsOrNull()} back to back.
+     *
+     * <p>No cross-request caching: every snapshot is one fresh row read, so a change saved on
+     * another cluster node is seen by the next operation rather than after a TTL.
+     */
+    @Transactional(readOnly = true)
+    public Snapshot snapshot() {
+        return new Snapshot(normalize(repository.findById(SINGLETON_ID).orElseGet(AlertConfig::new)),
+                crypto);
+    }
+
+    /** Per-operation view of the settings row: one database read, one decrypt per secret. */
+    public static final class Snapshot {
+        private final AlertConfig config;
+        private final CryptoUtil crypto;
+        private boolean webhookLoaded;
+        private String webhookUrl;
+        private boolean signSecretLoaded;
+        private String signSecret;
+        private boolean emailLoaded;
+        private SmtpSettings email;
+        private boolean smtpPasswordChecked;
+        private boolean smtpPasswordStored;
+
+        public Snapshot(AlertConfig config, CryptoUtil crypto) {
+            this.config = config == null ? new AlertConfig() : config;
+            this.crypto = crypto;
+        }
+
+        public AlertConfig config() {
+            return config;
+        }
+
+        private String decryptOrNull(String stored) {
+            if (stored == null || stored.isEmpty()) {
+                return null;
+            }
+            return crypto.decrypt(stored);
+        }
+
+        /** The decrypted URL; propagates a decryption failure like the service method does. */
+        public String webhookUrlOrNull() {
+            if (!webhookLoaded) {
+                webhookUrl = decryptOrNull(config.getWebhookUrl());
+                webhookLoaded = true;
+            }
+            return webhookUrl;
+        }
+
+        public String webhookSignSecretOrNull() {
+            if (!signSecretLoaded) {
+                String stored = config.getWebhookSignSecret();
+                if (stored == null || stored.isBlank()) {
+                    signSecret = null;
+                } else {
+                    try {
+                        signSecret = decryptOrNull(stored);
+                    } catch (IllegalStateException e) {
+                        log.warn("Stored webhook sign secret cannot be decrypted with the "
+                                + "current crypto key; treating it as not set: {}", e.toString());
+                        signSecret = null;
+                    }
+                }
+                signSecretLoaded = true;
+            }
+            return signSecret;
+        }
+
+        public String webhookMessageTemplateOrNull() {
+            String template = config.getWebhookMessageTemplate();
+            return template == null || template.isBlank() ? null : template;
+        }
+
+        /** Same contract as {@link AlertConfigService#emailSettingsOrNull()}. */
+        public SmtpSettings emailSettingsOrNull() {
+            if (!emailLoaded) {
+                if (!config.emailEnabledOrFalse()) {
+                    email = null;
+                } else {
+                    String host = trimToNull(config.getSmtpHost());
+                    String from = trimToNull(config.getEmailFrom());
+                    List<String> recipients = splitRecipients(config.getEmailRecipients());
+                    if (host == null || from == null || recipients.isEmpty()) {
+                        email = null;
+                    } else {
+                        String password = decryptOrNull(config.getSmtpPassword());
+                        // The password just decrypted successfully; reuse that knowledge so a
+                        // later "is a password stored?" hint does not decrypt it again.
+                        smtpPasswordChecked = true;
+                        smtpPasswordStored = password != null;
+                        email = new SmtpSettings(host, config.smtpPortOrDefault(),
+                                config.smtpSecurityOrDefault(),
+                                trimToNull(config.getSmtpUsername()),
+                                password, from, recipients);
+                    }
+                }
+                emailLoaded = true;
+            }
+            return email;
+        }
+
+        public boolean smtpPasswordStored() {
+            if (!smtpPasswordChecked) {
+                String stored = config.getSmtpPassword();
+                if (stored == null || stored.isEmpty()) {
+                    smtpPasswordStored = false;
+                } else {
+                    try {
+                        crypto.decrypt(stored);
+                        smtpPasswordStored = true;
+                    } catch (IllegalStateException e) {
+                        smtpPasswordStored = false;
+                    }
+                }
+                smtpPasswordChecked = true;
+            }
+            return smtpPasswordStored;
+        }
     }
 
     /** The decrypted URL the notifier posts to, or null when none is stored. */

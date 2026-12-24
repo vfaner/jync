@@ -61,6 +61,7 @@ class AiOpsDigestServiceTest {
     private SyncProperties properties;
     private AiOpsDigestService service;
     private AiProvider provider;
+    private AlertConfigService.Snapshot snapshot;
 
     @BeforeEach
     void setUp() {
@@ -90,10 +91,12 @@ class AiOpsDigestServiceTest {
         AlertConfig config = new AlertConfig();
         config.setFormat(AlertWebhookFormat.GENERIC);
         config.setLanguage("zh");
-        lenient().when(alertConfig.load()).thenReturn(config);
-        lenient().when(alertConfig.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
-        lenient().when(alertConfig.webhookSignSecretOrNull()).thenReturn(null);
-        lenient().when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        snapshot = org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        lenient().when(alertConfig.snapshot()).thenReturn(snapshot);
+        lenient().when(snapshot.config()).thenReturn(config);
+        lenient().when(snapshot.webhookUrlOrNull()).thenReturn("https://hooks.example.com/x");
+        lenient().when(snapshot.webhookSignSecretOrNull()).thenReturn(null);
+        lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
         lenient().when(settings.findValue(AiOpsDigestService.LAST_SENT_KEY))
                 .thenReturn(Optional.empty());
         lenient().when(chat.complete(any(), any(), any(), any(), anyInt()))
@@ -154,8 +157,8 @@ class AiOpsDigestServiceTest {
 
     @Test
     void noConfiguredChannelMeansNothingIsSentAndTheDayStaysUnmarked() {
-        when(alertConfig.webhookUrlOrNull()).thenReturn(null);
-        when(alertConfig.emailSettingsOrNull()).thenReturn(null);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
+        when(snapshot.emailSettingsOrNull()).thenReturn(null);
 
         AiOpsDigestService.Result result = service.sendDigest(true);
 

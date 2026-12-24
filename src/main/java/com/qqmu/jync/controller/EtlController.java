@@ -152,6 +152,7 @@ public class EtlController {
 
         Map<Long, Boolean> running = new HashMap<>();
         Map<Long, Boolean> batchRunning = new HashMap<>();
+        Map<Long, Integer> batchEffectiveParallelism = new HashMap<>();
         Map<Long, java.time.Instant> nextRuns = new HashMap<>();
         Map<Long, java.time.Instant> nextBatchRuns = new HashMap<>();
         List<com.qqmu.jync.repository.EtlTaskListRow> standaloneTasks = List.of();
@@ -175,6 +176,8 @@ public class EtlController {
             for (EtlBatch batch : batches) {
                 batchIds.add(batch.getId());
                 batchRunning.put(batch.getId(), etlBatchService.isRunning(batch.getId()));
+                batchEffectiveParallelism.put(batch.getId(),
+                        Math.min(8, Math.max(1, etlBatchService.effectiveParallelism(batch))));
                 if (etlScheduler != null) {
                     nextBatchRuns.put(batch.getId(), etlScheduler.nextBatchRun(batch.getId()));
                 }
@@ -248,11 +251,14 @@ public class EtlController {
         model.addAttribute("memberQuery", memberNeedle);
         model.addAttribute("memberSort", memberSortKey);
         model.addAttribute("batchRunning", batchRunning);
+        model.addAttribute("batchEffectiveParallelism", batchEffectiveParallelism);
         model.addAttribute("running", running);
         model.addAttribute("nextRuns", nextRuns);
         model.addAttribute("nextBatchRuns", nextBatchRuns);
         model.addAttribute("connectionNames", connectionNames());
         model.addAttribute("kafkaTargetNames", kafkaTargetNames());
+        model.addAttribute("globalBatchParallelism",
+                Math.min(8, Math.max(1, etlBatchService.globalBatchParallelism())));
         // The poller asks for the live fragment only; the full page (nav, inline dictionary,
         // SVG sprite) was parsed and discarded every 2.5 s otherwise.
         return "etl-live".equals(fragment) ? "etl-list :: #etl-live" : "etl-list";

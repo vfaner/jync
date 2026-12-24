@@ -79,10 +79,11 @@
                         <td th:text="#{'report.trigger.' + ${run.triggerType}}">Scheduled</td>
                         <td class="mono small" th:text="${run.token}">token</td>
                         <td>
-                            <span class="badge" th:classappend="${run.success} ? 'badge-ok' : 'badge-danger'"
-                                  th:text="${run.success} ? #{ai.report.sent} : (${#messages.msgOrNull(run.resultKey)} ?: run.resultKey)">sent</span>
+                            <span class="badge"
+                                  th:classappend="${run.success} ? (${run.resultKey == 'ai.report.partial'} ? 'badge-warn' : 'badge-ok') : 'badge-danger'"
+                                  th:text="${run.success} ? (${run.resultKey == 'ai.report.partial'} ? #{ai.report.partial} : #{ai.report.sent}) : (${#messages.msgOrNull(run.resultKey)} ?: run.resultKey)">sent</span>
                             <div class="small muted mono" style="margin-top:4px;white-space:pre-wrap"
-                                 th:if="${run.resultDetail != null and !run.success}"
+                                 th:if="${run.resultDetail != null and (!run.success or run.resultKey == 'ai.report.partial')}"
                                  th:text="${run.resultDetail}">detail</div>
                         </td>
                     </tr>

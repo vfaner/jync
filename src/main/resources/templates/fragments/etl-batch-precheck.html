@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  批次成员预检弹窗：提交 /precheck 后由服务端随重定向带出 flash 结果并默认打开。
+  每个成员占表格一行：成员名、总体结果、检查项徽章横向排列，必要时自动折成两行。
+  error 字段只用于预检服务拒绝整个成员的情况（例如连接归属或配置校验失败），
+  与单任务预检页一样按 key:附加上下文 约定解析。
+*/-->
+<div class="modal" id="batch-precheck-modal" aria-hidden="true" role="dialog" aria-modal="true"
+     th:fragment="modal" th:if="${batchPrechecks != null}"
+     th:classappend="${batchPrechecks != null} ? 'open'"
+     th:aria-hidden="${batchPrechecks != null} ? 'false' : 'true'"
+     th:attr="aria-label=#{etl.batch.precheck.title}">
+    <div class="modal-mask" data-close-modal="batch-precheck-modal"></div>
+    <div class="modal-dialog" style="max-width:920px;text-align:left">
+        <button type="button" class="modal-close" data-close-modal="batch-precheck-modal"
+                th:aria-label="#{common.close}">
+            <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#x-lg'"/></svg>
+        </button>
+        <div class="modal-head">
+            <h3>
+                <svg class="ico" style="width:18px;height:18px;color:var(--brand);vertical-align:-3px">
+                    <use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#check-circle-fill'"/></svg>
+                <span th:text="#{etl.batch.precheck.title}">Batch precheck</span>
+            </h3>
+            <p th:text="#{etl.batch.precheck.hint}">Read-only precheck of every member; drafts are reported as incomplete.</p>
+        </div>
+        <div class="tbl-wrap" style="max-height:60vh;overflow-y:auto">
+            <div th:if="${#lists.isEmpty(batchPrechecks)}" class="small muted"
+                 th:text="#{etl.batch.noMembers}">No members yet.</div>
+            <table class="tbl" th:unless="${#lists.isEmpty(batchPrechecks)}">
+                <thead>
+                <tr>
+                    <th style="width:180px" th:text="#{etl.batch.precheck.member}">Member</th>
+                    <th style="width:110px" th:text="#{common.status}">Status</th>
+                    <th th:text="#{etl.precheck.checks}">Check results</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:each="item : ${batchPrechecks}"
+                    th:with="passed=${item.result != null and item.result.passed()}">
+                    <td>
+                        <a class="name-link"
+                           th:href="@{/etl/{id}/edit(id=${item.taskId}, returnTo=${'/etl/batches/' + batch.id + '/edit'})}"
+                           th:text="${item.name != null ? item.name : item.taskId}">task</a>
+                    </td>
+                    <td>
+                        <span class="badge"
+                              th:classappend="${passed} ? 'badge-ok' : 'badge-danger'"
+                              th:text="#{${passed ? 'etl.precheck.summary.passed' : 'etl.precheck.summary.failed'}}">Passed</span>
+                    </td>
+                    <td>
+                        <div style="display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center">
+                            <div th:if="${item.error != null}" class="alert alert-danger"
+                                 style="margin:0;padding:4px 8px;width:100%">
+                                <div class="alert-body"
+                                     th:with="err=${item.error.toString()},
+                                              colon=${#strings.indexOf(err, ':')},
+                                              headKey=${colon >= 0 ? err.substring(0, colon) : err},
+                                              head=${#messages.msgOrNull(headKey)},
+                                              suffix=${colon >= 0 ? err.substring(colon + 1) : ''}"
+                                     th:text="${head != null} ? ${head + (#strings.isEmpty(suffix) ? '' : ' ' + suffix)}
+                                                              : ${#messages.msgOrNull(err) ?: err}">Error</div>
+                            </div>
+                            <span th:if="${item.result != null and #lists.isEmpty(item.result.checks())}"
+                                  class="small muted" th:text="#{etl.precheck.noChecks}">No checks were performed.</span>
+                            <th:block th:if="${item.result != null}">
+                                <th:block th:each="check : ${item.result.checks()}"
+                                            th:with="detail=${check.detail},
+                                                     message=${#strings.isEmpty(detail)} ? #{${check.code}} : #{${check.code}(${detail})}">
+                                    <span class="badge"
+                                          th:classappend="${check.level.name() == 'OK' ? 'badge-ok' : check.level.name() == 'WARN' ? 'badge-warn' : 'badge-danger'}"
+                                          th:text="${message}">Message</span>
+                                    <span class="small muted"
+                                          th:if="${!#strings.isEmpty(detail) and !message.contains(detail)}"
+                                          th:text="${detail}">(detail)</span>
+                                </th:block>
+                            </th:block>
+                        </div>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-primary btn-sm"
+                    data-close-modal="batch-precheck-modal" th:text="#{common.close}">Close</button>
+        </div>
+    </div>
+</div>
+</body>
+</html>

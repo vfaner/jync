@@ -69,6 +69,14 @@ class ScheduledReportViewTest {
         when(properties.getAi()).thenReturn(new SyncProperties.Ai());
         org.mockito.Mockito.lenient().when(reports.historyMaxRows()).thenReturn(100);
         org.mockito.Mockito.lenient().when(reports.historyRetentionDays()).thenReturn(180);
+        AlertConfigService.Snapshot snapshot =
+                org.mockito.Mockito.mock(AlertConfigService.Snapshot.class);
+        org.mockito.Mockito.lenient().when(alertConfig.snapshot()).thenReturn(snapshot);
+        org.mockito.Mockito.lenient().when(snapshot.config())
+                .thenReturn(new com.qqmu.jync.model.AlertConfig());
+        org.mockito.Mockito.lenient().when(snapshot.webhookUrlOrNull())
+                .thenReturn("https://hooks.example.com/x");
+        org.mockito.Mockito.lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
     }
 
     @Test
@@ -299,4 +307,69 @@ class ScheduledReportViewTest {
                 "Webhook: HTTP 500, \"\"busy\"\"");
     }
 
+
+    @Test
+    void creatingAnAllScopeReportDoesNotLoadScopeOptionLists() throws Exception {
+        mvc.perform(get("/scheduled-reports/new").header("Accept-Language", "zh-CN")
+                        .with(asAdmin()))
+                .andExpect(status().isOk());
+
+        org.mockito.Mockito.verifyNoInteractions(projects, etlTasks, etlBatches, etlWorkflows);
+    }
+
+    @Test
+    void scopeOptionsEndpointReturnsOnePageAndIncludesTheSelectedTarget() throws Exception {
+        ProjectRepository.IdAndName prod = org.mockito.Mockito.mock(
+                ProjectRepository.IdAndName.class);
+        when(prod.getId()).thenReturn(1L);
+        when(prod.getName()).thenReturn("prod-orders");
+        ProjectRepository.IdAndName selected = org.mockito.Mockito.mock(
+                ProjectRepository.IdAndName.class);
+        when(selected.getId()).thenReturn(9L);
+        when(selected.getName()).thenReturn("prod-selected");
+        when(projects.searchIdAndName(eq("prod"), any())).thenReturn(List.of(prod));
+        when(projects.findIdAndNameById(9L)).thenReturn(java.util.Optional.of(selected));
+
+        String json = mvc.perform(get("/scheduled-reports/scope-options")
+                        .param("scope", "PROJECT").param("q", "prod")
+                        .param("selected", "9")
+                        .with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(json).contains("\"value\":\"PROJECT:9\"", "prod-selected",
+                        "\"value\":\"PROJECT:1\"", "prod-orders",
+                        "\"truncated\":false");
+        org.mockito.Mockito.verify(projects).searchIdAndName(eq("prod"), any());
+        org.mockito.Mockito.verify(projects).findIdAndNameById(9L);
+        org.mockito.Mockito.verify(projects, org.mockito.Mockito.never())
+                .findAllIdAndName();
+    }
+
+    @Test
+    void editingAScopedReportLoadsOnlyThatScopesOptions() throws Exception {
+        ScheduledReport r = new ScheduledReport();
+        r.setId(3L);
+        r.setName("ETL report");
+        r.setScopeType("ETL_TASK");
+        r.setScopeId(9L);
+        r.setPeriod("DAILY");
+        r.setSendTime("09:00");
+        when(reports.findById(3L)).thenReturn(java.util.Optional.of(r));
+        EtlTaskRepository.NameOption task = org.mockito.Mockito.mock(
+                EtlTaskRepository.NameOption.class);
+        when(task.getId()).thenReturn(9L);
+        when(task.getName()).thenReturn("nightly-orders");
+        when(etlTasks.searchNameOptions(eq(""), any())).thenReturn(List.of(task));
+
+        String page = mvc.perform(get("/scheduled-reports/3/edit")
+                        .header("Accept-Language", "zh-CN").with(asAdmin()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(page).contains("value=\"ETL_TASK:9\"", "nightly-orders")
+                .contains("id=\"scopeSearch\"");
+        org.mockito.Mockito.verify(etlTasks).searchNameOptions(eq(""), any());
+        org.mockito.Mockito.verifyNoInteractions(projects, etlBatches, etlWorkflows);
+    }
 }

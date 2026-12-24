@@ -88,8 +88,10 @@ public class AlertEvaluator {
             initialDelayString = "${sync.alert.initial-delay-ms:45000}")
     public void evaluate() {
         AlertConfig config;
+        AlertConfigService.Snapshot snapshot;
         try {
-            config = configService.load();
+            snapshot = configService.snapshot();
+            config = snapshot.config();
             if (!config.isEnabled()) {
                 // Notifications are off: stop tracking condition faults instead of keeping
                 // rows that would later produce a recovery for a message nobody received.
@@ -103,8 +105,8 @@ public class AlertEvaluator {
         }
         // Each channel is resolved on its own: a secret stored under a foreign crypto key
         // disables just that channel, not the other one that still works.
-        Channels channels = new Channels(webhookUrlOrNull(),
-                configService.webhookSignSecretOrNull(), emailSettingsOrNull());
+        Channels channels = new Channels(webhookUrlOrNull(snapshot),
+                snapshot.webhookSignSecretOrNull(), emailSettingsOrNull(snapshot));
         if (channels.isEmpty()) {
             return;
         }
@@ -172,9 +174,9 @@ public class AlertEvaluator {
         }
     }
 
-    private String webhookUrlOrNull() {
+    private String webhookUrlOrNull(AlertConfigService.Snapshot snapshot) {
         try {
-            return configService.webhookUrlOrNull();
+            return snapshot.webhookUrlOrNull();
         } catch (RuntimeException e) {
             log.warn("Stored webhook URL cannot be read; the webhook channel is off: {}",
                     e.toString());
@@ -182,9 +184,9 @@ public class AlertEvaluator {
         }
     }
 
-    private SmtpSettings emailSettingsOrNull() {
+    private SmtpSettings emailSettingsOrNull(AlertConfigService.Snapshot snapshot) {
         try {
-            return configService.emailSettingsOrNull();
+            return snapshot.emailSettingsOrNull();
         } catch (RuntimeException e) {
             log.warn("Stored SMTP password cannot be read; the email channel is off: {}",
                     e.toString());

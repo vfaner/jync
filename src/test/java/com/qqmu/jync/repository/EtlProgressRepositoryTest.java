@@ -54,6 +54,36 @@ class EtlProgressRepositoryTest {
     }
 
     @Test
+    void parallelBatchProgressNeverRegresses() {
+        EtlProgress batch = new EtlProgress();
+        batch.setProgressKey("batch:6");
+        batch.setBatchId(6L);
+        batch.setStartedAt(Instant.now());
+        batch.setHeartbeatAt(Instant.now());
+        batch.setCompletedMembers(2);
+        batch.setBaseRowsRead(20L);
+        batch.setBaseRowsWritten(18L);
+        batch.setRowsRead(20L);
+        batch.setRowsWritten(18L);
+        repository.saveAndFlush(batch);
+        Instant now = Instant.now();
+
+        // An older worker finishing late must not lower completed members or row totals.
+        assertThat(repository.updateBatchBase("batch:6", 8L, 1, 10, 9, now)).isEqualTo(1);
+        EtlProgress stored = repository.findById("batch:6").orElseThrow();
+        assertThat(stored.getCompletedMembers()).isEqualTo(2);
+        assertThat(stored.getBaseRowsRead()).isEqualTo(20L);
+        assertThat(stored.getRowsRead()).isEqualTo(20L);
+
+        // A member progress tick can raise the in-flight total but never lower it.
+        assertThat(repository.updateBatchCurrent("batch:6", 9L, 3, 2, now)).isEqualTo(1);
+        assertThat(repository.updateBatchCurrent("batch:6", 8L, 1, 1, now)).isEqualTo(1);
+        stored = repository.findById("batch:6").orElseThrow();
+        assertThat(stored.getRowsRead()).isEqualTo(23L);
+        assertThat(stored.getRowsWritten()).isEqualTo(20L);
+    }
+
+    @Test
     void tokenScopedDeleteLeavesANewerOwnersRowAlone() {
         EtlProgress progress = new EtlProgress();
         progress.setProgressKey("task:7");
