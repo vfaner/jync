@@ -167,6 +167,19 @@
                 <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-repeat'"/></svg>
                 <span th:text="#{sequenceAlign.button}">Align sequences</span>
             </button>
+            <!--/* 显式重置序列：用于修复旧版本 MAX(id) 校准时被异常显式主键推高的目标序列。
+                   可能下调序列，因此仅在项目停用后显示并再次确认，不进入同步/CDC 热路径。 */-->
+            <button type="button" class="btn btn-outline-danger btn-sm"
+                    th:if="${sequenceAlignSupported and !isRedisTarget and !isKafkaTarget
+                             and !project.enabled}"
+                    data-role="api-btn" data-reload="false"
+                    th:title="#{sequenceReset.hint}"
+                    th:attr="data-action=@{/api/projects/{id}/reset-sequences(id=${project.id})},
+                             data-confirm=#{sequenceReset.confirm},
+                             data-busy-text=#{common.loading}">
+                <svg class="ico"><use th:href="@{/vendor/icons.svg(v=${assetVersion})} + '#arrow-counterclockwise'"/></svg>
+                <span th:text="#{sequenceReset.button}">Reset sequences</span>
+            </button>
             <!--/* 停用任务上的 PG/金仓复制槽会永久占住 WAL；提供显式释放入口。启用中的任务
                    必须先停用，否则监督会立刻在已重置的位点上重启消费者。 */-->
             <button type="button" class="btn btn-outline-danger btn-sm"

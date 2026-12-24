@@ -15133,8 +15133,8 @@ public class DataSyncService {
                     long[] state = SequenceAlignmentService.readSequenceState(sourceConn,
                             sourceSequence);
                     if (state != null) {
-                        return postgresIdentityReseedSql(qualifiedTable, targetColumn,
-                                state[0], state[1] != 0L, maxId);
+                        return postgresIdentityReseedSqlFromSource(qualifiedTable,
+                                targetColumn, state[0], state[1] != 0L);
                     }
                 }
             } catch (SQLException | RuntimeException e) {
@@ -15146,22 +15146,27 @@ public class DataSyncService {
     }
 
     /**
-     * Align the target to the source sequence without ever moving it below the loaded rows or
-     * the target's current generator position. A source sequence can sit below explicit ids
-     * that were inserted into the source table (or the target may already have served higher
-     * ids), so the source value is only a floor, never a reset downwards.
+     * Align the target to the source sequence for same-family PostgreSQL/Kingbase copies.
+     *
+     * <p>The source sequence is authoritative: an explicit outlier id loaded into the table
+     * (for example a snowflake key far above the sequence) must not push the target sequence
+     * to that outlier, because the source application itself generates from the sequence.
+     * The target's current sequence position is still respected as a lower bound so an
+     * already-further target generator is never moved backwards; loaded {@code MAX(id)} is
+     * deliberately not part of this floor. {@code is_called=false} is preserved so the very
+     * next generated value matches the source's next {@code nextval}.
      */
-    static String postgresIdentityReseedSql(String qualifiedTable, String column,
-                                             long sourceValue, boolean sourceCalled, long maxId) {
-        long sourceBaseline = sourceCalled
-                ? sourceValue : Math.max(1L, sourceValue - 1L);
-        long floor = Math.max(Math.max(maxId, 1L), sourceBaseline);
+    static String postgresIdentityReseedSqlFromSource(String qualifiedTable, String column,
+                                                       long sourceValue, boolean sourceCalled) {
         String table = qualifiedTable.replace("'", "''");
         String col = column.replace("'", "''");
         String sequence = "pg_get_serial_sequence('" + table + "', '" + col + "')";
-        return "SELECT setval(" + sequence + ", GREATEST(" + floor
-                + ", COALESCE(pg_sequence_last_value(" + sequence + "), 0)), true) WHERE "
-                + sequence + " IS NOT NULL";
+        String targetCurrent = "COALESCE(pg_sequence_last_value(" + sequence + "), 0)";
+        String called = sourceCalled
+                ? "true"
+                : "(" + targetCurrent + " >= " + sourceValue + ")";
+        return "SELECT setval(" + sequence + ", GREATEST(" + sourceValue + ", "
+                + targetCurrent + "), " + called + ") WHERE " + sequence + " IS NOT NULL";
     }
 
     /**

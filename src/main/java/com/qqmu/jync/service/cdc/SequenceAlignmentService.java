@@ -133,11 +133,21 @@ public class SequenceAlignmentService {
         this.stateWriter = stateWriter;
     }
 
-    /** Outcome counts plus per-table problems for the API response and change log. */
-    public record Result(int tablesChecked, int aligned, int alreadyCurrent, int skipped,
-                         int failed, List<String> problems) {
+    /**
+     * Outcome counts plus per-table problems for the API response and change log.
+     * {@code lowered} is non-zero only for the explicit reset operation; normal alignment
+     * never lowers a target sequence.
+     */
+    public record Result(int tablesChecked, int aligned, int lowered, int alreadyCurrent,
+                         int skipped, int failed, List<String> problems) {
         public Result {
             problems = problems == null ? List.of() : List.copyOf(problems);
+        }
+
+        /** Compatibility constructor for callers/tests of the monotonic align operation. */
+        public Result(int tablesChecked, int aligned, int alreadyCurrent, int skipped,
+                      int failed, List<String> problems) {
+            this(tablesChecked, aligned, 0, alreadyCurrent, skipped, failed, problems);
         }
     }
 
@@ -181,7 +191,7 @@ public class SequenceAlignmentService {
         }
     }
 
-    private enum ColumnOutcome { ALIGNED, CURRENT, SKIPPED, FAILED }
+    private enum ColumnOutcome { ALIGNED, LOWERED, CURRENT, SKIPPED, FAILED }
 
     /** Number of sequence relations read in one UNION ALL query. */
     static final int STATE_QUERY_BATCH = 100;
@@ -207,6 +217,20 @@ public class SequenceAlignmentService {
      * the target gives the smallest gap between source and target.
      */
     public Result alignProject(Long projectId) {
+        return alignProject(projectId, false);
+    }
+
+    /**
+     * Explicit repair for a target sequence that was previously pushed far above the source
+     * (for example by an old full-load MAX(id) reseed over an outlier explicit id). Unlike
+     * {@link #alignProject(Long)} this may lower a sequence, so it requires the project to be
+     * stopped and is never called from the sync/CDC hot path.
+     */
+    public Result resetProject(Long projectId) {
+        return alignProject(projectId, true);
+    }
+
+    private Result alignProject(Long projectId, boolean reset) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("error.project.not.found"));
         if (project.getSourceKindOrDefault() != SyncSourceKind.JDBC
@@ -221,6 +245,9 @@ public class SequenceAlignmentService {
         if (!isPgFamily(source) || !isPgFamily(target)) {
             throw new IllegalArgumentException("error.sequenceAlign.unsupported");
         }
+        if (reset && Boolean.TRUE.equals(project.getEnabled())) {
+            throw new IllegalArgumentException("error.sequenceAlign.resetRequiresStopped");
+        }
 
         SyncContext ctx;
         try {
@@ -232,21 +259,24 @@ public class SequenceAlignmentService {
         Result result;
         try (Connection sourceConn = dataSourceManager.getConnection(source);
              Connection targetConn = dataSourceManager.getConnection(target)) {
-            result = alignConnections(ctx, sourceConn, targetConn);
+            result = alignConnections(ctx, sourceConn, targetConn, reset);
         } catch (SQLException e) {
             throw new IllegalArgumentException(e.getMessage() == null
                     ? "error.sequenceAlign.connectionFailed" : e.getMessage());
         }
 
-        log.info("序列对齐完成（项目 {}）：检查 {} 张表，对齐 {} 个序列，已一致 {} 个，"
+        log.info("{}完成（项目 {}）：检查 {} 张表，对齐 {} 个序列，下调 {} 个，已一致 {} 个，"
                         + "跳过 {} 个，失败 {} 个",
-                projectId, result.tablesChecked(), result.aligned(), result.alreadyCurrent(),
-                result.skipped(), result.failed());
+                reset ? "序列重置" : "序列对齐", projectId, result.tablesChecked(),
+                result.aligned(), result.lowered(), result.alreadyCurrent(), result.skipped(),
+                result.failed());
         try {
+            String actionLabel = reset ? "序列重置" : "序列对齐";
             stateWriter.recordLog(projectId, ObjectType.PROJECT, project.getName(),
                     ChangeType.INFO,
-                    "序列对齐：检查 " + result.tablesChecked() + " 张表，对齐 " + result.aligned()
-                            + " 个序列，已一致 " + result.alreadyCurrent() + " 个，跳过 "
+                    actionLabel + "：检查 " + result.tablesChecked() + " 张表，对齐 "
+                            + result.aligned() + " 个序列，下调 " + result.lowered()
+                            + " 个，已一致 " + result.alreadyCurrent() + " 个，跳过 "
                             + result.skipped() + " 个，失败 " + result.failed() + " 个"
                             + (result.problems().isEmpty() ? "" : "；" + String.join("；",
                                     result.problems().subList(0,
@@ -262,10 +292,20 @@ public class SequenceAlignmentService {
     /** Package-private seam: aligns using already-open connections (also used by tests). */
     Result alignConnections(SyncContext ctx, Connection sourceConn, Connection targetConn)
             throws SQLException {
+        return alignConnections(ctx, sourceConn, targetConn, false);
+    }
+
+    /**
+     * @param reset false keeps the pre-cutover monotonic alignment; true is the explicit
+     *              reset operation allowed to lower a target sequence to the source state
+     */
+    Result alignConnections(SyncContext ctx, Connection sourceConn, Connection targetConn,
+                            boolean reset) throws SQLException {
         SyncConfig config = ctx.getConfig();
         List<String> problems = new ArrayList<>();
         int tablesChecked = 0;
         int aligned = 0;
+        int lowered = 0;
         int alreadyCurrent = 0;
         int skipped = 0;
         int failed = 0;
@@ -340,9 +380,10 @@ public class SequenceAlignmentService {
                                 : targetTableSequences.sequenceFor(column.column());
                         ColumnOutcome outcome = alignResolved(ref, column.column(),
                                 sourceConn, targetConn, column.sequence(), targetSequence,
-                                problems, sourceStates, targetStates, targetAdvanced);
+                                problems, sourceStates, targetStates, targetAdvanced, reset);
                         switch (outcome) {
                             case ALIGNED -> aligned++;
+                            case LOWERED -> lowered++;
                             case CURRENT -> alreadyCurrent++;
                             case SKIPPED -> skipped++;
                             case FAILED -> failed++;
@@ -370,9 +411,10 @@ public class SequenceAlignmentService {
                     String targetTable = config.targetTableName(sourceName);
                     for (ColumnMeta column : autoColumns) {
                         ColumnOutcome outcome = alignColumn(ctx, sourceConn, targetConn,
-                                ref, sourceName, targetTable, column.getName(), problems);
+                                ref, sourceName, targetTable, column.getName(), problems, reset);
                         switch (outcome) {
                             case ALIGNED -> aligned++;
+                            case LOWERED -> lowered++;
                             case CURRENT -> alreadyCurrent++;
                             case SKIPPED -> skipped++;
                             case FAILED -> failed++;
@@ -386,7 +428,8 @@ public class SequenceAlignmentService {
                 log.warn("序列对齐失败（表 {}）：{}", ref.qualifiedKey(), e.getMessage());
             }
         }
-        return new Result(tablesChecked, aligned, alreadyCurrent, skipped, failed, problems);
+        return new Result(tablesChecked, aligned, lowered, alreadyCurrent, skipped, failed,
+                problems);
     }
 
     private static boolean isPgFamily(DatabaseConfig config) {
@@ -543,7 +586,7 @@ public class SequenceAlignmentService {
     private ColumnOutcome alignColumn(SyncContext ctx, Connection sourceConn,
                                       Connection targetConn, TableRef ref,
                                       String sourceName, String targetTable, String column,
-                                      List<String> problems) {
+                                      List<String> problems, boolean reset) {
         String sourceQualified = ctx.getSourceDialect().qualify(ref.schema(), sourceName);
         String targetQualified = ctx.getTargetDialect().qualify(ctx.getTargetSchema(),
                 targetTable);
@@ -561,7 +604,7 @@ public class SequenceAlignmentService {
             return ColumnOutcome.FAILED;
         }
         return alignResolved(ref, column, sourceConn, targetConn, sourceSeq, targetSeq,
-                problems, null, null, null);
+                problems, null, null, null, reset);
     }
 
     private ColumnOutcome alignResolved(TableRef ref, String column, Connection sourceConn,
@@ -569,7 +612,7 @@ public class SequenceAlignmentService {
                                         String targetSeq, List<String> problems,
                                         SequenceStates sourceStates,
                                         SequenceStates targetStates,
-                                        Map<String, long[]> targetAdvanced) {
+                                        Map<String, long[]> targetAdvanced, boolean reset) {
         if (sourceSeq == null) {
             return ColumnOutcome.SKIPPED;
         }
@@ -614,7 +657,23 @@ public class SequenceAlignmentService {
         }
         boolean nextCalled = true;
         boolean needsAdvance;
-        if (!sourceCalled) {
+        boolean needsLower = false;
+        if (reset) {
+            // Explicit reset: make the target generator produce exactly the source's next
+            // value, even when the target is currently far ahead (an inflated sequence left
+            // by an older MAX(id) reseed over an outlier explicit id).
+            long sourceNext = sourceCalled ? sourceLast + 1 : sourceLast;
+            long targetNext = targetState == null ? Long.MIN_VALUE
+                    : (targetCalled ? targetLast + 1 : targetLast);
+            if (sourceNext == targetNext) {
+                return ColumnOutcome.CURRENT;
+            }
+            if (targetNext > sourceNext) {
+                needsLower = true;
+            }
+            needsAdvance = true;
+            nextCalled = sourceCalled;
+        } else if (!sourceCalled) {
             // A sequence created with START WITH N (or setval(seq, N, false)) has
             // is_called=false: its *next* nextval() returns last_value itself, not
             // last_value+1. The target SERIAL sequence otherwise stays at 1 and generates a
@@ -636,9 +695,10 @@ public class SequenceAlignmentService {
                 targetAdvanced.put(targetSeq,
                         new long[]{sourceLast, nextCalled ? 1L : 0L});
             }
-            log.debug("Aligned sequence {} of {}.{} to {} (is_called={})", targetSeq,
-                    ref.qualifiedKey(), column, sourceLast, nextCalled);
-            return ColumnOutcome.ALIGNED;
+            log.debug("{} sequence {} of {}.{} to {} (is_called={})",
+                    needsLower ? "Lowered" : "Aligned", targetSeq, ref.qualifiedKey(), column,
+                    sourceLast, nextCalled);
+            return needsLower ? ColumnOutcome.LOWERED : ColumnOutcome.ALIGNED;
         } catch (SQLException e) {
             failedProblem(problems, ref, column, e);
             return ColumnOutcome.FAILED;

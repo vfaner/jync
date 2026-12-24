@@ -223,6 +223,32 @@ class CdcApiControllerTest {
     }
 
     @Test
+    void resetSequencesReturnsLoweredCountsAndItsOwnMessage() throws Exception {
+        when(sequenceAlignments.resetProject(1L)).thenReturn(
+                new SequenceAlignmentService.Result(3, 1, 2, 0, 0, 0, List.of()));
+
+        mvc.perform(post("/api/projects/1/reset-sequences").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.message").value("msg.cdc.sequenceReset.done"))
+                .andExpect(jsonPath("$.aligned").value(1))
+                .andExpect(jsonPath("$.lowered").value(2))
+                .andExpect(jsonPath("$.failed").value(0));
+    }
+
+    @Test
+    void resetSequencesOnEnabledProjectBecomes400() throws Exception {
+        when(sequenceAlignments.resetProject(1L))
+                .thenThrow(new IllegalArgumentException(
+                        "error.sequenceAlign.resetRequiresStopped"));
+
+        mvc.perform(post("/api/projects/1/reset-sequences").with(csrf()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value("error.sequenceAlign.resetRequiresStopped"));
+    }
+
+    @Test
     void alignSequencesOnUnsupportedFamilyBecomes400() throws Exception {
         when(sequenceAlignments.alignProject(1L))
                 .thenThrow(new IllegalArgumentException("error.sequenceAlign.unsupported"));

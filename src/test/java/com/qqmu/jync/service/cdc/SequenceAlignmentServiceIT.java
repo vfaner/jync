@@ -136,6 +136,46 @@ class SequenceAlignmentServiceIT {
         }
     }
 
+    @Test
+    void explicitResetLowersAnInflatedTargetSequenceToTheSourceState() throws Exception {
+        try (Connection conn = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP SCHEMA IF EXISTS src_reset CASCADE");
+                st.execute("DROP SCHEMA IF EXISTS dst_reset CASCADE");
+                st.execute("CREATE SCHEMA src_reset");
+                st.execute("CREATE SCHEMA dst_reset");
+                st.execute("CREATE TABLE src_reset.orders (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("CREATE TABLE dst_reset.orders (id BIGSERIAL PRIMARY KEY, name TEXT)");
+                st.execute("SELECT setval('src_reset.orders_id_seq', 21723, true)");
+                st.execute("SELECT setval('dst_reset.orders_id_seq', 5764547778170127849, true)");
+            }
+            SequenceAlignmentService service =
+                    new SequenceAlignmentService(null, null, null, null, null);
+            SyncContext ctx = context("src_reset", "dst_reset", "orders");
+
+            // Ordinary alignment never lowers.
+            SequenceAlignmentService.Result monotonic =
+                    service.alignConnections(ctx, conn, conn);
+            assertThat(monotonic.alreadyCurrent()).isEqualTo(1);
+            assertThat(sequenceValue(conn, "dst_reset.orders_id_seq"))
+                    .isEqualTo(5764547778170127849L);
+
+            SequenceAlignmentService.Result reset =
+                    service.alignConnections(ctx, conn, conn, true);
+            assertThat(reset.lowered()).isEqualTo(1);
+            assertThat(reset.aligned()).isZero();
+            assertThat(reset.failed()).isZero();
+            assertThat(sequenceValue(conn, "dst_reset.orders_id_seq")).isEqualTo(21723L);
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "INSERT INTO dst_reset.orders(name) VALUES ('after') RETURNING id")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(21724L);
+            }
+        }
+    }
+
     private static long sequenceValue(Connection conn, String sequence) throws Exception {
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT last_value FROM " + sequence)) {

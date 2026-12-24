@@ -89,12 +89,40 @@ public class CdcApiController {
         } catch (IllegalArgumentException e) {
             return badRequest(e);
         }
+        return sequenceResponse(result, false);
+    }
+
+    /**
+     * Explicit repair for an inflated target sequence: lowers targets to the source's
+     * current sequence state. Only allowed while the project is stopped; the ordinary
+     * align endpoint stays monotonic.
+     */
+    @PostMapping("/{id}/reset-sequences")
+    public ResponseEntity<Map<String, Object>> resetSequences(@PathVariable Long id) {
+        try {
+            projectService.requireEditable(id, AccessGuard.current());
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        }
+        SequenceAlignmentService.Result result;
+        try {
+            result = sequenceAlignments.resetProject(id);
+        } catch (IllegalArgumentException e) {
+            return badRequest(e);
+        }
+        return sequenceResponse(result, true);
+    }
+
+    private ResponseEntity<Map<String, Object>> sequenceResponse(
+            SequenceAlignmentService.Result result, boolean reset) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ok", true);
         body.put("success", true);
-        body.put("message", "msg.cdc.sequenceAlign.done");
-        body.put("summary", sequenceAlignSummary(result));
+        body.put("message", reset ? "msg.cdc.sequenceReset.done"
+                : "msg.cdc.sequenceAlign.done");
+        body.put("summary", sequenceSummary(result, reset));
         body.put("aligned", result.aligned());
+        body.put("lowered", result.lowered());
         body.put("alreadyCurrent", result.alreadyCurrent());
         body.put("skipped", result.skipped());
         body.put("failed", result.failed());
@@ -107,16 +135,26 @@ public class CdcApiController {
         return ResponseEntity.ok(body);
     }
 
-    private String sequenceAlignSummary(SequenceAlignmentService.Result result) {
-        Object[] args = {result.aligned(), result.alreadyCurrent(), result.skipped(),
-                result.failed()};
+    private String sequenceSummary(SequenceAlignmentService.Result result, boolean reset) {
         Locale locale = LocaleContextHolder.getLocale();
+        if (!reset) {
+            Object[] args = {result.aligned(), result.alreadyCurrent(), result.skipped(),
+                    result.failed()};
+            if (messageSource != null) {
+                return messageSource.getMessage("msg.cdc.sequenceAlign.summary", args,
+                        "aligned {0}, current {1}, skipped {2}, failed {3}", locale);
+            }
+            return MessageFormat.format(
+                    "aligned {0}, current {1}, skipped {2}, failed {3}", args);
+        }
+        Object[] args = {result.lowered(), result.aligned(), result.alreadyCurrent(),
+                result.skipped(), result.failed()};
         if (messageSource != null) {
-            return messageSource.getMessage("msg.cdc.sequenceAlign.summary", args,
-                    "aligned {0}, current {1}, skipped {2}, failed {3}", locale);
+            return messageSource.getMessage("msg.cdc.sequenceReset.summary", args,
+                    "lowered {0}, aligned {1}, current {2}, skipped {3}, failed {4}", locale);
         }
         return MessageFormat.format(
-                "aligned {0}, current {1}, skipped {2}, failed {3}", args);
+                "lowered {0}, aligned {1}, current {2}, skipped {3}, failed {4}", args);
     }
 
     /**

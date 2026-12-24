@@ -192,12 +192,12 @@ class IdentityReseedTest {
         String sql = executedDdl().get(0);
         assertThat(sql).startsWith("SELECT setval(pg_get_serial_sequence(")
                 .contains("\"orders\"").contains("'ID'")
-                // The loaded rows contain ids above the source sequence, so MAX(id) wins
-                // instead of resetting the target sequence backward.
-                .contains("GREATEST(5764547778170127849,")
-                .contains("pg_sequence_last_value(")
+                // Same-family source sequence is authoritative: the outlier explicit id
+                // must not push the target generator to the billions.
+                .contains("GREATEST(21723, COALESCE(pg_sequence_last_value(")
+                .contains(", true) WHERE ")
                 .contains("IS NOT NULL")
-                .doesNotContain("21723, true");
+                .doesNotContain("5764547778170127849");
     }
 
     @Test
@@ -233,7 +233,9 @@ class IdentityReseedTest {
 
         service().reseedIdentityAfterInitialLoad(sourceConn, conn, ordersTable(), ctx, true);
 
-        assertThat(executedDdl().get(0)).contains("GREATEST(21723,");
+        assertThat(executedDdl().get(0))
+                .contains("GREATEST(21723, COALESCE(pg_sequence_last_value(")
+                .doesNotContain("100, true");
     }
 
     @Test
@@ -323,5 +325,45 @@ class IdentityReseedTest {
 
         service().reseedIdentityAfterInitialLoad(conn, ordersTable(), oracleCtx(23));
         // No exception escaping is the assertion.
+    }
+
+    @Test
+    void postgresPreservesAnUncalledSourceSequenceNextValue() throws SQLException {
+        when(maxRs.next()).thenReturn(true);
+        when(maxRs.getLong(1)).thenReturn(5L);
+        when(ddlStmt.execute(anyString())).thenReturn(false);
+        Connection sourceConn = mock(Connection.class);
+        PreparedStatement seqLookup = mock(PreparedStatement.class);
+        ResultSet seqRs = mock(ResultSet.class);
+        when(sourceConn.prepareStatement(org.mockito.ArgumentMatchers.contains("pg_get_serial_sequence")))
+                .thenReturn(seqLookup);
+        when(seqLookup.executeQuery()).thenReturn(seqRs);
+        when(seqRs.next()).thenReturn(true);
+        when(seqRs.getString(1)).thenReturn("public.orders_id_seq");
+        PreparedStatement statePs = mock(PreparedStatement.class);
+        ResultSet stateRs = mock(ResultSet.class);
+        when(sourceConn.prepareStatement(org.mockito.ArgumentMatchers.contains("last_value")))
+                .thenReturn(statePs);
+        when(statePs.executeQuery()).thenReturn(stateRs);
+        when(stateRs.next()).thenReturn(true);
+        when(stateRs.getLong(1)).thenReturn(100L);
+        when(stateRs.getBoolean(2)).thenReturn(false);
+        SyncContext ctx = SyncContext.builder()
+                .targetType(DatabaseType.POSTGRESQL)
+                .targetDialect(new PostgresqlDialect())
+                .sourceType(DatabaseType.POSTGRESQL)
+                .sourceFamily(DatabaseType.DialectFamily.POSTGRES)
+                .sourceDialect(new PostgresqlDialect())
+                .sourceSchema("public")
+                .config(new SyncConfig())
+                .build();
+
+        service().reseedIdentityAfterInitialLoad(sourceConn, conn, ordersTable(), ctx, true);
+
+        String sql = executedDdl().get(0);
+        assertThat(sql).contains("GREATEST(100, COALESCE(pg_sequence_last_value(")
+                .contains(">= 100)")
+                .doesNotContain("100, true")
+                .doesNotContain("100, false");
     }
 }

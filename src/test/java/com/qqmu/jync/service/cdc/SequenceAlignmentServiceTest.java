@@ -72,4 +72,27 @@ class SequenceAlignmentServiceTest {
         verifyNoInteractions(databaseConfigRepository, contextFactory, dataSourceManager,
                 stateWriter);
     }
+
+    @Test
+    void resetRequiresTheProjectToBeStoppedBeforeOpeningConnections() {
+        Project project = new Project();
+        project.setId(1L);
+        project.setEnabled(true);
+        project.setSourceDbId(2L);
+        project.setTargetDbId(3L);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(2L);
+        source.setType(DatabaseType.POSTGRESQL);
+        DatabaseConfig target = new DatabaseConfig();
+        target.setId(3L);
+        target.setType(DatabaseType.POSTGRESQL);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(databaseConfigRepository.findById(2L)).thenReturn(Optional.of(source));
+        when(databaseConfigRepository.findById(3L)).thenReturn(Optional.of(target));
+
+        assertThatThrownBy(() -> service().resetProject(1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.sequenceAlign.resetRequiresStopped");
+        verifyNoInteractions(contextFactory, dataSourceManager, stateWriter);
+    }
 }
