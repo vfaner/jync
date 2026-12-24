@@ -875,4 +875,18 @@ class AlertConfigServiceTest {
                 .decrypt(org.mockito.ArgumentMatchers.anyString());
     }
 
+
+    @Test
+    void importedRecipientsAreNormalizedToCanonicalCsv() {
+        AlertConfig config = new AlertConfig();
+        config.setEnabled(false);
+        config.setEmailEnabled(false);
+        config.setSmtpHost("smtp.example.com");
+        config.setEmailFrom("jync@example.com");
+        config.setEmailRecipients(" a@example.com ;  b@example.com ");
+
+        service.validateImported(config);
+
+        assertThat(config.getEmailRecipients()).isEqualTo("a@example.com,b@example.com");
+    }
 }

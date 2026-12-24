@@ -234,7 +234,12 @@ public class ScheduledReportService {
                 || !Objects.equals(report.getSendTime(), sendTime)
                 || !Objects.equals(report.getWeekday(), weekday)
                 || !Objects.equals(report.getMonthDay(), monthDay)
-                || !Objects.equals(report.getZone(), zone.isEmpty() ? null : zone);
+                || !Objects.equals(report.getZone(), zone.isEmpty() ? null : zone)
+                // Disabling/re-enabling or changing delivery channels must not resurrect a
+                // retry planned for the previous delivery configuration.
+                || !Objects.equals(report.enabledOrFalse(), form.isEnabled())
+                || report.webhookEnabledOrFalse() != form.isWebhookEnabled()
+                || report.emailEnabledOrFalse() != form.isEmailEnabled();
         report.setName(name);
         report.setDescription(description == null || description.isEmpty() ? null : description);
         report.setEnabled(form.isEnabled());

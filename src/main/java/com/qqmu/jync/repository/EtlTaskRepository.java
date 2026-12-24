@@ -162,7 +162,7 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
         return searchMembersByPattern(batchId, LikePatterns.contains(q), pageable);
     }
 
-    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername, substring(cast(t.sourceSql as string), 1, 1)) from EtlTask t where t.batchId = :batchId and ("
+    @Query("select new com.qqmu.jync.repository.EtlTaskListRow(t.id, t.name, t.description, t.batchId, t.sourceDbId, t.targetDbId, t.targetKind, t.targetTable, t.writeMode, t.cronExpression, t.enabled, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.ownerUsername, t.draftFlag) from EtlTask t where t.batchId = :batchId and ("
             + "(lower(t.name) like :pattern or lower(t.targetTable) like :pattern))")
     List<EtlTaskListRow> searchMembersByPattern(@Param("batchId") Long batchId,
                                                 @Param("pattern") String pattern,
@@ -219,8 +219,8 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
     /** Lightweight member rows for the batch detail/edit pages; never loads long SQL bodies. */
     @Query("select new com.qqmu.jync.repository.EtlBatchMemberRow(t.id, t.name, t.targetTable, "
-            + "t.writeMode, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, "
-            + "substring(cast(t.sourceSql as string), 1, 1)) from EtlTask t where t.batchId = :batchId "
+            + "t.writeMode, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.draftFlag) "
+            + "from EtlTask t where t.batchId = :batchId "
             + "order by t.id asc")
     List<EtlBatchMemberRow> findBatchMemberRows(@Param("batchId") Long batchId);
 

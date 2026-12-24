@@ -2381,6 +2381,13 @@ public class EtlWorkflowRunner {
                 anyFailed = true;
             }
         }
+        // A cancel that landed after the loop's last check but before this terminal write
+        // must still win: re-read the durable marker in the finish path so the run cannot be
+        // reported SUCCESS while the operator already canceled it.
+        if (!canceled && (run.getCancelRequestedAt() != null
+                || runs.existsByIdAndCancelRequestedAtIsNotNull(runId))) {
+            canceled = true;
+        }
         run.setStatus(canceled ? EtlWorkflowRunStatus.CANCELED
                 : (failed || anyFailed) ? EtlWorkflowRunStatus.FAILED
                 : EtlWorkflowRunStatus.SUCCESS);

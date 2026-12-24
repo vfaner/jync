@@ -6,12 +6,12 @@ import com.qqmu.jync.model.EtlWriteMode;
 
 /**
  * Lightweight batch-member row for the detail/edit pages (including the 2.5-second live
- * fragment). Deliberately excludes the long SQL/variables/pre/post bodies; only the first
- * character of the SQL is selected to detect a blank draft without loading the CLOB/TEXT.
+ * fragment). Deliberately excludes the long SQL/variables/pre/post bodies; the persisted
+ * {@code draft_flag} carries the draft verdict without touching the CLOB/TEXT at all.
  */
 public record EtlBatchMemberRow(Long id, String name, String targetTable, EtlWriteMode writeMode,
                                 Instant lastRunTime, Boolean lastRunSuccess, String lastRunResult,
-                                String sourceSqlHead) {
+                                Boolean draftFlag) {
 
     public Long getId() {
         return id;
@@ -30,7 +30,7 @@ public record EtlBatchMemberRow(Long id, String name, String targetTable, EtlWri
     }
 
     public boolean isDraft() {
-        return sourceSqlHead == null || sourceSqlHead.isBlank()
+        return Boolean.TRUE.equals(draftFlag)
                 || targetTable == null || targetTable.isBlank();
     }
 }

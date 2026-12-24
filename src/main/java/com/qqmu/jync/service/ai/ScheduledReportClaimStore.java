@@ -85,6 +85,16 @@ public class ScheduledReportClaimStore {
         }
     }
 
+    /** Extends the lease of an in-flight delivery; a lost ownership leaves the row untouched. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean renew(Long reportId, String token, String owner) {
+        if (reportId == null || token == null || owner == null) {
+            return false;
+        }
+        return repository.renew(key(reportId, token), owner,
+                Instant.now().plusMillis(LEASE_TTL_MS)) > 0;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markSent(Long reportId, String token, String owner) {
         if (reportId == null || token == null || owner == null) {

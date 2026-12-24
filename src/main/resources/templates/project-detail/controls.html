@@ -171,7 +171,7 @@
                    可能下调序列，因此仅在项目停用后显示并再次确认，不进入同步/CDC 热路径。 */-->
             <button type="button" class="btn btn-outline-danger btn-sm"
                     th:if="${sequenceAlignSupported and !isRedisTarget and !isKafkaTarget
-                             and !project.enabled}"
+                             and !project.enabled and (!lockHeld or lockStale)}"
                     data-role="api-btn" data-reload="false"
                     th:title="#{sequenceReset.hint}"
                     th:attr="data-action=@{/api/projects/{id}/reset-sequences(id=${project.id})},

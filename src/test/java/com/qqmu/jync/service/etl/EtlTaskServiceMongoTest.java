@@ -63,6 +63,9 @@ class EtlTaskServiceMongoTest {
         assertThat(saved.getSourceSql()).isEmpty();
         assertThat(saved.getSourceCollection()).isEqualTo("orders");
         assertThat(saved.getSourceFilter()).isEqualTo("{\"status\":\"active\"}");
+        // An empty SQL is the normal storage form for a native Mongo source; it must not
+        // block the task from being enabled or run as a "draft" batch member.
+        assertThat(saved.isDraft()).isFalse();
     }
 
     @Test

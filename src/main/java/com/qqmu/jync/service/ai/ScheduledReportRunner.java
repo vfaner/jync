@@ -124,6 +124,13 @@ public class ScheduledReportRunner {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.qqmu.jync.service.cluster.NodeIdentity nodeIdentity;
     private final String localOwnerId = "local:" + java.util.UUID.randomUUID();
+    /** Renews a period claim while a long AI/delivery attempt is still running. */
+    private static final java.util.concurrent.ScheduledExecutorService CLAIM_RENEWER =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "jync-report-claim-renew");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     public ScheduledReportRunner(ScheduledReportService reports,
                                  AlertConfigService alertConfig,
@@ -192,6 +199,26 @@ public class ScheduledReportRunner {
         if (enabled == null || enabled.isEmpty()) {
             return;
         }
+        // Batched metadata-store read for every enabled report's period marker per tick
+        // instead of one query per report. Chunked because Oracle rejects an IN list with
+        // more than 1000 bind values.
+        List<String> markerKeys = enabled.stream()
+                .filter(r -> r != null && r.getId() != null)
+                .map(r -> markerKey(r.getId()))
+                .toList();
+        Map<String, String> markers = new LinkedHashMap<>();
+        try {
+            for (int from = 0; from < markerKeys.size(); from += 500) {
+                Map<String, String> chunk = settings.findAllValues(
+                        markerKeys.subList(from, Math.min(markerKeys.size(), from + 500)));
+                if (chunk != null) {
+                    markers.putAll(chunk);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Scheduled report markers could not be read: {}", e.toString());
+            return;
+        }
         for (ScheduledReport report : enabled) {
             if (report == null || report.getId() == null) {
                 continue;
@@ -201,13 +228,7 @@ public class ScheduledReportRunner {
             ZonedDateTime now = ZonedDateTime.now(zone);
             String period = report.periodOrDefault();
             String token = reportToken(period, now, zone);
-            boolean markerSet;
-            try {
-                markerSet = settings.findValue(markerKey(id)).map(token::equals).orElse(false);
-            } catch (RuntimeException e) {
-                log.debug("Scheduled report {} marker could not be read: {}", id, e.toString());
-                continue;
-            }
+            boolean markerSet = token.equals(markers.get(markerKey(id)));
             boolean retryDue = retryDue(report, now);
             // A partial multi-channel delivery consumes the period marker while leaving the
             // failed channel on a retry plan; that retry must still run despite the marker.
@@ -263,25 +284,37 @@ public class ScheduledReportRunner {
         if (id == null || !scheduledQueued.add(id)) {
             return;
         }
-        // Cross-node claim happens before queuing: two nodes ticking the same minute cannot
-        // both deliver the period. The claim is released when the attempt fails/needs a retry
-        // and kept with sentAt set after a full delivery.
-        if (!claimPeriod(id, token)) {
-            scheduledQueued.remove(id);
-            return;
-        }
         acquireTask(id);
         try {
             workers.submit(() -> {
                 Instant started = Instant.now();
                 boolean delivered = false;
                 boolean retryPending = true;
+                boolean claimed = false;
+                java.util.concurrent.ScheduledFuture<?> renewal = null;
                 try {
                     Result result;
                     try {
                         if (reports.findById(id).isEmpty()) {
                             log.debug("Scheduled report {} was deleted before dispatch", id);
                             return;
+                        }
+                        // Take the cross-node claim when the worker actually starts, not when
+                        // this task was queued behind a slow report: the lease TTL must cover
+                        // delivery, not queue wait, or another node can take over an expired
+                        // queued claim and send the period twice.
+                        if (!claimPeriod(id, token)) {
+                            log.debug("Scheduled report {} period {} is claimed elsewhere",
+                                    id, token);
+                            return;
+                        }
+                        claimed = true;
+                        if (claimStore != null) {
+                            long interval = Math.max(1_000L,
+                                    ScheduledReportClaimStore.LEASE_TTL_MS / 3);
+                            renewal = CLAIM_RENEWER.scheduleAtFixedRate(
+                                    () -> renewPeriodClaim(id, token),
+                                    interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
                         }
                         Set<String> onlyChannels = "RETRY".equals(trigger)
                                 ? report.retryChannelsOrEmpty() : Set.of();
@@ -306,13 +339,17 @@ public class ScheduledReportRunner {
                                 result.messageKey());
                     }
                 } finally {
-                    finishPeriodClaim(id, token, delivered && !retryPending);
+                    if (renewal != null) {
+                        renewal.cancel(false);
+                    }
+                    if (claimed) {
+                        finishPeriodClaim(id, token, delivered && !retryPending);
+                    }
                     releaseTask(id);
                     scheduledQueued.remove(id);
                 }
             });
         } catch (RejectedExecutionException e) {
-            releasePeriodClaim(id, token);
             releaseTask(id);
             scheduledQueued.remove(id);
             log.warn("Scheduled report {} skipped: worker unavailable", id);
@@ -463,14 +500,14 @@ public class ScheduledReportRunner {
         }
     }
 
-    private void releasePeriodClaim(Long id, String token) {
+    private void renewPeriodClaim(Long id, String token) {
         if (claimStore == null) {
             return;
         }
         try {
-            claimStore.release(id, token, ownerId());
+            claimStore.renew(id, token, ownerId());
         } catch (RuntimeException e) {
-            log.debug("Scheduled report {} claim could not be released: {}", id, e.toString());
+            log.debug("Scheduled report {} claim could not be renewed: {}", id, e.toString());
         }
     }
 
@@ -645,6 +682,17 @@ public class ScheduledReportRunner {
             return new Result(false, "ai.report.noChannel");
         }
 
+        java.util.List<String> failures = new java.util.ArrayList<>();
+        java.util.List<String> failedChannels = new java.util.ArrayList<>();
+        if (wantsWebhook && report.webhookEnabledOrFalse() && url == null) {
+            failures.add("Webhook: channel unavailable");
+            failedChannels.add("WEBHOOK");
+        }
+        if (wantsEmail && report.emailEnabledOrFalse() && email == null) {
+            failures.add("Email: channel unavailable");
+            failedChannels.add("EMAIL");
+        }
+
         Window window = reportWindow(period, nowInstant, zone);
         String range = window.range();
         String periodLabel = messages.getMessage(periodLabelKey(period), null, locale);
@@ -665,8 +713,6 @@ public class ScheduledReportRunner {
         String emailBody = messageText;
 
         boolean delivered = false;
-        java.util.List<String> failures = new java.util.ArrayList<>();
-        java.util.List<String> failedChannels = new java.util.ArrayList<>();
         if (url != null) {
             try {
                 AlertNotifier.Delivery d = notifier.deliverQuiet(url, config.formatOrDefault(),
@@ -706,7 +752,16 @@ public class ScheduledReportRunner {
                     true, pending);
         }
         if (!force && !partialRetry && writeMarker && marker != null) {
-            settings.putValue(marker, token);
+            try {
+                settings.putValue(marker, token);
+            } catch (RuntimeException e) {
+                // Delivery already happened and the successful run is recorded below; the
+                // durable claim's sentAt (or the partial retry channel state) is the fallback.
+                // Letting a marker write failure escape would turn this into a retry and
+                // re-send the channel(s) that already received the report.
+                log.warn("Scheduled report {} period marker could not be written after"
+                        + " delivery: {}", report.getId(), e.toString());
+            }
         }
         // At least one channel succeeded, so the period is consumed and the marker prevents
         // duplicate delivery; the failed channel alone stays on a bounded retry plan.
@@ -961,8 +1016,15 @@ public class ScheduledReportRunner {
         sb.append(messages.getMessage("ai.digest.projects",
                 new Object[]{total, enabled, errors.size()}, locale)).append('\n');
         if (!errors.isEmpty()) {
+            // Only the projects that can appear in the printed top-5 need their names.
+            List<Long> topProjectIds = errors.stream()
+                    .map(SyncTask::getProjectId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .limit(TOP_LIST)
+                    .toList();
             Map<Long, String> names = new LinkedHashMap<>();
-            projects.findAllById(errors.stream().map(SyncTask::getProjectId).toList())
+            projects.findAllById(topProjectIds)
                     .forEach(p -> names.put(p.getId(), p.getName()));
             String list = errors.stream()
                     .limit(TOP_LIST)

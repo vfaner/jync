@@ -836,9 +836,13 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
                             createdAfterWatermark = ci.createdAt.after(watermarkTime);
                         }
                     }
+                    // Unknown creation time (or unknown watermark commit time) must not be
+                    // read as "fresh": the contract above says the two causes are then
+                    // indistinguishable, so fall through to the PURGED/park path rather than
+                    // clamping past a possibly purged interval.
                     boolean freshOrUnobserved = !established
                             && startsAboveWatermark
-                            && (createdAfterWatermark == null || createdAfterWatermark);
+                            && Boolean.TRUE.equals(createdAfterWatermark);
                     Long emptyObservedAt = knownEmptyCaptureInstances.get(ci.captureInstance);
                     if (!freshOrUnobserved && !established && startCanonical != null
                             && emptyObservedAt != null) {

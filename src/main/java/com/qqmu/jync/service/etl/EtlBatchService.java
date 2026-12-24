@@ -693,24 +693,30 @@ public class EtlBatchService {
         actor.requireEditable(batch.getOwnerUsername());
         List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
         List<MemberPrecheck> results = new ArrayList<>(members.size());
-        for (EtlTask member : members) {
-            if (member.isDraft()) {
-                results.add(new MemberPrecheck(member.getId(), member.getName(),
-                        new EtlPrecheckResult(List.of(new EtlPrecheckResult.Check(
-                                EtlPrecheckResult.Level.ERROR, "etl.precheck.draft", null)),
-                                List.of()),
-                        null));
-                continue;
-            }
-            if (precheckService == null) {
-                throw new IllegalStateException("error.etl.precheck.unavailable");
-            }
-            try {
-                results.add(new MemberPrecheck(member.getId(), member.getName(),
-                        precheckService.check(member, actor), null));
-            } catch (RuntimeException e) {
-                results.add(new MemberPrecheck(member.getId(), member.getName(), null,
-                        e.getMessage() == null ? e.toString() : e.getMessage()));
+        // One transient pool pair for the whole batch check: every member shares the batch's
+        // source/target pair, so creating a pool per member was the dominant cost of
+        // prechecking a large batch and opened hundreds of pools serially on the request thread.
+        try (EtlConnections connections = precheckService == null ? null
+                : new EtlConnections(dataSourceManager)) {
+            for (EtlTask member : members) {
+                if (member.isDraft()) {
+                    results.add(new MemberPrecheck(member.getId(), member.getName(),
+                            new EtlPrecheckResult(List.of(new EtlPrecheckResult.Check(
+                                    EtlPrecheckResult.Level.ERROR, "etl.precheck.draft", null)),
+                                    List.of()),
+                            null));
+                    continue;
+                }
+                if (precheckService == null) {
+                    throw new IllegalStateException("error.etl.precheck.unavailable");
+                }
+                try {
+                    results.add(new MemberPrecheck(member.getId(), member.getName(),
+                            precheckService.check(member, actor, connections), null));
+                } catch (RuntimeException e) {
+                    results.add(new MemberPrecheck(member.getId(), member.getName(), null,
+                            e.getMessage() == null ? e.toString() : e.getMessage()));
+                }
             }
         }
         return results;
@@ -1299,10 +1305,19 @@ public class EtlBatchService {
                 EtlBatch current = batchRepository.findById(batchId)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "error.etl.batch.not.found"));
+                actor.requireEditable(current.getOwnerUsername());
+                // Reload the member inside the lease too: a concurrent remove/delete that
+                // committed while this call waited must not leave us deleting a stale entity
+                // (its optimistic-lock version would fail the whole request).
+                EtlTask currentMember = taskRepository.findById(taskId)
+                        .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
+                if (!batchId.equals(currentMember.getBatchId())) {
+                    throw new IllegalArgumentException("error.etl.not.found");
+                }
                 // The task row and its resume position go together; a checkpoint without
                 // its source is noise.
                 checkpointStore.clear(taskId);
-                taskRepository.delete(member);
+                taskRepository.delete(currentMember);
                 if (!taskRepository.existsByBatchId(batchId)
                         && Boolean.TRUE.equals(current.getEnabled())) {
                     // Nothing left to run: leaving the schedule enabled would fire an empty
@@ -2012,6 +2027,11 @@ public class EtlBatchService {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
+            // Reload inside the lease: a settings save that committed while this call waited
+            // would otherwise leave a stale version for delete(batch) and fail the request.
+            EtlBatch current = batchRepository.findById(id)
+                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            actor.requireEditable(current.getOwnerUsername());
             List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(id);
             List<EtlExecutionGuard.MutationLease> memberLeases = new ArrayList<>();
             try {
@@ -2030,7 +2050,7 @@ public class EtlBatchService {
                     EtlPathStats.evictTask(member.getId());
                 }
                 taskRepository.deleteAll(members);
-                batchRepository.delete(batch);
+                batchRepository.delete(current);
             } finally {
                 // A refusal above leaves the already-taken member leases to the transaction's
                 // afterCompletion (rollback); closing here also covers a hand-built caller.

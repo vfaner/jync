@@ -129,10 +129,10 @@ public class AlertSettingsController {
             // Keep what was typed on screen for correction — except the signing secret and
             // SMTP password, which the page promises never to render back. The template
             // resolves the i18n key. Nothing was written.
-            form.setClearWebhookUrl(false);
+            // Keep the operator's clear-intent checkboxes too: dropping them on an unrelated
+            // validation error silently turned the corrected re-submit into "keep stored".
             form.setWebhookSignSecret(null);
             form.setSmtpPassword(null);
-            form.setClearSmtpPassword(false);
             model.addAttribute("formError", e.getMessage());
             // Re-render the tab the fields came from: the failing field is on it, and a POST
             // has no fragment for the client-side hash logic to restore.

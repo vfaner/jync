@@ -95,4 +95,32 @@ class SequenceAlignmentServiceTest {
                 .hasMessage("error.sequenceAlign.resetRequiresStopped");
         verifyNoInteractions(contextFactory, dataSourceManager, stateWriter);
     }
+
+    @Test
+    void resetRefusesWhenAnotherSyncLeaseIsHeldEvenIfTheProjectLooksStopped() {
+        Project project = new Project();
+        project.setId(1L);
+        project.setEnabled(false);
+        project.setSourceDbId(2L);
+        project.setTargetDbId(3L);
+        DatabaseConfig source = new DatabaseConfig();
+        source.setId(2L);
+        source.setType(DatabaseType.POSTGRESQL);
+        DatabaseConfig target = new DatabaseConfig();
+        target.setId(3L);
+        target.setType(DatabaseType.POSTGRESQL);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(project));
+        when(databaseConfigRepository.findById(2L)).thenReturn(Optional.of(source));
+        when(databaseConfigRepository.findById(3L)).thenReturn(Optional.of(target));
+        com.qqmu.jync.service.task.SyncLockService lock =
+                org.mockito.Mockito.mock(com.qqmu.jync.service.task.SyncLockService.class);
+        when(lock.tryAcquire(1L)).thenReturn(null);
+        SequenceAlignmentService svc = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(svc, "syncLock", lock);
+
+        assertThatThrownBy(() -> svc.resetProject(1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("error.sequenceAlign.resetRequiresStopped");
+        verifyNoInteractions(contextFactory, dataSourceManager, stateWriter);
+    }
 }

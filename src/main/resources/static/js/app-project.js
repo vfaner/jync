@@ -390,7 +390,7 @@
 
 
   /** 受未保存配置影响的动作：URL 命中 start / sync-now / cdc-rebaseline / align-sequences 才拦。 */
-  var CONFIG_RUN_ACTION = /\/(start|sync-now|cdc-rebaseline|align-sequences|table-reload(?:-job)?)(\?|$)/;
+  var CONFIG_RUN_ACTION = /\/(start|sync-now|cdc-rebaseline|align-sequences|reset-sequences|table-reload(?:-job)?)(\?|$)/;
 
 
   function configActionBlocked(btn) {

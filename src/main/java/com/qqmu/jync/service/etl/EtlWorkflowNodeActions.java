@@ -1433,6 +1433,7 @@ public class EtlWorkflowNodeActions {
         String own = node.getNotifyWebhookUrlEnc();
         boolean custom = own != null && !own.isBlank();
         AlertWebhookFormat configured = null;
+        String signSecret = null;
         if (custom) {
             if (crypto == null) {
                 throw new IllegalStateException("error.etl.workflow.notify.webhookUnavailable");
@@ -1459,12 +1460,14 @@ public class EtlWorkflowNodeActions {
                 throw new IllegalStateException("error.etl.workflow.notify.channel");
             }
             configured = snapshot.config().getFormat();
+            signSecret = snapshot.webhookSignSecretOrNull();
         }
         format = notifyFormat(node.getNotifyFormat(), custom, configured);
         // Use the per-call verdict: lastDelivery() is a JVM-wide slot shared with ordinary
         // alerts and other concurrent workflow nodes, so a concurrent delivery could
         // attribute its result (or a missing reason) to this node.
-        AlertNotifier.Delivery delivery = alertNotifier.deliverQuiet(url, format, null, text);
+        AlertNotifier.Delivery delivery = alertNotifier.deliverQuiet(url, format,
+                signSecret, text);
         if (delivery == null || !delivery.ok()) {
             // Carry the platform's own reason into the node's error line — the operator
             // reading the run detail is exactly who can fix a keyword/sign/webhook problem.
@@ -1481,7 +1484,7 @@ public class EtlWorkflowNodeActions {
         }
         SmtpSettings settings;
         try {
-            settings = alertConfig.emailSettingsOrNull();
+            settings = alertConfig.snapshot().emailSettingsOrNull();
         } catch (RuntimeException e) {
             throw new IllegalStateException("error.etl.workflow.notify.emailUnavailable");
         }

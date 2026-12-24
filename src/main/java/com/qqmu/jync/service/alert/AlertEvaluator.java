@@ -104,9 +104,13 @@ public class AlertEvaluator {
             return;
         }
         // Each channel is resolved on its own: a secret stored under a foreign crypto key
-        // disables just that channel, not the other one that still works.
-        Channels channels = new Channels(webhookUrlOrNull(snapshot),
-                snapshot.webhookSignSecretOrNull(), emailSettingsOrNull(snapshot));
+        // disables just that channel, not the other one that still works. Only decrypt the
+        // webhook signing secret when a webhook URL exists (email-only setups skip it).
+        String webhookUrl = webhookUrlOrNull(snapshot);
+        String webhookSignSecret = webhookUrl == null ? null
+                : snapshot.webhookSignSecretOrNull();
+        Channels channels = new Channels(webhookUrl, webhookSignSecret,
+                emailSettingsOrNull(snapshot));
         if (channels.isEmpty()) {
             return;
         }

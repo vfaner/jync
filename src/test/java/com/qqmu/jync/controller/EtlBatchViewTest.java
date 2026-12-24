@@ -503,7 +503,7 @@ class EtlBatchViewTest {
 
     private static com.qqmu.jync.repository.EtlBatchMemberRow row(Long id, String targetTable) {
         return new com.qqmu.jync.repository.EtlBatchMemberRow(id, targetTable, targetTable,
-                EtlWriteMode.OVERWRITE, null, null, null, "s");
+                EtlWriteMode.OVERWRITE, null, null, null, false);
     }
 
     private static EtlTask member(Long id, String targetTable) {

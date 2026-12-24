@@ -556,7 +556,10 @@ class EtlWorkflowNodeActionsTest {
                 new com.qqmu.jync.service.alert.SmtpSettings("smtp.example.com", 25,
                         com.qqmu.jync.model.SmtpSecurity.NONE, null, null,
                         "from@example.com", java.util.List.of("to@example.com"));
-        when(alertConfig.emailSettingsOrNull()).thenReturn(settings);
+        com.qqmu.jync.service.alert.AlertConfigService.Snapshot snapshot =
+                mock(com.qqmu.jync.service.alert.AlertConfigService.Snapshot.class);
+        when(alertConfig.snapshot()).thenReturn(snapshot);
+        when(snapshot.emailSettingsOrNull()).thenReturn(settings);
         when(emailNotifier.deliverQuiet(any(), any(), any()))
                 .thenReturn(new com.qqmu.jync.service.alert.AlertEmailNotifier.Delivery(
                         java.time.Instant.now(), true, null));

@@ -109,39 +109,57 @@ public class ScheduledReportController {
         if (pager.getPage() - 1 != data.getNumber()) {
             data = reports.page(query, PageRequest.of(pager.getPage() - 1, pager.getSize()));
         }
-        // Load only the name dictionary of scopes that actually appear on this page; an empty
-        // page or an ALL-scope page no longer loads every project/task/batch/workflow row.
+        // Load names only for the distinct scope IDs on this page: one page of reports needs
+        // at most a handful of names, not every project/task/batch/workflow row.
+        java.util.Set<Long> projectIds = new java.util.LinkedHashSet<>();
+        java.util.Set<Long> taskIds = new java.util.LinkedHashSet<>();
+        java.util.Set<Long> batchIds = new java.util.LinkedHashSet<>();
+        java.util.Set<Long> workflowIds = new java.util.LinkedHashSet<>();
+        for (ScheduledReport report : data.getContent()) {
+            Long scopeId = report.getScopeId();
+            if (scopeId == null) {
+                continue;
+            }
+            switch (report.scopeTypeOrDefault()) {
+                case "PROJECT" -> projectIds.add(scopeId);
+                case "ETL_TASK" -> taskIds.add(scopeId);
+                case "ETL_BATCH" -> batchIds.add(scopeId);
+                case "ETL_WORKFLOW" -> workflowIds.add(scopeId);
+                default -> { }
+            }
+        }
         Map<Long, String> projectNames = new LinkedHashMap<>();
         Map<Long, String> taskNames = new LinkedHashMap<>();
         Map<Long, String> batchNames = new LinkedHashMap<>();
         Map<Long, String> workflowNames = new LinkedHashMap<>();
-        boolean projectsLoaded = false;
-        boolean tasksLoaded = false;
-        boolean batchesLoaded = false;
-        boolean workloadsLoaded = false;
+        if (!projectIds.isEmpty()) {
+            projects.findIdAndNameByIdIn(projectIds)
+                    .forEach(p -> projectNames.put(p.getId(), p.getName()));
+        }
+        if (!taskIds.isEmpty()) {
+            List<EtlTaskRepository.NameOption> tasks =
+                    etlTasks.findNameOptionsByIdIn(new ArrayList<>(taskIds));
+            if (tasks != null) {
+                tasks.forEach(t -> taskNames.put(t.getId(), t.getName()));
+            }
+        }
+        if (!batchIds.isEmpty()) {
+            List<EtlBatchRepository.NameOption> batches =
+                    etlBatches.findNameOptionsByIdIn(new ArrayList<>(batchIds));
+            if (batches != null) {
+                batches.forEach(b -> batchNames.put(b.getId(), b.getName()));
+            }
+        }
+        if (!workflowIds.isEmpty()) {
+            List<EtlWorkflowRepository.NameOption> workflows =
+                    etlWorkflows.findNameOptionsByIdIn(new ArrayList<>(workflowIds));
+            if (workflows != null) {
+                workflows.forEach(w -> workflowNames.put(w.getId(), w.getName()));
+            }
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (ScheduledReport report : data.getContent()) {
             String scope = report.scopeTypeOrDefault();
-            if ("PROJECT".equals(scope) && !projectsLoaded) {
-                projectsLoaded = true;
-                projects.findAllIdAndName().forEach(p -> projectNames.put(p.getId(), p.getName()));
-            } else if ("ETL_TASK".equals(scope) && !tasksLoaded) {
-                tasksLoaded = true;
-                List<EtlTaskRepository.NameOption> tasks = etlTasks.findNameOptions();
-                if (tasks != null) {
-                    tasks.forEach(t -> taskNames.put(t.getId(), t.getName()));
-                }
-            } else if ("ETL_BATCH".equals(scope) && !batchesLoaded) {
-                batchesLoaded = true;
-                List<EtlBatchRepository.NameOption> batches = etlBatches.findNameOptions();
-                if (batches != null) {
-                    batches.forEach(b -> batchNames.put(b.getId(), b.getName()));
-                }
-            } else if ("ETL_WORKFLOW".equals(scope) && !workloadsLoaded) {
-                workloadsLoaded = true;
-                etlWorkflows.findAllByOrderByNameAsc()
-                        .forEach(w -> workflowNames.put(w.getId(), w.getName()));
-            }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("report", report);
             row.put("periodKey", "ai.report.period."

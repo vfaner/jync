@@ -26,6 +26,15 @@ public interface ScheduledReportClaimRepository extends JpaRepository<ScheduledR
                      @Param("expiresAt") Instant expiresAt,
                      @Param("now") Instant now);
 
+    /** Extends an in-flight claim while the delivery is still running. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update ScheduledReportClaim c set c.expiresAt = :expiresAt "
+            + "where c.claimKey = :key and c.ownerId = :owner and c.sentAt is null")
+    int renew(@Param("key") String key,
+              @Param("owner") String owner,
+              @Param("expiresAt") Instant expiresAt);
+
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update ScheduledReportClaim c set c.sentAt = :now, c.expiresAt = :expiresAt "

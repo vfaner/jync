@@ -82,12 +82,15 @@ public class EtlTask {
     }
 
     /**
-     * A batch member saved before its extraction SQL or target table was filled in. Drafts
-     * cannot be enabled or run; the batch page marks them and the precheck reports them.
+     * A batch member saved before its extraction SQL/target table was filled in, or a
+     * standalone task with no extraction at all. A native MongoDB source legitimately stores
+     * an empty {@code sourceSql} and reads {@code sourceCollection} instead, so that column
+     * must not turn a complete Mongo task into a draft.
      */
     public boolean isDraft() {
-        return sourceSql == null || sourceSql.isBlank()
-                || targetTable == null || targetTable.isBlank();
+        boolean noExtraction = (sourceSql == null || sourceSql.isBlank())
+                && (sourceCollection == null || sourceCollection.isBlank());
+        return noExtraction || targetTable == null || targetTable.isBlank();
     }
 
     /**
@@ -96,6 +99,14 @@ public class EtlTask {
      */
     @Column(name = "batch_id")
     private Long batchId;
+
+    /**
+     * Persisted draft verdict for list/batch projections. Computing it in Java would require
+     * loading the extraction CLOB on every 2.5-second poll; the entity lifecycle keeps this
+     * column in sync with {@link #isDraft()}.
+     */
+    @Column(name = "draft_flag")
+    private Boolean draftFlag;
 
     /** Customer-authored query; its result columns become the target column list. */
     @JdbcType(LongTextJdbcType.class)
@@ -228,10 +239,12 @@ public class EtlTask {
         if (this.writeMode == null) {
             this.writeMode = EtlWriteMode.OVERWRITE;
         }
+        this.draftFlag = isDraft();
     }
 
     @PreUpdate
     void onUpdate() {
         this.updatedAt = Instant.now();
+        this.draftFlag = isDraft();
     }
 }

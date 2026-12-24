@@ -31,6 +31,7 @@ import com.qqmu.jync.service.connection.DataSourceManager;
 import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
 import com.qqmu.jync.service.task.SyncContextFactory;
+import com.qqmu.jync.service.task.SyncLockService;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -120,6 +121,10 @@ public class SequenceAlignmentService {
     private final SyncContextFactory contextFactory;
     private final DataSourceManager dataSourceManager;
     private final SyncStateWriter stateWriter;
+
+    /** Optional for hand-built tests; production holds the project lease during reset. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SyncLockService syncLock;
 
     public SequenceAlignmentService(ProjectRepository projectRepository,
                                    DatabaseConfigRepository databaseConfigRepository,
@@ -249,20 +254,50 @@ public class SequenceAlignmentService {
             throw new IllegalArgumentException("error.sequenceAlign.resetRequiresStopped");
         }
 
-        SyncContext ctx;
-        try {
-            ctx = contextFactory.build(project, "sequence-align", null);
-        } catch (IllegalStateException e) {
-            throw new IllegalArgumentException(e.getMessage());
+        // Lowering sequences mutates the target directly, so hold the project's sync lease
+        // for the whole operation: a disabled project may still have an in-flight cycle on
+        // this node or a peer, and the same lease also blocks a concurrent enable/start until
+        // the reset finishes.
+        SyncLockService.LockHandle resetLease = null;
+        if (reset && syncLock != null) {
+            resetLease = syncLock.tryAcquire(projectId);
+            if (resetLease == null) {
+                throw new IllegalArgumentException("error.sequenceAlign.resetRequiresStopped");
+            }
+            try {
+                Project latest = projectRepository.findById(projectId)
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "error.project.not.found"));
+                if (Boolean.TRUE.equals(latest.getEnabled())) {
+                    throw new IllegalArgumentException(
+                            "error.sequenceAlign.resetRequiresStopped");
+                }
+                project = latest;
+            } catch (RuntimeException e) {
+                resetLease.close();
+                throw e;
+            }
         }
 
         Result result;
-        try (Connection sourceConn = dataSourceManager.getConnection(source);
-             Connection targetConn = dataSourceManager.getConnection(target)) {
-            result = alignConnections(ctx, sourceConn, targetConn, reset);
-        } catch (SQLException e) {
-            throw new IllegalArgumentException(e.getMessage() == null
-                    ? "error.sequenceAlign.connectionFailed" : e.getMessage());
+        try {
+            SyncContext ctx;
+            try {
+                ctx = contextFactory.build(project, "sequence-align", null);
+            } catch (IllegalStateException e) {
+                throw new IllegalArgumentException(e.getMessage());
+            }
+            try (Connection sourceConn = dataSourceManager.getConnection(source);
+                 Connection targetConn = dataSourceManager.getConnection(target)) {
+                result = alignConnections(ctx, sourceConn, targetConn, reset);
+            } catch (SQLException e) {
+                throw new IllegalArgumentException(e.getMessage() == null
+                        ? "error.sequenceAlign.connectionFailed" : e.getMessage());
+            }
+        } finally {
+            if (resetLease != null) {
+                resetLease.close();
+            }
         }
 
         log.info("{}完成（项目 {}）：检查 {} 张表，对齐 {} 个序列，下调 {} 个，已一致 {} 个，"

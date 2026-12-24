@@ -441,6 +441,7 @@
     var live = document.getElementById('etl-live');
     if (!live) { return; }
     var timer = null;
+    var pollSeq = 0;
     function schedule(ms) {
         clearTimeout(timer);
         if (document.hidden) { timer = null; return; }
@@ -454,12 +455,14 @@
     }
     function refresh() {
         if (document.hidden) { return; }
+        var mySeq = ++pollSeq;
         fetch(liveUrl(), { cache: 'no-store' })
             .then(function (response) {
                 if (!response.ok) { throw new Error('HTTP ' + response.status); }
                 return response.text();
             })
             .then(function (html) {
+                if (mySeq !== pollSeq) { return; }
                 var fresh = new DOMParser().parseFromString(html, 'text/html');
                 var next = fresh.getElementById('etl-live');
                 if (!next) { window.location.reload(); return; }
@@ -473,11 +476,14 @@
                 }
                 schedule(next.getAttribute('data-running') === 'true' ? 2500 : 8000);
             })
-            .catch(function () { schedule(8000); });
+            .catch(function () {
+                if (mySeq === pollSeq) { schedule(8000); }
+            });
     }
     // Background tabs stop the polling timer entirely; coming back refreshes once.
     document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
+            pollSeq++;
             clearTimeout(timer);
             timer = null;
         } else {

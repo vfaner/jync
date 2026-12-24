@@ -96,6 +96,9 @@
           // nothing live left to poll (e.g. the workflow run it showed was deleted): stop
           // instead of hammering the endpoint every interval forever.
           var nextUrl = freshCard.getAttribute('data-refresh-url');
+          if (nextUrl && nextUrl !== refreshUrl) {
+            refreshUrl = nextUrl;
+          }
           if (!swapRowIds) {
             // Compare without the refresh clock first: an unchanged 5-second poll should
             // not tear down and rebuild the card DOM (jank on low-end CPUs). Only swap
@@ -592,9 +595,10 @@
     var row = document.getElementById('resource-gauges');
     if (!row) return;
     var pinned = null;
-    var inFlight = false;
+    var requestSeq = 0;
 
     function closePinned() {
+      requestSeq++;
       if (!pinned) return;
       pinned.classList.remove('is-pinned');
       var btn = pinned.querySelector('[data-role="top-cpu-toggle"]');
@@ -658,20 +662,25 @@
       gauge.classList.add('is-pinned');
       btn.setAttribute('aria-expanded', 'true');
       list.hidden = false;
-      if (list.childElementCount || inFlight) return; // 已经取过，固定态直接复用
-      inFlight = true;
+      if (list.childElementCount) return; // 已经取过，固定态直接复用
+      var seq = ++requestSeq;
       list.appendChild(message(t('dashboard.tip.cpu.top.loading')));
       fetch(btn.getAttribute('data-url'), { cache: 'no-store' })
         .then(function (response) {
           if (!response.ok) throw new Error('HTTP ' + response.status);
           return response.json();
         })
-        .then(function (data) { render(list, data); })
+        .then(function (data) {
+          // A response for a gauge the user already closed/switched away from must not
+          // render into the old detached list or overwrite the newly pinned gauge.
+          if (seq !== requestSeq || pinned !== gauge) return;
+          render(list, data);
+        })
         .catch(function () {
+          if (seq !== requestSeq || pinned !== gauge) return;
           list.textContent = '';
           list.appendChild(message(t('dashboard.tip.cpu.top.failed')));
-        })
-        .then(function () { inFlight = false; });
+        });
     });
 
     document.addEventListener('click', function (e) {

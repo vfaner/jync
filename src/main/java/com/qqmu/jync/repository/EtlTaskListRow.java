@@ -17,9 +17,9 @@ public record EtlTaskListRow(Long id, String name, String description, Long batc
                              Long sourceDbId, Long targetDbId, EtlTargetKind targetKind,
                              String targetTable, EtlWriteMode writeMode, String cronExpression, Boolean enabled,
                              Instant lastRunTime, Boolean lastRunSuccess, String lastRunResult,
-                             String ownerUsername, String sourceSqlHead) {
+                             String ownerUsername, Boolean draftFlag) {
 
-    /** Backwards-compatible constructor for standalone rows (no SQL body selected). */
+    /** Backwards-compatible constructor for standalone rows (never drafts). */
     public EtlTaskListRow(Long id, String name, String description, Long batchId,
                           Long sourceDbId, Long targetDbId, EtlTargetKind targetKind,
                           String targetTable, EtlWriteMode writeMode, String cronExpression,
@@ -40,12 +40,9 @@ public record EtlTaskListRow(Long id, String name, String description, Long batc
         return writeMode == null ? EtlWriteMode.OVERWRITE : writeMode;
     }
 
-    /**
-     * Draft flag for list rows: the projection picks only the first character of the SQL
-     * body (never the full CLOB/TEXT), enough to catch both a blank target and a blank SQL.
-     */
+    /** Persisted draft verdict from the member projection; standalone rows are never drafts. */
     public boolean isDraft() {
-        return targetTable == null || targetTable.isBlank()
-                || (sourceSqlHead != null && sourceSqlHead.isBlank());
+        return Boolean.TRUE.equals(draftFlag)
+                || targetTable == null || targetTable.isBlank();
     }
 }

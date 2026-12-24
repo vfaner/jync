@@ -125,6 +125,10 @@ class SqlServerCdcLsnRecoveryTest {
         when(lsnTimeRs.getTimestamp(1)).thenReturn(
                 java.sql.Timestamp.valueOf("2026-01-01 00:00:00"));
         when(lsnTimePs.executeQuery()).thenReturn(lsnTimeRs);
+        // Real cdc.change_tables always carries create_date; default it after the mocked
+        // watermark commit time so the "freshly enabled CI" tests exercise the clamp path.
+        // Tests that need a historical or unknown creation time override ciCreatedAt.
+        ciCreatedAt.set(java.sql.Timestamp.valueOf("2026-01-02 00:00:00"));
 
         when(conn.prepareStatement(anyString())).thenAnswer(inv -> {
             String sql = inv.getArgument(0);
@@ -375,5 +379,21 @@ class SqlServerCdcLsnRecoveryTest {
 
         assertThat(r.rows).isZero();
         assertThat(r.nextLsn).isEqualTo("0x000000000000000000ff");
+    }
+
+    @Test
+    void unknownCaptureInstanceCreationTimeParksInsteadOfClampingPastAPossiblePurge()
+            throws Exception {
+        ciCreatedAt.set(null);
+        ciStartLsn.set("0x00000000000000000050");
+        ciMinLsn.set("0x00000000000000000050");
+        when(normalChangesPs.executeQuery())
+                .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
+
+        assertThatThrownBy(() -> consumer.drain(conn, FROM_LSN))
+                .isInstanceOf(SQLException.class)
+                .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
+                        .isEqualTo(CdcFailureClassifier.Kind.PURGED));
+        verify(clampedChangesPs, org.mockito.Mockito.never()).executeQuery();
     }
 }

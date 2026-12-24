@@ -14990,10 +14990,27 @@ public class DataSyncService {
         if (identityColumn == null) {
             return;
         }
+        if (family == DatabaseType.DialectFamily.ORACLE && !firstLoad) {
+            return;
+        }
         SqlDialect dialect = ctx.getTargetDialect();
         String targetTable = ctx.getConfig().targetTableName(table.getName());
         String targetColumn = targetColumn(targetConn, ctx, targetTable,
                 identityColumn.getName());
+        String qualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
+
+        // Same-family PG/Kingbase sources carry an authoritative sequence state. Resolve it
+        // before querying MAX(id): the MAX scan is then skipped on every changed cycle (and an
+        // empty target still gets the source's next value instead of being skipped).
+        if (family == DatabaseType.DialectFamily.POSTGRES) {
+            String sourceSql = postgresSourceIdentityReseedSql(sourceConn, table, ctx,
+                    qualified, targetColumn, identityColumn.getName());
+            if (sourceSql != null) {
+                executePostgresIdentityReseed(targetConn, targetTable, sourceSql,
+                        "from source sequence");
+                return;
+            }
+        }
 
         long maxId;
         try {
@@ -15010,9 +15027,6 @@ public class DataSyncService {
             return;
         }
 
-        if (family == DatabaseType.DialectFamily.ORACLE && !firstLoad) {
-            return;
-        }
         if (family == DatabaseType.DialectFamily.POSTGRES
                 || family == DatabaseType.DialectFamily.SQLSERVER) {
             // Native SERIAL/IDENTITY does NOT advance on explicit-value inserts (unlike
@@ -15022,17 +15036,18 @@ public class DataSyncService {
             // produces values above the largest existing row. A plain integer key has no
             // sequence/identity: PostgreSQL's WHERE guard skips it, SQL Server's DBCC fails
             // with "no identity column" and is caught below.
-            String qualified = dialect.qualify(ctx.getTargetSchema(), targetTable);
             if (family == DatabaseType.DialectFamily.SQLSERVER
                     && !sqlServerIdentityBelow(targetConn, qualified, maxId)) {
                 return;
             }
-            String sql = family == DatabaseType.DialectFamily.POSTGRES
-                    ? postgresIdentityReseedSql(sourceConn, targetConn, table, ctx, qualified,
-                            targetColumn, identityColumn.getName(), maxId)
-                    : sqlServerIdentityReseedSql(qualified, maxId);
+            if (family == DatabaseType.DialectFamily.POSTGRES) {
+                executePostgresIdentityReseed(targetConn, targetTable,
+                        postgresIdentityReseedSql(qualified, targetColumn, maxId),
+                        "past loaded id " + maxId);
+                return;
+            }
             try (Statement statement = targetConn.createStatement()) {
-                statement.execute(sql);
+                statement.execute(sqlServerIdentityReseedSql(qualified, maxId));
                 if (!targetConn.getAutoCommit()) {
                     targetConn.commit();
                 }
@@ -15118,31 +15133,51 @@ public class DataSyncService {
         return "SELECT IDENT_CURRENT('" + qualifiedTable.replace("'", "''") + "')";
     }
 
-    private static String postgresIdentityReseedSql(Connection sourceConn,
-                                                    Connection targetConn, TableMeta table,
-                                                    SyncContext ctx, String qualifiedTable,
-                                                    String targetColumn, String sourceColumn,
-                                                    long maxId) {
-        if (sourceConn != null && ctx.resolveSourceFamily() == DatabaseType.DialectFamily.POSTGRES) {
-            try {
-                String sourceTable = ctx.getSourceDialect().qualify(ctx.getSourceSchema(),
-                        table.getName());
-                String sourceSequence = SequenceAlignmentService.lookupSequence(sourceConn,
-                        sourceTable, sourceColumn, ctx.getSourceSchema(), table.getName());
-                if (sourceSequence != null) {
-                    long[] state = SequenceAlignmentService.readSequenceState(sourceConn,
-                            sourceSequence);
-                    if (state != null) {
-                        return postgresIdentityReseedSqlFromSource(qualifiedTable,
-                                targetColumn, state[0], state[1] != 0L);
-                    }
-                }
-            } catch (SQLException | RuntimeException e) {
-                log.debug("Could not read source sequence for {}; using MAX(id) fallback: {}",
-                        table.getName(), e.getMessage());
-            }
+    /**
+     * Reads the source's current sequence state for a same-family PG/Kingbase copy, or null
+     * when the source is another family, has no sequence for the column, or cannot be read
+     * (the caller then falls back to MAX(id)).
+     */
+    private static String postgresSourceIdentityReseedSql(Connection sourceConn, TableMeta table,
+                                                           SyncContext ctx,
+                                                           String qualifiedTable,
+                                                           String targetColumn,
+                                                           String sourceColumn) {
+        if (sourceConn == null
+                || ctx.resolveSourceFamily() != DatabaseType.DialectFamily.POSTGRES) {
+            return null;
         }
-        return postgresIdentityReseedSql(qualifiedTable, targetColumn, maxId);
+        try {
+            String sourceTable = ctx.getSourceDialect().qualify(ctx.getSourceSchema(),
+                    table.getName());
+            String sourceSequence = SequenceAlignmentService.lookupSequence(sourceConn,
+                    sourceTable, sourceColumn, ctx.getSourceSchema(), table.getName());
+            if (sourceSequence != null) {
+                long[] state = SequenceAlignmentService.readSequenceState(sourceConn,
+                        sourceSequence);
+                if (state != null) {
+                    return postgresIdentityReseedSqlFromSource(qualifiedTable, targetColumn,
+                            state[0], state[1] != 0L);
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Could not read source sequence for {}; using MAX(id) fallback: {}",
+                    table.getName(), e.getMessage());
+        }
+        return null;
+    }
+
+    private void executePostgresIdentityReseed(Connection targetConn, String targetTable,
+                                               String sql, String detail) {
+        try (Statement statement = targetConn.createStatement()) {
+            statement.execute(sql);
+            if (!targetConn.getAutoCommit()) {
+                targetConn.commit();
+            }
+            log.info("Advanced identity generator for {} {}", targetTable, detail);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Identity generator reseed for {} skipped: {}", targetTable, e.toString());
+        }
     }
 
     /**

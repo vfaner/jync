@@ -74,6 +74,17 @@ public class EtlPrecheckService {
 
     /** Prechecks a form that has not been saved yet. */
     public EtlPrecheckResult check(EtlTask form, AccessGuard actor) {
+        try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
+            return check(form, actor, connections);
+        }
+    }
+
+    /**
+     * Same precheck using caller-owned transient pools. A batch precheck reuses one
+     * {@link EtlConnections} across all its members instead of creating and tearing down a
+     * pool per table; the caller closes it.
+     */
+    public EtlPrecheckResult check(EtlTask form, AccessGuard actor, EtlConnections connections) {
         if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
             return checkKafka(form, actor);
         }
@@ -86,9 +97,7 @@ public class EtlPrecheckService {
         // the same reference rule as save applies before anything is dialed.
         Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
         Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
-        try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
-            return check(form, source, target, connections);
-        }
+        return check(form, source, target, connections);
     }
 
     /** Kafka target: no target database or table; probe the source query and the broker. */

@@ -37,12 +37,19 @@ public interface EtlWorkflowRepository extends JpaRepository<EtlWorkflow, Long> 
     @Query("select w.id as id, w.name as name from EtlWorkflow w where w.id = :id")
     Optional<NameOption> findNameOptionById(@Param("id") Long id);
 
+    @Query("select w.id as id, w.name as name from EtlWorkflow w where w.id in :ids")
+    List<NameOption> findNameOptionsByIdIn(@Param("ids") java.util.Collection<Long> ids);
+
     /** Change-log name filter: fuzzy, newest irrelevant; callers only need id/name. */
     List<EtlWorkflow> findByNameContainingIgnoreCase(String name);
 
     List<EtlWorkflow> findByEnabledTrue();
 
     List<EtlWorkflow> findAllByOrderByNameAsc();
+
+    /** Label-only projection for report lists and pickers. */
+    @Query("select w.id as id, w.name as name from EtlWorkflow w order by w.name")
+    List<NameOption> findNameOptions();
 
     @Transactional
     @Modifying

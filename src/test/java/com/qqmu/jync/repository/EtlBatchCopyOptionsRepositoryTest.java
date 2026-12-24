@@ -74,9 +74,19 @@ class EtlBatchCopyOptionsRepositoryTest {
         assertThat(rows).extracting(EtlBatchMemberRow::name)
                 .containsExactly("complete", "sql-draft", "blank-draft");
         assertThat(rows.get(0).isDraft()).isFalse();
-        assertThat(rows.get(0).sourceSqlHead()).isEqualTo("s");
+        assertThat(rows.get(0).draftFlag()).isFalse();
         assertThat(rows.get(1).isDraft()).isTrue();
         assertThat(rows.get(2).isDraft()).isTrue();
+
+        // Pretty-printed SQL commonly starts with whitespace; that must not mark a
+        // complete member as a draft (the old first-character projection did).
+        EtlTask formatted = save("pretty-sql", 1L, 2L, EtlTargetKind.JDBC, 5L, "alice");
+        formatted.setSourceSql("\n  SELECT id FROM src");
+        repository.saveAndFlush(formatted);
+        var formattedRows = repository.findBatchMemberRows(5L);
+        assertThat(formattedRows.stream()
+                .filter(r -> r.name().equals("pretty-sql")).findFirst().orElseThrow()
+                .isDraft()).isFalse();
     }
 
     @Test

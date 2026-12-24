@@ -16,6 +16,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -100,6 +101,7 @@ class ScheduledReportRunnerTest {
         lenient().when(snapshot.webhookSignSecretOrNull()).thenReturn(null);
         lenient().when(snapshot.emailSettingsOrNull()).thenReturn(null);
         lenient().when(settings.findValue(anyString())).thenReturn(Optional.empty());
+        lenient().when(settings.findAllValues(any())).thenReturn(Map.of());
         lenient().when(messages.getMessage(anyString(), nullable(Object[].class),
                         any(Locale.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -470,19 +472,22 @@ class ScheduledReportRunnerTest {
     }
 
     @Test
-    void aPeriodClaimLostToAnotherNodeKeepsThisNodeQuiet() {
+    void aPeriodClaimLostToAnotherNodeKeepsThisNodeQuiet() throws Exception {
         ScheduledReportClaimStore claims =
                 org.mockito.Mockito.mock(ScheduledReportClaimStore.class);
         when(claims.claim(eq(7L), eq("2026-W52"), anyString())).thenReturn(false);
         org.springframework.test.util.ReflectionTestUtils.setField(
                 runner, "claimStore", claims);
+        when(reports.findById(7L)).thenReturn(Optional.of(report()));
 
         ZoneId zone = ZoneId.of("UTC");
         ZonedDateTime anchor = ZonedDateTime.of(2026, 12, 21, 9, 30, 0, 0, zone);
         runner.enqueueScheduled(report(), "SCHEDULE", "WEEKLY", "2026-W52", anchor, zone);
 
-        verify(reports, never()).findById(any());
+        verify(claims, org.mockito.Mockito.timeout(5000)).claim(eq(7L), eq("2026-W52"),
+                anyString());
         verifyNoInteractions(notifier, emailNotifier);
+        verify(claims, never()).markSent(any(), anyString(), anyString());
     }
 
     @Test
@@ -572,8 +577,8 @@ class ScheduledReportRunnerTest {
         r.setNextRetryAt(Instant.now().minusSeconds(1));
         when(reports.findEnabled()).thenReturn(List.of(r));
         when(reports.findById(7L)).thenReturn(Optional.of(r));
-        when(settings.findValue(ScheduledReportRunner.markerKey(7L)))
-                .thenReturn(Optional.of(token));
+        when(settings.findAllValues(any()))
+                .thenReturn(Map.of(ScheduledReportRunner.markerKey(7L), token));
         SmtpSettings email = new SmtpSettings("smtp.example.com", 587, SmtpSecurity.STARTTLS,
                 null, null, "jync@example.com", List.of("ops@example.com"));
         when(snapshot.emailSettingsOrNull()).thenReturn(email);
@@ -588,5 +593,40 @@ class ScheduledReportRunnerTest {
         assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
         verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
         verify(emailNotifier).deliverQuiet(eq(email), anyString(), anyString());
+    }
+
+    @Test
+    void configuredButUnavailableChannelIsPartialAndRetried() {
+        ScheduledReport r = report();
+        r.setEmailEnabled(true);
+        when(snapshot.webhookUrlOrNull()).thenReturn(null);
+        SmtpSettings email = new SmtpSettings("smtp.example.com", 587, SmtpSecurity.STARTTLS,
+                null, null, "jync@example.com", List.of("ops@example.com"));
+        when(snapshot.emailSettingsOrNull()).thenReturn(email);
+
+        ScheduledReportRunner.Result result = runner.sendReport(r, false);
+
+        assertThat(result.sent()).isTrue();
+        assertThat(result.messageKey()).isEqualTo("ai.report.partial");
+        assertThat(result.detail()).contains("Webhook");
+        assertThat(result.retryPending()).isTrue();
+        assertThat(result.retryChannels()).isEqualTo("WEBHOOK");
+        verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
+        verify(emailNotifier).deliverQuiet(eq(email), anyString(), anyString());
+    }
+
+    @Test
+    void markerWriteFailureAfterDeliveryDoesNotTurnTheSendIntoARetry() {
+        ScheduledReport r = report();
+        when(settings.putValue(anyString(), anyString()))
+                .thenThrow(new RuntimeException("metadata busy"));
+
+        ScheduledReportRunner.Result result = runner.sendReport(r, false);
+
+        assertThat(result.sent()).isTrue();
+        assertThat(result.messageKey()).isEqualTo("ai.report.sent");
+        verify(reports).recordOutcome(eq(7L), eq("MANUAL"), eq("WEEKLY"), anyString(),
+                any(), eq(true), eq("ai.report.sent"), any(), eq(false),
+                org.mockito.ArgumentMatchers.isNull());
     }
 }

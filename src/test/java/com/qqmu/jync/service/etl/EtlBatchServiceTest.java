@@ -1283,7 +1283,7 @@ class EtlBatchServiceTest {
         EtlPrecheckResult passed = new EtlPrecheckResult(List.of(
                 new EtlPrecheckResult.Check(EtlPrecheckResult.Level.OK,
                         "etl.precheck.source.ok", "1")), List.of());
-        when(precheck.check(eq(complete), any())).thenReturn(passed);
+        when(precheck.check(eq(complete), any(), any(EtlConnections.class))).thenReturn(passed);
 
         List<EtlBatchService.MemberPrecheck> results =
                 service.precheckMembers(5L, AccessGuard.system());
@@ -1293,7 +1293,7 @@ class EtlBatchServiceTest {
                 .extracting(EtlPrecheckResult.Check::code)
                 .containsExactly("etl.precheck.draft");
         assertThat(results.get(1).result()).isSameAs(passed);
-        verify(precheck, never()).check(eq(draft), any());
+        verify(precheck, never()).check(eq(draft), any(), any(EtlConnections.class));
     }
 
     @Test

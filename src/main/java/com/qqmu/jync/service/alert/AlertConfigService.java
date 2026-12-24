@@ -703,7 +703,10 @@ public class AlertConfigService {
                     "error.alert.email.from.invalid");
         }
         if (splitRecipients(config.getEmailRecipients()).size() > 0) {
-            parseRecipients(config.getEmailRecipients());
+            List<String> normalizedRecipients = parseRecipients(config.getEmailRecipients());
+            // Store the canonical comma-joined form: a package with semicolons or extra
+            // whitespace could pass validation yet overflow the stored column length.
+            config.setEmailRecipients(String.join(",", normalizedRecipients));
         }
         if (config.emailEnabledOrFalse()) {
             if (trimToNull(config.getSmtpHost()) == null) {

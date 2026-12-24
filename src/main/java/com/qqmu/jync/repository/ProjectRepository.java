@@ -42,6 +42,9 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     @Query("select p.id as id, p.name as name from Project p where p.id = :id")
     Optional<IdAndName> findIdAndNameById(@Param("id") Long id);
 
+    @Query("select p.id as id, p.name as name from Project p where p.id in :ids")
+    List<IdAndName> findIdAndNameByIdIn(@Param("ids") java.util.Collection<Long> ids);
+
     /** Id, name and sync_config only, for the Prometheus per-project tuning gauge. */
     interface IdNameConfig {
         Long getId();

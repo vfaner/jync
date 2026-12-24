@@ -91,7 +91,7 @@ class EtlBatchDetailViewTest {
                 new com.qqmu.jync.repository.EtlBatchMemberRow(7L, "orders", "orders",
                         com.qqmu.jync.model.EtlWriteMode.OVERWRITE,
                         member.getLastRunTime(), member.getLastRunSuccess(),
-                        member.getLastRunResult(), "s")));
+                        member.getLastRunResult(), false)));
         when(etlBatchService.isRunning(5L)).thenReturn(false);
         EtlProgress progress = new EtlProgress();
         progress.setProgressKey("batch:5");
@@ -197,9 +197,9 @@ class EtlBatchDetailViewTest {
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.memberRows(5L)).thenReturn(List.of(
                 new com.qqmu.jync.repository.EtlBatchMemberRow(7L, "orders", "orders",
-                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, "s"),
+                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, false),
                 new com.qqmu.jync.repository.EtlBatchMemberRow(8L, "items", "items",
-                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, "s")));
+                        com.qqmu.jync.model.EtlWriteMode.OVERWRITE, null, null, null, false)));
         when(etlBatchService.isRunning(5L)).thenReturn(true);
         when(etlBatchService.recentRuns(5L)).thenReturn(List.of());
         when(etlBatchService.recentRuns(5L, null)).thenReturn(List.of());
