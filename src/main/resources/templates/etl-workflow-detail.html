@@ -186,7 +186,13 @@
             fetch(url, { cache: 'no-store' })
                 .then(function (r) { return r.ok ? r.json() : null; })
                 .then(function (state) {
-                    if (!state || !state.found) return;
+                    if (!state) return;
+                    if (!state.found) {
+                        // The workflow was deleted while this page stayed open: stop the
+                        // watcher instead of polling a 404 endpoint every five seconds.
+                        if (timer) { clearInterval(timer); timer = null; }
+                        return;
+                    }
                     var latest = state.latestRunId == null ? '' : String(state.latestRunId);
                     if (latest !== baseline || state.running) {
                         window.location.reload();

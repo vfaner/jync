@@ -48,6 +48,9 @@ class ScheduledReportScopeOptionRepositoryTest {
                 .get()
                 .extracting(ProjectRepository.IdAndName::getName)
                 .isEqualTo("orders-prod");
+        assertThat(projects.findIdAndNameByIdIn(java.util.List.of(ordersProd.getId())))
+                .extracting(ProjectRepository.IdAndName::getName)
+                .containsExactly("orders-prod");
     }
 
     @Test
@@ -92,5 +95,8 @@ class ScheduledReportScopeOptionRepositoryTest {
                 .get()
                 .extracting(EtlWorkflowRepository.NameOption::getName)
                 .isEqualTo("orders-workflow");
+        assertThat(workflows.findNameOptionsByIdIn(java.util.List.of(workflow.getId())))
+                .extracting(EtlWorkflowRepository.NameOption::getName)
+                .containsExactly("orders-workflow");
     }
 }

@@ -232,12 +232,36 @@ public class ScheduledReportRunner {
             boolean retryDue = retryDue(report, now);
             // A partial multi-channel delivery consumes the period marker while leaving the
             // failed channel on a retry plan; that retry must still run despite the marker.
-            if (markerSet && !retryDue) {
+            if (!retryDue && markerSet) {
                 continue;
             }
             boolean due = reportDueWithinGrace(report, now);
             if (!due && !retryDue) {
                 continue;
+            }
+            // A retry token for the current period means an attempt already happened for
+            // this period even if no marker was written (failure, or partial delivery whose
+            // marker write failed). Wait for the planned retry instead of treating every tick
+            // inside the catch-up grace as a fresh SCHEDULE attempt.
+            boolean attemptTrackedForPeriod = token.equals(report.getRetryToken());
+            if (!retryDue && attemptTrackedForPeriod) {
+                continue;
+            }
+            // Durable fallback when the marker write failed after a successful (possibly
+            // partial-then-retried) delivery and retry state has since been cleared: the
+            // claim's sentAt still proves this period was delivered.
+            if (!retryDue && !markerSet && claimStore != null) {
+                boolean claimSent;
+                try {
+                    claimSent = claimStore.isSent(id, token);
+                } catch (RuntimeException e) {
+                    log.debug("Scheduled report {} claim state could not be checked: {}",
+                            id, e.toString());
+                    continue;
+                }
+                if (claimSent) {
+                    continue;
+                }
             }
             String trigger = "SCHEDULE";
             String runToken = token;
@@ -295,8 +319,22 @@ public class ScheduledReportRunner {
                 try {
                     Result result;
                     try {
-                        if (reports.findById(id).isEmpty()) {
+                        // Use the fresh row for a queued task: the snapshot captured at the
+                        // due tick may be stale after waiting behind a slow report (edited
+                        // channels/scope/template or disabled meanwhile).
+                        ScheduledReport current = reports.findById(id).orElse(null);
+                        if (current == null) {
                             log.debug("Scheduled report {} was deleted before dispatch", id);
+                            return;
+                        }
+                        if (!current.enabledOrFalse()) {
+                            log.debug("Scheduled report {} was disabled before dispatch", id);
+                            return;
+                        }
+                        if ("RETRY".equals(trigger)
+                                && !token.equals(current.getRetryToken())) {
+                            log.debug("Scheduled report {} retry state changed before dispatch",
+                                    id);
                             return;
                         }
                         // Take the cross-node claim when the worker actually starts, not when
@@ -317,8 +355,8 @@ public class ScheduledReportRunner {
                                     interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
                         }
                         Set<String> onlyChannels = "RETRY".equals(trigger)
-                                ? report.retryChannelsOrEmpty() : Set.of();
-                        result = sendReport(report, false, now.toInstant(), zone,
+                                ? current.retryChannelsOrEmpty() : Set.of();
+                        result = sendReport(current, false, now.toInstant(), zone,
                                 onlyChannels, !onlyChannels.isEmpty(), writeMarker);
                     } catch (RuntimeException e) {
                         log.warn("Scheduled report {} failed: {}", id, e.toString());
@@ -410,11 +448,12 @@ public class ScheduledReportRunner {
                 try {
                     Result result;
                     try {
-                        if (reports.findById(id).isEmpty()) {
+                        ScheduledReport current = reports.findById(id).orElse(null);
+                        if (current == null) {
                             log.debug("Manual scheduled report {} was deleted before dispatch", id);
                             return;
                         }
-                        result = sendReport(report, true, now.toInstant(), zone);
+                        result = sendReport(current, true, now.toInstant(), zone);
                     } catch (RuntimeException e) {
                         log.warn("Manual scheduled report {} failed: {}", id, e.toString());
                         recordOutcomeQuietly(id, "MANUAL", period, token, started, false,
@@ -751,7 +790,11 @@ public class ScheduledReportRunner {
             return new Result(false, "ai.report.dispatchFailed", joinDetail(failures),
                     true, pending);
         }
-        if (!force && !partialRetry && writeMarker && marker != null) {
+        // writeMarker is false for a cross-period retry (it must not overwrite the current
+        // period's token). A same-period partial retry may write the marker: if the original
+        // partial attempt failed to write it, this successful retry restores the marker; if
+        // it already holds the same token the write is an idempotent same-value update.
+        if (!force && writeMarker && marker != null) {
             try {
                 settings.putValue(marker, token);
             } catch (RuntimeException e) {

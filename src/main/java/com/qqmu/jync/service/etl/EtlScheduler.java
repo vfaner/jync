@@ -394,6 +394,14 @@ public class EtlScheduler {
                 if (updated > 0) {
                     log.info("ETL workflow {} schedule fired while running; queued one pending"
                             + " run ({})", workflow.getId(), triggerType);
+                    if (workflowRunner != null) {
+                        try {
+                            workflowRunner.startQueuedWhenIdle(workflow.getId());
+                        } catch (RuntimeException e) {
+                            log.debug("Queued ETL workflow {} could not start immediately: {}",
+                                    workflow.getId(), e.toString());
+                        }
+                    }
                 } else {
                     log.info("ETL workflow {} schedule fired while running but is no longer"
                             + " idle/enabled; not queueing", workflow.getId());

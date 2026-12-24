@@ -654,6 +654,22 @@ public class AlertConfigService {
 
         // Categories are left as exported: unlike the page, the evaluator reads null/blank as
         // "every category" and skips names a newer version wrote, so neither is a broken row.
+        // Only trim the CSV and enforce the stored column width.
+        if (config.getCategories() != null) {
+            List<String> tokens = new ArrayList<>();
+            for (String token : config.getCategories().split(",")) {
+                String trimmed = token == null ? "" : token.trim();
+                if (!trimmed.isEmpty()) {
+                    tokens.add(trimmed);
+                }
+            }
+            String normalizedCategories = String.join(",", tokens);
+            if (normalizedCategories.length() > 512) {
+                throw new IllegalArgumentException("error.alert.categories.invalid");
+            }
+            config.setCategories(normalizedCategories.isEmpty() ? null
+                    : normalizedCategories);
+        }
         if (config.getCompletionEvents() != null) {
             // Same normalisation as save(): keep known kinds only and write a compact CSV so
             // a malformed/oversized package cannot fail at the column-length constraint.
@@ -695,30 +711,38 @@ public class AlertConfigService {
                 && (config.getSmtpPort() < 1 || config.getSmtpPort() > 65535)) {
             throw new IllegalArgumentException("error.alert.email.port");
         }
+        // Trim and bound the text fields exactly like the page's save path; a hand-edited
+        // package must not pass validation and then overflow a VARCHAR(255) column.
+        config.setSmtpHost(requireShortField(config.getSmtpHost(),
+                "error.alert.email.host.invalid"));
+        config.setSmtpUsername(requireShortField(config.getSmtpUsername(),
+                "error.alert.email.username.invalid"));
+        config.setEmailFrom(requireShortField(config.getEmailFrom(),
+                "error.alert.email.from.invalid"));
         // Validate addresses whenever present, even when the email channel is off — the
         // page's save path does the same, so a hand-edited package cannot install a row
         // that fails only when an alert finally tries to send.
-        if (trimToNull(config.getEmailFrom()) != null) {
-            validateAddress(trimToNull(config.getEmailFrom()),
-                    "error.alert.email.from.invalid");
+        if (config.getEmailFrom() != null) {
+            validateAddress(config.getEmailFrom(), "error.alert.email.from.invalid");
         }
-        if (splitRecipients(config.getEmailRecipients()).size() > 0) {
-            List<String> normalizedRecipients = parseRecipients(config.getEmailRecipients());
-            // Store the canonical comma-joined form: a package with semicolons or extra
-            // whitespace could pass validation yet overflow the stored column length.
-            config.setEmailRecipients(String.join(",", normalizedRecipients));
-        }
+        // Store the canonical comma-joined form unconditionally: separators-only input
+        // (e.g. a long run of commas/spaces) parses to an empty list and must be cleared
+        // rather than persisted past the column limit; semicolons/extra whitespace are
+        // normalized so a valid package cannot fail at persist time.
+        List<String> normalizedRecipients = parseRecipients(config.getEmailRecipients());
+        config.setEmailRecipients(normalizedRecipients.isEmpty() ? null
+                : String.join(",", normalizedRecipients));
         if (config.emailEnabledOrFalse()) {
-            if (trimToNull(config.getSmtpHost()) == null) {
+            if (config.getSmtpHost() == null) {
                 throw new IllegalArgumentException("error.alert.email.host.required");
             }
-            if (trimToNull(config.getEmailFrom()) == null) {
+            if (config.getEmailFrom() == null) {
                 throw new IllegalArgumentException("error.alert.email.from.required");
             }
             if (splitRecipients(config.getEmailRecipients()).isEmpty()) {
                 throw new IllegalArgumentException("error.alert.email.recipients.required");
             }
-            if (trimToNull(config.getSmtpUsername()) != null
+            if (config.getSmtpUsername() != null
                     && !hasReadableStoredSecret(config.getSmtpPassword())) {
                 throw new IllegalArgumentException("error.alert.email.password.required");
             }

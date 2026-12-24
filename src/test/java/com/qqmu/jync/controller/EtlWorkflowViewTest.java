@@ -183,13 +183,14 @@ class EtlWorkflowViewTest {
 
     @Test
     void theEditorRendersItsScriptConnectionsWithoutTemplateErrors() throws Exception {
-        com.qqmu.jync.model.DatabaseConfig connection =
-                new com.qqmu.jync.model.DatabaseConfig();
-        connection.setId(1L);
-        connection.setName("mysql-src");
-        connection.setType(com.qqmu.jync.model.DatabaseType.MYSQL);
-        connection.setRole(com.qqmu.jync.model.ConnectionRole.SOURCE);
-        when(databaseConfigService.findAll()).thenReturn(List.of(connection));
+        com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption connection =
+                org.mockito.Mockito.mock(
+                        com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption.class);
+        when(connection.getId()).thenReturn(1L);
+        when(connection.getName()).thenReturn("mysql-src");
+        when(connection.getType()).thenReturn(com.qqmu.jync.model.DatabaseType.MYSQL);
+        when(connection.getRole()).thenReturn(com.qqmu.jync.model.ConnectionRole.SOURCE);
+        when(databaseConfigService.paletteOptions()).thenReturn(List.of(connection));
 
         String html = page("/etl/workflows/new");
 

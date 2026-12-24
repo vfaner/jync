@@ -86,13 +86,19 @@ public class EtlPrecheckService {
      */
     public EtlPrecheckResult check(EtlTask form, AccessGuard actor, EtlConnections connections) {
         if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
-            return checkKafka(form, actor);
+            return checkKafka(form, actor, connections);
         }
-        EtlTaskValidation.validateExtraction(form, databaseConfigService);
-        DatabaseConfig source = databaseConfigService.findById(form.getSourceDbId())
-                .orElseThrow(() -> new IllegalArgumentException("error.etl.source.missing"));
-        DatabaseConfig target = databaseConfigService.findById(form.getTargetDbId())
-                .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
+        // Resolve each configuration once; validateExtraction used to look both up a second
+        // time before the connection probe did it again.
+        Long sourceId = form.getSourceDbId();
+        Long targetId = form.getTargetDbId();
+        if (sourceId == null || targetId == null) {
+            throw new IllegalArgumentException("error.etl.connection.required");
+        }
+        DatabaseConfig source = databaseConfigService.findById(sourceId).orElse(null);
+        DatabaseConfig target = source == null ? null
+                : databaseConfigService.findById(targetId).orElse(null);
+        EtlTaskValidation.validateExtraction(form, source, target);
         // A rehearsal opens both connections and runs the caller's SQL against the source, so
         // the same reference rule as save applies before anything is dialed.
         Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
@@ -100,8 +106,26 @@ public class EtlPrecheckService {
         return check(form, source, target, connections);
     }
 
+    /**
+     * Batch precheck overload with the batch's shared source/target configurations already
+     * loaded: validation and ownership still run per member, but the metadata store is not
+     * read twice for every table in a large batch.
+     */
+    EtlPrecheckResult checkKnownConnections(EtlTask form, AccessGuard actor,
+                                            EtlConnections connections,
+                                            DatabaseConfig source, DatabaseConfig target) {
+        if (form.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
+            return checkKafka(form, actor, connections);
+        }
+        EtlTaskValidation.validateExtraction(form, source, target);
+        Ownership.requireReferenceable(source.getOwnerUsername(), source.getName(), actor);
+        Ownership.requireReferenceable(target.getOwnerUsername(), target.getName(), actor);
+        return check(form, source, target, connections);
+    }
+
     /** Kafka target: no target database or table; probe the source query and the broker. */
-    private EtlPrecheckResult checkKafka(EtlTask form, AccessGuard actor) {
+    private EtlPrecheckResult checkKafka(EtlTask form, AccessGuard actor,
+                                         EtlConnections connections) {
         // Hidden database-only fields still submit their old values; a Kafka task does not
         // read them, so validate a detached copy with those fields cleared instead of
         // mutating the form the controller renders back on a failure.
@@ -155,7 +179,7 @@ public class EtlPrecheckService {
         } catch (RuntimeException e) {
             checks.add(error("precheck.kafka.topicFailed", message(e)));
         }
-        try (EtlConnections connections = new EtlConnections(dataSourceManager)) {
+        try {
             Map<String, String> resultColumns = null;
             try (EtlSource probeSource = sourceFactory.open(source, connections)) {
                 EtlSourceProbe probe = probeSource.probe(task, timeout(task.getTimeoutSeconds()));

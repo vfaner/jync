@@ -1369,23 +1369,42 @@ public class DataSyncService {
             boolean loadedWithoutCursor = progress.getLastSyncValue() == null
                     && Boolean.TRUE.equals(progress.getFullLoadWithoutCursor())
                     && strategy.isIncremental();
-            if (loadedWithoutCursor
-                    && (!table.hasPrimaryKey()
-                        || readHighWatermark(sourceConn, table, strategy, ctx) == null)) {
-                // A keyed table idles only while the cursor column still has no value; once
-                // one appears the stored null cursor triggers the normal full reload and the
-                // marker clears. A keyless table cannot be reloaded this way at all (the
-                // target already holds rows and a re-insert would duplicate them), so it
-                // keeps idling with the remedy spelled out instead of erroring every cycle.
-                result.skipped = true;
-                result.deletionSyncStillValid = true;
-                result.skipReason = table.hasPrimaryKey()
-                        ? "Cursor column " + strategy.getColumn()
-                                + " has no non-NULL value yet; the one-time full load seeded"
-                                + " the target, and nothing can be delivered until it does"
-                        : "Table has no primary key and its cursor column holds no value;"
-                                + " empty the target and reset the cursor to reload it";
-                return result;
+            if (loadedWithoutCursor) {
+                boolean watermarkPresent = readHighWatermark(sourceConn, table, strategy, ctx)
+                        != null;
+                // A keyed table whose cursor column is still all-NULL has no watermark yet,
+                // but it can still deliver NULL-cursor rows through the same bounded NULL
+                // scan used once a watermark exists (pk-range between full rescans), instead
+                // of idling forever and missing newly inserted NULL rows.
+                if (table.hasPrimaryKey() && !watermarkPresent
+                        && strategy.isIncremental() && cursorMayBeNull(table, strategy)) {
+                    return incrementalNullCursorScan(sourceConn, targetConn, table, targetTable,
+                            strategy, ctx, result);
+                }
+                // A keyed table idles while the cursor column still has no value; once one
+                // appears the stored null cursor triggers the normal full reload and the
+                // marker clears. A keyless table cannot be re-inserted over existing rows,
+                // so it may perform that one-time load only when the target is confirmed
+                // empty; otherwise the skip reason spells out the remedy.
+                boolean keylessSeedable = !table.hasPrimaryKey()
+                        && watermarkPresent
+                        && Boolean.TRUE.equals(
+                                probeTargetEmpty(targetConn, ctx, targetTable));
+                boolean shouldSkip = table.hasPrimaryKey() ? !watermarkPresent
+                        : !keylessSeedable;
+                if (shouldSkip) {
+                    result.skipped = true;
+                    result.deletionSyncStillValid = true;
+                    result.skipReason = table.hasPrimaryKey()
+                            ? "Cursor column " + strategy.getColumn()
+                                    + " has no non-NULL value yet; the one-time full load"
+                                    + " seeded the target, and nothing can be delivered until"
+                                    + " it does"
+                            : "Table has no primary key and its cursor column holds no value,"
+                                    + " or the target already holds rows; empty the target and"
+                                    + " reset the cursor to reload it";
+                    return result;
+                }
             }
             // A stored cursor the current strategy cannot parse — e.g. a full-compare "fc:"
             // fingerprint left behind by a switch to identity — must not be fed to the window
@@ -2718,6 +2737,50 @@ public class DataSyncService {
         return IncrementalPathStats.Reason.BELOW_THRESHOLD;
     }
 
+    /**
+     * Delivers rows whose cursor column is NULL when the table's cursor column has no
+     * non-NULL value at all (MAX(cursor) IS NULL). Uses the same bounded NULL scan as the
+     * normal incremental window: a full NULL rescan at most once per refresh interval, and
+     * between rescans only NULL rows with a primary key above the last covered key. The
+     * stored cursor stays null (there is no watermark to advance to); the NULL-scan state
+     * bounds later cycles, and once a non-NULL value appears the normal full reload runs.
+     */
+    private TableSyncResult incrementalNullCursorScan(Connection sourceConn,
+                                                      Connection targetConn, TableMeta table,
+                                                      String targetTable,
+                                                      CursorStrategy strategy, SyncContext ctx,
+                                                      TableSyncResult result)
+            throws SQLException {
+        SqlDialect dialect = ctx.getSourceDialect();
+        String cursorCol = KeysetChunker.sqlRef(dialect, strategy);
+        NullCursorPlan plan = planNullCursor(sourceConn, table, strategy, ctx, cursorCol);
+        if (plan == null || plan.clause() == null || plan.clause().isEmpty()) {
+            result.skipped = true;
+            result.deletionSyncStillValid = true;
+            result.skipReason = "Cursor column " + strategy.getColumn()
+                    + " has no non-NULL value yet; the one-time full load seeded the target,"
+                    + " and nothing can be delivered until it does";
+            return result;
+        }
+        String qualified = dialect.qualify(ctx.getSourceSchema(), table.getName());
+        String selectSql = "SELECT * FROM " + qualified + " WHERE 1=0" + plan.clause();
+        List<Object> params = new ArrayList<>();
+        if (plan.params() != null) {
+            params.addAll(plan.params());
+        }
+        WriteStats stats = copyRows(sourceConn, targetConn, selectSql, params, table,
+                targetTable, ctx, null, null, ctx.getBatchSize(),
+                adaptiveFetchSize(properties.getFetchSize(), table, sourceConn, ctx),
+                false, true, false, false);
+        if (plan.pending() != null) {
+            recordNullScan(plan.pending());
+        }
+        result.rowsWritten = stats.read;
+        applyStats(result, stats);
+        result.newCursorValue = null;
+        return result;
+    }
+
     /** Reads and upserts only rows inside {@code (lastCursor, watermark]}. */
     private TableSyncResult incrementalLoad(Connection sourceConn, Connection targetConn,
                                             TableMeta table, String targetTable,
@@ -2805,6 +2868,14 @@ public class DataSyncService {
             // A keyless replay would duplicate those rows, so they are left to the
             // one-time seed; surface the limitation instead of dropping it silently.
             warnNullCursorRows(sourceConn, table, strategy, ctx);
+        }
+        if (rangeIsEmpty && !nullCursorBranch) {
+            // The value window is empty and the NULL-cursor plan produced no clause (no NULL
+            // rows, or outside the refresh interval). Skip the window SELECT/upsert entirely
+            // — the previous code still ran the full window machinery on every idle poll for
+            // nullable cursor columns.
+            result.newCursorValue = null;
+            return result;
         }
         String windowSql = selectSql;
         selectSql += " ORDER BY " + cursorCol;

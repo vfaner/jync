@@ -79,7 +79,7 @@ class EtlBatchRunDetailViewTest {
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.batchRun("run-1")).thenReturn(Optional.of(run));
-        when(etlBatchService.retryableMemberCount(5L, run)).thenReturn(1);
+        when(etlBatchService.retryableMemberCount(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(run), org.mockito.ArgumentMatchers.any())).thenReturn(1);
         EtlTaskRepository.NameOption orderOption = mock(EtlTaskRepository.NameOption.class);
         when(orderOption.getId()).thenReturn(7L);
         when(orderOption.getName()).thenReturn("orders");
@@ -122,7 +122,7 @@ class EtlBatchRunDetailViewTest {
 
         when(etlBatchService.findById(5L)).thenReturn(Optional.of(batch));
         when(etlBatchService.batchRun("run-canceled")).thenReturn(Optional.of(run));
-        when(etlBatchService.retryableMemberCount(5L, run)).thenReturn(2);
+        when(etlBatchService.retryableMemberCount(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(run), org.mockito.ArgumentMatchers.any())).thenReturn(2);
         when(etlTaskService.runsForBatchRun("run-canceled")).thenReturn(List.of());
         when(etlTaskService.namesByIds(List.of())).thenReturn(List.of());
 

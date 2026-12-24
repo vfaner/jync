@@ -27,33 +27,54 @@ final class EtlTaskValidation {
      */
     static DatabaseConfig validateConnections(DatabaseConfigService configs,
                                               Long sourceDbId, Long targetDbId) {
+        return resolveConnections(configs, sourceDbId, targetDbId).source();
+    }
+
+    private record ResolvedConnections(DatabaseConfig source, DatabaseConfig target) {
+    }
+
+    /** Loads both connection rows once and applies the shared pair validation. */
+    private static ResolvedConnections resolveConnections(DatabaseConfigService configs,
+                                                          Long sourceDbId, Long targetDbId) {
         if (sourceDbId == null || targetDbId == null) {
             throw new IllegalArgumentException("error.etl.connection.required");
         }
-        var source = configs.findById(sourceDbId).orElse(null);
+        DatabaseConfig source = configs.findById(sourceDbId).orElse(null);
         if (source == null) {
             throw new IllegalArgumentException("error.etl.source.missing");
         }
-        var target = configs.findById(targetDbId).orElse(null);
+        DatabaseConfig target = configs.findById(targetDbId).orElse(null);
         if (target == null) {
             throw new IllegalArgumentException("error.etl.target.missing");
         }
-        if (!target.supportsEtlTarget()) {
-            // Elasticsearch and MongoDB expose a read-only SQL interface: the task would be
-            // accepted here and fail on its first write, after a run had already started.
-            throw new IllegalArgumentException("error.etl.target.readOnly");
-        }
-        if (Objects.equals(sourceDbId, targetDbId)) {
-            // The same connection row on both sides is a configuration mistake, not a
-            // direction: no table choice can make it meaningful.
-            throw new IllegalArgumentException("error.etl.same.database");
-        }
-        validateTargetSchema(target);
+        validateResolvedConnections(source, target, sourceDbId, targetDbId);
         // Two rows for one physical endpoint are NOT refused here any more: same database,
         // different tables is a legitimate cleaning direction. The task-aware guard
         // (rejectSelfRead) asks whether the query reads the table it writes; batches, which
         // copy table->table under the same name, keep the strict endpoint check.
-        return source;
+        return new ResolvedConnections(source, target);
+    }
+
+    /**
+     * The same connection-pair checks when both configurations are already loaded. A batch
+     * precheck resolves its shared source/target once and reuses them for every member instead
+     * of hitting the metadata store twice per table.
+     */
+    static void validateResolvedConnections(DatabaseConfig source, DatabaseConfig target,
+                                            Long sourceDbId, Long targetDbId) {
+        if (source == null) {
+            throw new IllegalArgumentException("error.etl.source.missing");
+        }
+        if (target == null) {
+            throw new IllegalArgumentException("error.etl.target.missing");
+        }
+        if (!target.supportsEtlTarget()) {
+            throw new IllegalArgumentException("error.etl.target.readOnly");
+        }
+        if (Objects.equals(sourceDbId, targetDbId)) {
+            throw new IllegalArgumentException("error.etl.same.database");
+        }
+        validateTargetSchema(target);
     }
 
     /**
@@ -385,8 +406,22 @@ final class EtlTaskValidation {
     }
 
     static void validateExtraction(EtlTask task, DatabaseConfigService configs) {
-        DatabaseConfig source = validateConnections(configs,
+        ResolvedConnections pair = resolveConnections(configs,
                 task.getSourceDbId(), task.getTargetDbId());
+        validateExtractionWithResolved(task, pair.source(), pair.target());
+    }
+
+    static void validateExtraction(EtlTask task, DatabaseConfig source, DatabaseConfig target) {
+        if (task.getSourceDbId() == null || task.getTargetDbId() == null) {
+            throw new IllegalArgumentException("error.etl.connection.required");
+        }
+        validateResolvedConnections(source, target,
+                task.getSourceDbId(), task.getTargetDbId());
+        validateExtractionWithResolved(task, source, target);
+    }
+
+    private static void validateExtractionWithResolved(EtlTask task, DatabaseConfig source,
+                                                       DatabaseConfig target) {
         // A placeholder nothing can answer would otherwise fail on every scheduled run. The
         // Mongo collection and filter are not SQL, so a native source scans only pre/post SQL.
         EtlSqlVariables.validateReferences(task, !isNativeMongo(source));
@@ -430,8 +465,6 @@ final class EtlTaskValidation {
         // TDengine's "(ts, primary key) duplicate overwrites" is not a key-based UPSERT, and
         // its super-table model makes the mode misleading. Refuse it before the operator is
         // asked for keys that would never be used.
-        DatabaseConfig target = configs.findById(task.getTargetDbId())
-                .orElseThrow(() -> new IllegalArgumentException("error.etl.target.missing"));
         // Same endpoint is fine as long as the query does not read the target table.
         rejectSelfRead(task, source, target);
         if (target.effectiveType() == DatabaseType.IOTDB) {

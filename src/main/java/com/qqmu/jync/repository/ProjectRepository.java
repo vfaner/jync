@@ -180,6 +180,23 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findBySourceKafkaId(Long sourceKafkaId);
 
+    /**
+     * Compare-and-set for the auto-sync delta write: succeeds only when the row's
+     * {@code updated_at} still matches the snapshot this merge was built from. A concurrent
+     * operator save bumps {@code updated_at}, making the update a no-op so the caller can
+     * re-read and merge again instead of overwriting the operator's changes.
+     */
+    @Transactional
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true,
+            flushAutomatically = true)
+    @Query("update Project p set p.syncConfig = :syncConfig, p.updatedAt = :now "
+            + "where p.id = :id and ((:expected is null and p.updatedAt is null) "
+            + "or p.updatedAt = :expected)")
+    int compareAndSetSyncConfig(@Param("id") Long id,
+                                @Param("expected") java.time.Instant expected,
+                                @Param("now") java.time.Instant now,
+                                @Param("syncConfig") String syncConfig);
+
     /** Moves every resource this account owns to its new sign-in name (see UserAdminService). */
     @Transactional
     @org.springframework.data.jpa.repository.Modifying

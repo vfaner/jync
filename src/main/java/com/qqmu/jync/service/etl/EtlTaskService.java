@@ -202,7 +202,9 @@ public class EtlTaskService {
         boolean extractionChanged = true;
         boolean preSqlChanged = false;
         EtlExecutionGuard.MutationLease extractionLease = null;
+        EtlExecutionGuard.MutationLease draftBatchLease = null;
         boolean member;
+        try {
         if (form.getId() == null) {
             validate(form);
             entity = new EtlTask();
@@ -215,6 +217,15 @@ public class EtlTaskService {
             actor.requireEditable(entity.getOwnerUsername());
             member = entity.getBatchId() != null;
             if (member && form.isDraft()) {
+                // Serialize with batch enable/delete/remove: enabling reads the member list
+                // under this same batch lease. Without it a complete batch could be enabled
+                // while this save committed a draft member, leaving an enabled batch whose
+                // runs always fail on the draft guard.
+                draftBatchLease = guard.lockForMutation(
+                        EtlBatchService.batchKey(entity.getBatchId()));
+                if (!draftBatchLease.acquired()) {
+                    throw new IllegalStateException("error.etl.batch.running");
+                }
                 // A batch member may be saved as a draft (SQL or target still blank). It is
                 // kept out of enable/run until completed; every complete task still goes
                 // through the full extraction validation below. An enabled batch is refused
@@ -249,7 +260,6 @@ public class EtlTaskService {
             }
         }
 
-        try {
         // Membership is set only by the batch service; a form must never move a task into or out
         // of a batch. A member's connections and schedule belong to the batch.
         if (!member && Boolean.TRUE.equals(entity.getEnabled())
@@ -397,6 +407,9 @@ public class EtlTaskService {
             // post-acquisition path also releases on validation/ownership failures.
             if (extractionLease != null) {
                 extractionLease.close();
+            }
+            if (draftBatchLease != null) {
+                draftBatchLease.close();
             }
         }
     }

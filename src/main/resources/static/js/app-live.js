@@ -369,7 +369,10 @@
     }
 
     function refresh() {
-      if (inFlight) return;
+      // Pause while the CPU top-process overlay is open or keyboard focus is inside the
+      // gauge row: the response would be discarded anyway, so skip the request entirely.
+      if (inFlight || row.contains(document.activeElement)
+          || row.querySelector('.gauge.is-pinned')) return;
       inFlight = true;
       fetch(refreshUrl, { cache: 'no-store' })
         .then(function (response) {

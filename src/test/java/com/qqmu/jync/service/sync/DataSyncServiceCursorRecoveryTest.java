@@ -132,7 +132,8 @@ class DataSyncServiceCursorRecoveryTest {
      * table re-upserts itself on every poll, and a keyless one is refused every cycle.
      */
     @Test
-    void aTableWhoseCursorColumnIsAllNullIdlesInsteadOfReloadingEveryPoll() throws SQLException {
+    void aTableWhoseCursorColumnIsAllNullStillDeliversNullRowsByBoundedPkScan()
+            throws SQLException {
         exec(source, "ALTER TABLE ITEMS ADD UPDATED TIMESTAMP");
         exec(target, "ALTER TABLE ITEMS ADD UPDATED TIMESTAMP");
         exec(source, "INSERT INTO ITEMS VALUES (1, 'a', NULL), (2, 'b', NULL), (3, 'c', NULL)");
@@ -150,11 +151,18 @@ class DataSyncServiceCursorRecoveryTest {
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.isInitialLoad()).isFalse();
-        assertThat(result.isSkipped()).isTrue();
-        assertThat(result.getRowsWritten()).isZero();
-        assertThat(result.getSkipReason()).contains("UPDATED");
-        // Deletes are key-matched: they must keep propagating while the reload idles.
-        assertThat(result.isDeletionSyncStillValid()).isTrue();
+        assertThat(result.isSkipped()).isFalse();
+        assertThat(result.getRowsWritten()).isEqualTo(3);
+        assertThat(result.getNewCursorValue()).isNull();
+
+        // A newly inserted NULL-cursor row is delivered on the next cycle through the
+        // pk-range branch, without replaying the rows already covered by the full scan.
+        exec(source, "INSERT INTO ITEMS VALUES (4, 'd', NULL)");
+        DataSyncService.TableSyncResult next =
+                service.syncTable(source, target, keyedItems(), byUpdated, progress, ctx);
+        assertThat(next.isSuccess()).isTrue();
+        assertThat(next.getRowsWritten()).isEqualTo(1);
+        assertThat(count()).isEqualTo(4);
     }
 
     /** A keyless table in the same state used to fail every cycle ("target holds rows"). */

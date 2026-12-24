@@ -693,6 +693,8 @@ class EtlBatchRunTest {
         when(batchRepository.existsById(5L)).thenReturn(true);
         when(batchRepository.findById(5L)).thenReturn(Optional.of(batch));
         when(taskRepository.findByBatchIdOrderByIdAsc(5L)).thenReturn(members);
+        when(taskRepository.findIdsByBatchId(5L)).thenReturn(
+                members.stream().map(EtlTask::getId).toList());
         return batch;
     }
 

@@ -98,6 +98,10 @@ public class EtlWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
+    /** Detaches a pre-lease snapshot so the in-lease reload really queries the database. */
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     /** Optional for unit tests; production wires the global ETL workflow switches. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkflowFeatureSwitches featureSwitches;
@@ -154,6 +158,22 @@ public class EtlWorkflowService {
         return workflows.findById(id);
     }
 
+    /** Reloads a workflow bypassing a first-level-cache copy loaded before the edit lease. */
+    private EtlWorkflow reloadWorkflow(Long id) {
+        if (entityManager != null) {
+            try {
+                EtlWorkflow cached = entityManager.find(EtlWorkflow.class, id);
+                if (cached != null) {
+                    entityManager.detach(cached);
+                }
+            } catch (RuntimeException ignored) {
+                // Concurrent delete: the repository lookup below reports not-found.
+            }
+        }
+        return workflows.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.workflow.not.found"));
+    }
+
     public List<EtlWorkflowNode> nodesOf(Long workflowId) {
         return nodes.findByWorkflowIdOrderByIdAsc(workflowId);
     }
@@ -207,8 +227,11 @@ public class EtlWorkflowService {
             }
         }
         Map<Long, String> taskNames = new HashMap<>();
-        for (EtlTask task : tasks.findAllById(taskIds)) {
-            taskNames.put(task.getId(), task.getName());
+        if (!taskIds.isEmpty()) {
+            for (EtlTaskRepository.NameOption option
+                    : tasks.findNameOptionsByIdIn(new ArrayList<>(taskIds))) {
+                taskNames.put(option.getId(), option.getName());
+            }
         }
         GraphSnapshot snapshot = new GraphSnapshot(workflow, List.copyOf(nodeList),
                 List.copyOf(edgeList), Map.copyOf(taskNames));
@@ -346,9 +369,7 @@ public class EtlWorkflowService {
             if (form.getId() != null) {
                 // Reload inside the lease: a concurrent delete may have removed the row
                 // after the initial read, and saving this stale snapshot would resurrect it.
-                workflow = workflows.findById(workflow.getId())
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "error.etl.workflow.not.found"));
+                workflow = reloadWorkflow(workflow.getId());
                 actor.requireEditable(workflow.getOwnerUsername());
             }
         workflow.setName(form.getName().trim());
@@ -527,9 +548,7 @@ public class EtlWorkflowService {
         // its rows deleted (or the coordinator could run with an empty node/edge set).
         EtlExecutionGuard.MutationLease editLease = acquireEditLease(id);
         try {
-            workflow = workflows.findById(id)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.workflow.not.found"));
+            workflow = reloadWorkflow(id);
             actor.requireEditable(workflow.getOwnerUsername());
             // Page until empty: a workflow with more history than one page must not leave
             // orphan run rows behind.
@@ -570,8 +589,9 @@ public class EtlWorkflowService {
         }
         Map<Long, String> taskNames = new HashMap<>();
         if (!taskNodeIds.isEmpty()) {
-            for (EtlTask task : tasks.findAllById(taskNodeIds)) {
-                taskNames.put(task.getId(), task.getName());
+            for (EtlTaskRepository.NameOption option
+                    : tasks.findNameOptionsByIdIn(new ArrayList<>(taskNodeIds))) {
+                taskNames.put(option.getId(), option.getName());
             }
         }
         Map<Long, String> keys = new HashMap<>();
@@ -905,9 +925,7 @@ public class EtlWorkflowService {
         actor.requireEditable(workflow.getOwnerUsername());
         EtlExecutionGuard.MutationLease editLease = acquireEditLease(id);
         try {
-            workflow = workflows.findById(id)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.workflow.not.found"));
+            workflow = reloadWorkflow(id);
             actor.requireEditable(workflow.getOwnerUsername());
             if (enabled) {
                 if (workflow.getCronExpression() == null
@@ -942,29 +960,57 @@ public class EtlWorkflowService {
     }
 
     /** Target product of the node's script connection, or null when unknown in unit tests. */
-    private com.qqmu.jync.model.DatabaseType scriptDialect(EtlWorkflowForm.Node node) {
+    private com.qqmu.jync.model.DatabaseType scriptDialect(EtlWorkflowForm.Node node,
+            Map<Long, com.qqmu.jync.model.DatabaseConfig> connectionCache) {
+        com.qqmu.jync.model.DatabaseConfig config = cachedConnection(node, connectionCache);
+        return config == null ? null : config.effectiveType();
+    }
+
+    private com.qqmu.jync.model.DatabaseConfig cachedConnection(EtlWorkflowForm.Node node,
+            Map<Long, com.qqmu.jync.model.DatabaseConfig> connectionCache) {
         if (databaseConfigs == null || node.getScriptConnectionId() == null) {
             return null;
         }
-        return databaseConfigs.findById(node.getScriptConnectionId())
-                .map(com.qqmu.jync.model.DatabaseConfig::effectiveType)
-                .orElse(null);
+        Long id = node.getScriptConnectionId();
+        if (connectionCache != null && connectionCache.containsKey(id)) {
+            return connectionCache.get(id);
+        }
+        com.qqmu.jync.model.DatabaseConfig config =
+                databaseConfigs.findById(id).orElse(null);
+        if (connectionCache != null) {
+            connectionCache.put(id, config);
+        }
+        return config;
     }
 
     private void requireConnectionReference(EtlWorkflowForm.Node node, AccessGuard actor,
-                                             String owner) {
+                                             String owner, AccessGuard[] referenceGuardCache,
+                                             Map<Long, com.qqmu.jync.model.DatabaseConfig> connectionCache) {
         if (databaseConfigs == null) {
             return;
         }
-        com.qqmu.jync.model.DatabaseConfig config = databaseConfigs
-                .findById(node.getScriptConnectionId())
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "error.etl.workflow.script.connectionMissing"));
+        com.qqmu.jync.model.DatabaseConfig config = cachedConnection(node, connectionCache);
+        if (config == null) {
+            throw new IllegalArgumentException(
+                    "error.etl.workflow.script.connectionMissing");
+        }
         Ownership.requireReferenceable(config.getOwnerUsername(), config.getName(),
-                referenceGuard(owner, actor));
+                referenceGuardCached(owner, actor, referenceGuardCache));
         if (config.effectiveType() == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
             throw new IllegalArgumentException("error.etl.workflow.script.connectionType");
         }
+    }
+
+    private AccessGuard referenceGuardCached(String owner, AccessGuard actor,
+                                             AccessGuard[] cache) {
+        if (cache != null && cache[0] != null) {
+            return cache[0];
+        }
+        AccessGuard guard = referenceGuard(owner, actor);
+        if (cache != null) {
+            cache[0] = guard;
+        }
+        return guard;
     }
 
     private static Integer normalizeTimeoutSeconds(Integer raw) {
@@ -1076,6 +1122,8 @@ public class EtlWorkflowService {
         // workflow previously issued 200 identical setting reads for the same answer.
         boolean scriptAllowed = featureSwitches == null || featureSwitches.scriptEnabled();
         boolean httpAllowed = featureSwitches == null || featureSwitches.httpEnabled();
+        Map<Long, com.qqmu.jync.model.DatabaseConfig> connectionCache = new HashMap<>();
+        AccessGuard[] referenceGuardCache = new AccessGuard[1];
         for (EtlWorkflowForm.Node node : form.getNodes()) {
             if (node == null) {
                 throw new IllegalArgumentException("error.etl.workflow.node.invalid");
@@ -1091,7 +1139,8 @@ public class EtlWorkflowService {
             }
             EtlWorkflowNodeKind kind = EtlWorkflowNodeKind.parseStrict(node.getKind());
             if (kind != EtlWorkflowNodeKind.TASK) {
-                validateBuiltInNode(node, kind, actor, owner, scriptAllowed, httpAllowed);
+                validateBuiltInNode(node, kind, actor, owner, scriptAllowed, httpAllowed,
+                        referenceGuardCache, connectionCache);
                 continue;
             }
             if (node.getTaskId() == null || !taskIds.add(node.getTaskId())) {
@@ -1110,7 +1159,7 @@ public class EtlWorkflowService {
             // saving the graph; use the same guard here so an admin cannot save a DAG that
             // fails on every scheduled or manual run.
             Ownership.requireReferenceable(task.getOwnerUsername(), task.getName(),
-                    referenceGuard(owner, actor));
+                    referenceGuardCached(owner, actor, referenceGuardCache));
         }
         Set<String> edgeKeys = new HashSet<>();
         Map<String, List<String>> adjacency = new HashMap<>();
@@ -1164,7 +1213,9 @@ public class EtlWorkflowService {
     /** Kind-specific validation for CONDITION / SCRIPT / NOTIFY nodes. */
     private void validateBuiltInNode(EtlWorkflowForm.Node node, EtlWorkflowNodeKind kind,
                                      AccessGuard actor, String owner,
-                                     boolean scriptAllowed, boolean httpAllowed) {
+                                     boolean scriptAllowed, boolean httpAllowed,
+                                     AccessGuard[] referenceGuardCache,
+                                     Map<Long, com.qqmu.jync.model.DatabaseConfig> connectionCache) {
         switch (kind) {
             case CONDITION -> {
                 // The column is varchar(500) and the import path enforces the same bound;
@@ -1194,12 +1245,13 @@ public class EtlWorkflowService {
                 }
                 if (kind == EtlWorkflowNodeKind.QUERY) {
                     if (!EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql(),
-                            scriptDialect(node))) {
+                            scriptDialect(node, connectionCache))) {
                         throw new IllegalArgumentException("error.etl.workflow.query.sql");
                     }
                     normalizeQueryOutputName(node.getQueryOutputName());
                 }
-                requireConnectionReference(node, actor, owner);
+                requireConnectionReference(node, actor, owner, referenceGuardCache,
+                        connectionCache);
             }
             case WAIT -> {
                 Integer seconds = node.getDelaySeconds();
@@ -1221,7 +1273,7 @@ public class EtlWorkflowService {
                     throw new IllegalArgumentException("error.etl.workflow.script.tooLong");
                 }
                 if (!EtlWorkflowNodeActions.isReadOnlyQuery(node.getScriptSql(),
-                        scriptDialect(node))) {
+                        scriptDialect(node, connectionCache))) {
                     throw new IllegalArgumentException("error.etl.workflow.poll.sql");
                 }
                 if (node.getConditionExpr() != null && node.getConditionExpr().length() > 500) {
@@ -1230,7 +1282,8 @@ public class EtlWorkflowService {
                 WorkflowCondition.validate(node.getConditionExpr());
                 normalizeDelaySeconds(node.getDelaySeconds());
                 normalizeTimeoutSeconds(node.getTimeoutSeconds());
-                requireConnectionReference(node, actor, owner);
+                requireConnectionReference(node, actor, owner, referenceGuardCache,
+                        connectionCache);
             }
             case HTTP -> {
                 if (!httpAllowed) {

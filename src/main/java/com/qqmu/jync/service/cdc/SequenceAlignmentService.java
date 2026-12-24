@@ -32,6 +32,7 @@ import com.qqmu.jync.service.sync.SyncContext;
 import com.qqmu.jync.service.sync.SyncStateWriter;
 import com.qqmu.jync.service.task.SyncContextFactory;
 import com.qqmu.jync.service.task.SyncLockService;
+import com.qqmu.jync.service.task.SyncTaskStore;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -125,6 +126,9 @@ public class SequenceAlignmentService {
     /** Optional for hand-built tests; production holds the project lease during reset. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SyncLockService syncLock;
+    /** Optional for hand-built tests; creates the lease row a never-started project lacks. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SyncTaskStore syncTaskStore;
 
     public SequenceAlignmentService(ProjectRepository projectRepository,
                                    DatabaseConfigRepository databaseConfigRepository,
@@ -260,6 +264,11 @@ public class SequenceAlignmentService {
         // the reset finishes.
         SyncLockService.LockHandle resetLease = null;
         if (reset && syncLock != null) {
+            // SyncLockStore.acquire updates the project's sync_task row; a disabled project
+            // imported without ever being started has none yet.
+            if (syncTaskStore != null) {
+                syncTaskStore.ensureTask(project);
+            }
             resetLease = syncLock.tryAcquire(projectId);
             if (resetLease == null) {
                 throw new IllegalArgumentException("error.sequenceAlign.resetRequiresStopped");

@@ -148,8 +148,12 @@ public class EtlWorkflowController {
             }
         }
         if (!taskNodeIds.isEmpty()) {
-            for (EtlTask task : tasks.findAllById(taskNodeIds)) {
-                taskById.put(task.getId(), task);
+            for (EtlTaskRepository.NameOption option
+                    : tasks.findNameOptionsByIdIn(new ArrayList<>(taskNodeIds))) {
+                EtlTask task = new EtlTask();
+                task.setId(option.getId());
+                task.setName(option.getName());
+                taskById.put(option.getId(), task);
             }
         }
         List<Map<String, Object>> nodeJson = new ArrayList<>();
@@ -512,8 +516,12 @@ public class EtlWorkflowController {
         // emptied it whenever an idle workflow's last run fell outside the range.
         Instant trendSince = EtlTrendChart.since(range);
         int recentLimit = trendLimit(range);
-        List<EtlWorkflowRun> runs = service.runsOf(id, (Instant) null, 5);
         List<EtlWorkflowRun> recentRuns = service.runsOf(id, trendSince, recentLimit);
+        // With the default range there is no trend cutoff: the unfiltered query already
+        // returns every row the five-row table needs, so do not run it twice.
+        List<EtlWorkflowRun> runs = trendSince == null
+                ? recentRuns.subList(0, Math.min(5, recentRuns.size()))
+                : service.runsOf(id, (Instant) null, 5);
         boolean trendTruncated = trendSince != null && recentRuns.size() >= recentLimit;
         EtlWorkflowRun selected;
         if (run == null) {
@@ -1099,18 +1107,18 @@ public class EtlWorkflowController {
     /** The editor palette: every standalone task the caller may reference. */
     private void addPalette(Model model) {
         List<Map<String, Object>> palette = new ArrayList<>();
-        for (EtlTask task : tasks.findAllByOrderByIdDesc()) {
-            if (task.getBatchId() != null) {
-                continue;
-            }
+        for (EtlTaskRepository.PaletteOption task : tasks.findPaletteOptions()) {
             if (!AccessGuard.current().canEdit(task.getOwnerUsername())) {
                 continue;
             }
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("id", task.getId());
             entry.put("name", task.getName());
-            entry.put("kind", task.getTargetKindOrDefault().name());
-            entry.put("scheduled", hasOwnSchedule(task));
+            entry.put("kind", (task.getTargetKind() == null
+                    ? com.qqmu.jync.model.EtlTargetKind.JDBC : task.getTargetKind()).name());
+            entry.put("scheduled", Boolean.TRUE.equals(task.getEnabled())
+                    && task.getCronExpression() != null
+                    && !task.getCronExpression().isBlank());
             entry.put("sourceDbId", task.getSourceDbId());
             palette.add(entry);
         }
@@ -1122,24 +1130,25 @@ public class EtlWorkflowController {
         List<Map<String, Object>> sourceConnections = new ArrayList<>();
         List<Map<String, Object>> targetConnections = new ArrayList<>();
         if (databaseConfigs != null) {
-            List<com.qqmu.jync.model.DatabaseConfig> configs = new ArrayList<>(
-                    databaseConfigs.findAll());
+            List<com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption> configs =
+                    new ArrayList<>(databaseConfigs.paletteOptions());
             configs.sort(java.util.Comparator.comparing(
-                    com.qqmu.jync.model.DatabaseConfig::getName,
+                    com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption::getName,
                     java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
-            for (com.qqmu.jync.model.DatabaseConfig config : configs) {
+            for (com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption config
+                    : configs) {
                 if (!AccessGuard.current().canEdit(config.getOwnerUsername())) {
                     continue;
                 }
+                com.qqmu.jync.model.DatabaseType effective = paletteEffectiveType(config);
                 // A native Mongo source has no JDBC connection for a SCRIPT node.
-                if (config.effectiveType()
-                        == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
+                if (effective == com.qqmu.jync.model.DatabaseType.MONGODB_NATIVE) {
                     continue;
                 }
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("id", config.getId());
                 entry.put("name", config.getName());
-                entry.put("type", config.effectiveType().name());
+                entry.put("type", effective.name());
                 if (config.getRole() == com.qqmu.jync.model.ConnectionRole.SOURCE) {
                     sourceConnections.add(entry);
                 } else {
@@ -1308,6 +1317,20 @@ public class EtlWorkflowController {
     private static boolean hasOwnSchedule(com.qqmu.jync.model.EtlTask task) {
         return Boolean.TRUE.equals(task.getEnabled())
                 && task.getCronExpression() != null && !task.getCronExpression().isBlank();
+    }
+
+    private static com.qqmu.jync.model.DatabaseType paletteEffectiveType(
+            com.qqmu.jync.repository.DatabaseConfigRepository.PaletteOption config) {
+        com.qqmu.jync.model.DatabaseType type = config.getType();
+        if (type != com.qqmu.jync.model.DatabaseType.CUSTOM) {
+            return type == null ? com.qqmu.jync.model.DatabaseType.CUSTOM : type;
+        }
+        com.qqmu.jync.model.DatabaseType representative =
+                com.qqmu.jync.model.DatabaseType.representativeOf(
+                        config.getDialectFamily() == null
+                                ? com.qqmu.jync.model.DatabaseType.DialectFamily.GENERIC
+                                : config.getDialectFamily());
+        return representative == null ? com.qqmu.jync.model.DatabaseType.CUSTOM : representative;
     }
 
     private String toJson(Map<String, Object> value) {

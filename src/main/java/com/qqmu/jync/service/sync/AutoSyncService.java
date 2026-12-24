@@ -232,29 +232,53 @@ public class AutoSyncService {
      */
     private void persist(Project project, SyncConfig config, Consumer<SyncConfig> delta) {
         try {
-            Project fresh = projects.findById(project.getId()).orElse(project);
-            SyncConfig target = config;
-            if (fresh != project && fresh.getSyncConfig() != null
-                    && !fresh.getSyncConfig().isBlank()) {
-                try {
-                    SyncConfig current = objectMapper.readValue(fresh.getSyncConfig(),
-                            SyncConfig.class);
-                    if (current != null) {
-                        delta.accept(current);
-                        target = current;
-                    } else {
+            Long projectId = project.getId();
+            // Bounded compare-and-set retry: merge the auto-sync delta into the freshest row
+            // and only write when updated_at still matches what we read. A concurrent
+            // operator save bumps updated_at and wins; we re-read and merge our delta again
+            // instead of overwriting their edit with the pre-save snapshot.
+            for (int attempt = 0; attempt < 3; attempt++) {
+                Project fresh = projects.findById(projectId).orElse(null);
+                if (fresh == null) {
+                    // Not persisted (hand-built test or deleted row): keep the old in-memory
+                    // save fallback without a CAS target.
+                    delta.accept(config);
+                    String json = objectMapper.writeValueAsString(config);
+                    project.setSyncConfig(json);
+                    projects.save(project);
+                    return;
+                }
+                SyncConfig target = config;
+                if (fresh != project && fresh.getSyncConfig() != null
+                        && !fresh.getSyncConfig().isBlank()) {
+                    try {
+                        SyncConfig current = objectMapper.readValue(fresh.getSyncConfig(),
+                                SyncConfig.class);
+                        if (current != null) {
+                            delta.accept(current);
+                            target = current;
+                        } else {
+                            delta.accept(config);
+                        }
+                    } catch (RuntimeException e) {
                         delta.accept(config);
                     }
-                } catch (RuntimeException e) {
+                } else {
                     delta.accept(config);
                 }
-            } else {
-                delta.accept(config);
+                String json = objectMapper.writeValueAsString(target);
+                java.time.Instant now = java.time.Instant.now();
+                if (projects.compareAndSetSyncConfig(projectId, fresh.getUpdatedAt(), now,
+                        json) > 0) {
+                    project.setSyncConfig(json);
+                    project.setUpdatedAt(now);
+                    fresh.setSyncConfig(json);
+                    fresh.setUpdatedAt(now);
+                    return;
+                }
             }
-            String json = objectMapper.writeValueAsString(target);
-            project.setSyncConfig(json);
-            fresh.setSyncConfig(json);
-            projects.save(fresh);
+            log.warn("Project '{}': auto-sync table list could not be persisted after "
+                    + "concurrent edits; it will be retried on the next cycle", project.getName());
         } catch (RuntimeException e) {
             // The in-memory config still carries the new names, so the current cycle uses
             // them; the next cycle retries the snapshot/write.

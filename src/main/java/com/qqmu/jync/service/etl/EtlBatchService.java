@@ -85,6 +85,13 @@ public class EtlBatchService {
     /** Optional for hand-built service tests; Spring injects it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EtlPrecheckService precheckService;
+    /**
+     * Used only to detach a batch/member read before taking a mutation lease, so the
+     * "reload inside the lease" calls really hit the database instead of returning the
+     * first-level-cache snapshot loaded before the lease.
+     */
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
     private final ConnectionCatalogService catalogService;
     private final SqlDialectFactory dialectFactory;
     private final Executor executor;
@@ -403,8 +410,7 @@ public class EtlBatchService {
                 throw new IllegalStateException("error.etl.batch.running");
             }
             // 租约内重读：并发的 delete 可能已经删掉批次，直接插入成员会留下孤儿行
-            batch = batchRepository.findById(batchId)
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            batch = reloadBatch(batchId);
             List<String> chosen = requireSelection(tables);
             if (batch.getTargetKindOrDefault() == EtlTargetKind.KAFKA) {
                 return addKafkaTables(batch, chosen, actor);
@@ -548,8 +554,7 @@ public class EtlBatchService {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
-            batch = batchRepository.findById(batchId)
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            batch = reloadBatch(batchId);
             List<EtlTask> existing = taskRepository.findByBatchIdOrderByIdAsc(batchId);
             EtlTask member = newMemberFromForm(batch, form, existing, null);
             if (member.isDraft() && Boolean.TRUE.equals(batch.getEnabled())) {
@@ -653,8 +658,7 @@ public class EtlBatchService {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
-            batch = batchRepository.findById(batchId)
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            batch = reloadBatch(batchId);
             EtlTask sourceTask = taskRepository.findById(taskId)
                     .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
             if (sourceTask.getBatchId() != null) {
@@ -698,6 +702,21 @@ public class EtlBatchService {
         // prechecking a large batch and opened hundreds of pools serially on the request thread.
         try (EtlConnections connections = precheckService == null ? null
                 : new EtlConnections(dataSourceManager)) {
+            // Every database member shares the batch's connection pair; resolve it once rather
+            // than querying both configurations again for every table in a large batch.
+            DatabaseConfig sharedSource = null;
+            DatabaseConfig sharedTarget = null;
+            if (precheckService != null
+                    && batch.getTargetKindOrDefault() != EtlTargetKind.KAFKA) {
+                sharedSource = batch.getSourceDbId() == null ? null
+                        : databaseConfigService.findById(batch.getSourceDbId()).orElse(null);
+                sharedTarget = batch.getTargetDbId() == null ? null
+                        : databaseConfigService.findById(batch.getTargetDbId()).orElse(null);
+                if (sharedSource == null || sharedTarget == null) {
+                    sharedSource = null;
+                    sharedTarget = null;
+                }
+            }
             for (EtlTask member : members) {
                 if (member.isDraft()) {
                     results.add(new MemberPrecheck(member.getId(), member.getName(),
@@ -711,8 +730,19 @@ public class EtlBatchService {
                     throw new IllegalStateException("error.etl.precheck.unavailable");
                 }
                 try {
-                    results.add(new MemberPrecheck(member.getId(), member.getName(),
-                            precheckService.check(member, actor, connections), null));
+                    boolean sameBatchConnections = sharedSource != null
+                            && java.util.Objects.equals(member.getSourceDbId(),
+                                    batch.getSourceDbId())
+                            && java.util.Objects.equals(member.getTargetDbId(),
+                                    batch.getTargetDbId())
+                            && member.getTargetKindOrDefault()
+                                    == batch.getTargetKindOrDefault();
+                    EtlPrecheckResult checked = sameBatchConnections
+                            ? precheckService.checkKnownConnections(member, actor, connections,
+                                    sharedSource, sharedTarget)
+                            : precheckService.check(member, actor, connections);
+                    results.add(new MemberPrecheck(member.getId(), member.getName(), checked,
+                            null));
                 } catch (RuntimeException e) {
                     results.add(new MemberPrecheck(member.getId(), member.getName(), null,
                             e.getMessage() == null ? e.toString() : e.getMessage()));
@@ -781,9 +811,7 @@ public class EtlBatchService {
             if (!batchLease.acquired()) {
                 throw new IllegalStateException("error.etl.batch.running");
             }
-            EtlBatch batch = batchRepository.findById(batchId)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.batch.not.found"));
+            EtlBatch batch = reloadBatch(batchId);
             actor.requireEditable(batch.getOwnerUsername());
             List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
             if (members.isEmpty()) {
@@ -940,9 +968,7 @@ public class EtlBatchService {
             }
             // Reload under the batch lease: a concurrent removeMember/delete may have
             // changed the member list after the first read.
-            batch = batchRepository.findById(batchId)
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "error.etl.batch.not.found"));
+            batch = reloadBatch(batchId);
             actor.requireEditable(batch.getOwnerUsername());
             List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(batchId);
             if (members.isEmpty()) {
@@ -1168,8 +1194,7 @@ public class EtlBatchService {
             throw new IllegalStateException("error.etl.batch.running");
         }
         try {
-        original = batchRepository.findById(batchId)
-                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+        original = reloadBatch(batchId);
         actor.requireEditable(original.getOwnerUsername());
         String name = trimToNull(newName);
         if (name == null) {
@@ -1302,15 +1327,12 @@ public class EtlBatchService {
                 // Reload inside the lease: an enable/settings edit may have committed between
                 // the initial read and the lock, and saving the pre-lease snapshot would
                 // either overwrite it or trip an optimistic-lock rollback on the delete.
-                EtlBatch current = batchRepository.findById(batchId)
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "error.etl.batch.not.found"));
+                EtlBatch current = reloadBatch(batchId);
                 actor.requireEditable(current.getOwnerUsername());
                 // Reload the member inside the lease too: a concurrent remove/delete that
                 // committed while this call waited must not leave us deleting a stale entity
                 // (its optimistic-lock version would fail the whole request).
-                EtlTask currentMember = taskRepository.findById(taskId)
-                        .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
+                EtlTask currentMember = reloadTask(taskId);
                 if (!batchId.equals(currentMember.getBatchId())) {
                     throw new IllegalArgumentException("error.etl.not.found");
                 }
@@ -1332,6 +1354,33 @@ public class EtlBatchService {
         events.publishEvent(new EtlTaskChangedEvent(taskId, true));
         if (disabled) {
             events.publishEvent(new EtlBatchChangedEvent(batchId, false));
+        }
+    }
+
+    /** Reloads a batch from the database, bypassing a pre-lease first-level-cache copy. */
+    private EtlBatch reloadBatch(Long id) {
+        detachCached(EtlBatch.class, id);
+        return batchRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+    }
+
+    private EtlTask reloadTask(Long id) {
+        detachCached(EtlTask.class, id);
+        return taskRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("error.etl.not.found"));
+    }
+
+    private <T> void detachCached(Class<T> type, Long id) {
+        if (entityManager == null) {
+            return;
+        }
+        try {
+            T cached = entityManager.find(type, id);
+            if (cached != null) {
+                entityManager.detach(cached);
+            }
+        } catch (RuntimeException ignored) {
+            // A row deleted concurrently: the repository lookup below reports not-found.
         }
     }
 
@@ -1370,11 +1419,11 @@ public class EtlBatchService {
         if (source == null || !batchId.equals(source.getBatchId())) {
             throw new IllegalArgumentException("error.etl.batch.run.notFound");
         }
-        List<EtlTask> current = taskRepository.findByBatchIdOrderByIdAsc(batchId);
-        if (current.isEmpty()) {
+        List<Long> currentIds = taskRepository.findIdsByBatchId(batchId);
+        if (currentIds.isEmpty()) {
             throw new IllegalStateException("error.etl.batch.empty");
         }
-        Set<Long> failedIds = retryableTaskIds(current, source,
+        Set<Long> failedIds = retryableTaskIds(currentIds, source,
                 taskService.runsForBatchRun(sourceRunId));
         if (failedIds.isEmpty()) {
             throw new IllegalStateException("error.etl.batch.retry.none");
@@ -1389,26 +1438,28 @@ public class EtlBatchService {
      * never got an {@link EtlRun} row because a canceled run stopped before starting them).
      */
     public int retryableMemberCount(Long batchId, EtlBatchRun source) {
+        return retryableMemberCount(batchId, source, null);
+    }
+
+    /** Overload for the run-detail page, which has already loaded the member run rows. */
+    public int retryableMemberCount(Long batchId, EtlBatchRun source, List<EtlRun> memberRuns) {
         if (batchId == null || source == null || source.getRunId() == null
                 || !batchId.equals(source.getBatchId())) {
             return 0;
         }
-        List<EtlTask> current = taskRepository.findByBatchIdOrderByIdAsc(batchId);
-        if (current.isEmpty()) {
+        List<Long> currentIds = taskRepository.findIdsByBatchId(batchId);
+        if (currentIds.isEmpty()) {
             return 0;
         }
-        return retryableTaskIds(current, source,
-                taskService.runsForBatchRun(source.getRunId())).size();
+        return retryableTaskIds(currentIds, source,
+                memberRuns != null ? memberRuns
+                        : taskService.runsForBatchRun(source.getRunId())).size();
     }
 
-    private static Set<Long> retryableTaskIds(List<EtlTask> current, EtlBatchRun source,
+    private static Set<Long> retryableTaskIds(List<Long> currentIds, EtlBatchRun source,
                                               List<EtlRun> memberRuns) {
-        Set<Long> currentIds = new LinkedHashSet<>();
-        for (EtlTask member : current) {
-            if (member != null && member.getId() != null) {
-                currentIds.add(member.getId());
-            }
-        }
+        Set<Long> currentSet = currentIds == null ? Set.of()
+                : new LinkedHashSet<>(currentIds);
         Set<Long> failedIds = new LinkedHashSet<>();
         Set<Long> succeededIds = new LinkedHashSet<>();
         if (memberRuns != null) {
@@ -1417,7 +1468,7 @@ public class EtlBatchService {
                     continue;
                 }
                 Long taskId = memberRun.getEtlTaskId();
-                if (taskId == null || !currentIds.contains(taskId)) {
+                if (taskId == null || !currentSet.contains(taskId)) {
                     continue;
                 }
                 if (Boolean.TRUE.equals(memberRun.getSuccess())) {
@@ -1434,7 +1485,7 @@ public class EtlBatchService {
         // queued tables.
         if (Boolean.TRUE.equals(source.getCanceled())
                 || !Boolean.TRUE.equals(source.getSuccess())) {
-            for (Long taskId : currentIds) {
+            for (Long taskId : currentSet) {
                 if (!succeededIds.contains(taskId)) {
                     failedIds.add(taskId);
                 }
@@ -1980,9 +2031,7 @@ public class EtlBatchService {
                 if (!lease.acquired()) {
                     throw new IllegalStateException("error.etl.batch.running");
                 }
-                batch = batchRepository.findById(id)
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "error.etl.batch.not.found"));
+                batch = reloadBatch(id);
                 actor.requireEditable(batch.getOwnerUsername());
                 validateEnable(batch, id);
                 batchRepository.updateEnabled(id, true, Instant.now());
@@ -2029,8 +2078,7 @@ public class EtlBatchService {
             }
             // Reload inside the lease: a settings save that committed while this call waited
             // would otherwise leave a stale version for delete(batch) and fail the request.
-            EtlBatch current = batchRepository.findById(id)
-                    .orElseThrow(() -> new IllegalArgumentException("error.etl.batch.not.found"));
+            EtlBatch current = reloadBatch(id);
             actor.requireEditable(current.getOwnerUsername());
             List<EtlTask> members = taskRepository.findByBatchIdOrderByIdAsc(id);
             List<EtlExecutionGuard.MutationLease> memberLeases = new ArrayList<>();

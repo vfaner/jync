@@ -27,6 +27,26 @@ public interface DatabaseConfigRepository extends JpaRepository<DatabaseConfig, 
     @Query("select c.id as id, c.name as name from DatabaseConfig c")
     List<IdAndName> findAllIdAndName();
 
+    /** Workflow SCRIPT palette: identity/type/ownership only, never credentials or URLs. */
+    interface PaletteOption {
+        Long getId();
+
+        String getName();
+
+        com.qqmu.jync.model.DatabaseType getType();
+
+        com.qqmu.jync.model.DatabaseType.DialectFamily getDialectFamily();
+
+        ConnectionRole getRole();
+
+        String getOwnerUsername();
+    }
+
+    @Query("select c.id as id, c.name as name, c.type as type, "
+            + "c.dialectFamily as dialectFamily, c.role as role, "
+            + "c.ownerUsername as ownerUsername from DatabaseConfig c")
+    List<PaletteOption> findPaletteOptions();
+
     List<DatabaseConfig> findAllByOrderByNameAsc();
 
     Page<DatabaseConfig> findByRoleOrderByNameAsc(ConnectionRole role, Pageable pageable);

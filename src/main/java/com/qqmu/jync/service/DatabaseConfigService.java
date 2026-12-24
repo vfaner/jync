@@ -117,6 +117,11 @@ public class DatabaseConfigService {
         return repository.findById(id);
     }
 
+    /** Lightweight connection rows for the workflow editor's SCRIPT palette. */
+    public List<DatabaseConfigRepository.PaletteOption> paletteOptions() {
+        return repository.findPaletteOptions();
+    }
+
     /** Every sync task that uses this connection as source or target. */
     public List<Project> projectsUsing(Long connectionId) {
         return projectRepository.findBySourceDbIdOrTargetDbId(connectionId, connectionId);

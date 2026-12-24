@@ -256,7 +256,7 @@ public class EtlBatchController {
         for (EtlTaskRepository.NameOption option : etlTaskService.namesByIds(taskIds)) {
             taskNames.put(option.getId(), option.getName());
         }
-        int retryable = etlBatchService.retryableMemberCount(id, run);
+        int retryable = etlBatchService.retryableMemberCount(id, run, memberRuns);
         model.addAttribute("batch", batch);
         model.addAttribute("run", run);
         model.addAttribute("runs", memberRuns);

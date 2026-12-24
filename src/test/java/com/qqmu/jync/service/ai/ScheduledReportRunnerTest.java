@@ -465,7 +465,7 @@ class ScheduledReportRunnerTest {
         assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
         verify(notifier, never()).deliverQuiet(anyString(), any(), any(), anyString());
         verify(emailNotifier).deliverQuiet(eq(email), anyString(), anyString());
-        verify(settings, never()).putValue(anyString(), anyString());
+        verify(settings).putValue("ai.digest.report.last-sent.7", "2026-W52");
         verify(reports).recordOutcome(eq(7L), eq("RETRY"), eq("WEEKLY"), eq("2026-W52"),
                 any(), eq(true), eq("ai.report.sent"), any(), eq(false),
                 org.mockito.ArgumentMatchers.isNull());
@@ -546,6 +546,7 @@ class ScheduledReportRunnerTest {
     @Test
     void aCrossPeriodRetryDoesNotOverwriteTheCurrentPeriodMarker() throws Exception {
         ScheduledReport r = report();
+        r.setRetryToken("2026-W51");
         when(reports.findById(7L)).thenReturn(Optional.of(r));
         CountDownLatch sent = new CountDownLatch(1);
         when(notifier.deliverQuiet(anyString(), any(), any(), anyString())).thenAnswer(inv -> {
@@ -628,5 +629,50 @@ class ScheduledReportRunnerTest {
         verify(reports).recordOutcome(eq(7L), eq("MANUAL"), eq("WEEKLY"), anyString(),
                 any(), eq(true), eq("ai.report.sent"), any(), eq(false),
                 org.mockito.ArgumentMatchers.isNull());
+    }
+
+    @Test
+    void aFailedAttemptWaitsForItsPlannedRetryInsteadOfResendingInsideTheGraceWindow()
+            throws Exception {
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        String token = ScheduledReportRunner.reportToken("DAILY", now, zone);
+        ScheduledReport r = report();
+        r.setId(7L);
+        r.setPeriod("DAILY");
+        r.setZone("UTC");
+        r.setSendTime(now.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")));
+        r.setRetryToken(token);
+        r.setRetryCount(1);
+        r.setNextRetryAt(Instant.now().plusSeconds(300));
+        when(reports.findEnabled()).thenReturn(List.of(r));
+
+        runner.checkScheduledReports();
+
+        verifyNoInteractions(notifier, emailNotifier);
+        verify(reports, never()).findById(any());
+    }
+
+    @Test
+    void aDeliveredClaimSuppressesAResendWhenTheMarkerIsMissingInsideTheGraceWindow()
+            throws Exception {
+        ZoneId zone = ZoneId.of("UTC");
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        String token = ScheduledReportRunner.reportToken("DAILY", now, zone);
+        ScheduledReport r = report();
+        r.setId(7L);
+        r.setPeriod("DAILY");
+        r.setZone("UTC");
+        r.setSendTime(now.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")));
+        when(reports.findEnabled()).thenReturn(List.of(r));
+        ScheduledReportClaimStore claims =
+                org.mockito.Mockito.mock(ScheduledReportClaimStore.class);
+        when(claims.isSent(7L, token)).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(runner, "claimStore", claims);
+
+        runner.checkScheduledReports();
+
+        verify(claims).isSent(7L, token);
+        verifyNoInteractions(notifier, emailNotifier);
     }
 }

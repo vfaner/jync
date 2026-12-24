@@ -197,13 +197,16 @@ class AutoSyncServiceTest {
         freshConfig.setTableNameMapping(Map.of("src", "dst"));
         when(projects.findById(1L)).thenReturn(Optional.of(fresh));
         when(mapper.readValue("fresh-json", SyncConfig.class)).thenReturn(freshConfig);
+        when(projects.compareAndSetSyncConfig(org.mockito.ArgumentMatchers.eq(1L), any(), any(), anyString()))
+                .thenReturn(1);
 
         List<String> added = service.reconcile(project, config, List.of("KEEP", "NEW"));
 
         assertThat(added).containsExactly("NEW");
         assertThat(freshConfig.getTables()).contains("KEEP", "NEW");
         assertThat(freshConfig.getTableNameMapping()).containsEntry("src", "dst");
-        verify(projects).save(fresh);
+        verify(projects).compareAndSetSyncConfig(org.mockito.ArgumentMatchers.eq(1L), any(), any(), anyString());
+        verify(projects, never()).save(fresh);
     }
 
     @Test
@@ -216,5 +219,35 @@ class AutoSyncServiceTest {
 
     private static Long eqId() {
         return org.mockito.ArgumentMatchers.eq(1L);
+    }
+
+    @Test
+    void aConcurrentOperatorSaveWinsOverTheAutoSyncCasAndIsRetriedAgainstFreshConfig() {
+        config.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+        Project firstRead = new Project();
+        firstRead.setId(1L);
+        firstRead.setSyncConfig("operator-edited-json");
+        firstRead.setUpdatedAt(java.time.Instant.parse("2026-12-24T10:00:00Z"));
+        SyncConfig operatorConfig = new SyncConfig();
+        operatorConfig.setObjectSelectionExplicit(true);
+        operatorConfig.setTables(new LinkedHashSet<>(List.of("KEEP", "OPERATOR_ADDED")));
+        operatorConfig.setAutoSyncKnownTables(new ArrayList<>(List.of("KEEP")));
+        Project secondRead = new Project();
+        secondRead.setId(1L);
+        secondRead.setSyncConfig("operator-edited-json");
+        secondRead.setUpdatedAt(java.time.Instant.parse("2026-12-24T10:00:01Z"));
+        when(projects.findById(1L)).thenReturn(Optional.of(firstRead), Optional.of(secondRead));
+        when(mapper.readValue("operator-edited-json", SyncConfig.class))
+                .thenReturn(operatorConfig);
+        when(projects.compareAndSetSyncConfig(org.mockito.ArgumentMatchers.eq(1L), any(), any(), anyString()))
+                .thenReturn(0, 1);
+
+        service.reconcile(project, config, List.of("KEEP", "OPERATOR_ADDED", "NEW"));
+
+        assertThat(operatorConfig.getTables()).contains("KEEP", "OPERATOR_ADDED", "NEW");
+        verify(projects, org.mockito.Mockito.times(2))
+                .compareAndSetSyncConfig(org.mockito.ArgumentMatchers.eq(1L), any(), any(),
+                        anyString());
+        verify(projects, never()).save(any());
     }
 }

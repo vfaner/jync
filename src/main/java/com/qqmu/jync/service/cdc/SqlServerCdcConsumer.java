@@ -1629,8 +1629,12 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
         }
     }
 
-    /** Commit time of a stored watermark LSN, or null when the mapping has no row yet. */
-    private java.sql.Timestamp readLsnEndTime(Connection conn, String lsn) {
+    /**
+     * Commit time of a stored watermark LSN, or null when the mapping genuinely has no row
+     * yet. A query failure is propagated so the drain retries as transient instead of being
+     * mistaken for a missing mapping row and parking the project as PURGED.
+     */
+    private java.sql.Timestamp readLsnEndTime(Connection conn, String lsn) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT tran_end_time FROM cdc.lsn_time_mapping"
                         + " WHERE start_lsn = CONVERT(binary(10), ?, 1)")) {
@@ -1638,10 +1642,10 @@ public final class SqlServerCdcConsumer implements ManagedCdcConsumer {
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getTimestamp(1) : null;
             }
-        } catch (SQLException | RuntimeException e) {
+        } catch (SQLException e) {
             log.debug("Could not map SQL Server watermark {} to a commit time: {}", lsn,
                     e.toString());
-            return null;
+            throw e;
         }
     }
 

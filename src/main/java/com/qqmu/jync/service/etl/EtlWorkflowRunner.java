@@ -2275,6 +2275,19 @@ public class EtlWorkflowRunner {
         workflow.setQueuedTrigger(null);
     }
 
+    /**
+     * Closes the queue-commit race from the scheduler side: if the running coordinator
+     * already checked for a queued marker before this firing was committed, there is no
+     * active run left to notice it; start it now. If a run is still active its own finish
+     * path will consume the marker.
+     */
+    public void startQueuedWhenIdle(Long workflowId) {
+        if (workflowId == null || isRunning(workflowId)) {
+            return;
+        }
+        startQueuedIfAny(workflowId);
+    }
+
     /** Starts one queued scheduled firing after the current run releases the lease. */
     private void startQueuedIfAny(Long workflowId) {
         try {

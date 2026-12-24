@@ -73,6 +73,29 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     @Query("select t.id as id, t.name as name from EtlTask t where t.id in :ids")
     List<NameOption> findNameOptionsByIdIn(@Param("ids") List<Long> ids);
 
+    /** Workflow editor palette: the few task columns shown, never the SQL CLOB. */
+    interface PaletteOption {
+        Long getId();
+
+        String getName();
+
+        com.qqmu.jync.model.EtlTargetKind getTargetKind();
+
+        String getCronExpression();
+
+        Boolean getEnabled();
+
+        Long getSourceDbId();
+
+        String getOwnerUsername();
+    }
+
+    @Query("select t.id as id, t.name as name, t.targetKind as targetKind, "
+            + "t.cronExpression as cronExpression, t.enabled as enabled, "
+            + "t.sourceDbId as sourceDbId, t.ownerUsername as ownerUsername "
+            + "from EtlTask t where t.batchId is null order by t.id desc")
+    List<PaletteOption> findPaletteOptions();
+
     /** Picker rows for copying a standalone task into a batch with the same source/target. */
     interface CopyOption {
         Long getId();
@@ -217,6 +240,10 @@ public interface EtlTaskRepository extends JpaRepository<EtlTask, Long> {
     boolean existsByBatchId(Long batchId);
 
     List<EtlTask> findByBatchIdOrderByIdAsc(Long batchId);
+
+    /** Member ids only, for retry selection without loading SQL/target CLOB columns. */
+    @Query("select t.id from EtlTask t where t.batchId = :batchId order by t.id")
+    List<Long> findIdsByBatchId(@Param("batchId") Long batchId);
     /** Lightweight member rows for the batch detail/edit pages; never loads long SQL bodies. */
     @Query("select new com.qqmu.jync.repository.EtlBatchMemberRow(t.id, t.name, t.targetTable, "
             + "t.writeMode, t.lastRunTime, t.lastRunSuccess, t.lastRunResult, t.draftFlag) "

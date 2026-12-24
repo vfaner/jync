@@ -705,8 +705,8 @@ class EtlWorkflowServiceTest {
         edge.setCondition(com.qqmu.jync.model.EtlWorkflowEdgeCondition.FAILURE);
         when(nodes.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(nodeA, nodeB));
         when(edges.findByWorkflowIdOrderByIdAsc(1L)).thenReturn(java.util.List.of(edge));
-        when(tasks.findAllById(any())).thenReturn(
-                java.util.List.of(task(1L, "one"), task(2L, "two")));
+        when(tasks.findNameOptionsByIdIn(any())).thenReturn(java.util.List.of(
+                nameOption(1L, "one"), nameOption(2L, "two")));
         EtlWorkflow workflow = new EtlWorkflow();
         workflow.setId(1L);
         workflow.setName("wf");
@@ -1118,4 +1118,18 @@ class EtlWorkflowServiceTest {
                 .hasMessage("error.etl.workflow.poll.timeout");
     }
 
+
+    private static EtlTaskRepository.NameOption nameOption(Long id, String name) {
+        return new EtlTaskRepository.NameOption() {
+            @Override
+            public Long getId() {
+                return id;
+            }
+
+            @Override
+            public String getName() {
+                return name;
+            }
+        };
+    }
 }

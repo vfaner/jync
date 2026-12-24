@@ -65,6 +65,7 @@ class SqlServerCdcLsnRecoveryTest {
     private final AtomicReference<String> ciStartLsn = new AtomicReference<>();
     private final AtomicReference<String> ciMinLsn = new AtomicReference<>();
     private final AtomicReference<java.sql.Timestamp> ciCreatedAt = new AtomicReference<>();
+    private final AtomicReference<SQLException> lsnTimeFailure = new AtomicReference<>();
     /** Per-test override for fn_cdc_get_max_lsn (a new CI can sit ABOVE it). */
     private final AtomicReference<String> maxLsn = new AtomicReference<>(MAX_LSN);
     private CdcRuntimeStats stats;
@@ -124,7 +125,13 @@ class SqlServerCdcLsnRecoveryTest {
         when(lsnTimeRs.next()).thenReturn(true);
         when(lsnTimeRs.getTimestamp(1)).thenReturn(
                 java.sql.Timestamp.valueOf("2026-01-01 00:00:00"));
-        when(lsnTimePs.executeQuery()).thenReturn(lsnTimeRs);
+        when(lsnTimePs.executeQuery()).thenAnswer(inv -> {
+            SQLException failure = lsnTimeFailure.get();
+            if (failure != null) {
+                throw failure;
+            }
+            return lsnTimeRs;
+        });
         // Real cdc.change_tables always carries create_date; default it after the mocked
         // watermark commit time so the "freshly enabled CI" tests exercise the clamp path.
         // Tests that need a historical or unknown creation time override ciCreatedAt.
@@ -394,6 +401,21 @@ class SqlServerCdcLsnRecoveryTest {
                 .isInstanceOf(SQLException.class)
                 .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
                         .isEqualTo(CdcFailureClassifier.Kind.PURGED));
+        verify(clampedChangesPs, org.mockito.Mockito.never()).executeQuery();
+    }
+
+    @Test
+    void aTransientLsnTimeLookupFailureIsNotMistakenForAPurgedInterval() throws Exception {
+        ciStartLsn.set("0x00000000000000000050");
+        ciMinLsn.set("0x00000000000000000050");
+        when(normalChangesPs.executeQuery())
+                .thenThrow(new SQLException("An invalid LSN was specified", null, 22054));
+        lsnTimeFailure.set(new SQLException("lsn_time_mapping timeout"));
+
+        assertThatThrownBy(() -> consumer.drain(conn, FROM_LSN))
+                .isInstanceOf(SQLException.class)
+                .satisfies(t -> assertThat(CdcFailureClassifier.classify(t))
+                        .isNotEqualTo(CdcFailureClassifier.Kind.PURGED));
         verify(clampedChangesPs, org.mockito.Mockito.never()).executeQuery();
     }
 }
