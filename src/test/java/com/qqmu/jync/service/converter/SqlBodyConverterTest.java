@@ -548,6 +548,26 @@ class SqlBodyConverterTest {
     }
 
     @Test
+    void pipeConcatenationFromMysqlToOtherTargetsIsBlocked() {
+        // MySQL default SQL mode reads || as logical OR; copying it to PostgreSQL/Oracle
+        // would silently turn a boolean predicate into string concatenation.
+        SqlBodyConverter.ConversionResult result = converter.convert(
+                "SELECT a || b FROM t", DatabaseType.MYSQL, DatabaseType.POSTGRESQL);
+        assertThat(result.blocked()).isTrue();
+        assertThat(result.blockingReasons()).hasSize(1);
+        assertThat(result.blockingReasons().get(0))
+                .contains("||").containsIgnoringCase("logical OR");
+    }
+
+    @Test
+    void mysqlBackslashEscapedLiteralDoesNotLookLikeConcatenation() {
+        assertThat(SqlBodyConverter.containsStringConcatenation(
+                "SELECT 'it\\'s || ok' FROM t", true)).isFalse();
+        assertThat(SqlBodyConverter.containsStringConcatenation(
+                "SELECT 1 # a || b\nFROM t", true)).isFalse();
+    }
+
+    @Test
     void pipesOnlyInsideALiteralDoNotBlock() {
         assertThat(converter.convert("SELECT 'a||b' AS note FROM t",
                 DatabaseType.ORACLE, DatabaseType.MYSQL).blocked()).isFalse();

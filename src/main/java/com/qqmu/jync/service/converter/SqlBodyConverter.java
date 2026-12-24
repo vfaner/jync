@@ -246,12 +246,22 @@ public class SqlBodyConverter {
         result = convertGroupingExtensions(result, from, to);
 
         result = convertBooleanLiterals(result, from, to, blocking);
-        // '||' -> MySQL would be read as logical OR: a view/function returning 0/1 instead of
-        // the concatenated text, with no error. Block rather than emit it.
+        // '||' means different things on opposite sides of the MySQL-family boundary:
+        // - non-MySQL -> MySQL: string concatenation becomes logical OR (a view returning
+        //   0/1 with no error);
+        // - MySQL -> non-MySQL: logical OR (the default SQL mode) becomes string concatenation.
+        // Neither direction can be translated safely without knowing the source SQL mode.
         if (to == DatabaseType.DialectFamily.MYSQL
+                && from != DatabaseType.DialectFamily.MYSQL
                 && containsStringConcatenation(result)) {
             blocking.add("the body uses '||' string concatenation, which MySQL interprets as"
                     + " logical OR; rewrite it with CONCAT() or enable PIPES_AS_CONCAT");
+        } else if (from == DatabaseType.DialectFamily.MYSQL
+                && to != DatabaseType.DialectFamily.MYSQL
+                && containsStringConcatenation(result, true)) {
+            blocking.add("the body uses '||' from a MySQL source, where it is logical OR"
+                    + " unless PIPES_AS_CONCAT is enabled; rewrite it with OR / CONCAT()"
+                    + " or provide a DDL override");
         }
         // SQL Server has no LIMIT at any query depth. The old converter stripped a trailing
         // LIMIT, silently changing the row count; refuse instead and name the alternatives.
@@ -1359,6 +1369,15 @@ public class SqlBodyConverter {
      * never a rewrite, so the conservative miss is acceptable.
      */
     public static boolean containsStringConcatenation(String sql) {
+        return containsStringConcatenation(sql, false);
+    }
+
+    /**
+     * Variant for a MySQL source, where a backslash can escape the next character inside a
+     * single-quoted string and '#' starts a line comment. Without this, a literal containing
+     * an escaped quote followed by "||" could be reported as code.
+     */
+    public static boolean containsStringConcatenation(String sql, boolean backslashEscapes) {
         if (sql == null || sql.isEmpty()) {
             return false;
         }
@@ -1383,7 +1402,9 @@ public class SqlBodyConverter {
                 continue;
             }
             if (inSingle) {
-                if (c == '\'' && next == '\'') {
+                if (backslashEscapes && c == '\\' && i + 1 < sql.length()) {
+                    i++; // MySQL backslash escape: skip the escaped character
+                } else if (c == '\'' && next == '\'') {
                     i++; // a doubled quote stays inside the literal
                 } else if (c == '\'') {
                     inSingle = false;
@@ -1401,6 +1422,8 @@ public class SqlBodyConverter {
             if (c == '-' && next == '-') {
                 inLineComment = true;
                 i++;
+            } else if (backslashEscapes && c == '#') {
+                inLineComment = true;
             } else if (c == '/' && next == '*') {
                 inBlockComment = true;
                 i++;

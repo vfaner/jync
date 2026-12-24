@@ -185,6 +185,12 @@ public class Db2Dialect extends AbstractSqlDialect {
         return false;
     }
 
+    /** DB2's documented timestamp special register is "CURRENT TIMESTAMP". */
+    @Override
+    protected String currentTimestampFunction() {
+        return "CURRENT TIMESTAMP";
+    }
+
     @Override
     public String getModifyColumnSql(String schema, String table, ColumnMeta column,
                                      DatabaseType sourceType) {

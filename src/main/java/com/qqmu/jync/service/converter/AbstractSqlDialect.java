@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.qqmu.jync.dto.meta.ColumnMeta;
@@ -836,15 +837,13 @@ public abstract class AbstractSqlDialect implements SqlDialect {
             nullClause = " NOT NULL";
         }
 
-        String def = renderDefaultValue(col);
-        if (def != null && !defaultClauseAllowed(type)) {
+        ResolvedDefault resolved = resolveDefault(col, sourceType, type);
+        if (resolved.omissionReason() != null) {
             // Losing a default is recoverable; a CREATE TABLE the target rejects is not.
-            log.debug("Skipping the default of column {}: {} does not accept one",
-                    col.getName(), type);
-            def = null;
-        } else {
-            def = adjustDefaultForType(def, type);
+            log.debug("Skipping the default of column {} ({}): {}",
+                    col.getName(), type, resolved.omissionReason());
         }
+        String def = resolved.rendered();
         String defaultClause = def == null ? null : " DEFAULT " + def;
 
         // Oracle's column grammar is name type [DEFAULT expr] [inline constraint ...]: a
@@ -869,6 +868,110 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return sb.toString();
     }
 
+    /** Result of resolving one source default for a concrete target type. */
+    protected record ResolvedDefault(String rendered, String omissionReason) {
+        static ResolvedDefault ok(String rendered) {
+            return new ResolvedDefault(rendered, null);
+        }
+    }
+
+    /**
+     * Single place that decides whether a source column default can be emitted for the
+     * mapped target type. Used both by {@link #columnDefinition} and by
+     * {@link #omittedDefaultNotices} so precheck/change-log notes cannot disagree with DDL.
+     */
+    private ResolvedDefault resolveDefault(ColumnMeta col, DatabaseType sourceType,
+                                           String targetType) {
+        String def = renderDefaultValue(col);
+        if (def == null) {
+            if (col.getDefaultValue() != null && !col.getDefaultValue().isBlank()
+                    && !col.isAutoIncrement()) {
+                return new ResolvedDefault(null, "default expression '"
+                        + shortenDefault(col.getDefaultValue()) + "' is not portable to "
+                        + family().name().toLowerCase(Locale.ROOT));
+            }
+            return ResolvedDefault.ok(null);
+        }
+        if (!defaultClauseAllowed(targetType)) {
+            return new ResolvedDefault(null, "target type " + targetType
+                    + " does not accept a default value");
+        }
+        def = adjustDefaultForType(def, targetType);
+        if (def == null) {
+            return new ResolvedDefault(null, "default '" + shortenDefault(col.getDefaultValue())
+                    + "' is incompatible with target type " + targetType);
+        }
+        if (!isTemporalTypeDeclaration(targetType) && isCurrentTimeDefaultExpression(def)) {
+            // A current-time function is only a valid, portable default on a temporal target
+            // column. MySQL-family products reject it on VARCHAR/numeric columns outright
+            // (Invalid default value), while other targets may coerce it into a
+            // product-specific string format that differs from the source. Same-family copies
+            // keep the source spelling; cross-family copies drop the default.
+            String original = col.getDefaultValue();
+            if (sourceType != null && sourceType.getFamily() == family()
+                    && original != null && !original.isBlank()
+                    && isCurrentTimestampDefault(original.trim().toUpperCase(Locale.ROOT))) {
+                return ResolvedDefault.ok(original.trim());
+            }
+            return new ResolvedDefault(null, "current-time default '"
+                    + shortenDefault(original) + "' is incompatible with target type "
+                    + targetType);
+        }
+        return ResolvedDefault.ok(def);
+    }
+
+    private static String shortenDefault(String value) {
+        if (value == null) {
+            return "";
+        }
+        String s = value.trim();
+        return s.length() <= 80 ? s : s.substring(0, 77) + "...";
+    }
+
+    /**
+     * Notes for every source default that will be omitted on this target. The type plan is
+     * the same one {@link #buildCreateTableSql} uses (including MySQL's row-size narrowing),
+     * so the note matches what DDL generation will actually do.
+     */
+    @Override
+    public List<String> omittedDefaultNotices(TableMeta table, DatabaseType sourceType,
+                                              java.util.Collection<String> columnNames) {
+        if (table == null || table.getColumns() == null || table.getColumns().isEmpty()) {
+            return List.of();
+        }
+        Set<String> filter = null;
+        if (columnNames != null && !columnNames.isEmpty()) {
+            filter = new java.util.HashSet<>();
+            for (String name : columnNames) {
+                if (name != null) {
+                    filter.add(name.toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        Map<String, String> typeOverrides = new LinkedHashMap<>(
+                createColumnTypeOverrides(table, sourceType));
+        if (appliesKeyWidthSeparately()) {
+            applyKeyWidthOverrides(table, sourceType, typeOverrides);
+        }
+        List<String> notices = new ArrayList<>();
+        for (ColumnMeta col : table.getColumns()) {
+            if (col == null || col.getName() == null) {
+                continue;
+            }
+            if (filter != null && !filter.contains(col.getName().toUpperCase(Locale.ROOT))) {
+                continue;
+            }
+            String type = typeOverrides.getOrDefault(keyOf(col), mapType(col, sourceType));
+            ResolvedDefault resolved = resolveDefault(col, sourceType, type);
+            if (resolved.omissionReason() != null) {
+                notices.add("column " + col.getName() + " default "
+                        + "'" + shortenDefault(col.getDefaultValue()) + "' omitted ("
+                        + resolved.omissionReason() + ")");
+            }
+        }
+        return notices;
+    }
+
     /**
      * Whether a {@code DEFAULT} clause is legal on this already-rendered target type.
      *
@@ -878,6 +981,38 @@ public abstract class AbstractSqlDialect implements SqlDialect {
      */
     protected boolean defaultClauseAllowed(String targetType) {
         return true;
+    }
+
+    /**
+     * Whether a rendered target type declaration can carry a CURRENT_TIMESTAMP-style default.
+     * Covers DATE/DATETIME/TIMESTAMP variants (including DATETIME2/DATETIMEOFFSET/TIMESTAMP
+     * WITH TIME ZONE) across dialects. A TIME column is deliberately excluded: MySQL and
+     * several strict targets reject a timestamp-typed default there, while the source's
+     * CURRENT_TIME-style defaults are not recognised as timestamp defaults in the first place.
+     */
+    private static boolean isTemporalTypeDeclaration(String type) {
+        if (type == null) {
+            return false;
+        }
+        String upper = type.trim().toUpperCase(Locale.ROOT);
+        // DATE also covers DATETIME/DATETIMEOFFSET; TIMESTAMP covers TIMESTAMPTZ variants.
+        return upper.startsWith("DATE") || upper.startsWith("TIMESTAMP")
+                || upper.startsWith("SMALLDATETIME");
+    }
+
+    /**
+     * Whether an already-rendered default is a product current-time function (possibly after
+     * {@link #adjustDefaultForType}). Covers the functions produced by the editable dialects:
+     * CURRENT_TIMESTAMP[(n)], SYSTIMESTAMP, SYSDATETIME(), SYSDATETIMEOFFSET(), GETDATE(),
+     * NOW(), and the parenthesized CURRENT_DATE expression form.
+     */
+    private boolean isCurrentTimeDefaultExpression(String renderedDefault) {
+        if (renderedDefault == null) {
+            return false;
+        }
+        String upper = renderedDefault.trim().toUpperCase(Locale.ROOT);
+        return isCurrentTimestampDefault(upper)
+                || upper.startsWith("CURRENT_DATE") || upper.startsWith("(CURRENT_DATE");
     }
 
     /**
@@ -1238,6 +1373,79 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         return false;
     }
 
+    /**
+     * Strips redundant balanced outer parentheses from a default expression
+     * ({@code ((0)) -> 0}, {@code (getdate()) -> getdate()}, {@code (N'x') -> N'x'}).
+     * Only parentheses that enclose the whole expression are removed; string literals are
+     * skipped so a closing parenthesis inside them cannot end the outer pair early.
+     */
+    private static String unwrapOuterParentheses(String value) {
+        String s = value.trim();
+        while (s.length() >= 2 && s.charAt(0) == '(' && s.charAt(s.length() - 1) == ')'
+                && outerParenthesesWrapWhole(s)) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    private static boolean outerParenthesesWrapWhole(String s) {
+        int depth = 0;
+        boolean inQuote = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inQuote) {
+                if (c == '\'') {
+                    if (i + 1 < s.length() && s.charAt(i + 1) == '\'') {
+                        i++;
+                    } else {
+                        inQuote = false;
+                    }
+                }
+                continue;
+            }
+            if (c == '\'') {
+                inQuote = true;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i == s.length() - 1;
+                }
+                if (depth < 0) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Turns a sole SQL Server Unicode string literal ({@code N'abc'}) into an ordinary
+     * string literal. An expression containing several tokens is left untouched so the
+     * normal renderer can drop it instead of emitting malformed SQL.
+     */
+    private static String unwrapUnicodeStringLiteral(String value) {
+        if (value.length() < 3 || (value.charAt(0) != 'N' && value.charAt(0) != 'n')
+                || value.charAt(1) != '\'') {
+            return value;
+        }
+        for (int i = 2; i < value.length(); i++) {
+            if (value.charAt(i) != '\'') {
+                continue;
+            }
+            if (i + 1 == value.length()) {
+                return value.substring(1);
+            }
+            if (value.charAt(i + 1) == '\'') {
+                i++;
+                continue;
+            }
+            return value;
+        }
+        return value;
+    }
+
     @Override
     public String renderDefaultValue(ColumnMeta column) {
         String def = column.getDefaultValue();
@@ -1252,6 +1460,15 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         if (column.isAutoIncrement()) {
             return null;
         }
+        // SQL Server stores default definitions with redundant outer parentheses
+        // ("((0))", "(getdate())", "('x')") and Unicode string literals as "N'x'".
+        // Normalising these before classifying lets a default copied from SQL Server survive
+        // on the target instead of being treated as a product-specific expression and lost.
+        trimmed = unwrapOuterParentheses(trimmed);
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        trimmed = unwrapUnicodeStringLiteral(trimmed);
         String upper = trimmed.toUpperCase(Locale.ROOT);
         // A sequence-backed default (PostgreSQL's nextval(...), including a TEXT column whose
         // auto-increment flag was cleared as a driver artifact) names a sequence on the SOURCE
@@ -1267,6 +1484,11 @@ public abstract class AbstractSqlDialect implements SqlDialect {
         // Already a literal or a function call the target is likely to understand.
         if (trimmed.startsWith("'") || trimmed.startsWith("\"")) {
             String quoted = normalizeQuotedDefault(trimmed);
+            if (quoted == null) {
+                log.debug("Skipping unsupported quoted default expression for column {}: {}",
+                        column.getName(), trimmed);
+                return null;
+            }
             // T3: a MySQL zero date is not a date on any other product (and PostgreSQL/Oracle/
             // SQL Server reject it), so drop the default on temporal columns for non-MySQL
             // targets. On a VARCHAR column the same text is just an ordinary string literal.
@@ -1306,48 +1528,92 @@ public abstract class AbstractSqlDialect implements SqlDialect {
                 || jdbcType == Types.TIMESTAMP_WITH_TIMEZONE;
     }
 
-    /** Converts a double-quoted default (PostgreSQL style) into single quotes. */
+    /**
+     * Converts a double-quoted default (PostgreSQL style) into single quotes, or returns
+     * null when the value is not a single string literal (e.g. SQL Server
+     * {@code ('a' + 'b')} after outer parentheses are stripped). Returning null lets the
+     * caller drop the expression instead of emitting malformed DEFAULT SQL.
+     */
     protected String normalizeQuotedDefault(String value) {
         String v = value;
-        // PostgreSQL appends a cast, e.g. 'active'::character varying. For a quoted literal
-        // only a cast that follows its closing quote may be stripped: the literal itself can
-        // contain "::", and cutting at the first occurrence leaves an unterminated string.
-        int cast = v.startsWith("'") ? castAfterLiteral(v) : v.indexOf("::");
-        if (cast > 0) {
-            v = v.substring(0, cast);
+        if (v.startsWith("'")) {
+            int close = closingSingleQuoteEnd(v);
+            if (close < 0) {
+                return null;
+            }
+            // PostgreSQL appends a cast, e.g. 'active'::character varying. For a quoted
+            // literal only a cast that follows its closing quote may be stripped: the
+            // literal itself can contain "::", and cutting at the first occurrence leaves an
+            // unterminated string. Any other trailing token is an expression, not a literal.
+            if (v.startsWith("::", close)) {
+                String cast = v.substring(close + 2).trim();
+                // Reject a cast followed by an operator expression ('a'::text || 'b').
+                if (cast.isEmpty() || cast.matches(".*[|&+*/<>=!;].*")) {
+                    return null;
+                }
+                return v.substring(0, close);
+            }
+            return close == v.length() ? v : null;
         }
-        if (v.startsWith("\"") && v.endsWith("\"") && v.length() >= 2) {
-            v = "'" + v.substring(1, v.length() - 1).replace("'", "''") + "'";
+        if (v.startsWith("\"")) {
+            int close = closingDoubleQuoteEnd(v);
+            if (close != v.length()) {
+                return null;
+            }
+            return "'" + v.substring(1, v.length() - 1).replace("'", "''") + "'";
         }
-        return v;
+        return null;
     }
 
-    /**
-     * Index of the {@code ::} that starts a cast following a SQL string literal, or -1 when
-     * there is none. Doubled quotes inside the literal are skipped so an apostrophe cannot be
-     * mistaken for its end.
-     */
-    private static int castAfterLiteral(String value) {
+    /** Index just past a single-quoted literal, handling doubled quotes; -1 if unclosed. */
+    private static int closingSingleQuoteEnd(String value) {
         for (int i = 1; i < value.length(); i++) {
             if (value.charAt(i) != '\'') {
                 continue;
             }
             if (i + 1 < value.length() && value.charAt(i + 1) == '\'') {
-                i++; // escaped quote inside the literal
+                i++;
                 continue;
             }
-            return value.startsWith("::", i + 1) ? i + 1 : -1;
+            return i + 1;
         }
         return -1;
     }
 
+    /** Index just past a double-quoted token, handling doubled quotes; -1 if unclosed. */
+    private static int closingDoubleQuoteEnd(String value) {
+        for (int i = 1; i < value.length(); i++) {
+            if (value.charAt(i) != '"') {
+                continue;
+            }
+            if (i + 1 < value.length() && value.charAt(i + 1) == '"') {
+                i++;
+                continue;
+            }
+            return i + 1;
+        }
+        return -1;
+    }
+
+    /**
+     * Matches a whole current-time function default, not an expression that merely starts
+     * with one (e.g. Oracle {@code SYSDATE+1} or SQL Server {@code GETDATE()+1}). Dropping an
+     * arithmetic expression default is recoverable; rewriting it to plain NOW()/GETDATE()
+     * would silently change every defaulted value.
+     */
+    private static final java.util.regex.Pattern CURRENT_TIME_DEFAULT =
+            java.util.regex.Pattern.compile(
+                    "(?:CURRENT_TIMESTAMP|CURRENT\\s+TIMESTAMP|LOCALTIMESTAMP)"
+                    + "(?:\\s*\\(\\s*\\d*\\s*\\))?"
+                    + "|NOW\\s*\\(\\s*\\d*\\s*\\)"
+                    + "|GETDATE\\s*\\(\\s*\\)"
+                    + "|SYSDATE(?:\\s*\\(\\s*\\))?"
+                    + "|SYSTIMESTAMP(?:\\s*\\(\\s*\\d*\\s*\\))?"
+                    + "|SYSDATETIME\\s*\\(\\s*\\)"
+                    + "|SYSDATETIMEOFFSET\\s*\\(\\s*\\)");
+
     protected boolean isCurrentTimestampDefault(String upper) {
-        return upper.startsWith("CURRENT_TIMESTAMP")
-                || upper.startsWith("NOW()")
-                || upper.startsWith("GETDATE()")
-                || upper.startsWith("SYSDATE")
-                || upper.startsWith("LOCALTIMESTAMP")
-                || upper.startsWith("SYSTIMESTAMP");
+        return upper != null && CURRENT_TIME_DEFAULT.matcher(upper.trim()).matches();
     }
 
     protected String currentTimestampFunction() {

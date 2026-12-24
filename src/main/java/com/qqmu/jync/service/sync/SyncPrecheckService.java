@@ -458,6 +458,21 @@ public class SyncPrecheckService {
                     "precheck.structure.detectFailed", messageOf(e)));
             return;
         }
+        if (config.isSyncStructure()) {
+            for (TableMeta table : sourceMeta.getTables()) {
+                if (table == null || !config.includesTable(table.getName())) {
+                    continue;
+                }
+                List<String> omitted = ctx.getTargetDialect().omittedDefaultNotices(
+                        table, ctx.effectiveSourceType(), null);
+                if (!omitted.isEmpty()) {
+                    checks.add(new PrecheckReport.Check("structure.defaults",
+                            PrecheckReport.Severity.WARN, "TABLE", table.getName(),
+                            "precheck.structure.defaultsOmitted",
+                            StructureSyncService.appendNotices("", omitted).replaceFirst("^; ", "")));
+                }
+            }
+        }
         if (events.isEmpty()) {
             if (conflicts.isEmpty()) {
                 checks.add(ok("structure.pending", PROJECT, ctx.projectName(),

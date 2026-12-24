@@ -157,6 +157,47 @@ class IdentityReseedTest {
     }
 
     @Test
+    void postgresUsesTheSourceSequenceWhenTheSourceIsPostgresFamily() throws SQLException {
+        when(maxRs.next()).thenReturn(true);
+        when(maxRs.getLong(1)).thenReturn(5764547778170127849L);
+        when(ddlStmt.execute(anyString())).thenReturn(false);
+        Connection sourceConn = mock(Connection.class);
+        PreparedStatement seqLookup = mock(PreparedStatement.class);
+        ResultSet seqRs = mock(ResultSet.class);
+        when(sourceConn.prepareStatement(org.mockito.ArgumentMatchers.contains("pg_get_serial_sequence")))
+                .thenReturn(seqLookup);
+        when(seqLookup.executeQuery()).thenReturn(seqRs);
+        when(seqRs.next()).thenReturn(true);
+        when(seqRs.getString(1)).thenReturn("public.orders_id_seq");
+        PreparedStatement statePs = mock(PreparedStatement.class);
+        ResultSet stateRs = mock(ResultSet.class);
+        when(sourceConn.prepareStatement(org.mockito.ArgumentMatchers.contains("last_value")))
+                .thenReturn(statePs);
+        when(statePs.executeQuery()).thenReturn(stateRs);
+        when(stateRs.next()).thenReturn(true);
+        when(stateRs.getLong(1)).thenReturn(21723L);
+        when(stateRs.getBoolean(2)).thenReturn(true);
+        SyncContext ctx = SyncContext.builder()
+                .targetType(DatabaseType.POSTGRESQL)
+                .targetDialect(new PostgresqlDialect())
+                .sourceType(DatabaseType.KINGBASE)
+                .sourceFamily(DatabaseType.DialectFamily.POSTGRES)
+                .sourceDialect(new PostgresqlDialect())
+                .sourceSchema("public")
+                .config(new SyncConfig())
+                .build();
+
+        service().reseedIdentityAfterInitialLoad(sourceConn, conn, ordersTable(), ctx, true);
+
+        String sql = executedDdl().get(0);
+        assertThat(sql).startsWith("SELECT setval(pg_get_serial_sequence(")
+                .contains("\"orders\"").contains("'ID'")
+                .contains("21723, true")
+                .doesNotContain("5764547778170127849")
+                .doesNotContain("GREATEST");
+    }
+
+    @Test
     void sqlServerReseedsItsIdentityColumnOnlyWhenItIsBehind() throws SQLException {
         when(maxRs.next()).thenReturn(true);
         when(maxRs.getLong(1)).thenReturn(1000L);

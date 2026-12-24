@@ -1151,9 +1151,12 @@ public class SyncEngine {
                 // 没有缺列可补（类型不符、身份列不合规之类），原判不变。
                 return reason;
             }
+            List<String> defaultNotices = ctx.getTargetDialect().omittedDefaultNotices(
+                    table, ctx.effectiveSourceType(), added);
             stateWriter.recordLog(ctx.projectId(), ObjectType.COLUMN, table.getName(),
-                    ChangeType.CREATE, "Added missing column(s) " + String.join(", ", added)
-                            + " to " + targetTable, true, 0);
+                    ChangeType.CREATE, StructureSyncService.appendNotices(
+                            "Added missing column(s) " + String.join(", ", added)
+                                    + " to " + targetTable, defaultNotices), true, 0);
         } catch (SQLException e) {
             log.warn("Project '{}': could not add the missing column(s) of {}: {}",
                     ctx.projectName(), targetTable, e.getMessage());
@@ -2142,7 +2145,8 @@ public class SyncEngine {
             // generators on explicit values, so a later application insert would reuse an
             // id that already exists. Advance to MAX(id) after the first load and after any
             // cycle that wrote rows. Best effort and non-fatal.
-            dataSync.reseedIdentityAfterInitialLoad(targetConn, table, ctx, firstLoad);
+            dataSync.reseedIdentityAfterInitialLoad(sourceConn, targetConn, table, ctx,
+                    firstLoad);
         }
 
         if (tableResult.getNotice() != null) {

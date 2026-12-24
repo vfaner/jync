@@ -11,6 +11,7 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import com.qqmu.jync.dto.meta.ProcedureMeta;
+import com.qqmu.jync.dto.meta.ColumnMeta;
 import com.qqmu.jync.dto.meta.TableMeta;
 import com.qqmu.jync.dto.meta.ViewMeta;
 import com.qqmu.jync.model.DatabaseType;
@@ -60,6 +61,13 @@ public class MySQLMetadataReader extends GenericMetadataReader {
     }
 
     private final java.util.Map<String, CommentCache> commentCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record ColumnExtrasCache(java.util.Map<String, java.util.Map<String, String>> extras,
+                                     long loadedAt) {
+    }
+
+    private final java.util.Map<String, ColumnExtrasCache> columnExtrasCache =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -117,7 +125,159 @@ public class MySQLMetadataReader extends GenericMetadataReader {
             }
         }
         applyColumnCollations(conn, schema, tableName, table);
+        normalizeRawLiteralDefaults(schema, tableName, table,
+                columnExtrasFor(conn, schema, tableName));
         return table;
+    }
+
+    /**
+     * Connector/J returns MySQL literal defaults without SQL quotes (VARCHAR DEFAULT 'N'
+     * arrives as {@code N}, DATE DEFAULT '2026-12-24' as {@code 2026-12-24}, DEFAULT '' as
+     * the empty string). Without quoting, {@code renderDefaultValue} treated them as
+     * non-portable expressions and dropped every literal default on a MySQL-family source.
+     * Expression defaults are marked {@code DEFAULT_GENERATED} in information_schema and
+     * must stay unquoted so the renderer drops them instead of turning a function call into
+     * a string literal; current-timestamp defaults are also left for the renderer.
+     */
+    private void normalizeRawLiteralDefaults(String schema, String tableName, TableMeta table,
+                                             Map<String, String> extras) {
+        if (table == null || table.getColumns() == null || table.getColumns().isEmpty()) {
+            return;
+        }
+        for (ColumnMeta column : table.getColumns()) {
+            String raw = column.getDefaultValue();
+            if (raw == null || raw.isEmpty() && !needsLiteralQuoting(column)
+                    || column.isGenerated() || column.isAutoIncrement()) {
+                continue;
+            }
+            if (raw.startsWith("'") || raw.startsWith("\"")) {
+                continue;
+            }
+            if (!needsLiteralQuoting(column)) {
+                continue;
+            }
+            if (looksLikeCurrentTimeDefault(raw.trim(), column)
+                    && column.getJdbcType() != java.sql.Types.VARCHAR
+                    && column.getJdbcType() != java.sql.Types.CHAR) {
+                // Older MySQL/MariaDB/OceanBase builds may not mark CURRENT_TIMESTAMP with
+                // DEFAULT_GENERATED. Leave a temporal function unquoted for the renderer.
+                continue;
+            }
+            boolean generated = extras != null && extras.getOrDefault(
+                    column.getName().toUpperCase(java.util.Locale.ROOT), "")
+                    .toUpperCase(java.util.Locale.ROOT).contains("DEFAULT_GENERATED");
+            if (generated) {
+                // CURRENT_TIMESTAMP and expression defaults both carry DEFAULT_GENERATED.
+                // The renderer recognizes timestamp functions; everything else must stay
+                // unquoted so it is dropped as a non-portable expression.
+                continue;
+            }
+            column.setDefaultValue("'" + raw.replace("'", "''") + "'");
+        }
+    }
+
+    private static boolean looksLikeCurrentTimeDefault(String raw, ColumnMeta column) {
+        if (raw == null || column == null) {
+            return false;
+        }
+        int jdbc = column.getJdbcType();
+        if (jdbc != java.sql.Types.DATE && jdbc != java.sql.Types.TIME
+                && jdbc != java.sql.Types.TIMESTAMP
+                && jdbc != java.sql.Types.TIME_WITH_TIMEZONE
+                && jdbc != java.sql.Types.TIMESTAMP_WITH_TIMEZONE) {
+            return false;
+        }
+        String upper = raw.toUpperCase(java.util.Locale.ROOT);
+        return upper.startsWith("CURRENT_TIMESTAMP") || upper.startsWith("NOW(")
+                || upper.startsWith("CURRENT_DATE") || upper.startsWith("CURDATE(");
+    }
+
+    private static boolean needsLiteralQuoting(ColumnMeta column) {
+        if (column == null) {
+            return false;
+        }
+        if (column.isCharacterType()) {
+            return true;
+        }
+        int jdbc = column.getJdbcType();
+        return jdbc == java.sql.Types.DATE || jdbc == java.sql.Types.TIME
+                || jdbc == java.sql.Types.TIMESTAMP
+                || jdbc == java.sql.Types.TIME_WITH_TIMEZONE
+                || jdbc == java.sql.Types.TIMESTAMP_WITH_TIMEZONE;
+    }
+
+    /**
+     * One schema-wide read of COLUMN EXTRA (DEFAULT_GENERATED marks expression / current-time
+     * defaults), cached like comments and collations so reading a table does not add a query.
+     */
+    private Map<String, String> columnExtrasFor(Connection conn, String schema,
+                                                String tableName) {
+        String catalog = catalogFor(conn, schema);
+        String key = metadataCacheKey(conn, catalog);
+        Map<String, Map<String, String>> all = columnExtrasFor(conn, schema, key, catalog, false);
+        Map<String, String> extras = lookupExtras(all, tableName);
+        if (extras == null) {
+            // A table created after the schema-wide cache was populated is absent; refresh
+            // once so its expression defaults still carry DEFAULT_GENERATED.
+            all = columnExtrasFor(conn, schema, key, catalog, true);
+            extras = lookupExtras(all, tableName);
+        }
+        return extras == null ? Map.of() : extras;
+    }
+
+    private static Map<String, String> lookupExtras(Map<String, Map<String, String>> all,
+                                                    String tableName) {
+        if (all == null || all.isEmpty() || tableName == null) {
+            return null;
+        }
+        Map<String, String> exact = all.get(tableName);
+        return exact != null ? exact
+                : all.get(tableName.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private Map<String, Map<String, String>> columnExtrasFor(Connection conn, String schema,
+                                                              String key, String catalog,
+                                                              boolean force) {
+        ColumnExtrasCache cached = columnExtrasCache.get(key);
+        long now = System.currentTimeMillis();
+        if (!force && cached != null && now - cached.loadedAt() < COMMENT_TTL_MS) {
+            return cached.extras();
+        }
+        Map<String, Map<String, String>> extras = readColumnExtras(conn, catalog == null ? "" : catalog);
+        if (extras != null) {
+            putBounded(columnExtrasCache, key, new ColumnExtrasCache(extras, now), now,
+                    ColumnExtrasCache::loadedAt);
+        }
+        return extras == null ? Map.of() : extras;
+    }
+
+    private static Map<String, Map<String, String>> readColumnExtras(Connection conn,
+                                                                     String catalog) {
+        Map<String, Map<String, String>> byTable = new java.util.HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_NAME, COLUMN_NAME, EXTRA FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = ?")) {
+            ps.setString(1, catalog);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String table = rs.getString(1);
+                    String column = rs.getString(2);
+                    if (table == null || column == null) {
+                        continue;
+                    }
+                    String extra = rs.getString(3) == null ? "" : rs.getString(3);
+                    Map<String, String> cols = byTable.computeIfAbsent(table,
+                            k -> new java.util.HashMap<>());
+                    cols.put(column.toUpperCase(java.util.Locale.ROOT), extra);
+                    byTable.putIfAbsent(table.toLowerCase(java.util.Locale.ROOT), cols);
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not read column EXTRA from information_schema for {}: {}",
+                    catalog, e.getMessage());
+            return null;
+        }
+        return byTable;
     }
 
     private static String lookupTable(Map<String, String> values, String tableName) {
@@ -156,6 +316,7 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         columnCollationCache.remove(key);
         mixedCharsetCache.remove(key);
         commentCache.remove(key);
+        columnExtrasCache.remove(key);
     }
 
     /**

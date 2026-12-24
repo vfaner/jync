@@ -470,8 +470,12 @@ public class StructureSyncService {
         // this makes the event's DDL do something. Cosmetic by nature, so a failure here is
         // reported but must not block data sync (the snapshot would then be withheld and the
         // same failing ALTER retried forever).
+        List<String> explainNotices = new ArrayList<>();
         if (!created && mayAlterExisting) {
-            applyTableComment(executor, dialect, ctx, targetTable, table);
+            String tableCommentNote = applyTableComment(executor, dialect, ctx, targetTable, table);
+            if (tableCommentNote != null) {
+                explainNotices.add(tableCommentNote);
+            }
         }
 
         // Version-gated companions: sequence + trigger emulating an identity column on
@@ -496,6 +500,18 @@ public class StructureSyncService {
             } catch (SQLException | RuntimeException e) {
                 log.warn("Could not apply comments to newly created target table {}: {}",
                         targetTable, e.getMessage());
+                explainNotices.add("table/column comments not applied: " + e.getMessage());
+            }
+            List<String> omitted = dialect.omittedDefaultNotices(table,
+                    ctx.effectiveSourceType(), null);
+            if (!omitted.isEmpty()) {
+                explainNotices.addAll(omitted);
+            }
+        } else if (!addedColumns.isEmpty()) {
+            List<String> omitted = dialect.omittedDefaultNotices(table,
+                    ctx.effectiveSourceType(), addedColumns);
+            if (!omitted.isEmpty()) {
+                explainNotices.addAll(omitted);
             }
         }
 
@@ -571,7 +587,22 @@ public class StructureSyncService {
                 + (indexCount > 0 ? " with " + indexCount + " index(es)" : "")
                 + (deferred > 0 ? ", " + deferred
                         + " secondary index(es) deferred until the initial load completes" : "");
+        detail = appendNotices(detail, explainNotices);
         return ApplyOutcome.ok(detail, skippedIndexes);
+    }
+
+    /** Appends operator-facing notes to a change-log detail, keeping it bounded. */
+    public static String appendNotices(String detail, List<String> notices) {
+        if (notices == null || notices.isEmpty()) {
+            return detail;
+        }
+        int limit = 5;
+        String joined = notices.stream().limit(limit)
+                .collect(java.util.stream.Collectors.joining("; "));
+        if (notices.size() > limit) {
+            joined += "; ... (" + notices.size() + " total)";
+        }
+        return detail + "; " + joined;
     }
 
     /**
@@ -681,25 +712,31 @@ public class StructureSyncService {
     }
 
     /** Sets the existing target table's comment to match the source (null/blank clears it). */
-    private void applyTableComment(DdlExecutor executor, SqlDialect dialect, SyncContext ctx,
-                                   String targetTable, TableMeta table) {
+    private String applyTableComment(DdlExecutor executor, SqlDialect dialect, SyncContext ctx,
+                                     String targetTable, TableMeta table) {
         String sql;
         try {
             sql = dialect.getAlterTableCommentSql(ctx.getTargetSchema(), targetTable,
                     table.getRemarks());
             if (sql == null) {
-                return;
+                return null;
             }
             executor.execute(sql, false);
+            return null;
         } catch (SQLException | RuntimeException e) {
             log.warn("Could not update the comment of target table {}: {}",
                     targetTable, e.getMessage());
+            return "table comment not updated: " + e.getMessage();
         }
     }
 
-    /** Runs the dialect's ADD/MODIFY companions (pre-12c Oracle identity emulation). */
-    private void runPostColumnDdl(DdlExecutor executor, SqlDialect dialect, String targetTable,
-                                  ColumnMeta column, SyncContext ctx) throws SQLException {
+    /**
+     * Runs the dialect's ADD/MODIFY companions (pre-12c Oracle identity emulation).
+     * Returns an operator-facing note when the metadata-only column comment fails; that
+     * failure never blocks the column change itself.
+     */
+    private String runPostColumnDdl(DdlExecutor executor, SqlDialect dialect, String targetTable,
+                                    ColumnMeta column, SyncContext ctx) throws SQLException {
         for (String extra : dialect.getPostColumnChangeDdl(
                 ctx.getTargetSchema(), targetTable, column, ctx.effectiveSourceType())) {
             executor.executeIdempotentCreate(extra);
@@ -709,11 +746,13 @@ public class StructureSyncService {
                     ctx.getTargetSchema(), targetTable, column, ctx.effectiveSourceType())) {
                 executor.executeIdempotentCreate(extra);
             }
+            return null;
         } catch (SQLException | RuntimeException e) {
             // A comment is metadata-only. A target limit or a missing COMMENT privilege must
             // not block the column change itself and retry the whole table every cycle.
             log.warn("Could not apply the comment of target column {}.{}: {}",
                     targetTable, column.getName(), e.getMessage());
+            return "column " + column.getName() + " comment not applied: " + e.getMessage();
         }
     }
 
@@ -734,8 +773,20 @@ public class StructureSyncService {
                         () -> dialect.getAddColumnSqlWithoutCharset(ctx.getTargetSchema(),
                                 targetTable, column, ctx.effectiveSourceType(),
                                 event.getSourceTable()));
-                runPostColumnDdl(executor, dialect, targetTable, column, ctx);
-                return ApplyOutcome.ok("Added column " + column.getName() + " to " + targetTable);
+                List<String> columnNotices = new ArrayList<>();
+                String commentNote = runPostColumnDdl(executor, dialect, targetTable, column, ctx);
+                if (commentNote != null) {
+                    columnNotices.add(commentNote);
+                }
+                TableMeta plan = event.getSourceTable();
+                if (plan == null) {
+                    plan = new TableMeta();
+                    plan.setColumns(List.of(column));
+                }
+                columnNotices.addAll(dialect.omittedDefaultNotices(plan,
+                        ctx.effectiveSourceType(), List.of(column.getName())));
+                return ApplyOutcome.ok(appendNotices("Added column " + column.getName()
+                        + " to " + targetTable, columnNotices));
             case ALTER:
                 if (!dialect.supportsAlterColumnType()) {
                     return ApplyOutcome.skipped("Target dialect cannot alter column types in place");
@@ -748,8 +799,10 @@ public class StructureSyncService {
                         () -> dialect.getModifyColumnSqlWithoutCharset(ctx.getTargetSchema(),
                                 targetTable, column, ctx.effectiveSourceType(),
                                 event.getSourceTable()));
-                runPostColumnDdl(executor, dialect, targetTable, column, ctx);
-                return ApplyOutcome.ok("Modified column " + column.getName() + " on " + targetTable);
+                String modifyCommentNote = runPostColumnDdl(executor, dialect, targetTable, column, ctx);
+                return ApplyOutcome.ok(appendNotices("Modified column " + column.getName()
+                        + " on " + targetTable,
+                        modifyCommentNote == null ? List.of() : List.of(modifyCommentNote)));
             case DROP:
                 if (!ctx.getConfig().isAllowDrop()) {
                     return ApplyOutcome.skipped("Column DROP not permitted by project settings");

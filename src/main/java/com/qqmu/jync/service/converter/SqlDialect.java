@@ -985,6 +985,19 @@ public interface SqlDialect {
     /** Renders a literal for a DEFAULT clause, quoting only when the type needs it. */
     String renderDefaultValue(ColumnMeta column);
 
+    /**
+     * Visible notes for column defaults that will be omitted on this target (incompatible
+     * with the mapped type, non-portable expression, etc.). Returns an empty list when every
+     * source default can be carried over; callers surface the notes in change logs/precheck.
+     *
+     * @param columnNames null/empty means all columns of the table; otherwise only the named
+     *                    columns (case-insensitive) are inspected
+     */
+    default List<String> omittedDefaultNotices(TableMeta table, DatabaseType sourceType,
+                                               java.util.Collection<String> columnNames) {
+        return List.of();
+    }
+
     /** True when this dialect can express the change as ALTER rather than a table rebuild. */
     boolean supportsAlterColumnType();
 }

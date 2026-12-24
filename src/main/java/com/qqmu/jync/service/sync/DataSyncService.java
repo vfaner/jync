@@ -48,6 +48,7 @@ import com.qqmu.jync.model.SyncProgress;
 import com.qqmu.jync.repository.ChunkCheckpointRepository;
 import com.qqmu.jync.service.connection.PoolContentionException;
 import com.qqmu.jync.service.converter.GenericSqlDialect;
+import com.qqmu.jync.service.cdc.SequenceAlignmentService;
 import com.qqmu.jync.service.converter.SqlDialect;
 import com.qqmu.jync.service.converter.VastbaseDialect;
 import com.qqmu.jync.service.converter.VendorTypeMap;
@@ -14966,6 +14967,19 @@ public class DataSyncService {
      */
     public void reseedIdentityAfterInitialLoad(Connection targetConn, TableMeta table,
                                                SyncContext ctx, boolean firstLoad) {
+        reseedIdentityAfterInitialLoad(null, targetConn, table, ctx, firstLoad);
+    }
+
+    /**
+     * Source-aware overload: PostgreSQL/Kingbase-to-PostgreSQL/Kingbase reseeds target
+     * sequences from the source sequence's current state when it is readable. Using MAX(id)
+     * alone lets a single explicit outlier id (for example a snowflake key in a table whose
+     * sequence is still small) push the target sequence into the billions; the source
+     * sequence is the value the application actually generates from.
+     */
+    public void reseedIdentityAfterInitialLoad(Connection sourceConn, Connection targetConn,
+                                               TableMeta table, SyncContext ctx,
+                                               boolean firstLoad) {
         DatabaseType.DialectFamily family = ctx.resolveTargetFamily();
         if (family != DatabaseType.DialectFamily.ORACLE
                 && family != DatabaseType.DialectFamily.POSTGRES
@@ -15014,7 +15028,8 @@ public class DataSyncService {
                 return;
             }
             String sql = family == DatabaseType.DialectFamily.POSTGRES
-                    ? postgresIdentityReseedSql(qualified, targetColumn, maxId)
+                    ? postgresIdentityReseedSql(sourceConn, targetConn, table, ctx, qualified,
+                            targetColumn, identityColumn.getName(), maxId)
                     : sqlServerIdentityReseedSql(qualified, maxId);
             try (Statement statement = targetConn.createStatement()) {
                 statement.execute(sql);
@@ -15101,6 +15116,42 @@ public class DataSyncService {
 
     static String sqlServerIdentityCurrentSql(String qualifiedTable) {
         return "SELECT IDENT_CURRENT('" + qualifiedTable.replace("'", "''") + "')";
+    }
+
+    private static String postgresIdentityReseedSql(Connection sourceConn,
+                                                    Connection targetConn, TableMeta table,
+                                                    SyncContext ctx, String qualifiedTable,
+                                                    String targetColumn, String sourceColumn,
+                                                    long maxId) {
+        if (sourceConn != null && ctx.resolveSourceFamily() == DatabaseType.DialectFamily.POSTGRES) {
+            try {
+                String sourceTable = ctx.getSourceDialect().qualify(ctx.getSourceSchema(),
+                        table.getName());
+                String sourceSequence = SequenceAlignmentService.lookupSequence(sourceConn,
+                        sourceTable, sourceColumn, ctx.getSourceSchema(), table.getName());
+                if (sourceSequence != null) {
+                    long[] state = SequenceAlignmentService.readSequenceState(sourceConn,
+                            sourceSequence);
+                    if (state != null) {
+                        return postgresIdentityReseedSql(qualifiedTable, targetColumn,
+                                state[0], state[1] != 0L);
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                log.debug("Could not read source sequence for {}; using MAX(id) fallback: {}",
+                        table.getName(), e.getMessage());
+            }
+        }
+        return postgresIdentityReseedSql(qualifiedTable, targetColumn, maxId);
+    }
+
+    static String postgresIdentityReseedSql(String qualifiedTable, String column, long value,
+                                             boolean isCalled) {
+        String table = qualifiedTable.replace("'", "''");
+        String col = column.replace("'", "''");
+        String sequence = "pg_get_serial_sequence('" + table + "', '" + col + "')";
+        return "SELECT setval(" + sequence + ", " + value + ", " + isCalled + ") WHERE "
+                + sequence + " IS NOT NULL";
     }
 
     /**

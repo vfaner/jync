@@ -680,8 +680,8 @@ public class SequenceAlignmentService {
      * its table: PG/Kingbase forbid cross-schema {@code OWNED BY}, so the sequence can
      * only be linked through the column default.
      */
-    static String lookupSequence(Connection conn, String qualifiedTable, String column,
-                                 String schema, String table) throws SQLException {
+    public static String lookupSequence(Connection conn, String qualifiedTable, String column,
+                                        String schema, String table) throws SQLException {
         String sequence = lookupSequence(conn, qualifiedTable, column);
         if (sequence != null || schema == null || schema.isBlank()
                 || table == null || table.isBlank()) {
@@ -788,7 +788,7 @@ public class SequenceAlignmentService {
      * from the catalog / {@code pg_get_serial_sequence}, already qualified/quoted, not user
      * input.
      */
-    static long[] readSequenceState(Connection conn, String sequence) throws SQLException {
+    public static long[] readSequenceState(Connection conn, String sequence) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT last_value, is_called FROM " + sequence);
              ResultSet rs = ps.executeQuery()) {

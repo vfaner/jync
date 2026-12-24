@@ -398,15 +398,43 @@ public class MySqlDialect extends AbstractSqlDialect {
     }
 
     /**
+     * MySQL's default SQL mode treats backslash as an escape inside string literals; source
+     * defaults carry the literal value (e.g. {@code a\b}), so double backslashes when
+     * rendering for a MySQL-family target. Otherwise a Microsoft/PostgreSQL/Oracle literal
+     * containing a backslash is silently changed on MySQL.
+     */
+    @Override
+    protected String normalizeQuotedDefault(String value) {
+        String normalized = super.normalizeQuotedDefault(value);
+        if (normalized == null || normalized.length() < 2
+                || !normalized.startsWith("'") || !normalized.endsWith("'")) {
+            return normalized;
+        }
+        String inner = normalized.substring(1, normalized.length() - 1)
+                .replace("\\", "\\\\");
+        return "'" + inner + "'";
+    }
+
+    /**
      * T2: MySQL allows a CURRENT_TIMESTAMP default only on TIMESTAMP/DATETIME. A DATE column
      * whose source default was SYSDATE/GETDATE() must carry the parenthesized expression
      * form CURRENT_DATE (MySQL 8.0.13+) instead, which is ER_INVALID_DEFAULT (1067) otherwise.
+     * Every other non-temporal target type (VARCHAR/CHAR/TEXT/numeric/binary, e.g. an Oracle
+     * {@code VARCHAR2(20) DEFAULT SYSDATE} column) must not receive a current-time default at
+     * all: MySQL-family products reject it with "Invalid default value" (1067), while the
+     * source column itself is still a string column and must keep its mapped VARCHAR type.
      */
     @Override
     protected String adjustDefaultForType(String renderedDefault, String targetType) {
-        if (renderedDefault != null && "DATE".equalsIgnoreCase(targetType.trim())
-                && renderedDefault.trim().toUpperCase(Locale.ROOT)
-                        .startsWith("CURRENT_TIMESTAMP")) {
+        if (renderedDefault == null) {
+            return null;
+        }
+        String def = renderedDefault.trim().toUpperCase(Locale.ROOT);
+        if (!def.startsWith("CURRENT_TIMESTAMP")) {
+            return renderedDefault;
+        }
+        String type = targetType.trim().toUpperCase(Locale.ROOT);
+        if ("DATE".equals(type)) {
             if (majorVersion != null && majorVersion > 0 && majorVersion < 8) {
                 // Expression defaults (DATE DEFAULT (CURRENT_DATE)) are 8.0.13+; MySQL 5.7
                 // rejects the clause, and losing a default is recoverable where a rejected
@@ -419,20 +447,17 @@ public class MySqlDialect extends AbstractSqlDialect {
         }
         // A DATETIME(0) column cannot take CURRENT_TIMESTAMP(6): MySQL compares the
         // fractional precision of the default with the column and rejects the mismatch.
-        if (renderedDefault != null
-                && renderedDefault.trim().toUpperCase(Locale.ROOT)
-                        .startsWith("CURRENT_TIMESTAMP")) {
-            String type = targetType.trim().toUpperCase(Locale.ROOT);
-            if (type.startsWith("DATETIME") || type.startsWith("TIMESTAMP")) {
-                int open = type.indexOf('(');
-                int close = type.indexOf(')', open + 1);
-                String digits = open >= 0 && close > open
-                        ? type.substring(open + 1, close).trim() : "0";
-                return "0".equals(digits) ? "CURRENT_TIMESTAMP"
-                        : "CURRENT_TIMESTAMP(" + digits + ")";
-            }
+        if (type.startsWith("DATETIME") || type.startsWith("TIMESTAMP")) {
+            int open = type.indexOf('(');
+            int close = type.indexOf(')', open + 1);
+            String digits = open >= 0 && close > open
+                    ? type.substring(open + 1, close).trim() : "0";
+            return "0".equals(digits) ? "CURRENT_TIMESTAMP"
+                    : "CURRENT_TIMESTAMP(" + digits + ")";
         }
-        return renderedDefault;
+        log.debug("Skipping current-time default {} on non-temporal MySQL column type {}",
+                renderedDefault, targetType);
+        return null;
     }
 
     /**
