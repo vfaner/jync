@@ -952,6 +952,51 @@ class LogMinerSessionTest {
     }
 
     @Test
+    void anArchiveSwitchGapIsRetriedBeforeReportingPurged() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        PreparedStatement cursor = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        LogMinerSession.ArchiveCoverageException gap =
+                new LogMinerSession.ArchiveCoverageException(
+                        "No archived or online redo logs cover SCN 1000", 1_000L, 1_000L,
+                        2_000L);
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L))
+                .thenThrow(gap)
+                .thenReturn(new MiningDialect.ArchiveSelection(
+                        List.of("/arch/79427.log", "/redo/79428.log")));
+        when(dialect.contentsQuery(conn)).thenReturn("SELECT 1 FROM V$LOGMNR_CONTENTS");
+        when(conn.prepareStatement("SELECT 1 FROM V$LOGMNR_CONTENTS")).thenReturn(cursor);
+        when(cursor.executeQuery()).thenReturn(rows);
+
+        LogMinerSession session = LogMinerSession.open(conn, 1_000L, 100, dialect);
+
+        verify(dialect, times(2)).selectArchiveLogs(conn, 1_000L, 2_000L);
+        verify(dialect).startMining(conn,
+                List.of("/arch/79427.log", "/redo/79428.log"), 1_000L, 2_000L);
+        session.close();
+    }
+
+    @Test
+    void aPersistentArchiveGapStillFailsAfterTheShortRetryBudget() throws SQLException {
+        Connection conn = mock(Connection.class);
+        MiningDialect dialect = mock(MiningDialect.class);
+        when(dialect.highWaterScn(conn)).thenReturn(2_000L);
+        LogMinerSession.ArchiveCoverageException gap =
+                new LogMinerSession.ArchiveCoverageException(
+                        "No archived or online redo logs cover SCN 1000", 1_000L, 1_000L,
+                        2_000L);
+        when(dialect.selectArchiveLogs(conn, 1_000L, 2_000L)).thenThrow(gap);
+
+        assertThatThrownBy(() -> LogMinerSession.open(conn, 1_000L, 100, dialect))
+                .isSameAs(gap);
+        verify(dialect, times(1 + LogMinerSession.ARCHIVE_SWITCH_MAX_RETRIES))
+                .selectArchiveLogs(conn, 1_000L, 2_000L);
+        verify(dialect, never()).startMining(any(), any(), anyLong(), anyLong());
+    }
+
+    @Test
     void theContainerFilterBindsAfterOwnerAndTables() throws SQLException {
         Connection conn = mock(Connection.class);
         MiningDialect dialect = mock(MiningDialect.class);

@@ -41,6 +41,16 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class LogMinerSession implements AutoCloseable {
 
+    /**
+     * Short retry budget for the Oracle archive-log switch window. During a log switch a
+     * just-archived file can lag behind the new CURRENT group in V$ARCHIVED_LOG/V$LOG for
+     * a moment; without a retry the continuity preflight sees a one-second gap and parks a
+     * healthy project as PURGED. Four retries at 400 ms ride out that metadata race while
+     * still failing a genuine gap in bounded time.
+     */
+    static final int ARCHIVE_SWITCH_MAX_RETRIES = 4;
+    static final long ARCHIVE_SWITCH_RETRY_DELAY_MS = 400L;
+
     static final String Q_CURRENT_SCN = "SELECT CURRENT_SCN FROM V$DATABASE";
     static final String Q_CURRENT_REDO_MEMBERS =
             "SELECT F.GROUP#, F.MEMBER, L.THREAD#, L.SEQUENCE#, L.FIRST_CHANGE#"
@@ -849,6 +859,50 @@ public class LogMinerSession implements AutoCloseable {
     }
 
     /**
+     * Runs the archive continuity preflight with a short retry on a coverage gap. Oracle
+     * updates the new CURRENT group and the archived-log view for the old sequence in
+     * separate dictionary steps; a preflight that lands between them sees no file covering
+     * the resume SCN and raises {@link ArchiveCoverageException}, which the classifier
+     * would turn into a permanent PURGED park even though the archive appears a moment
+     * later. Re-reading the views after a brief pause lets that transient switch window
+     * settle; a real retention gap still throws the original actionable exception.
+     */
+    private static MiningDialect.ArchiveSelection selectArchiveLogsWithSwitchRetry(
+            MiningDialect dialect, Connection source, long miningStartScn, long highWaterScn)
+            throws SQLException {
+        ArchiveCoverageException lastGap = null;
+        for (int attempt = 0; attempt <= ARCHIVE_SWITCH_MAX_RETRIES; attempt++) {
+            if (attempt > 0) {
+                log.debug("LogMiner archive continuity gap ({}); retrying archive preflight"
+                        + " {}/{} in {} ms to ride out the log-switch window", lastGap,
+                        attempt, ARCHIVE_SWITCH_MAX_RETRIES, ARCHIVE_SWITCH_RETRY_DELAY_MS);
+            }
+            try {
+                MiningDialect.ArchiveSelection selection =
+                        dialect.selectArchiveLogs(source, miningStartScn, highWaterScn);
+                if (lastGap != null) {
+                    log.info("LogMiner archive continuity gap cleared after {} retry(ies) "
+                            + "for mining start SCN {} (archive switch window)",
+                            attempt, miningStartScn);
+                }
+                return selection;
+            } catch (ArchiveCoverageException gap) {
+                lastGap = gap;
+                if (attempt == ARCHIVE_SWITCH_MAX_RETRIES) {
+                    throw gap;
+                }
+                try {
+                    Thread.sleep(ARCHIVE_SWITCH_RETRY_DELAY_MS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw gap;
+                }
+            }
+        }
+        throw lastGap; // unreachable: the loop returns or throws on the last attempt
+    }
+
+    /**
      * Opens one mining cycle through {@code dialect}: session setup, high-water SCN, log
      * discovery, ADD_LOGFILE/START_LOGMNR, then the V$LOGMNR_CONTENTS cursor.
      *
@@ -962,7 +1016,8 @@ public class LogMinerSession implements AutoCloseable {
         }
         MiningDialect.ArchiveSelection selection;
         try {
-            selection = dialect.selectArchiveLogs(source, miningStartScn, highWaterScn);
+            selection = selectArchiveLogsWithSwitchRetry(
+                    dialect, source, miningStartScn, highWaterScn);
         } catch (SQLException e) {
             // The Oracle preflight already names the missing thread/sequence/SCN. When
             // the uncovered floor came from an open transaction or a persisted resume
