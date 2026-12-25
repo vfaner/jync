@@ -126,7 +126,8 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         }
         applyColumnCollations(conn, schema, tableName, table);
         normalizeRawLiteralDefaults(schema, tableName, table,
-                columnExtrasFor(conn, schema, tableName));
+                columnExtrasFor(conn, schema, tableName), usesQuotedLiteralDefaults(conn),
+                trustsDefaultGeneratedMarker(conn));
         return table;
     }
 
@@ -140,25 +141,36 @@ public class MySQLMetadataReader extends GenericMetadataReader {
      * a string literal; current-timestamp defaults are also left for the renderer.
      */
     private void normalizeRawLiteralDefaults(String schema, String tableName, TableMeta table,
-                                             Map<String, String> extras) {
+                                             Map<String, String> extras,
+                                             boolean quotedLiteralDriver,
+                                             boolean trustGeneratedMarker) {
         if (table == null || table.getColumns() == null || table.getColumns().isEmpty()) {
             return;
         }
         for (ColumnMeta column : table.getColumns()) {
             String raw = column.getDefaultValue();
-            if (raw == null || raw.isEmpty() && !needsLiteralQuoting(column)
-                    || column.isGenerated() || column.isAutoIncrement()) {
+            if (raw == null || column.isGenerated() || column.isAutoIncrement()
+                    || !needsLiteralQuoting(column)) {
                 continue;
             }
-            if (raw.startsWith("'") || raw.startsWith("\"")) {
+            if (quotedLiteralDriver) {
+                // MariaDB Connector/J returns a literal default as an SQL string literal
+                // ('hello', 'it''s'); expression/current-time defaults stay unquoted.
+                // Parse the MySQL literal to its actual value and re-quote in standard SQL
+                // form so backslashes are not double-escaped on another target.
+                if (raw.startsWith("'")) {
+                    String actual = parseMySqlQuotedLiteral(raw);
+                    if (actual != null) {
+                        column.setDefaultValue(quoteLiteral(actual));
+                    }
+                }
                 continue;
             }
-            if (!needsLiteralQuoting(column)) {
+            if (raw.isEmpty()) {
+                column.setDefaultValue("''");
                 continue;
             }
-            if (looksLikeCurrentTimeDefault(raw.trim(), column)
-                    && column.getJdbcType() != java.sql.Types.VARCHAR
-                    && column.getJdbcType() != java.sql.Types.CHAR) {
+            if (looksLikeCurrentTimeDefault(raw.trim(), column)) {
                 // Older MySQL/MariaDB/OceanBase builds may not mark CURRENT_TIMESTAMP with
                 // DEFAULT_GENERATED. Leave a temporal function unquoted for the renderer.
                 continue;
@@ -166,14 +178,111 @@ public class MySQLMetadataReader extends GenericMetadataReader {
             boolean generated = extras != null && extras.getOrDefault(
                     column.getName().toUpperCase(java.util.Locale.ROOT), "")
                     .toUpperCase(java.util.Locale.ROOT).contains("DEFAULT_GENERATED");
-            if (generated) {
-                // CURRENT_TIMESTAMP and expression defaults both carry DEFAULT_GENERATED.
-                // The renderer recognizes timestamp functions; everything else must stay
-                // unquoted so it is dropped as a non-portable expression.
+            if (generated || (!extrasAvailable(extras, column) || !trustGeneratedMarker)
+                    && looksLikeSqlExpression(raw)) {
+                // CURRENT_TIMESTAMP and expression defaults both carry DEFAULT_GENERATED
+                // with official Connector/J; some drivers leave EXTRA blank for expression
+                // defaults. Leave expressions unquoted so the renderer drops them instead
+                // of turning a function call into a string literal.
                 continue;
             }
-            column.setDefaultValue("'" + raw.replace("'", "''") + "'");
+            column.setDefaultValue(quoteLiteral(raw));
         }
+    }
+
+    /**
+     * Connector/J and OceanBase Connector/J return raw literal values without quotes;
+     * MariaDB Connector/J returns SQL-quoted literals. The driver name/URL distinguishes
+     * them so a raw value that merely starts with a quote (for example a default value
+     * consisting of quote-abc-quote) is not mistaken for an already-quoted literal.
+     */
+    private static boolean extrasAvailable(Map<String, String> extras, ColumnMeta column) {
+        return extras != null && extras.containsKey(
+                column.getName() == null ? "" : column.getName().toUpperCase(java.util.Locale.ROOT));
+    }
+
+    /** Official Connector/J reliably marks expression / timestamp defaults with DEFAULT_GENERATED. */
+    private static boolean trustsDefaultGeneratedMarker(Connection conn) {
+        try {
+            String driver = conn.getMetaData().getDriverName();
+            return driver != null && driver.toLowerCase(java.util.Locale.ROOT)
+                    .contains("mysql connector");
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    private static boolean usesQuotedLiteralDefaults(Connection conn) {
+        try {
+            java.sql.DatabaseMetaData md = conn.getMetaData();
+            String url = md.getURL();
+            String driver = md.getDriverName();
+            if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("jdbc:mariadb:")) {
+                return true;
+            }
+            return driver != null
+                    && driver.toLowerCase(java.util.Locale.ROOT).contains("mariadb");
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    /** Decodes one MySQL-style single-quoted literal, or returns null if it is not one. */
+    static String parseMySqlQuotedLiteral(String raw) {
+        if (raw == null || raw.length() < 2 || raw.charAt(0) != '\'') {
+            return null;
+        }
+        StringBuilder out = new StringBuilder(raw.length());
+        for (int i = 1; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\'') {
+                if (i + 1 == raw.length()) {
+                    return out.toString();
+                }
+                if (raw.charAt(i + 1) == '\'') {
+                    out.append('\'');
+                    i++;
+                    continue;
+                }
+                return null;
+            }
+            if (c == '\\' && i + 1 < raw.length()) {
+                char e = raw.charAt(++i);
+                switch (e) {
+                    case '0' -> out.append('\0');
+                    case 'b' -> out.append('\b');
+                    case 'n' -> out.append('\n');
+                    case 'r' -> out.append('\r');
+                    case 't' -> out.append('\t');
+                    case 'Z' -> out.append('\u001a');
+                    case '\\', '\'', '"' -> out.append(e);
+                    case '%', '_' -> out.append('\\').append(e);
+                    default -> out.append(e);
+                }
+                continue;
+            }
+            out.append(c);
+        }
+        return null;
+    }
+
+    private static String quoteLiteral(String actual) {
+        return "'" + actual.replace("'", "''") + "'";
+    }
+
+    /** Heuristic for raw defaults that are SQL expressions rather than literal text. */
+    private static boolean looksLikeSqlExpression(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            return false;
+        }
+        if (s.startsWith("(")) {
+            return true;
+        }
+        return s.matches("^[A-Za-z_][A-Za-z0-9_$.]*\\s*\\(.*");
     }
 
     private static boolean looksLikeCurrentTimeDefault(String raw, ColumnMeta column) {
@@ -216,13 +325,13 @@ public class MySQLMetadataReader extends GenericMetadataReader {
         String key = metadataCacheKey(conn, catalog);
         Map<String, Map<String, String>> all = columnExtrasFor(conn, schema, key, catalog, false);
         Map<String, String> extras = lookupExtras(all, tableName);
-        if (extras == null) {
+        if (extras == null && all != null) {
             // A table created after the schema-wide cache was populated is absent; refresh
             // once so its expression defaults still carry DEFAULT_GENERATED.
             all = columnExtrasFor(conn, schema, key, catalog, true);
             extras = lookupExtras(all, tableName);
         }
-        return extras == null ? Map.of() : extras;
+        return extras;
     }
 
     private static Map<String, String> lookupExtras(Map<String, Map<String, String>> all,

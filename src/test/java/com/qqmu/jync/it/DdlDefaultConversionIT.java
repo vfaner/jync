@@ -213,4 +213,52 @@ class DdlDefaultConversionIT {
             }
         }
     }
+    @Test
+    void mariadbAndOceanBaseLiteralDefaultsCreateOnPostgres() throws SQLException {
+        assumeTrue(envPresent("JYNC_DDL_MARIADB_URL") && envPresent("JYNC_DDL_OB_URL")
+                && envPresent("JYNC_DDL_PG_URL"), "MariaDB/OB/PostgreSQL env not set");
+        verifyMySqlFamilySource("JYNC_DDL_MARIADB_URL", "JYNC_DDL_MARIADB_USER",
+                "JYNC_DDL_MARIADB_PASSWORD");
+        verifyMySqlFamilySource("JYNC_DDL_OB_URL", "JYNC_DDL_OB_USER", "JYNC_DDL_OB_PASSWORD");
+    }
+
+    private void verifyMySqlFamilySource(String urlEnv, String userEnv, String passEnv)
+            throws SQLException {
+        try (Connection src = open(urlEnv, userEnv, passEnv)) {
+            dropQuietly(src, "DROP TABLE IF EXISTS probe_def");
+            exec(src, "CREATE TABLE probe_def ("
+                    + "id INT PRIMARY KEY,"
+                    + "s VARCHAR(50) DEFAULT 'hello',"
+                    + "q VARCHAR(50) DEFAULT 'it''s',"
+                    + "quote_val VARCHAR(50) DEFAULT '''abc''',"
+                    + "emp VARCHAR(50) DEFAULT '',"
+                    + "dt DATE DEFAULT '2026-12-24',"
+                    + "num INT DEFAULT 5,"
+                    + "en ENUM('a','b') DEFAULT 'b',"
+                    + "ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                    + "expr VARCHAR(50) DEFAULT (CONCAT('a','b')))");
+            TableMeta meta = new MySQLMetadataReader().readTable(src, "test", "probe_def");
+            try (Connection pg = open("JYNC_DDL_PG_URL", "JYNC_DDL_PG_USER",
+                    "JYNC_DDL_PG_PASSWORD")) {
+                dropQuietly(pg, "DROP TABLE IF EXISTS probe_def");
+                String ddl = new PostgresDialect().getCreateTableSql(meta, "public",
+                        "probe_def", DatabaseType.MYSQL);
+                exec(pg, ddl);
+                Map<String, String> defs = defaults(pg,
+                        "SELECT column_name, column_default FROM information_schema.columns "
+                                + "WHERE table_schema='public' AND table_name='probe_def'",
+                        "column_name", "column_default");
+                assertThat(defs.get("S")).contains("'hello'");
+                assertThat(defs.get("Q")).contains("it''s");
+                assertThat(defs.get("QUOTE_VAL")).contains("'''abc'''");
+                assertThat(defs.get("EMP")).contains("''");
+                assertThat(defs.get("DT")).contains("'2026-12-24'");
+                assertThat(defs.get("NUM")).isEqualTo("5");
+                assertThat(defs.get("EN")).contains("'b'");
+                assertThat(defs.get("TS")).containsIgnoringCase("CURRENT_TIMESTAMP");
+                assertThat(defs.get("EXPR")).isNull();
+            }
+        }
+    }
+
 }
