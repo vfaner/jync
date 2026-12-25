@@ -181,7 +181,7 @@ lsof -nP -p <pid> -iTCP -sTCP:ESTABLISHED
 | 依赖 | 版本 | 结论 |
 |---|---|---|
 | kafka-clients | 3.9.2 | 已修 GHSA-5qcv（<3.9.2 的缓冲池竞态） |
-| mysql-connector-j | 8.4.0 | 已修 GHSA-m6vm（<8.2.0）；真库冒烟验证元数据/时间精度/binlog 探测行为不变 |
+| mysql-connector-j | 9.6.0 | 已修 GHSA-m6vm（<8.2.0）；含反向 DNS 回归修复 Bug #115586（9.2.0 起），避开 2026-07 9.7.0–9.7.1 公告；2026-12-25 冒烟验证 MySQL 8.4.11 / 8.0.46 / 5.7.44 / MariaDB 11.4 连接与基本读写 |
 | bcprov-jdk18on | 1.87 | 已修 GHSA-9pwp/qp49（<1.85）；本品仅用 SM4/SM3，证书链/ASN.1 路径不使用 |
 | commons-beanutils | 1.11.0（钉） | 已修 GHSA-wxr5（≤1.10.1）；经 rocketmq-common→commons-validator 传入。2026-12 复扫发现钉版条目曾被误删、线上实际为 1.9.4，已恢复并验证 |
 | snappy-java | 1.1.10.12（钉） | 已修 GHSA-gwq9/xqrx（≤1.1.10.8 堆溢出/JVM 崩溃）；Kafka 源解压对端数据，必须保持最新 |

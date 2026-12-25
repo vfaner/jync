@@ -440,7 +440,7 @@ Redis 是**实时同步的目标端**，不是数据库连接的一种：它只�
 - **SQL Server BulkCopy 快路径未在 ARM 环境真库验收**：mssql 官方镜像仅 amd64，ARM 开发机上 IT 按架构跳过，x86 CI/linux 会跑；任何段失败都回落批量 upsert（回滚后重放缓冲行），正确性不依赖快路径。
 - **ETL 的 COPY 快路径只覆盖 APPEND 且不可续跑的任务**：续跑任务的检查点语义要求按批可回溯，COPY 的段提交粒度与之不兼容；OVERWRITE / UPSERT / RANGE 保持批量写入。
 - **嵌入式 H2 为 2.3.232（MVStore 写格式 3），已移除 2.1 自动迁移**：H2 2.2+ 的 MVStore 写格式与 2.1 不互通（实测拒开）。v2.8.0 起不再随包内置 H2 2.1 旧引擎与首启迁移器；仍为 2.1 格式（写格式 2，v2.7.1 及更早默认）的存量库无法被 2.8.0 直接打开，请先用 v2.7.2–v2.7.6 启动一次完成自动迁移（自动备份 `*.mv.db.backup-2.1` 并逐表校验），或从旧版本导出配置包后在新版本导入。启动失败页会根据文件头写格式提示该迁移路径；现在可通过 `MetadataStoreFailureAnalyzer` 的恢复步骤用当前内置 H2 2.3.232 工具恢复损坏库。
-- **MySQL 5.7 源与 connector 8.4**：8.4.0 LTS 的 Oracle 文档支持面是 Server 8.0+；5.7 源协议层可用（实测行为与旧驱动一致），但不在文档支持面内，条件允许请升源库到 8.0+。
+- **MySQL 5.7 源与 connector 9.6**：9.6.0 的 Oracle 文档支持面是 Server 8.0+；5.7 源协议层可用（2026-12-25 实测连接与基本读写正常），但不在文档支持面内，条件允许请升源库到 8.0+。
 
 - **支持范围**：内置 H2 文件库；外部 MySQL 8、PostgreSQL 16、Oracle 23、达梦 DM8、崖山 YashanDB 23、人大金仓 KingbaseES V9（PG 兼容模式）、GaussDB（含 openGauss）。「能做同步源/目标」不等于「能做元数据库」，两套方言层独立。
 - **达梦**：使用内置 `JyncDmDialect`（Oracle 兼容方言 + BIGINT `identity(1,1)` + `timestamp(6)` + `boolean → number(1,0)`）。随包驱动即可。

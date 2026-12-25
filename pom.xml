@@ -322,13 +322,16 @@
         <!-- Bundled drivers. GBase and Oscar have no artifact on Maven Central, so they stay
              on the user-supplied-jar path together with CUSTOM; see DriverPresence. -->
         <!-- Current coordinates for the MySQL driver; the old
-             mysql:mysql-connector-java is a relocation POM for this artifact. The version
-             stays at the 8.0 line this release was verified against (the BOM would
-             otherwise select a newer major). -->
+             mysql:mysql-connector-java is a relocation POM for this artifact. 9.6.0 is the
+             last 9.x before the 9.7.x security advisories, and includes the reverse-DNS fix
+             (Bug #115586 / #36850047, fixed in 9.2.0): 8.4.0 performed a reverse lookup on
+             every connection and stalled ~30s on ARM without fast PTR. It also keeps the
+             GHSA-m6vm fix (>=8.2.0). 9.x documents MySQL 8.0+; MySQL 5.7 remains verified
+             at the protocol level by the compatibility smoke. -->
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
-            <version>8.4.0</version>
+            <version>9.6.0</version>
             <scope>runtime</scope>
         </dependency>
 
